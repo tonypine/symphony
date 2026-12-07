@@ -7,11 +7,13 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     * `{"type": "answer", "question_id": "…", "answer": …}`: the answer to a question the run
       asked, handed to `on_answer` (question id, answer), which
       `SymphonyElixir.Runner.Answers.deliver/3` is in the runner;
+    * `{"type": "steer", "text": "…"}`: the Conductor's guidance for the run's next agent turn,
+      handed to `on_steer` (text), which `SymphonyElixir.Runner.Steers.deliver/2` is in the runner;
     * `{"type": "stop"}`: stop the run, keeping the sandbox (`on_stop`);
     * `{"type": "cancel"}`: cancel the run (`on_cancel`).
 
   A line that is not one of those (not JSON, another type, an answer without a string
-  `question_id`, a line over 1 MB) is logged and ignored, and never ends the socket. Each
+  `question_id`, a steer without a string `text`, a line over 1 MB) is logged and ignored, and never ends the socket. Each
   connection is read by its own process, so one that fails leaves the socket serving the next; a
   connection that cannot be handed to its reader is closed. If the process accepting connections
   fails, the socket stops, and its supervisor starts it again. The socket file is replaced when
@@ -25,11 +27,12 @@ defmodule SymphonyElixir.Runner.ControlSocket do
 
   @line_max_bytes 1_048_576
 
-  @typedoc "Options of `start_link/1`: the socket `path`, the process `name` and the three callbacks."
+  @typedoc "Options of `start_link/1`: the socket `path`, the process `name` and the four callbacks."
   @type option ::
           {:path, Path.t()}
           | {:name, GenServer.name()}
           | {:on_answer, (String.t(), term() -> term())}
+          | {:on_steer, (String.t() -> term())}
           | {:on_stop, (-> term())}
           | {:on_cancel, (-> term())}
 
@@ -43,7 +46,7 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     path = Keyword.fetch!(options, :path)
     listen = listen!(path)
 
-    callbacks = Map.new([:on_answer, :on_stop, :on_cancel], &{&1, Keyword.fetch!(options, &1)})
+    callbacks = Map.new([:on_answer, :on_steer, :on_stop, :on_cancel], &{&1, Keyword.fetch!(options, &1)})
     acceptor = spawn_link(fn -> accept(listen, callbacks) end)
 
     {:ok, %{path: path, listen: listen, acceptor: acceptor}}
@@ -139,6 +142,9 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     case Jason.decode(line) do
       {:ok, %{"type" => "answer", "question_id" => question_id} = command} when is_binary(question_id) ->
         callbacks.on_answer.(question_id, Map.get(command, "answer"))
+
+      {:ok, %{"type" => "steer", "text" => text}} when is_binary(text) ->
+        callbacks.on_steer.(text)
 
       {:ok, %{"type" => "stop"}} ->
         callbacks.on_stop.()

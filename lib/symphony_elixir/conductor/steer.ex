@@ -14,6 +14,10 @@ defmodule SymphonyElixir.Conductor.Steer do
   (`drop/1`). A steer that delivers a version of the ticket's plan names it (`plan_version`): once
   delivered, that version is one the run's code is written from (`SymphonyElixir.TicketJourney.outdated/1`).
 
+  A run on a host (`SymphonyElixir.RunKind.host_kinds/0`) has no queue here: `deliver/2` sends its
+  steer down the host's command stream (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), and its
+  runner opens the agent's next turn with it; a steer for one that ended is refused, saying so.
+
   The queue and the live turns live in a table the watch owns; without the watch, or with
   `conductor.watch.enabled` off, nothing here reads or writes anything and every prompt is
   unchanged.
@@ -21,7 +25,8 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PromptSafety, TicketEvents}
+  alias SymphonyElixir.{Config, PromptSafety, RunKind, TicketEvents}
+  alias SymphonyElixir.RemoteRuns.Control
 
   @table :symphony_conductor_steer
   # An interrupt that waited longer than this in a run's mailbox found no turn to stop: the steer it
@@ -57,6 +62,36 @@ defmodule SymphonyElixir.Conductor.Steer do
     settings = Config.conductor_settings()
     :ets.whereis(@table) != :undefined and settings.enabled and settings.watch.enabled
   end
+
+  @doc """
+  Delivers `steer` to `run`, a working run as the orchestrator lists it (`run_id`, `run_profile`,
+  `run_kind`): a ticket's run on a host gets it down its host's command stream
+  (`Control.send_steer/2`); any other run has it queued (`queue/2`), and one asked for `now` on the
+  Claude harness interrupts the agent turn it is in (`interrupt/1`). `{:refused, why}` when the run
+  on a host ended or no host holds it yet.
+  """
+  @spec deliver(map(), steer()) :: :ok | {:refused, String.t()}
+  def deliver(%{run_id: run_id} = run, steer) when is_binary(run_id) do
+    if host_run?(run) do
+      Control.send_steer(run_id, steer)
+    else
+      queue(run_id, steer)
+      if steer.when == "now" and claude_run?(run), do: interrupt(run_id)
+      :ok
+    end
+  end
+
+  # A pull request's run (`run_kind` `pr`) runs here whatever its profile's kind.
+  defp host_run?(run) do
+    kind = run |> Map.get(:run_profile) |> profile_field(:kind)
+    to_string(Map.get(run, :run_kind)) != "pr" and kind in Enum.map(RunKind.host_kinds(), &Atom.to_string/1)
+  end
+
+  defp claude_run?(run), do: run |> Map.get(:run_profile) |> profile_field(:harness) == "claude"
+
+  # The run's profile is a `Config.Runs.Run` struct or a plain map: match the key, never `Access`.
+  defp profile_field(%{} = profile, field), do: profile |> Map.get(field) |> to_string()
+  defp profile_field(_none, _field), do: nil
 
   @doc "Queues `steer` on the run `run_id`, after any steer already waiting."
   @spec queue(String.t(), steer()) :: :ok
@@ -147,8 +182,8 @@ defmodule SymphonyElixir.Conductor.Steer do
     end
   end
 
-  @doc "The section a turn's prompt opens with for `steers`."
-  @spec guidance([steer()]) :: String.t()
+  @doc "The section a turn's prompt opens with for `steers` (their `text`), here or in a remote run's runner."
+  @spec guidance([%{required(:text) => String.t(), optional(atom()) => term()}]) :: String.t()
   def guidance(steers) do
     text = Enum.map_join(steers, "\n\n", & &1.text)
     @guidance <> "\n" <> PromptSafety.linear_block(text, @guidance_tag, 1_500 * 4 * length(steers))

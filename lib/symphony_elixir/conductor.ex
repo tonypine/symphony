@@ -1779,14 +1779,15 @@ defmodule SymphonyElixir.Conductor do
   defp steer_run(nil, _plan, _watch), do: :ok
 
   defp steer_run(%{message: text, when: moment}, plan, %{run: run, trigger: trigger}) do
-    Steer.queue(run.run_id, %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id})
-    if moment == "now" and claude_run?(run), do: Steer.interrupt(run.run_id)
+    steer = %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
+
+    case Steer.deliver(run, steer) do
+      :ok -> :ok
+      {:refused, why} -> not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
+    end
+
     :ok
   end
-
-  # The run's profile is a `Config.Runs.Run` struct or a plain map: match the key, never `Access`.
-  defp claude_run?(%{run_profile: %{harness: harness}}), do: to_string(harness) == "claude"
-  defp claude_run?(_run), do: false
 
   defp stop_run(nil, _held, _plan, _watch), do: :ok
 

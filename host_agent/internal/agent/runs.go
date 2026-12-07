@@ -21,6 +21,7 @@ const (
 	commandRunStop   = "run.stop"
 	commandRunRemove = "run.remove"
 	commandAnswer    = "answer"
+	commandRunSteer  = "run.steer"
 )
 
 // runTokenVariable is the variable the runner reads its run token from.
@@ -31,8 +32,8 @@ type RunSecretSource func(ctx context.Context, runID, name string) (string, erro
 
 // Runs carries out the commands of the host's command stream on the host's sandboxes: run.start
 // makes the ticket's sandbox and starts the run's runner in it, run.stop stops the runner and
-// keeps the sandbox, run.remove deletes the sandbox, and an answer goes to the runner's control
-// socket once.
+// keeps the sandbox, run.remove deletes the sandbox, and an answer and a run.steer (the Conductor's
+// guidance) each go to the runner's control socket once.
 //
 // What it knows of its runs is in Dir, so it outlives the agent: runs/<run id> holds the run's
 // ticket, started/<run id> marks a run whose runner was started (it is never started twice),
@@ -48,6 +49,8 @@ type Runs struct {
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
 	answered map[string]bool
+	// steered are the steers that reached their runner.
+	steered map[string]bool
 }
 
 // startCommand is what run.start carries beside its type: the run spec as Symphony built it and
@@ -61,6 +64,12 @@ type startCommand struct {
 type answerCommand struct {
 	QuestionID string          `json:"question_id"`
 	Answer     json.RawMessage `json:"answer"`
+}
+
+// steerCommand is what a run.steer carries: the steer's id and the Conductor's text.
+type steerCommand struct {
+	SteerID string `json:"steer_id"`
+	Text    string `json:"text"`
 }
 
 // Handle carries out command; a nil error accepts it.
@@ -79,6 +88,8 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 		return r.onLatestRun(ctx, command, r.remove)
 	case commandAnswer:
 		return r.answer(ctx, command)
+	case commandRunSteer:
+		return r.steer(ctx, command)
 	default:
 		return fmt.Errorf("unknown command type %q", command.Type)
 	}
@@ -201,6 +212,50 @@ func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	r.markAnswered(fields.QuestionID)
 	r.Log.Printf("answer %s delivered to run %s", fields.QuestionID, command.RunID)
 	return nil
+}
+
+// steer delivers the Conductor's guidance to its run's runner once, which gives it to the agent at
+// its next turn. A steer no runner will take (a run the agent does not know, one its ticket moved on
+// from, a sandbox with no runner) is dropped and accepted, so Symphony does not send it again.
+func (r *Runs) steer(ctx context.Context, command commands.Command) error {
+	var fields steerCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.SteerID == "" || fields.Text == "" {
+		return errors.New("a run.steer without a steer_id or a text")
+	}
+	if r.steered[fields.SteerID] {
+		return nil
+	}
+	ticket, ok := r.ticketOf(command.RunID)
+	if !ok || r.latestRun(ticket) != command.RunID {
+		return r.dropSteer(fields.SteerID, command.RunID, "no runner of the run on this host")
+	}
+	box := sandbox.Sandbox{Ticket: ticket}
+	state, err := r.Sandboxes.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateRunning {
+		return r.dropSteer(fields.SteerID, command.RunID, "the sandbox is "+string(state))
+	}
+	if err := r.Sandboxes.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlSteer, Text: fields.Text}); err != nil {
+		return fmt.Errorf("steer %s: %w", fields.SteerID, err)
+	}
+	r.markSteered(fields.SteerID)
+	r.Log.Printf("steer %s delivered to run %s", fields.SteerID, command.RunID)
+	return nil
+}
+
+func (r *Runs) dropSteer(steerID, runID, why string) error {
+	r.Log.Printf("steer %s for run %s dropped: %s", steerID, runID, why)
+	r.markSteered(steerID)
+	return nil
+}
+
+func (r *Runs) markSteered(steerID string) {
+	if r.steered == nil {
+		r.steered = map[string]bool{}
+	}
+	r.steered[steerID] = true
 }
 
 func (r *Runs) drop(questionID, runID, why string) error {

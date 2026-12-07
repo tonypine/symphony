@@ -307,6 +307,68 @@ func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
 	}
 }
 
+func steer(t *testing.T, runID, steerID string) commands.Command {
+	return command(t, map[string]any{"id": 3, "type": "run.steer", "run_id": runID, "steer_id": steerID, "text": "Run the failing test first."})
+}
+
+func TestASteerReachesTheRunnerOnce(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil {
+		t.Fatal(err)
+	}
+	// Symphony sends it again under a new command id: it is not delivered twice.
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.delivered) != 1 {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	got, _ := json.Marshal(driver.delivered[0])
+	if string(got) != `{"type":"steer","text":"Run the failing test first."}` {
+		t.Fatalf("message %s", got)
+	}
+}
+
+func TestASteerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
+	ctx := context.Background()
+
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	if err := runs.Handle(ctx, steer(t, "run-unknown", "steer-1")); err != nil {
+		t.Fatalf("unknown run: %v", err)
+	}
+	if len(driver.calls) != 0 || !strings.Contains(logs.String(), "steer steer-1 for run run-unknown dropped") {
+		t.Fatalf("calls %v logs %q", driver.calls, logs.String())
+	}
+
+	runs, driver, _, logs = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateStopped
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil || len(driver.delivered) != 0 {
+		t.Fatalf("stopped: %v %v", err, driver.delivered)
+	}
+	if !strings.Contains(logs.String(), "the sandbox is stopped") {
+		t.Fatalf("logs %q", logs.String())
+	}
+
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.failWith = errors.New("connection refused")
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err == nil {
+		t.Fatal("a failed delivery was accepted")
+	}
+	driver.failWith = nil
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil || len(driver.delivered) != 1 {
+		t.Fatalf("retry: %v %v", err, driver.delivered)
+	}
+
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 2, "type": "run.steer", "run_id": "run-1", "steer_id": "steer-2"})); err == nil {
+		t.Fatal("a steer without a text was accepted")
+	}
+}
+
 func TestACommandOfAnotherTypeOrWithoutADriverIsRefused(t *testing.T) {
 	runs, _, _, _ := newRuns(t, t.TempDir())
 	if err := runs.Handle(context.Background(), command(t, map[string]any{"id": 1, "type": "run.dance", "run_id": "run-1"})); err == nil {

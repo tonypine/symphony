@@ -48,6 +48,7 @@ type RunStart struct {
 // The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
 const (
 	ControlAnswer = "answer"
+	ControlSteer  = "steer"
 	ControlStop   = "stop"
 	ControlCancel = "cancel"
 )
@@ -57,6 +58,8 @@ type ControlMessage struct {
 	Type       string          `json:"type"`
 	QuestionID string          `json:"question_id,omitempty"`
 	Answer     json.RawMessage `json:"answer,omitempty"`
+	// Text is a steer's guidance, which the runner gives its agent at the next turn.
+	Text string `json:"text,omitempty"`
 }
 
 // State is how a sandbox is.

@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
       name: :"control_#{System.unique_integer([:positive])}",
       on_stop: fn -> send(test, :stop) end,
       on_cancel: fn -> send(test, :cancel) end,
-      on_answer: fn question_id, answer -> send(test, {:answer, question_id, answer}) end
+      on_answer: fn question_id, answer -> send(test, {:answer, question_id, answer}) end,
+      on_steer: fn text -> send(test, {:steer, text}) end
     ]
 
     %{path: path, options: options}
@@ -46,6 +47,14 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
     assert_receive :cancel
   end
 
+  test "a steer line hands the Conductor's text to the steer callback", %{path: path, options: options} do
+    start_supervised!({ControlSocket, options})
+    socket = connect(path)
+
+    :ok = :gen_tcp.send(socket, ~s({"type":"steer","text":"Run the failing test first."}\n))
+    assert_receive {:steer, "Run the failing test first."}
+  end
+
   test "malformed lines are logged and ignored, and the socket keeps serving", %{path: path, options: options} do
     start_supervised!({ControlSocket, options})
     socket = connect(path)
@@ -55,13 +64,15 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
         :ok = :gen_tcp.send(socket, "not json\n")
         :ok = :gen_tcp.send(socket, ~s({"type":"reboot"}\n))
         :ok = :gen_tcp.send(socket, ~s({"type":"answer","question_id":7}\n))
+        :ok = :gen_tcp.send(socket, ~s({"type":"steer"}\n))
         :ok = :gen_tcp.send(socket, ~s([1,2]\n))
         :ok = :gen_tcp.send(socket, ~s({"type":"stop"}\n))
         assert_receive :stop
       end)
 
-    assert length(String.split(log, "Runner control socket ignored a line")) == 5
+    assert length(String.split(log, "Runner control socket ignored a line")) == 6
     refute_received {:answer, _question_id, _answer}
+    refute_received {:steer, _text}
   end
 
   test "a line over 1 MB is dropped and the next line is read", %{path: path, options: options} do

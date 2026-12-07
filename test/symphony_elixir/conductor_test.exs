@@ -4,6 +4,8 @@ defmodule SymphonyElixir.ConductorTest do
   alias SymphonyElixir.{Conductor, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Steer}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.RemoteRuns.Control
 
   @on %Schema.Conductor{enabled: true}
 
@@ -1171,12 +1173,15 @@ defmodule SymphonyElixir.ConductorTest do
     setup ctx do
       Steer.create_table()
       run = %{issue_id: ctx.issue_id, run_id: "run-watched-#{System.unique_integer([:positive])}", repo_key: "default", started_at: DateTime.utc_now()}
-      %{run: Map.put(run, :run_profile, %{kind: :implementation, model: "m", harness: "claude"})}
+      # A run on this Mac: its steers wait in its queue (a ticket's coding run is on a host).
+      %{run: Map.put(run, :run_profile, %{kind: :landing, model: "m", harness: "claude"})}
     end
 
     defp watch_answer(attrs), do: {:ok, [Jason.encode!(Map.merge(%{"instructions" => nil}, attrs))], 5}
 
     defp steers(issue_id), do: events(issue_id, "conductor.steer")
+
+    defp status_notes(issue_id), do: for(%{type: "note", payload: %{status: true, text: text}} <- Facts.events(issue_id), do: text)
 
     test "a steer for the next turn waits on the run, and its turn reads the run's live state", ctx do
       test = self()
@@ -1256,6 +1261,41 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{payload: %{blocks: [%{type: "steps", run_id: "run-last", run_kind: "implementation"}]}}] = events(ctx.issue_id, "conductor.update")
     end
 
+    test "a steer of a coding run goes down its host's command stream, and one for a run that ended is not done, saying why", ctx do
+      host_id = "hst_watch_#{System.unique_integer([:positive])}"
+      run = %{ctx.run | run_profile: %{kind: :implementation, model: "m", harness: "claude"}}
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run.run_id, %{run_id: run.run_id, host_id: host_id, ticket: ticket})
+      {:ok, []} = Control.connect(host_id, nil)
+      turn = turn(watch_answer(%{"steer" => %{"message" => "Read the build error first.", "when" => "now"}}))
+
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      run_id = run.run_id
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: ^run_id, steer_id: "steer-" <> _n, text: "Read the build error first."}}
+      refute_received {:conductor_interrupt, _run_id, _sent_ms}
+      assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
+      assert steers(ctx.issue_id) == []
+
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert [%{run_id: ^run_id, payload: %{when: "now", trigger: "step_failed", delivered: %{how: "next_turn"}}}] = steers(ctx.issue_id)
+
+      :ok = RunStore.delete_run_spec(run_id)
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      refute_receive {CommandStream, :command, _command}
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
+
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: nil, ticket: ticket})
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} is on no host yet"))
+      :ok = RunStore.delete_run_spec(run_id)
+
+      # A pull request's run works on this Mac whatever its profile's kind.
+      pr_run = Map.put(run, :run_kind, :pr)
+      assert Conductor.watch(pr_run, "step_failed", turn: turn) == :ok
+      assert [{_key, [%{text: "Read the build error first."}]}] = :ets.lookup(:symphony_conductor_steer, {:queue, run_id})
+      Steer.drop(run_id)
+    end
+
     test "a steer for now interrupts the run's live Claude turn", ctx do
       :ets.insert(:symphony_conductor_steer, {{:turn, ctx.run.run_id}, self()})
       turn = turn(watch_answer(%{"steer" => %{"message" => "Stop retrying; read the error.", "when" => "now"}}))
@@ -1265,7 +1305,7 @@ defmodule SymphonyElixir.ConductorTest do
       assert_received {:conductor_interrupt, ^run_id, _sent_ms}
 
       # The orchestrator's running snapshot holds the profile as its struct.
-      live = %{ctx.run | run_profile: %SymphonyElixir.Config.Runs.Run{kind: :implementation, harness: "claude", command: "claude", provider: "anthropic", model: "m"}}
+      live = %{ctx.run | run_profile: %SymphonyElixir.Config.Runs.Run{kind: :landing, harness: "claude", command: "claude", provider: "anthropic", model: "m"}}
       assert Conductor.watch(live, "step_failed_twice", turn: turn) == :ok
       assert_received {:conductor_interrupt, ^run_id, _sent_ms}
 

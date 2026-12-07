@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Runner.Application do
   orchestrator, no Linear, no web endpoint, no run store).
 
     * `SymphonyElixir.Runner.Answers`, where an answer meets the step waiting on it;
+    * `SymphonyElixir.Runner.Steers`, the Conductor's guidance waiting for the next agent turn;
     * `SymphonyElixir.Runner.ReportBuffer`, the run's reports on disk, which calls the client
       after each append;
     * `SymphonyElixir.Runner.RunApiClient`, which delivers them;
@@ -17,7 +18,7 @@ defmodule SymphonyElixir.Runner.Application do
   use Application
 
   alias SymphonyElixir.AgentProcesses
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers}
 
   @doc """
   Starts the tree. Options: `directory` (the run's buffer), `control_path` (the socket),
@@ -40,13 +41,15 @@ defmodule SymphonyElixir.Runner.Application do
       tracker ++
         [
           Answers,
+          Steers,
           {ReportBuffer, directory: directory, on_append: &RunApiClient.flush/0},
           {RunApiClient,
            api_url: Keyword.fetch!(options, :api_url),
            run_token: Keyword.fetch!(options, :run_token),
            req_options: Keyword.get(options, :req_options, []),
            on_stop: fn reason -> on_end.({:reports_refused, reason}) end},
-          {ControlSocket, path: Keyword.fetch!(options, :control_path), on_answer: &Answers.deliver/2, on_stop: fn -> on_end.(:stopped) end, on_cancel: fn -> on_end.(:cancelled) end}
+          {ControlSocket,
+           path: Keyword.fetch!(options, :control_path), on_answer: &Answers.deliver/2, on_steer: &Steers.deliver/1, on_stop: fn -> on_end.(:stopped) end, on_cancel: fn -> on_end.(:cancelled) end}
         ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: __MODULE__)

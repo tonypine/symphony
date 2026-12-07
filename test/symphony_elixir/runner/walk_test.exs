@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
   alias SymphonyElixir.{AgentProcesses, PhaseSteps, RepoManifest, StepList}
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Walk}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
   alias SymphonyElixir.TicketEvents.Event
 
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     git!(seed, ["push", "-q", origin, "main"])
     base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
-    names = %{buffer: :"walk_buffer_#{unique}", client: :"walk_client_#{unique}", answers: :"walk_answers_#{unique}", socket: :"walk_socket_#{unique}"}
+    names = %{buffer: :"walk_buffer_#{unique}", client: :"walk_client_#{unique}", answers: :"walk_answers_#{unique}", steers: :"walk_steers_#{unique}", socket: :"walk_socket_#{unique}"}
     {:ok, walker} = Agent.start_link(fn -> nil end)
     {:ok, questions} = Agent.start_link(fn -> 0 end)
     test = self()
@@ -57,10 +57,17 @@ defmodule SymphonyElixir.Runner.WalkTest do
     )
 
     start_supervised!({Answers, name: names.answers}, id: names.answers)
+    start_supervised!({Steers, name: names.steers}, id: names.steers)
     control = "/tmp/symphony-walk-#{unique}.sock"
 
     start_supervised!(
-      {ControlSocket, path: control, name: names.socket, on_answer: &Answers.deliver(&1, &2, names.answers), on_stop: fn -> Walk.stop(Agent.get(walker, & &1)) end, on_cancel: fn -> :ok end},
+      {ControlSocket,
+       path: control,
+       name: names.socket,
+       on_answer: &Answers.deliver(&1, &2, names.answers),
+       on_steer: &Steers.deliver(&1, names.steers),
+       on_stop: fn -> Walk.stop(Agent.get(walker, & &1)) end,
+       on_cancel: fn -> :ok end},
       id: names.socket
     )
 
@@ -124,6 +131,33 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert is_binary(workspace["start_head"]) and workspace["start_head"] != head
     assert Enum.count(journal, &(&1["type"] == "run.finished")) == 1
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
+  end
+
+  test "a steer that comes down the socket mid-turn opens the next agent turn's prompt, once", context do
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+        wait_for_steer(context.names.steers)
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", nil, code_prompt}, 5_000
+    refute code_prompt =~ "Guidance from the Conductor"
+
+    assert_receive {:turn, next_step, _session, steered_prompt}, 10_000
+    assert next_step != "code"
+    assert steered_prompt =~ ~r/\AGuidance from the Conductor/
+    assert steered_prompt =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
+    assert steered_prompt =~ "Change the README."
+
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    refute_received {:turn, _later_step, _session, "Guidance from the Conductor" <> _rest}
   end
 
   test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do
@@ -416,6 +450,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       report_buffer: context.names.buffer,
       run_api: context.names.client,
       answers: context.names.answers,
+      steers: context.names.steers,
       # No host agent serves one here: the Window tests step could not run.
       desktop_socket: Path.join(context.root, "desktop.sock")
     ]
@@ -482,6 +517,14 @@ defmodule SymphonyElixir.Runner.WalkTest do
   defp limit_step(steps, id, fields), do: Enum.map(steps, &if(&1["id"] == id, do: Map.merge(&1, fields), else: &1))
 
   defp send_answer(context, question_id, answer), do: send_line(context.control, %{type: "answer", question_id: question_id, answer: answer})
+
+  defp wait_for_steer(steers, tries \\ 200) do
+    cond do
+      Agent.get(steers, & &1) != [] -> :ok
+      tries == 0 -> flunk("the steer never reached the runner's queue")
+      true -> Process.sleep(10) && wait_for_steer(steers, tries - 1)
+    end
+  end
 
   defp send_line(path, command) do
     {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])

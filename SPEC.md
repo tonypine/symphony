@@ -5196,6 +5196,10 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   no wait.
 - A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
   committed in the sandbox once the agent's process group has exited.
+- The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
+  run's runner, which opens the agent's next turn with it; it never interrupts a turn there. It is
+  recorded as delivered once the host's agent acks it. A steer for a run that has ended, or that no
+  host holds yet, is refused, and the ticket says so in a status note the Conductor reads.
 
 ### 10.1 Launch Contract
 

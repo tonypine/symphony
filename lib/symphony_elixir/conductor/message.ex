@@ -565,7 +565,7 @@ defmodule SymphonyElixir.Conductor.Message do
 
     case Steer.enabled?() && working_run(plan.issue_id, opts) do
       %{run_id: working} = run when is_binary(working) ->
-        deliver(asked, version, run, plan, working)
+        deliver(asked, version, run, plan, run_id)
 
       _none ->
         # No run to steer now: the next run reads it as the Conductor's instructions.
@@ -573,12 +573,11 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  defp deliver(asked, version, run, plan, working) do
-    steer = steer_to(asked, version, coding_run?(run), plan)
-
-    if steer do
-      Steer.queue(working, steer)
-      if steer.when == "now" and claude_run?(run), do: Steer.interrupt(working)
+  # A steer the run can't take (a run on a host that ended) is said on the ticket as not done.
+  defp deliver(asked, version, run, plan, run_id) do
+    with %{} = steer <- steer_to(asked, version, coding_run?(run), plan),
+         {:refused, why} <- Steer.deliver(run, steer) do
+      Tree.not_done(plan.repo_key, plan.issue_id, @junction, run_id, ["`steer` was not delivered: #{why}"])
     end
 
     :ok
@@ -612,9 +611,6 @@ defmodule SymphonyElixir.Conductor.Message do
 
   defp coding_run?(%{run_profile: %{kind: kind}}), do: to_string(kind) in @coding_kinds
   defp coding_run?(_run), do: false
-
-  defp claude_run?(%{run_profile: %{harness: harness}}), do: to_string(harness) == "claude"
-  defp claude_run?(_run), do: false
 
   defp working_run(issue_id, opts) do
     running = Keyword.get(opts, :running, fn id -> Enum.find(Watch.running_in(Orchestrator.snapshot()), &(&1.issue_id == id)) end)

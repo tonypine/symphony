@@ -5,7 +5,7 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Walk}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @fake_claude_token "sk-ant-oat-test-not-a-real-token"
@@ -254,7 +254,7 @@ defmodule SymphonyElixir.RunnerTest do
     assert_received {:halt, 1}
 
     # The killed supervisor's children end on their own; the next test starts the same names.
-    children = [Answers, ReportBuffer, RunApiClient, ControlSocket]
+    children = [Answers, Steers, ReportBuffer, RunApiClient, ControlSocket]
     wait_for(fn -> Enum.all?(children, &is_nil(Process.whereis(&1))) end)
   end
 

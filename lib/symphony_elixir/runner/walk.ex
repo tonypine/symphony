@@ -16,6 +16,9 @@ defmodule SymphonyElixir.Runner.Walk do
     * A question (a machine step's, or the agent's through the question tool) blocks the walk until
       its answer comes down the control socket (`SymphonyElixir.Runner.Answers`). The step then
       resumes as the answer says.
+    * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
+      each agent turn's prompt opens with the steers that came since the last one, as a turn on the
+      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
     * Before the `handoff` step the walk waits until Symphony applied every report, the check steps'
       passes at the head among them, then pushes the branch through Symphony's git endpoint: the push
       is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
@@ -32,11 +35,13 @@ defmodule SymphonyElixir.Runner.Walk do
 
   alias SymphonyElixir.AgentProcesses
   alias SymphonyElixir.ClaudeCode.AppServer
+  alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Steers, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.Workspace
 
@@ -59,7 +64,7 @@ defmodule SymphonyElixir.Runner.Walk do
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
   exists, the Window tests step runs its tests as desktop jobs), and the runner's processes:
-  `report_buffer`, `run_api` and `answers`.
+  `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
   def run(spec, options) do
@@ -201,6 +206,7 @@ defmodule SymphonyElixir.Runner.Walk do
       report_buffer: report_buffer,
       run_api: Keyword.get(options, :run_api, RunApiClient),
       answers: Keyword.get(options, :answers, Answers),
+      steers: Keyword.get(options, :steers, Steers),
       harness: Keyword.get(options, :harness, AppServer),
       agent_processes: Keyword.get(options, :agent_processes, AgentProcesses),
       harness_exit_ms: Keyword.get(options, :harness_exit_ms, 10_000),
@@ -339,7 +345,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp run_turn(step, carry, notes, context) do
     harness = context.harness
     session_options = Keyword.merge(Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer), context.session_options)
-    prompt = context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+    prompt = steered(context) <> context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
     owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
@@ -360,6 +366,14 @@ defmodule SymphonyElixir.Runner.Walk do
       after
         harness.stop_session(session)
       end
+    end
+  end
+
+  # The steers that came since the last agent turn open this one's prompt.
+  defp steered(context) do
+    case Steers.take(context.steers) do
+      [] -> ""
+      texts -> Steer.guidance(Enum.map(texts, &%{text: &1})) <> "\n\n"
     end
   end
 

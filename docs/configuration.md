@@ -3921,6 +3921,12 @@ cut to 3,000 characters) and may answer:
   the run ends through the run-stop path (the one behind `POST /api/v1/control/stop`, never the
   ticket cancel) and the ticket pauses on the question.
 
+A ticket's coding run works on a host, so its steer goes down the host's command stream (a
+`run.steer` command) to the run's runner, which opens the agent's next turn with it: on a host,
+`now` waits for the next turn as well. It is recorded as delivered once the host's agent acks it. A
+steer for a run on a host that has ended, or that no host holds yet, is not delivered: the ticket
+says so in a status note, which the Conductor's next turn reads (`earlier_tries`).
+
 A QA step blocked for a cause earlier passes already reported gets no steer to try again: the watch
 leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
