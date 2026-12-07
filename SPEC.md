@@ -5189,7 +5189,8 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   for its head or pull request, at startup, and once its hour has passed, counted from the first
   `run.awaiting`; a run that still waits then is held in its phase with a question. A decision the
   issue tracker refuses for its rate limit is recorded as a wait and made again when the limit
-  resets (a minute later when the tracker does not answer).
+  resets (a minute later when the tracker does not answer). A park whose note the tracker refused
+  stands, and its deferred decision posts the note.
 - A passed run's pending review comments are completed as its `run.finished` arrives, before its
   end is decided, as a run on the Mac completes them when it ends: a comment the run answered holds
   no wait.

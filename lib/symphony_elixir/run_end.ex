@@ -1381,9 +1381,13 @@ defmodule SymphonyElixir.RunEnd do
 
     :ok = RuleActions.record(repo_key, issue_id, "Idle park", "paused", "In #{issue.state}, #{park_why(cause)}, so it was held where it is")
 
-    case with_linear_retry(fn -> Tracker.create_comment(issue_id, idle_park_note(issue.state, cause, saved)) end, label, opts) do
+    note = idle_park_note(issue.state, cause, saved)
+
+    # A note Linear refuses is owed: the park stands, and the error carries the note, so whoever
+    # decides again posts it (`SymphonyElixir.RemoteRuns.FinishedRun`).
+    case with_linear_retry(fn -> Tracker.create_comment(issue_id, note) end, label, opts) do
       :ok -> :ok
-      {:error, reason} -> {:error, {:idle_park_failed, reason}}
+      {:error, reason} -> {:error, {:idle_park_failed, {:owed_note, note}, reason}}
     end
   end
 

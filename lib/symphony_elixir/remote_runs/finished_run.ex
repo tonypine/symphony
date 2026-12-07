@@ -15,7 +15,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   TP-1422; CI running on the head), or on Linear. A Linear call the decision makes is retried in its
   task as a run's own call is (`SymphonyElixir.Linear.TransientRetry`); one Linear still refuses
   when that wait runs out defers the decision: a rate limit until it resets, any other failure
-  Linear may recover from by a minute. A `run.awaiting` is recorded when what the run waits on changes, never twice for the same
+  Linear may recover from by a minute. A park whose note Linear refused stands: its wait carries the
+  note (`owed_note`), which the deferred decision posts. A `run.awaiting` is recorded when what the run waits on changes, never twice for the same
   wait. A waiting run is decided again, from the same facts, when GitHub reports on its head or its
   ticket's PR (`redecide_reported/2`: a check run completed, a push to the PR), at startup
   (`redecide_awaiting/1`), and once its wait reached its bound (`SymphonyElixir.CiWait.limit_ms/0`,
@@ -39,7 +40,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   alias SymphonyElixir.{CiWait, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
   alias SymphonyElixir.RemoteRuns.HostRun
-  alias SymphonyElixir.{TicketPullRequest, TicketRecord}
+  alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
 
   @handoff_step "handoff"
   @types ~w(run.dispatched run.finished run.awaiting run.decided)
@@ -59,7 +60,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
           required(:payload) => map(),
           optional(:since) => DateTime.t(),
           optional(:reason) => String.t(),
-          optional(:head) => String.t()
+          optional(:head) => String.t(),
+          optional(:owed_note) => String.t()
         }
 
   @doc """
@@ -196,7 +198,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
         since: waiting_since(events, run_id),
         reason: field(waiting.payload, :reason),
         head: field(waiting.payload, :head),
-        ends_on: field(waiting.payload, :ends_on)
+        ends_on: field(waiting.payload, :ends_on),
+        owed_note: field(waiting.payload, :owed_note)
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
     else
@@ -232,6 +235,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp open_or_closed(events, run_id) do
     if newest_run(events) in [run_id, nil] and not decided?(events, run_id), do: :open, else: :closed
+  end
+
+  # A run parked already whose note Linear refused is decided by posting that note: its park stands.
+  defp decide_on_record(%{owed_note: note} = finished, opts) do
+    case TransientRetry.run(fn -> Tracker.create_comment(finished.issue_id, note) end, linear_retry_opts(opts, "posting the park note of run #{finished.run_id}")) do
+      :ok -> record(:ok, finished, opts)
+      {:error, reason} -> record({:error, {:idle_park_failed, {:owed_note, note}, reason}}, finished, opts)
+    end
   end
 
   defp decide_on_record(%{issue_id: issue_id} = finished, opts) do
@@ -280,7 +291,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       failure ->
         wait_ms = linear_wait_ms(failure, opts)
         Logger.info("Deciding the end of run #{finished.run_id} of ticket #{finished.issue_id} again in #{wait_ms}ms: Linear did not take its decision reason=#{inspect(reason)}")
-        answer = awaiting(finished, {"linear", linear_wait_reason(failure)}, nil, opts)
+        answer = awaiting(finished, {"linear", linear_wait_reason(failure)}, nil, opts, owed_note(reason))
         in_task(fn -> redecide_after(finished, wait_ms, opts) end, opts)
         answer
     end
@@ -304,6 +315,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   defp linear_wait_reason(_failure), do: "Linear did not answer; the decision is made again in a minute"
 
   defp linear_retry_opt(opts, key, default), do: opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.get(key, default)
+  defp linear_retry_opts(opts, label), do: opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label)
+
+  # The note a park owes when Linear refused it (`SymphonyElixir.RunEnd`'s idle park).
+  defp owed_note({:idle_park_failed, {:owed_note, note}, _reason}), do: note
+  defp owed_note(_reason), do: nil
 
   defp redecide_after(finished, wait_ms, opts) do
     linear_retry_opt(opts, :sleep_fun, &Process.sleep/1).(wait_ms)
@@ -348,8 +364,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   # A wait is recorded when what it waits on changes, its reason or its head; the first starts its bound.
   # `ends_on` says what ends it: GitHub's next report (`github`), Linear's reset (`linear`), or the
   # ticket's next run (`next_run`), which the dispatch gate lets start (`Dispatch.HostRunHold`).
-  defp awaiting(finished, {ends_on, reason}, head, opts) do
-    payload = %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason, ends_on: ends_on} |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  defp awaiting(finished, {ends_on, reason}, head, opts, owed_note \\ nil) do
+    payload =
+      %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason, ends_on: ends_on}
+      |> Map.put(:owed_note, owed_note)
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     if Map.get(finished, :reason) == reason and Map.get(finished, :head) == Map.get(payload, :head) do
       :ok = HostRun.notify_end(finished.run_id, host_run_end(:awaiting, payload))

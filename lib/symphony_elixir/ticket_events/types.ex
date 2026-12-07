@@ -563,13 +563,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
     # What Symphony decided once a remote run passed (`SymphonyElixir.RemoteRuns.FinishedRun`):
     # `run.awaiting` while the decision waits on GitHub (a pushed head the PR has not picked up, CI
     # running on it), re-decided at GitHub's next event for it and at startup, with what ends it
-    # (`ends_on`: GitHub's report, Linear's reset, or the ticket's next run); `run.decided` once the
+    # (`ends_on`: GitHub's report, Linear's reset, or the ticket's next run) and, for a park whose
+    # note Linear refused, the note still owed (`owed_note`); `run.decided` once the
     # rules decided (`decided`) or could not (`failed`, with why).
     "run.awaiting" => %{
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, handed_off: :boolean],
-      optional: [head: :string, reason: {:string, 500}, ends_on: {:enum, ~w(github linear next_run)}] ++ @signal,
+      optional: [head: :string, reason: {:string, 500}, ends_on: {:enum, ~w(github linear next_run)}, owed_note: {:string, 4_000}] ++ @signal,
       idempotency: :writer
     },
     "run.decided" => %{

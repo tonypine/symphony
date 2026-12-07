@@ -376,9 +376,33 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         eventually(fn -> match?({"run.decided", %{result: "decided"}}, remote_decision()) end)
       end)
 
-      assert [%{payload: %{reason: "Linear's rate limit holds the decision until it resets", ends_on: "linear"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
-      # The park the first decision made holds the ticket; the second reads its hold.
+      assert [%{payload: %{reason: "Linear's rate limit holds the decision until it resets", ends_on: "linear", owed_note: owed}}] =
+               TicketEvents.query("issue-progress", types: ["run.awaiting"])
+
+      # The park the first decision made holds the ticket; the second posts the note it owes, once.
       assert [%{title: "TP-337 is paused in In Progress: its run changed nothing"}] = Questions.open({:ticket, "default", "issue-progress"})
+      assert owed =~ "Symphony parked this issue where it is, in In Progress"
+      assert_received {:memory_tracker_comment, "issue-progress", ^owed}
+      refute_received {:memory_tracker_comment, "issue-progress", _again}
+    end
+
+    test "whose owed park note Linear refuses again waits again for the same note" do
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited, @rate_limited])
+      parent = self()
+      sleep = &send(parent, {:linear_wait_slept, &1})
+      runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: sleep]]
+
+      capture_log(fn ->
+        assert finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil, runner_opts: runner_opts) == :awaiting
+        eventually(fn -> match?({"run.decided", %{result: "decided"}}, remote_decision()) end)
+      end)
+
+      # The same wait is recorded once: the second refusal keeps it, note and all.
+      assert [%{payload: %{owed_note: "Symphony parked this issue where it is" <> _rest = owed}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
+      assert_received {:linear_wait_slept, 30_000}
+      assert_received {:linear_wait_slept, 30_000}
+      assert_received {:memory_tracker_comment, "issue-progress", ^owed}
+      refute_received {:memory_tracker_comment, "issue-progress", _again}
     end
 
     test "with no reset is deferred a minute, and not decided again once another run took over" do

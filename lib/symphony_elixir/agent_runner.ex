@@ -244,7 +244,7 @@ defmodule SymphonyElixir.AgentRunner do
   defp put_tool_call_notice(opts, _issue, _recipient), do: opts
 
   # A step that still could not reach Linear once its wait ran out, such as
-  # `{:idle_park_failed, {:linear_rate_limited, until_ms}}`, failed through no fault of the
+  # `{:idle_park_failed, {:owed_note, note}, {:linear_rate_limited, until_ms}}`, failed through no fault of the
   # issue; the orchestrator retries the run without counting an attempt.
   defp linear_unavailable?(reason) when is_tuple(reason) and tuple_size(reason) > 1 do
     reason |> elem(tuple_size(reason) - 1) |> TransientRetry.transient?()
