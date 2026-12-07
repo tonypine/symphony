@@ -150,6 +150,34 @@ defmodule SymphonyElixir.RunnerTest do
     assert_received {:reports, [{"run.finished", %{"run_id" => "run-1", "outcome" => "stopped"}}]}
   end
 
+  test "a walk that reported its end but is slow to stop is not reported stopped a second time", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, &{&1["type"], &1["payload"]["outcome"]})})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    slow = fn spec ->
+      receive do
+        {Walk, :stop} ->
+          ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "stopped"}, nil)
+          Process.sleep(:infinity)
+      end
+    end
+
+    options = options(context, acknowledging) |> Keyword.put(:walk, slow) |> Keyword.put(:stop_wait_ms, 50)
+    task = Task.async(fn -> Runner.run(argv(context), options) end)
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+
+    assert_received {:reports, [{"run.finished", "stopped"}]}
+    refute_received {:reports, _more}
+  end
+
   test "a stopped walk's run.finished reaches Symphony before the runner exits", context do
     test = self()
 

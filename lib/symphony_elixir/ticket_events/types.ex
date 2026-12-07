@@ -389,6 +389,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
                  evidence: {:optional, {:list, :string}}
                ]}
   @changed_file {:map, [path: :string, status: {:enum, ~w(added modified deleted renamed)}, from: {:optional, :string}]}
+  # The sandbox's clone as a remote run left it (`SymphonyElixir.Runner.WorkspaceFacts`): the head the
+  # walk started from and ended on, the branch's head on Symphony's remote, whether the tree is clean,
+  # the commits no remote has, and whether the head moved only by taking the base in.
+  @run_workspace {:map,
+                  [
+                    start_head: {:optional, :string},
+                    head: {:optional, :string},
+                    pushed_head: {:optional, :string},
+                    clean: :boolean,
+                    unpushed_commits: :non_neg_integer,
+                    took_base: :boolean
+                  ]}
   @run_commit {:map, [sha: :string, subject: {:optional, :string}]}
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it
@@ -573,7 +585,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled)}],
-      optional: [head: :string, error: {:string, 2_000}] ++ @signal,
+      optional: [head: :string, error: {:string, 2_000}, workspace: @run_workspace] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # A remote run's push through Symphony's git endpoint (`SymphonyElixir.RemoteRuns.GitEndpoint`):

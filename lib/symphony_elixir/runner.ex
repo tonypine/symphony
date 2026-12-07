@@ -142,11 +142,17 @@ defmodule SymphonyElixir.Runner do
     after
       waits.stop_ms ->
         kill(walker)
-        _seq = ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "stopped"}, nil)
+        report_stopped(run_id)
     end
 
     await_delivered(waits.delivery_ms)
     :stopped
+  end
+
+  # The walk may have reported its end just before it was killed: the run's end is reported once.
+  defp report_stopped(run_id) do
+    unless ReportBuffer.reported?("run.finished"), do: ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "stopped"}, nil)
+    :ok
   end
 
   # The walker's exit is awaited, so it never reaches this process once it stops trapping exits.

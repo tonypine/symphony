@@ -119,11 +119,14 @@ defmodule SymphonyElixir.Runner.WalkTest do
     types = journal |> Enum.map(& &1["type"]) |> Enum.uniq()
     assert Enum.all?(types, &(&1 in Report.reportable_types()))
     assert %{"payload" => %{"kind" => "session", "data" => %{"session_id" => "session-1"}}} = Enum.find(journal, &(&1["type"] == "agent.event"))
-    assert %{"payload" => %{"outcome" => "passed", "head" => ^head}} = List.last(journal)
+    assert %{"payload" => %{"outcome" => "passed", "head" => ^head, "workspace" => workspace}} = List.last(journal)
+    assert %{"head" => ^head, "pushed_head" => ^head, "clean" => true, "unpushed_commits" => 0, "took_base" => false} = workspace
+    assert is_binary(workspace["start_head"]) and workspace["start_head"] != head
+    assert Enum.count(journal, &(&1["type"] == "run.finished")) == 1
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
   end
 
-  test "a stop mid-step ends the walk at that step, leaves the clone as it is and reports the run stopped", context do
+  test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do
     test = self()
 
     script = fn "code", _prompt, session, _turn_options ->
@@ -142,8 +145,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end)
 
     assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
-    assert context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
-    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "head" => ^head}} = List.last(ReportBuffer.journal(context.names.buffer))
+    parked = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert parked != head
+    assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
+    refute context.origin |> git!(["branch", "--list", "tp-1-change"]) =~ "tp-1-change"
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "head" => ^parked, "workspace" => workspace}} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert workspace == %{"start_head" => head, "head" => parked, "clean" => true, "unpushed_commits" => 1, "took_base" => false}
   end
 
   test "a machine step's question resumes it as the answer says: again, back to the code, or on past it", context do

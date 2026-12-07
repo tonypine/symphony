@@ -77,6 +77,10 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @spec journal(GenServer.server()) :: [entry()]
   def journal(server \\ __MODULE__), do: GenServer.call(server, :journal)
 
+  @doc "True when the run's journal holds a report of `type`: a run reports its end once."
+  @spec reported?(String.t(), GenServer.server()) :: boolean()
+  def reported?(type, server \\ __MODULE__) when is_binary(type), do: Enum.any?(journal(server), &(&1["type"] == type))
+
   @doc """
   Keeps `record`, a ticket event Symphony recorded for the run (`SymphonyElixir.TicketEvents.Event.to_record/1`
   as JSON), with the runner's time now as its `received_at`, synced to disk.

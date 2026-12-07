@@ -35,7 +35,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.Workspace
 
@@ -69,6 +69,7 @@ defmodule SymphonyElixir.Runner.Walk do
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- prepared(prepare.(spec, options)) do
+          send(walker, {__MODULE__, :start_head, head(context)})
           context = Map.merge(context, %{manifest: manifest, walker: walker})
           walk_from(steps, entry(steps, context), context)
         end
@@ -89,6 +90,9 @@ defmodule SymphonyElixir.Runner.Walk do
     receive do
       {__MODULE__, :at_step, id} ->
         supervise(task, id, context)
+
+      {__MODULE__, :start_head, start_head} ->
+        supervise(task, step_id, Map.put(context, :start_head, start_head))
 
       {__MODULE__, :stop} ->
         Task.shutdown(task, :brutal_kill)
@@ -113,10 +117,18 @@ defmodule SymphonyElixir.Runner.Walk do
     result
   end
 
+  # A run ends once: its clone is left as the outcome asks (`WorkspaceFacts`), and `run.finished`
+  # carries the facts Symphony decides from. A run whose end is already reported reports nothing more.
   defp report_finished(context, outcome, error) do
-    payload = %{run_id: context.run_id, outcome: outcome, head: head(context), error: error && String.slice(error, 0, @error_max)} |> Map.reject(fn {_key, value} -> is_nil(value) end)
-    _seq = ReportBuffer.append("run.finished", payload, nil, server: context.report_buffer)
-    :ok
+    if ReportBuffer.reported?("run.finished", context.report_buffer) do
+      :ok
+    else
+      clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
+      workspace = WorkspaceFacts.leave(clone, outcome, Map.get(context, :start_head))
+      payload = %{run_id: context.run_id, outcome: outcome, head: Map.get(workspace, :head), error: error && String.slice(error, 0, @error_max), workspace: workspace}
+      _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
+      :ok
+    end
   end
 
   defp decode_steps(encoded) when is_list(encoded) do
