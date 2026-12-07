@@ -426,6 +426,17 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       end
     end
 
+    test "of a passed run completes the review comments it answered as its end arrives, so they hold nothing" do
+      put_pending_review()
+      pr_head("sha-new")
+
+      assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-new", at_run_end: true) == :decided
+
+      assert [%{pending_reviewer_comments: [], last_addressed_comment_id: "comment-337"}] = RunStore.list_pr_reviews("default")
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert {"run.decided", %{result: "decided"}} = remote_decision()
+    end
+
     test "of a passed run whose review comments can't be completed logs so" do
       spec = %{ticket: %{repo_key: "default", issue_id: "issue-none"}, steps: []}
 
@@ -437,7 +448,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
           end)
         end)
 
-      assert log =~ "Ticket issue-none's review comments were not completed after run run-comments"
+      assert log =~ "Ticket issue-none's review comments were not completed at the end of run run-comments"
     end
 
     test "that could not start its task logs so" do

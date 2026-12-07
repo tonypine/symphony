@@ -272,8 +272,25 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     {:ok, 1} = Report.apply(run_id, [%{"seq" => 1, "type" => "run.finished", "payload" => payload}])
     [%{payload: recorded}] = SymphonyElixir.TicketEvents.query("issue-progress", types: ["run.finished"], limit: :all) |> Enum.filter(&(&1.run_id == run_id))
 
-    finished = %{run_id: run_id, repo_key: "default", issue_id: "issue-progress", handed_off: Keyword.get(opts, :handed_off, true), payload: recorded}
-    FinishedRun.decide(finished, [github: ProgressGitHub] ++ Keyword.get(opts, :runner_opts, []))
+    handed_off = Keyword.get(opts, :handed_off, true)
+    finished = %{run_id: run_id, repo_key: "default", issue_id: "issue-progress", handed_off: handed_off, payload: recorded}
+    decide_opts = [github: ProgressGitHub] ++ Keyword.get(opts, :runner_opts, [])
+
+    if Keyword.get(opts, :at_run_end, false),
+      do: decide_at_run_end!(run_id, handed_off, recorded, decide_opts),
+      else: FinishedRun.decide(finished, decide_opts)
+  end
+
+  # As `SymphonyElixir.RemoteRuns.Report` starts it once it applied the run's `run.finished`: in a
+  # task, which answers once its decision is on the ticket.
+  defp decide_at_run_end!(run_id, handed_off, recorded, decide_opts) do
+    steps = if handed_off, do: [%{id: "handoff"}], else: []
+    :ok = FinishedRun.start(run_id, %{ticket: %{repo_key: "default", issue_id: "issue-progress"}, steps: steps}, recorded, decide_opts)
+
+    Enum.find_value(1..250, :undecided, fn _try ->
+      decided = "issue-progress" |> SymphonyElixir.TicketEvents.query(types: ["run.awaiting", "run.decided"], limit: :all) |> Enum.find(&(&1.run_id == run_id))
+      if decided, do: String.to_atom(String.replace_prefix(decided.type, "run.", "")), else: Process.sleep(20) && nil
+    end)
   end
 
   @doc "The decision `finish_remote_run!/2` recorded for the ticket's newest remote run: its type and payload."

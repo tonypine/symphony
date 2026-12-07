@@ -26,8 +26,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   decision tells the orchestrator, which dispatches the ticket's next run at once
   (`SymphonyElixir.Orchestrator.request_refresh/2`).
 
-  A passed run's pending review comments are done with once its end is first decided, as a run's are
-  when its task ends: the run answered them, and the first decision read them as the run left them.
+  A passed run's pending review comments are done with as its `run.finished` arrives, before its end
+  is decided, as a run's are when its task ends: the run answered them (a comment whose review read a
+  head the run did not move past stays pending), so they hold no wait of its end.
 
   Every end it reads, decided or not, is told to the orchestrator's task that waits on the run
   (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`).
@@ -81,9 +82,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   end
 
   defp decide_at_run_end(finished, opts) do
-    answer = decide(finished, opts)
     if field(finished.payload, :outcome) == "passed", do: complete_pending_reviewer_comments(finished)
-    answer
+    decide(finished, opts)
   end
 
   @doc """
@@ -341,7 +341,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     completed = PrReviewPoller.complete_pending_reviewer_comments(finished.issue_id, repo_key: finished.repo_key)
 
     with {:error, reason} <- completed do
-      Logger.warning("Ticket #{finished.issue_id}'s review comments were not completed after run #{finished.run_id}: #{inspect(reason)}")
+      Logger.warning("Ticket #{finished.issue_id}'s review comments were not completed at the end of run #{finished.run_id}: #{inspect(reason)}")
     end
   end
 
