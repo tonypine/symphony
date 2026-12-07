@@ -182,13 +182,29 @@ defmodule SymphonyElixir.MixProject do
 
   # The release workflow sets these when it builds the binary, so the running app knows the
   # commit it was built from (see `SymphonyElixir.BuildInfo`). A build from a checkout has none.
+  # The runner tree its remote runs run is `SYMPHONY_RUNNER_TREE` (`scripts/build-runner.sh` sets
+  # it, building from an export with no git history), else the tree of `SYMPHONY_BUILD_SHA`.
   defp build_env do
+    sha = System.get_env("SYMPHONY_BUILD_SHA")
+
     [
-      sha: System.get_env("SYMPHONY_BUILD_SHA"),
+      sha: sha,
       repo: System.get_env("SYMPHONY_BUILD_REPO"),
-      number: System.get_env("SYMPHONY_BUILD_NUMBER")
+      number: System.get_env("SYMPHONY_BUILD_NUMBER"),
+      runner_tree: System.get_env("SYMPHONY_RUNNER_TREE") || tree_of(sha)
     ]
   end
+
+  defp tree_of(sha) when is_binary(sha) and sha != "" do
+    case System.cmd("git", ["rev-parse", "--verify", "--quiet", sha <> "^{tree}"], stderr_to_stdout: true) do
+      {tree, 0} -> String.trim(tree)
+      _no_tree -> nil
+    end
+  rescue
+    _no_git -> nil
+  end
+
+  defp tree_of(_sha), do: nil
 
   # Run "mix help deps" to learn about dependencies.
   defp deps do

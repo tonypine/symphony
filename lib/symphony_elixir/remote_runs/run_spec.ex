@@ -16,8 +16,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this one and the one before it (`accepted_protocols/0`).
   """
 
+  alias SymphonyElixir.{BuildInfo, RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.RemoteRuns.TicketContext
-  alias SymphonyElixir.{RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.StepList.Step
 
   @protocol 1
@@ -76,8 +76,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @doc """
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
-  (the repository's base, which the run's branch is compared with and merges into), `limits`
-  (`cpus`, `memory_mb`), `image` and `runner_tree` are required; `prompt`, `plan`, `egress`,
+  (the repository's base, which the run's branch is compared with and merges into) and `limits`
+  (`cpus`, `memory_mb`) are required. `runner_tree` defaults to this build's
+  (`BuildInfo.runner_tree/0`) and `image` to that tree's run image (`BuildInfo.run_image/1`); a
+  run on a macOS host has none (`image: nil`). `prompt`, `plan`, `egress`,
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
@@ -85,6 +87,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
+    runner_tree = Keyword.get_lazy(opts, :runner_tree, &BuildInfo.runner_tree/0)
+
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
       ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
@@ -96,8 +100,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       steps: kind |> StepList.steps(manifest) |> Enum.map(&encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
       egress: Keyword.get(opts, :egress, []),
-      image: Keyword.fetch!(opts, :image),
-      runner_tree: Keyword.fetch!(opts, :runner_tree),
+      image: Keyword.get_lazy(opts, :image, fn -> BuildInfo.run_image(runner_tree) end),
+      runner_tree: runner_tree,
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
       session: %{resume_id: Keyword.get(opts, :resume_id)},

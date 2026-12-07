@@ -101,6 +101,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       assert %{"error" => %{"code" => "unauthorized"}} = post_json("/agent/report", %{status: "live"}, "agc_x.y") |> json_response(401)
       assert %{"error" => %{"code" => "unauthorized"}} = build_conn() |> get("/agent/secrets", %{name: "x"}) |> json_response(401)
+      assert %{"error" => %{"code" => "unauthorized"}} = build_conn() |> get("/agent/runner/#{String.duplicate("e", 40)}/darwin-arm64") |> json_response(401)
     end
 
     test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
@@ -205,4 +206,36 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64") |> json_response(404)
     end
   end
+
+  describe "the runner" do
+    @describetag :tmp_dir
+
+    test "is served to an enrolled macOS host for this build's tree, and refused for others", %{tmp_dir: tmp_dir} do
+      %{"agent_credential" => credential} = enrolled!()
+      tree = String.duplicate("e", 40)
+      previous = {Application.get_env(:symphony_elixir, :host_agent), Application.fetch_env(:symphony_elixir, :build)}
+
+      on_exit(fn ->
+        {host_agent, build} = previous
+        Application.put_env(:symphony_elixir, :host_agent, host_agent)
+        restore_build(build)
+      end)
+
+      Application.put_env(:symphony_elixir, :host_agent, url: "https://symphony.test/agent", runner_dir: tmp_dir)
+      Application.put_env(:symphony_elixir, :build, runner_tree: tree)
+      File.write!(Path.join(tmp_dir, "symphony-runner-#{tree}-darwin-arm64.tar.gz"), "tarball-marker")
+
+      conn = agent_get("/agent/runner/#{tree}/darwin-arm64", credential)
+      assert response(conn, 200) == "tarball-marker"
+      assert ["application/gzip" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+
+      assert %{"error" => %{"code" => "unknown_tree"}} = agent_get("/agent/runner/#{String.duplicate("f", 40)}/darwin-arm64", credential) |> json_response(404)
+      assert %{"error" => %{"code" => "unknown_arch"}} = agent_get("/agent/runner/#{tree}/amd64", credential) |> json_response(404)
+      File.rm!(Path.join(tmp_dir, "symphony-runner-#{tree}-darwin-arm64.tar.gz"))
+      assert %{"error" => %{"code" => "not_built"}} = agent_get("/agent/runner/#{tree}/darwin-arm64", credential) |> json_response(404)
+    end
+  end
+
+  defp restore_build({:ok, build}), do: Application.put_env(:symphony_elixir, :build, build)
+  defp restore_build(:error), do: Application.delete_env(:symphony_elixir, :build)
 end

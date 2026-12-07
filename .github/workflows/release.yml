@@ -6,6 +6,9 @@ name: release
 # GitHub Release, on every push to main, on pushed v* tags, and on demand.
 # The release's priv/host_agent/ carries the host agent for Linux (amd64, arm64) and for macOS hosts
 # (darwin/arm64): `make release` builds them (`make host-agent`).
+# Remote runs run the runner of this commit's tree (`SymphonyElixir.BuildInfo.runner_tree/0`): the
+# `run-image` job publishes the run image ghcr.io/tonypine/symphony-run:<tree> for Linux hosts, and
+# the release's priv/runner/ carries the runner tarball for macOS hosts (scripts/build-runner.sh).
 #
 # Versioning (monotonic and machine-comparable):
 #   CFBundleVersion            = github.run_number            e.g. 42
@@ -74,9 +77,84 @@ jobs:
       smoke: true
       installer: true
 
+  # The run image of this commit's runner tree (images/run/Dockerfile): the runner release built for
+  # Linux x86_64 and arm64 in Docker (scripts/build-runner.sh), pushed as
+  # ghcr.io/tonypine/symphony-run:<tree>, the image the released app's Linux runs name
+  # (`SymphonyElixir.BuildInfo.run_image/0`). One build per tree: a tree already published is not
+  # built again. The release waits for it, so no app names an image that is not there.
+  run-image:
+    name: run image
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: image
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "Runner tree $tree"
+          {
+            echo "tree=$tree"
+            echo "name=ghcr.io/tonypine/symphony-run:$tree"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Look for the published image
+        id: published
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "$IMAGE is published already."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # arm64 builds under QEMU on this x86_64 runner.
+      - name: Prepare the builders
+        if: steps.published.outputs.published != 'true'
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+          docker buildx create --name run-image --driver docker-container --use
+
+      - name: Build the Linux runners
+        if: steps.published.outputs.published != 'true'
+        run: |
+          for platform in linux-amd64 linux-arm64; do
+            scripts/build-runner.sh "$platform" images/run/runner
+          done
+
+      - name: Build and push the run image
+        if: steps.published.outputs.published != 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TREE: ${{ steps.image.outputs.tree }}
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg RUNNER_TREE="$TREE" --tag "$IMAGE" --push images/run
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io
+
   release:
     name: release
-    needs: gate
+    needs: [gate, run-image]
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.
@@ -149,6 +227,18 @@ jobs:
         run: |
           bash scripts/ci/build-store.sh server "$BUILD_NUMBER" "$RUNNER_TEMP/release/symphony"
           test -x "$RUNNER_TEMP/release/symphony/bin/symphony-app"
+
+      # The runner release of this commit's tree for macOS hosts, which Symphony serves them at
+      # /agent/runner/<tree>/darwin-arm64 (lib/symphony_elixir/infrastructure/runner_tarball.ex) from
+      # the release's priv/runner/. The release recorded the same tree, from SYMPHONY_BUILD_SHA.
+      - name: Build the macOS runner
+        run: |
+          tarball="$(scripts/build-runner.sh darwin-arm64 "$RUNNER_TEMP/runner")"
+          for priv in "$RUNNER_TEMP"/release/symphony/lib/symphony_elixir-*/priv; do
+            mkdir -p "$priv/runner"
+            cp "$tarball" "$priv/runner/"
+            ls -l "$priv/runner"
+          done
 
       # The executable the gate built from nothing for this commit, from the build store; built
       # here, from nothing, when the store has none. A release never takes an incremental build.

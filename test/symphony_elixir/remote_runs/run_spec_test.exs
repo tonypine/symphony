@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   use ExUnit.Case, async: false
 
+  alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
 
@@ -78,6 +79,19 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert spec.session == %{resume_id: "sess-1"}
     assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
+  end
+
+  test "a spec runs the runner tree of this build, from that tree's run image", %{manifest: manifest} do
+    spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image, :runner_tree]))
+
+    assert spec.runner_tree == BuildInfo.runner_tree()
+    assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.runner_tree()
+
+    pinned = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image]))
+    assert pinned.runner_tree == "tree-123" and pinned.image == "ghcr.io/tonypine/symphony-run:tree-123"
+
+    macos = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :image, nil))
+    assert macos.image == nil and macos.runner_tree == "tree-123"
   end
 
   test "this engine speaks protocol 1 and accepts the one before it" do

@@ -258,6 +258,23 @@ defmodule SymphonyElixir.RunnerTest do
     wait_for(fn -> Enum.all?(children, &is_nil(Process.whereis(&1))) end)
   end
 
+  test "version prints the runner tree this build records, and fails for a build that records none" do
+    previous = Application.fetch_env(:symphony_elixir, :build)
+    on_exit(fn -> restore_env(:build, previous) end)
+    tree = String.duplicate("ab", 20)
+    Application.put_env(:symphony_elixir, :build, runner_tree: tree)
+
+    test = self()
+    halt = fn status -> send(test, {:halt, status}) end
+
+    assert Runner.run(["version"], []) == {:version, tree}
+    assert capture_io(fn -> Runner.main(["version"], halt) end) == tree <> "\n"
+    assert_received {:halt, 0}
+
+    assert capture_io(:stderr, fn -> Runner.main(["version"], halt, runner_tree: fn -> nil end) end) =~ "symphony_runner: this build records no runner tree"
+    assert_received {:halt, 1}
+  end
+
   test "a missing argument is a usage error" do
     assert {:usage, message} = Runner.run(["start", "--spec", "/nowhere"], [])
     assert message =~ "symphony_runner start --spec <path> --control <unix socket path>"
@@ -333,4 +350,7 @@ defmodule SymphonyElixir.RunnerTest do
       true -> Process.sleep(10) && wait_for(check, tries - 1)
     end
   end
+
+  defp restore_env(key, {:ok, value}), do: Application.put_env(:symphony_elixir, key, value)
+  defp restore_env(key, :error), do: Application.delete_env(:symphony_elixir, key)
 end
