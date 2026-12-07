@@ -127,9 +127,11 @@ const (
 	desktopSocket = "desktop.sock"
 	proxyPortFile = "proxy-port"
 	runnerLog     = "runner.log"
-	// homeRights are what the console user (for desktop jobs) and the sandbox user have on the
-	// home and everything made in it later.
-	homeRights     = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit"
+	// folderRights are what the sandbox user, and the desktop user while a desktop job of the
+	// sandbox runs, have on a folder of the home.
+	folderRights = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity"
+	// homeRights are what the sandbox user has on the home and everything made in it later.
+	homeRights     = folderRights + ",file_inherit,directory_inherit"
 	controlTimeout = 10 * time.Second
 	searchPath     = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 )
@@ -313,23 +315,71 @@ func (d *Driver) ownedDir(ctx context.Context, dir string, user account) (made b
 	return made, err
 }
 
-// shareHome lets the desktop user (DesktopUser, who runs the desktop jobs) and the user work on
-// whatever is made in the home, either of them, whoever is at the desktop.
+// shareHome lets the user work on whatever is made in the home, the desktop user's desktop jobs
+// too, and lets everything made in it carry the desktop user's rights (desktopInherited) without
+// giving it the home itself: it reaches nothing in the home but while one of the sandbox's desktop
+// jobs runs (openHome).
 func (d *Driver) shareHome(ctx context.Context, home string, user account) error {
-	names := []string{user.name}
-	if _, found, err := d.lookup(ctx, DesktopUser); err != nil {
-		return err
-	} else if found {
-		names = append([]string{DesktopUser}, names...)
-	} else {
-		d.Log.Printf("sandbox %s: this host has no %s, so its desktop jobs cannot open the home", user.name, DesktopUser)
-	}
-	for _, name := range names {
-		if _, err := d.run(ctx, d.Tools.Chmod, "+a", "user:"+name+" allow "+homeRights, home); err != nil {
+	for _, entry := range []string{"user:" + user.name + " allow " + homeRights, desktopInherited} {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// The desktop user's entries on a sandbox's home. desktopInherited stays: it is inherited by what
+// is made in the home (only_inherit), and gives nothing on the home itself, so without the home's
+// search right nothing in it is reached. desktopOpen is that right, the home's only, which the
+// desktop user holds while one of the sandbox's desktop jobs runs, under the desktop lock.
+var (
+	desktopInherited = "user:" + DesktopUser + " allow " + homeRights + ",only_inherit"
+	desktopOpen      = "user:" + DesktopUser + " allow " + folderRights
+)
+
+// openHome gives the desktop user the sandbox's home for one desktop job, once the job holds the
+// desktop lock and the desktop user is still the one at the desktop, and answers how to take it
+// back, which the job does when it ends.
+func (d *Driver) openHome(ticket, home string) func() (func(), error) {
+	return func() (func(), error) {
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		if console, found, err := d.consoleUser(ctx); err != nil {
+			return nil, err
+		} else if !found || console.name != DesktopUser {
+			return nil, fmt.Errorf("%s left the desktop before the job ran", DesktopUser)
+		}
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", desktopOpen, home); err != nil {
+			return nil, err
+		}
+		return func() {
+			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+			defer cancel()
+			if _, err := d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home); err != nil {
+				d.Log.Printf("sandbox %s: the desktop user keeps the home after its desktop job: %v", userName(ticket), err)
+			}
+		}, nil
+	}
+}
+
+// CloseHomes takes back from the desktop user every sandbox's home a desktop job had open when the
+// agent last stopped (openHome), and the whole home sandboxes made before the job-only grant gave
+// it. The agent runs it at start, before it serves any desktop job.
+func (d *Driver) CloseHomes(ctx context.Context) {
+	entries, err := os.ReadDir(d.HomeRoot)
+	if err != nil {
+		d.Log.Printf("sandboxes' homes: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
+			continue
+		}
+		home := filepath.Join(d.HomeRoot, entry.Name())
+		// An entry the home does not have is not an error: chmod says so, and nothing is left open.
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home)
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+DesktopUser+" allow "+homeRights, home)
+	}
 }
 
 // consoleUser is the user logged in at the desktop, found false when no one is.
@@ -571,7 +621,9 @@ func own(argv []string, at int, flags []string) ([]string, error) {
 // prepareDesktopJob makes a runner's request a job of the desktop user (DesktopUser), in a folder
 // of the sandbox's home, under the sandbox's profile with the Mach services a test run on the
 // desktop reaches besides, and nothing of the desktop user's home. It is refused while anyone else
-// is at the desktop: the jobs never run as an account that holds anything.
+// is at the desktop: the jobs never run as an account that holds anything. The desktop user reaches
+// the sandbox's home only while the job runs (openHome): what the test runner launches through
+// launchd runs outside the profile, so no other sandbox's home is ever open to it.
 func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	return func(request desktop.Request) (desktop.Job, error) {
 		home := resolve(d.home(ticket))
@@ -620,7 +672,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
 			"CFFIXED_USER_HOME=" + filepath.Join(home, desktopState, desktopLibraryHome),
 		}, proxyEnv(port)...)
-		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
+		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration(), Open: d.openHome(ticket, home)}, nil
 	}
 }
 

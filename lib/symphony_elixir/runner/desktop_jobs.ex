@@ -26,10 +26,6 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @output_limit 16_000
   @slack_ms 30_000
 
-  @typedoc "How the tests ended, as `WindowTests` reads a run of them."
-  @type result ::
-          {:done, String.t(), non_neg_integer()} | {:timeout, String.t()} | {:could_not_run, String.t(), String.t()}
-
   @doc "The desktop socket the host agent serves beside the runner's control socket `control_path`."
   @spec socket_path(Path.t()) :: Path.t()
   def socket_path(control_path), do: Path.join(Path.dirname(control_path), @socket)
@@ -37,18 +33,19 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @doc """
   Runs `tests` (`t:SymphonyElixir.PhaseSteps.WindowTests.entry/0`) one after the other as desktop
   jobs through `socket`, from the workspace's `macos/`, until `deadline` (monotonic milliseconds),
-  and answers with every test's output: `{:done, output, 0}` when all passed, the first failing
-  test's status otherwise. `options`: `req_options` (more options for `Req`, for tests).
+  and answers each test with its exit status and what it printed, and every test's output
+  (`t:SymphonyElixir.PhaseSteps.WindowTests.ran/0`). `options`: `req_options` (more options for
+  `Req`, for tests).
   """
-  @spec run(Path.t(), map(), [map()], integer(), keyword()) :: result()
+  @spec run(Path.t(), map(), [map()], integer(), keyword()) :: SymphonyElixir.PhaseSteps.WindowTests.ran()
   def run(socket, context, tests, deadline, options \\ []) do
     cwd = Path.join(context.workspace, "macos")
-    run_each(socket, cwd, tests, deadline, options, "Window tests as desktop jobs of this host, from macos/\n", 0)
+    run_each(socket, cwd, tests, deadline, options, "Window tests as desktop jobs of this host, from macos/\n", [])
   end
 
-  defp run_each(_socket, _cwd, [], _deadline, _options, output, status), do: {:done, output, status}
+  defp run_each(_socket, _cwd, [], _deadline, _options, output, results), do: {:ok, Enum.reverse(results), output}
 
-  defp run_each(socket, cwd, [test | rest], deadline, options, output, status) do
+  defp run_each(socket, cwd, [test | rest], deadline, options, output, results) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 1_000)
     output = output <> "\n== #{test.script} (in macos/: #{test.run})\n"
 
@@ -57,8 +54,9 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
         {:timeout, output <> printed(result) <> "(#{test.script} gave no result before the step's timeout)\n"}
 
       {:ok, 200, %{"status" => test_status} = result} when is_integer(test_status) ->
-        output = output <> printed(result) <> status_line(test_status)
-        run_each(socket, cwd, rest, deadline, options, output, if(status == 0, do: test_status, else: status))
+        printed = printed(result)
+        output = output <> printed <> status_line(test_status)
+        run_each(socket, cwd, rest, deadline, options, output, [{test, test_status, printed} | results])
 
       {:ok, 422, body} ->
         {:could_not_run, "the host does not run the #{test.title} as a desktop job: #{error(body)}", output}

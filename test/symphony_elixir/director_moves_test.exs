@@ -897,7 +897,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
          %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       ticket = {:ticket, "repo-director", "pr"}
-      request = WindowTests.question(%{identifier: "MOT-40"}, :base, "the scroll test also fails in the QA VM on the base branch")
+      request = WindowTests.question(%{identifier: "MOT-40"}, :desktop, "the host refused the scroll test")
 
       answers = [
         {"Send it back to the code", "Send it back to the code", :words},

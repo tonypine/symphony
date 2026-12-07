@@ -183,8 +183,8 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
 		"chown -h 501:501 " + home,
-		"chmod +a user:symphony-desktop allow " + homeRights + " " + home,
 		"chmod +a user:" + user + " allow " + homeRights + " " + home,
+		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
 	} {
@@ -712,16 +712,101 @@ func TestADesktopJobIsRefusedWhenTheDesktopIsNotSymphonyDesktops(t *testing.T) {
 	}
 }
 
-// The home is shared with symphony-desktop, which runs the desktop jobs, whoever is at the desktop.
-func TestTheHomeIsSharedWithSymphonyDesktopWhoeverIsAtTheDesktop(t *testing.T) {
+// symphony-desktop gets nothing on the home itself when it is made, only what is made in it later
+// inherits its entry: no desktop job's test code reaches a sandbox's home but its own job's.
+func TestTheHomeIsNotOpenToSymphonyDesktopWhenItIsMade(t *testing.T) {
 	f := newFixture(t)
-	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Join(f.driver.HomeRoot, user)
-	if !contains(f.argv(t), "chmod +a user:symphony-desktop allow "+homeRights+" "+home) || count(f.argv(t), "chmod +a user:admin") != 0 {
-		t.Fatalf("%s", strings.Join(f.argv(t), "\n"))
+	for _, line := range f.argv(t) {
+		if strings.HasPrefix(line, "chmod +a user:symphony-desktop") && line != "chmod +a "+desktopInherited+" "+home {
+			t.Fatalf("symphony-desktop is given the home: %q", line)
+		}
+	}
+	if desktopInherited != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit" {
+		t.Fatalf("inherited entry %q", desktopInherited)
+	}
+	if desktopOpen != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity" {
+		t.Fatalf("job entry %q", desktopOpen)
+	}
+}
+
+// symphony-desktop is given the sandbox's home when its desktop job holds the lock, and it is taken
+// back when the job ends, whatever the job answers.
+func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	home := resolve(filepath.Join(f.driver.HomeRoot, user))
+	macos := filepath.Join(home, "repo", "macos")
+	if err := os.MkdirAll(filepath.Join(macos, "UITests", "W.xcodeproj"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request := desktop.Request{Argv: []string{"xcodebuild", "test", "-project", "UITests/W.xcodeproj"}, Cwd: macos, Timeout: 60}
+	f.resetArgv()
+	job, err := f.driver.prepareDesktopJob(ticket)(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count(f.argv(t), "chmod") != 0 {
+		t.Fatalf("the home was opened before the job held the lock:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+	if _, err := f.driver.Desktop.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, line := range f.argv(t) {
+		switch {
+		case line == "chmod +a "+desktopOpen+" "+home:
+			order = append(order, "open")
+		case line == "chmod -a "+desktopOpen+" "+home:
+			order = append(order, "close")
+		case strings.HasPrefix(line, "launchctl asuser"):
+			order = append(order, "job")
+		case strings.HasPrefix(line, "chmod"):
+			t.Fatalf("another grant: %q", line)
+		}
+	}
+	if strings.Join(order, " ") != "open job close" {
+		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
+	}
+
+	// Someone else came to the desktop between the job's check and its turn: the home stays closed.
+	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
+	f.resetArgv()
+	if _, err := job.Open(); err == nil || count(f.argv(t), "chmod") != 0 {
+		t.Fatalf("%v\n%s", err, strings.Join(f.argv(t), "\n"))
+	}
+}
+
+// At start the agent takes back from symphony-desktop every sandbox's home a job had open when it
+// stopped, and the whole home older sandboxes gave it, and touches no other folder.
+func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2", "admin"} {
+		_ = os.MkdirAll(filepath.Join(f.driver.HomeRoot, name), 0o755)
+	}
+	_ = os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-run-file"), nil, 0o644)
+	f.resetArgv()
+	f.driver.CloseHomes(context.Background())
+	var want []string
+	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
+		home := filepath.Join(f.driver.HomeRoot, name)
+		want = append(want, "chmod -a "+desktopOpen+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home)
+	}
+	if got := f.argv(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// No homes folder: nothing is done, and the agent still starts.
+	f.driver.HomeRoot = filepath.Join(f.state, "none")
+	f.resetArgv()
+	f.driver.CloseHomes(context.Background())
+	if got := strings.Join(f.argv(t), ""); got != "" {
+		t.Fatalf("%v", f.argv(t))
 	}
 }
 

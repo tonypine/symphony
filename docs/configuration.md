@@ -2395,7 +2395,7 @@ agent, before QA starts. There is no setting for it: it is on exactly when the p
   QA pass the first time its `qa_build` asks for the commit, whoever started the pass ("Run QA
   again", the Conductor, the machine's own retry): the pass gets the outcome of that new attempt,
   never the old record. A build unavailable again fails that pass with the new reason, and the next
-  pass tries once more. The Window tests step asks again the same way, once per run of the step.
+  pass tries once more.
 - **A ticket with no workspace folder** (reclaimed, deleted by hand): the commit is read only in
   the ticket's workspace folder, so nothing reads it while the folder is missing, and no record is
   left. The QA ticket dispatches without a build ahead; its run makes the workspace first, and its
@@ -2525,8 +2525,12 @@ fresh throwaway clone of a clean image (see step 6 below).
 1. `tart clone ghcr.io/cirruslabs/macos-sequoia-xcode:latest symphony-qa` (an image with Xcode,
    so `swiftc` and your build tools are there), then `tart run symphony-qa`.
 2. In the VM, sign in as its user (tart images use `admin`), turn on **System Settings → General →
-   Sharing → Remote Login** and **Users & Groups → Automatically log in as** that user. QA needs a
-   logged-in desktop session to open windows.
+   Sharing → Remote Login**. QA needs a logged-in desktop session to open windows: it is
+   `symphony-desktop`'s, which `scripts/qa-vm/provision.sh` (step 5) makes the automatic login. A
+   pass launches its app and driver in that session (`sudo launchctl asuser <uid> sudo -u
+   symphony-desktop …` from the QA user's SSH, so the QA user's passwordless sudo is needed), in
+   the QA user's `~/.symphony-qa`, which the script shares with `symphony-desktop`; the script also
+   holds `symphony-desktop`'s network to the loopback with a pf anchor.
 3. Do not sign in to an Apple Account, copy SSH keys, run `gh auth login` or store passwords in the
    VM. Add your public key to the VM user's `~/.ssh/authorized_keys` only.
 4. Grant TCC once, in the VM: **Privacy & Security → Screen & System Audio Recording** and
@@ -4136,7 +4140,7 @@ _Symphony posts a new update when this list changes · list `b1712c40`_
 ### `phases`
 
 The list of steps a run of each kind follows: for an implementation run, writing the code, building
-it, checking it, testing it, running its window tests in the QA VM and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
+it, checking it, testing it, running its window tests as desktop jobs and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
 `implementation`, `rework`, `ci_fix`, `review_feedback`, `qa`, `code_review`, `landing`,
 `epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
 its default list; a `symphony.yml` with no `phases` key follows every default. `symphony workflow
@@ -4314,49 +4318,32 @@ code. An entry with only a `fix` runs it here too, and each file it rewrote is a
 ```
 
 `symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
-runs the tests that drive an app's window, which no run can launch on Symphony's host, in the QA VM
-(`auto_review.worker_host`, [Running QA in a QA VM](#running-qa-in-a-qa-vm)). Which tests exist and
-which paths each covers is declared in one place, `macos/Tests/window-tests.json`. The tests are
-XCUITest classes of one UI testing bundle in `macos/UITests`, whose Xcode project XcodeGen makes from
-`macos/UITests/project.yml` (the repository manifest's `prepare`; the project is never committed).
-Each test names its `script` (the class's source file), its `title` in plain words, the `run` line
-the Mac CI build runs from `macos/` (`xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj
--scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/<class>`),
-the `covers` globs (`**` spans folders) and, for a test that does not pass on main in the QA VM, why
-it is `off` there. The step runs every test that is on whose script or covered path the change
-touches (every one when the manifest itself changed), and is skipped, saying why, when no test covers
-the change. A change to the script or a covered path of a test that is `off` is never skipped: the
-step runs the tests that are on and then stops on a Question naming the test it could not run, so no
-run hands off with one unrun (a change to the manifest alone does not stop for the tests still `off`,
-so a change can turn one test on at a time). Every test ships `off` until a run's step sees it pass on
-main in the QA VM.
-It builds the workspace's commit with the QA build a QA pass uses (cached by tree, so the QA pass of
-the same commit reuses it), takes the QA VM, copies the commit to a run directory of its own there
-makes the window tests' project there with XcodeGen and runs each test from `macos/` with the Mac CI
-build's environment: the pinned Xcode as `DEVELOPER_DIR` (the VM's own Xcode, said in the output,
-when it lacks it) and the built app's path as `TEST_RUNNER_SYMPHONY_QA_APP`, which `xcodebuild` hands
-the test runner as `SYMPHONY_QA_APP` (without it, a test of the Director launches the `Symphony.app`
-the scheme builds in `macos/build`). A remote run on a macOS host runs each test as a desktop job of
-the host agent instead, as the desktop user `symphony-desktop`
-([infrastructure](design/infrastructure.md)). Every test's output is the step's output. A failing test that main does not
-run in the QA VM (the manifest at the merge-base with the base branch has it `off`, or lacks it) is
-the change's own: the change turned it on, or changed it while it is `off` on main, so the run goes
-back to `code` with what each failing test printed, never asking whether main fails it too (TP-1569).
-Any other test that fails is run again on the merge-base: when it passes there, the change broke
-it, and the run goes back to `code` with the output; when every failing test fails there too, the
-fault is the VM's or main's. When tests failed, the output ends with the last lines each one printed
-(and printed on main, when it ran there), and the step's result on the ticket, failed or paused,
-names each failed test in its reason and keeps that list. The step never passes by default: when it could not run (no QA VM, the VM unreachable or
-refused, the build could not run there, a tool missing, a test failing on main too, or a covering test
-that is `off`), it pauses on
-a Question in the Inbox naming its cause as it is (the QA VM, main failing or not building there
-too, or a test that is `off`, which recommends sending it to `code`, since running again stops
-again while the test stays `off`), so the run stops before Hand off and nothing is pushed; the
-answer runs it again, or sends the person's words to `code`, and starts the run by itself: no
-separate Unblock is needed, whatever option the person picks. The QA VM is one machine:
-a `macos_app` QA pass holds it for its whole pass and the step while its tests run, so they never
-overlap; a step that waits says on the ticket's timeline which ticket holds it, and a QA pass that
-waits is listed as waiting for the QA VM.
+runs the tests that drive an app's window, which no run can launch on Symphony's host, only as
+desktop jobs of a remote run on a macOS host: the host agent runs each `xcodebuild test` as the
+desktop user `symphony-desktop`, one at a time under the host's desktop lock
+([infrastructure](design/infrastructure.md)). A run on no such host cannot run them, and the step
+says so. Which tests exist and which paths each covers is declared in one place,
+`macos/Tests/window-tests.json`. The tests are XCUITest classes of one UI testing bundle in
+`macos/UITests`, whose Xcode project XcodeGen makes from `macos/UITests/project.yml` (the repository
+manifest's `prepare`; the project is never committed). Each test names its `script` (the class's
+source file), its `title` in plain words, the `run` line the Mac CI build runs from `macos/`
+(`xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
+-only-testing:SymphonyWindowTests/<class>`), the `covers` globs (`**` spans folders) and, for a test
+that does not pass on main, why it is `off` there. The step runs every test that is on whose script
+or covered path the change touches (every one when the manifest itself changed), and is skipped,
+saying why, when no test covers the change. A change to the script or a covered path of a test that
+is `off` is never skipped: the step runs the tests that are on and then stops on a Question naming
+the test it could not run, so no run hands off with one unrun (a change to the manifest alone does
+not stop for the tests still `off`, so a change can turn one test on at a time). Every test ships
+`off` until it passes on main. Every test's output is the step's output. A failing test sends the
+run back to `code` with what each failing test printed, and the step's result on the ticket names
+each failed test in its reason and keeps that list. The step never passes by default: when it could
+not run (no macOS host's desktop, the host refused the job, a timeout, or a covering test that is
+`off`), it pauses on a Question in the Inbox naming its cause as it is (the host's desktop, or a test
+that is `off`, which recommends sending it to `code`, since running again stops again while the test
+stays `off`), so the run stops before Hand off and nothing is pushed; the answer runs it again, or
+sends the person's words to `code`, and starts the run by itself: no separate Unblock is needed,
+whatever option the person picks.
 
 `symphony:failed_check` is the CI Fix run's failed-check step, which Symphony runs itself (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
@@ -4367,7 +4354,7 @@ failure annotations name (else its log), those still in the workspace, in one `m
 coverage report, `mix cover.changed --file <lib file>` for each module it names below 100%; for any
 other red job, each failed step it knows how to run outside GitHub (the format, lint, build and
 audit jobs' steps, and the Mac checks' build, tests, gallery and script tests), and a failed step that
-drives an app's window as the Window tests step runs it, in the QA VM, never on Symphony's host. A
+drives an app's window as the Window tests step runs it, as a desktop job, never on Symphony's host. A
 command that fails sends the run back to `fix` with the output; the run reaches Hand off only when
 the step passes. A check, or one step of one, that only CI can prove is not run: the step says "can
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared

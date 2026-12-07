@@ -26,6 +26,14 @@
 #     Access for sshd: when it can't, the script says so and the grants are given once by hand in
 #     System Settings › Privacy & Security, logged in as symphony-desktop. The auto-login takes
 #     effect at the next boot: restart the VM once after the first run.
+#   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
+#     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
+#     loopback, where the host agent's egress proxy listens, and refuses everything else, so a
+#     desktop job's test code, which runs outside the sandbox's profile, has the network policy of
+#     a sandboxed run. A LaunchDaemon loads it and turns pf on at every boot. `--desktop-pf-rules`
+#     prints the rules.
+#   * The QA user's ~/.symphony-qa, where QA passes unpack and launch their app, is shared with
+#     symphony-desktop: QA passes run their app and driver in its desktop session.
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
 # so a non-login SSH shell (the one the QA build and the QA host check run in) finds it. Running it
@@ -38,17 +46,27 @@
 #
 # Usage:
 #   scripts/qa-vm/provision.sh [--go-version 1.26] admin@<host>
+#   scripts/qa-vm/provision.sh --desktop-pf-rules
 #
 # Exit status: 0 provisioned, 1 a step failed, 2 a bad argument, 3 the VM holds push credentials.
 set -eu
 
 usage() {
-  echo "usage: $0 [--go-version <major.minor[.patch]>] <user@host>" >&2
+  echo "usage: $0 [--go-version <major.minor[.patch]>] <user@host> | --desktop-pf-rules" >&2
   exit 2
 }
 
 valid_go_version() {
   printf '%s\n' "$1" | grep -Eq '^1\.[0-9]+(\.[0-9]+)?$'
+}
+
+# The pf rules of symphony-desktop's anchor: its TCP and UDP leave only on the loopback (the
+# host agent's egress proxy is there), everything else it sends is refused at once.
+desktop_pf_rules() {
+  cat <<'RULES'
+pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
+block return out quick proto { tcp udp } from any to any user symphony-desktop
+RULES
 }
 
 # -- On the VM ---------------------------------------------------------------------------------
@@ -128,6 +146,63 @@ desktop_user() {
       echo "note: the system TCC database can't be written here (SIP); grant $service to $runner by hand in System Settings, logged in as $user"
     fi
   done
+
+  desktop_network "$user"
+  desktop_qa_folder "$user"
+}
+
+# symphony-desktop's pf anchor, loaded now and by a LaunchDaemon at every boot.
+desktop_network() {
+  user=$1
+  anchor=com.apple/symphony.desktop
+  rules=/etc/pf.anchors/symphony.desktop
+  daemon=/Library/LaunchDaemons/com.symphony.desktop-pf.plist
+  wanted=$(desktop_pf_rules)
+  if [ "$(sudo -n cat "$rules" 2>/dev/null)" = "$wanted" ] && sudo -n test -f "$daemon"; then
+    note_skipped "$user network (pf)" "present"
+  else
+    printf '%s\n' "$wanted" | sudo -n tee "$rules" >/dev/null
+    sudo -n chmod 644 "$rules"
+    sudo -n tee "$daemon" >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.symphony.desktop-pf</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>-c</string><string>/sbin/pfctl -a $anchor -f $rules &amp;&amp; /sbin/pfctl -E</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+    sudo -n chmod 644 "$daemon"
+    note_installed "$user network (pf), loopback only"
+  fi
+  # Loaded now too, not only from the next boot.
+  sudo -n pfctl -a "$anchor" -f "$rules" >/dev/null 2>&1 && sudo -n pfctl -E >/dev/null 2>&1 ||
+    echo "note: pf did not load $rules now; it loads at the next boot"
+}
+
+# The QA user's ~/.symphony-qa, where QA passes unpack their app: symphony-desktop, whose desktop
+# session the app and its driver run in, reads and writes it, and the QA user what it makes there.
+# The QA user's home itself gives symphony-desktop only the way through.
+desktop_qa_folder() {
+  user=$1
+  rights=list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit
+  mkdir -p "$HOME/.symphony-qa/runs"
+  if ls -led "$HOME" | grep -q "user:$user allow search"; then
+    note_skipped "$user through ~" "present"
+  else
+    sudo -n chmod +a "user:$user allow search" "$HOME"
+    note_installed "$user through ~"
+  fi
+  if ls -led "$HOME/.symphony-qa" | grep -q "user:$user allow list"; then
+    note_skipped "~/.symphony-qa shared with $user" "present"
+  else
+    sudo -n chmod -R +a "user:$user allow $rights" "$HOME/.symphony-qa"
+    sudo -n chmod -R +a "user:$(id -un) allow $rights" "$HOME/.symphony-qa"
+    note_installed "~/.symphony-qa shared with $user"
+  fi
 }
 
 remote() {
@@ -257,6 +332,12 @@ remote() {
 }
 
 # -- On the Symphony Mac -----------------------------------------------------------------------
+
+if [ "${1:-}" = "--desktop-pf-rules" ]; then
+  [ $# -eq 1 ] || usage
+  desktop_pf_rules
+  exit 0
+fi
 
 if [ "${1:-}" = "--remote" ]; then
   [ $# -eq 2 ] || usage

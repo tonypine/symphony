@@ -11,7 +11,7 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
 
   @app "macos/build/Demo.app"
   @symphony_mac "1A2B3C4D-0000-1111-2222-333344445555"
-  @env ~w(PATH QA_FAKE_HOME QA_FAKE_BIN QA_FAKE_TRACE QA_FAKE_SSH_MODE QA_FAKE_SSH_OUTPUT QA_FAKE_SSH_STATUS QA_FAKE_AUTH_SOCK)
+  @env ~w(PATH QA_FAKE_HOME QA_FAKE_BIN QA_FAKE_TRACE QA_FAKE_SSH_MODE QA_FAKE_SSH_OUTPUT QA_FAKE_SSH_STATUS QA_FAKE_AUTH_SOCK QA_FAKE_NO_DESKTOP)
 
   setup do
     File.mkdir_p!(System.tmp_dir!())
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
     System.put_env("QA_FAKE_HOME", qa_home)
     System.put_env("QA_FAKE_BIN", Path.join(root, "qa-bin"))
     System.put_env("QA_FAKE_TRACE", Path.join(root, "ssh.trace"))
-    Enum.each(~w(QA_FAKE_SSH_MODE QA_FAKE_SSH_OUTPUT QA_FAKE_SSH_STATUS QA_FAKE_AUTH_SOCK), &System.delete_env/1)
+    Enum.each(~w(QA_FAKE_SSH_MODE QA_FAKE_SSH_OUTPUT QA_FAKE_SSH_STATUS QA_FAKE_AUTH_SOCK QA_FAKE_NO_DESKTOP), &System.delete_env/1)
 
     %{root: root, qa_home: qa_home, ssh_host: "qa@qa-vm-#{System.unique_integer([:positive])}"}
   end
@@ -103,7 +103,33 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
     """)
 
     write_script!(Path.join(qa_bin, "codesign"), "#!/bin/sh\nexit 0\n")
+
+    # The desktop user's session: sudo and launchctl say how they were called, then run the rest
+    # as the QA user here; the desktop user's id is 502.
+    write_script!(Path.join(qa_bin, "id"), """
+    #!/bin/sh
+    if [ "$*" != "-u symphony-desktop" ]; then exec /usr/bin/id "$@"; fi
+    if [ -n "$QA_FAKE_NO_DESKTOP" ]; then echo "id: symphony-desktop: no such user" >&2; exit 1; fi
+    echo 502
+    """)
+
+    write_script!(Path.join(qa_bin, "sudo"), """
+    #!/bin/sh
+    printf 'sudo %s\\n' "$1 $2 $3 $4" >> "$QA_FAKE_TRACE.desktop"
+    [ "$1" = -n ] && shift
+    [ "$1" = -u ] && shift 2
+    exec "$@"
+    """)
+
+    write_script!(Path.join(qa_bin, "launchctl"), """
+    #!/bin/sh
+    printf 'launchctl %s\\n' "$1 $2" >> "$QA_FAKE_TRACE.desktop"
+    [ "$1" = asuser ] && shift 2
+    exec "$@"
+    """)
   end
+
+  defp desktop_trace, do: File.read!(System.get_env("QA_FAKE_TRACE") <> ".desktop")
 
   defp write_script!(path, body) do
     File.write!(path, body)
@@ -613,6 +639,22 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
       assert {:ok, {"ok\n", 0}} = cmd.("/bin/sh", ["-c", "echo ok"], [])
     end
 
+    test "call_helper runs the driver in the desktop user's GUI session, as that user; cmd runs as the QA user", %{root: root, ssh_host: ssh_host} do
+      %{call_helper: call_helper, cmd: cmd} = Remote.host(ssh_host)
+
+      assert {:ok, {"a b|\n", 0}} = call_helper.("/bin/sh", ["-c", ~s(printf '%s|' "$@"; echo), "sh", "a b"], cd: root, timeout_ms: 5_000)
+      session = "sudo -n launchctl asuser 502\nlaunchctl asuser 502\nsudo -n -u symphony-desktop /bin/sh\n"
+      assert desktop_trace() == session
+
+      assert {:ok, {"ok\n", 0}} = cmd.("/bin/sh", ["-c", "echo ok"], [])
+      assert desktop_trace() == session
+
+      # A QA host without the desktop user runs nothing.
+      System.put_env("QA_FAKE_NO_DESKTOP", "1")
+      assert {:ok, {_output, 125}} = call_helper.("/bin/echo", ["never"], timeout_ms: 5_000)
+      assert desktop_trace() == session
+    end
+
     test "cmd adds only the remote env to the command's environment", %{ssh_host: ssh_host} do
       %{cmd: cmd} = Remote.host(ssh_host)
       opts = [env: [{~c"LOCAL_ONLY", ~c"secret"}], remote_env: [{"QA_HOST_PORTS", "50001,50002,50003"}], timeout_ms: 5_000]
@@ -771,6 +813,11 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
       assert :ok = Remote.kill(ssh_host, pid)
       assert_receive {^port, {:exit_status, _status}}, 5_000
       assert :ok = Remote.kill(ssh_host, pid)
+
+      # The app runs in the desktop user's GUI session, and is stopped as that user.
+      assert desktop_trace() ==
+               "sudo -n launchctl asuser 502\nlaunchctl asuser 502\nsudo -n -u symphony-desktop /bin/sh\n" <>
+                 "sudo -n -u symphony-desktop /bin/sh\nsudo -n -u symphony-desktop /bin/sh\n"
 
       assert {:ok, port, _pid} = Remote.launch(ssh_host, "/bin/echo", cd: root, args: ["release", "pair with spaces"])
       assert collect_port_data(port, "") == "release pair with spaces\n"

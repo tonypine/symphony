@@ -23,8 +23,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     `mix cover.changed --file <lib file>` for each;
   - else each failed step the step knows how to run outside GitHub (`@step_commands`, the shell
     line from the workspace's root), or, for a test that drives an app's window, the test of the
-    window tests manifest (`SymphonyElixir.PhaseSteps.WindowTests`) it is, run in the QA VM
-    (`WindowTests.run_entries/4`), never on Symphony's host;
+    window tests manifest (`SymphonyElixir.PhaseSteps.WindowTests`) it is, run as the macOS host's
+    desktop jobs (`WindowTests.run_entries/4`), never on Symphony's host;
   - anything else is a check the step has no way to run.
 
   It runs the shell lines first, in the workspace through the step's runner, then the window
@@ -340,7 +340,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   defp item_text({:tests, files}), do: "its failed test files, #{Enum.join(files, ", ")}"
   defp item_text({:coverage, files}), do: "the modules below 100% coverage, in #{Enum.join(files, ", ")}"
   defp item_text({:shell, command}), do: "its failed step, `#{command}`"
-  defp item_text({:window, script}), do: "its failed window test, #{script}, in the QA VM"
+  defp item_text({:window, script}), do: "its failed window test, #{script}, as a desktop job"
   defp item_text({:unknown, why}), do: "no way to run it: #{why}"
 
   # One `mix test` of every failed test file, one `mix cover.changed` of every module below 100%,
@@ -374,7 +374,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     end
   end
 
-  # The window tests the failed steps are, as the workspace's manifest declares them, in the QA VM:
+  # The window tests the failed steps are, as the workspace's manifest declares them, as desktop jobs:
   # those off there end it could not run, naming them.
   defp run_windows(context, items, deadline, output) do
     case for({:window, script} <- items, uniq: true, do: script) do

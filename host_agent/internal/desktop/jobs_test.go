@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -251,5 +252,45 @@ func TestEnsureMakesTheLockFileReadableByAll(t *testing.T) {
 	}
 	if text, _ := os.ReadFile(path); string(text) != "runner=qa\n" {
 		t.Fatalf("lock file rewritten: %q", text)
+	}
+}
+
+// What a job may reach is opened only while it holds the lock, and closed before the lock is given
+// back; a job whose opening fails does not run.
+func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
+	jobs, dir := newJobs(t)
+	log := filepath.Join(dir, "log")
+	note := func(line string) {
+		file, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		defer file.Close()
+		holder, _ := os.ReadFile(jobs.Lock.Path)
+		_, _ = file.WriteString(line + " held=" + strconv.FormatBool(strings.Contains(string(holder), "runner=test")) + "\n")
+	}
+	job := Job{Argv: []string{"/bin/sh", "-c", `echo "ran held=yes" >> "$1"`, "sh", log}, Timeout: 10 * time.Second}
+	job.Open = func() (func(), error) {
+		note("open")
+		return func() { note("close") }, nil
+	}
+	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 0 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	data, _ := os.ReadFile(log)
+	if string(data) != "open held=true\nran held=yes\nclose held=true\n" {
+		t.Fatalf("log %q", data)
+	}
+	// The lock is free again.
+	if release, err := jobs.Lock.Take(context.Background()); err != nil {
+		t.Fatal(err)
+	} else {
+		release()
+	}
+
+	_ = os.Remove(log)
+	job.Open = func() (func(), error) { return nil, errors.New("chmod: refused") }
+	if _, err := jobs.Run(context.Background(), job); err == nil || err.Error() != "the desktop job's folders could not be opened to it: chmod: refused" {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatal("a job whose folders could not be opened ran")
 	}
 }

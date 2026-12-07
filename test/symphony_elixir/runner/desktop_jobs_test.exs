@@ -50,7 +50,8 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
       end)
 
     tests = [test_entry("ui.sh", "xcodebuild -scheme 'Symphony Bar' test"), test_entry("sim.sh", "xcrun simctl list")]
-    assert {:done, output, 0} = DesktopJobs.run(socket, %{workspace: context.workspace}, tests, deadline(120_000))
+    assert {:ok, [{ui, 0, "ran test\n"}, {sim, 0, "ran list\n"}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, tests, deadline(120_000))
+    assert [ui, sim] == tests
 
     assert_received {:job, %{"argv" => ["xcodebuild", "-scheme", "Symphony Bar", "test"], "cwd" => cwd, "timeout" => timeout}}
     assert cwd == Path.join(context.workspace, "macos")
@@ -63,7 +64,7 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
                "\n== macos/Tests/sim.sh (in macos/: xcrun simctl list)\nran list\n(passed)\n"
   end
 
-  test "a failing test ends with the first failing status, after every test ran; a long output keeps its end", context do
+  test "every test runs, each with its own status and what it printed; a long output keeps its end", context do
     long = String.duplicate("x", 20_000) <> "end\n"
 
     socket =
@@ -76,7 +77,8 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
       end)
 
     tests = [test_entry("a", "swift first"), test_entry("b", "swift second"), test_entry("c", "swift third")]
-    assert {:done, output, 65} = DesktopJobs.run(socket, %{workspace: context.workspace}, tests, deadline(60_000))
+    assert {:ok, [{_a, 65, printed}, {_b, 1, ""}, {_c, 0, ""}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, tests, deadline(60_000))
+    assert printed =~ ~r/^…x+end\n$/
     assert output =~ "…" <> String.duplicate("x", 100)
     assert output =~ "end\n(failed: exit status 65)\n"
     assert output =~ "(in macos/: swift second)\n(failed: exit status 1)\n"

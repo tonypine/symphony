@@ -31,13 +31,18 @@ type Result struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 }
 
-// Job is a command as the host runs it: already wrapped to run as the console user under the
+// Job is a command as the host runs it: already wrapped to run as the desktop user under the
 // sandbox's profile (sandbox/macuser), in Dir, with Env as its whole environment.
 type Job struct {
 	Argv    []string
 	Dir     string
 	Env     []string
 	Timeout time.Duration
+	// Open, when set, runs once the job holds the desktop lock, before the command: it opens what
+	// the job may reach (the sandbox's home, to the desktop user) and answers how to close it
+	// again, which runs when the command has ended, before the lock is given back. A job it fails
+	// does not run.
+	Open func() (close func(), err error)
 }
 
 // The defaults of Jobs.
@@ -74,6 +79,13 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		return Result{}, err
 	}
 	defer release()
+	if job.Open != nil {
+		close, err := job.Open()
+		if err != nil {
+			return Result{}, fmt.Errorf("the desktop job's folders could not be opened to it: %w", err)
+		}
+		defer close()
+	}
 
 	timeout := job.Timeout
 	if most := j.maxTimeout(); timeout <= 0 || timeout > most {

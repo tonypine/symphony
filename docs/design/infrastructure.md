@@ -279,8 +279,11 @@ driver reports no slots.
 
 On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
 password and no shell, with a primary group of its own (its uid's number; never `staff`, and a number
-another group holds makes no sandbox); its home (0700) is the workspace, shared by ACL with the desktop
-user, `symphony-desktop`, for desktop jobs. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
+another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop`, has an
+inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
+nothing, so nothing in the home is reached) and the home's own search right only while one of the
+sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back
+when the job ends, and at its own start takes it back from every sandbox's home. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
 `as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
 (`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders). The profile
 denies by default: it starts processes only from what it reads, reaches a short list of Mach services
@@ -315,11 +318,15 @@ keeps SwiftPM's manifest cache, which no flag moves; a job that sets one of the 
 the console user's home: the sandbox's home, `/var/folders`, the simulators, the test manager, the
 power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. What the
 test manager and the simulators start (a UI test runner, the app under test, a simulator's processes)
-runs as `symphony-desktop` outside the profile. Jobs
+runs as `symphony-desktop` outside the profile: it reaches the job's sandbox's home and no other
+(above), and its network is held by pf (an anchor `scripts/qa-vm/provision.sh` installs, keyed on the
+user: TCP and UDP out only on the loopback, where the egress proxy listens). Limits: a process it left
+running outlives the job's grant but keeps what it already opened, and pf filters ICMP by no user. Jobs
 run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
-a QA pass on that host holds it for its whole pass and a Window tests step in the QA VM while it runs
-(`SymphonyElixir.QaDriver.Remote.hold_desktop/2`). The agent answers the job's output and status. A macOS host runs no environments: a
+a QA pass on that host holds it for its whole pass (`SymphonyElixir.QaDriver.Remote.hold_desktop/2`),
+and launches its app and driver in `symphony-desktop`'s session (`launchctl asuser`, then
+`sudo -u symphony-desktop`) from the QA user's SSH. Window tests run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
