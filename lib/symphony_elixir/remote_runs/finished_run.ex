@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @moduledoc """
   What Symphony decides once a remote run ends, from the run's `run.finished`: the decisions an
-  in-app run makes after its last turn and its handoff step (`SymphonyElixir.AgentRunner.decide_after_remote_run/3`),
+  in-app run makes after its last turn and its handoff step (`SymphonyElixir.RunEnd.decide_after_remote_run/3`),
   read from the clone's facts the runner reported (`SymphonyElixir.Runner.WorkspaceFacts`).
 
   `SymphonyElixir.RemoteRuns.Report` starts it off the request process once it applied a
@@ -19,7 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   require Logger
 
-  alias SymphonyElixir.{AgentRunner, RunStore, TicketEvents, TicketPullRequest, TicketRecord}
+  alias SymphonyElixir.{RunEnd, RunStore, TicketEvents, TicketPullRequest, TicketRecord}
 
   @handoff_step "handoff"
   @types ~w(run.dispatched run.finished run.awaiting run.decided)
@@ -53,7 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc """
   Decides the end of `finished` and records it (see the moduledoc). `opts` go to
-  `SymphonyElixir.AgentRunner.decide_after_remote_run/3` (its stand-ins in tests).
+  `SymphonyElixir.RunEnd.decide_after_remote_run/3` (its stand-ins in tests).
   """
   @spec decide(finished(), keyword()) :: :decided | :awaiting | :failed | :skipped
   def decide(%{payload: payload} = finished, opts \\ []) do
@@ -146,7 +146,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       {:ok, issue} ->
         run_end = run_end(finished)
         opts = Keyword.merge([repo_key: finished.repo_key, run_id: finished.run_id], opts)
-        issue |> AgentRunner.decide_after_remote_run(run_end, opts) |> record(finished)
+        issue |> RunEnd.decide_after_remote_run(run_end, opts) |> record(finished)
 
       {:error, reason} ->
         record({:error, {:no_ticket_record, reason}}, finished)

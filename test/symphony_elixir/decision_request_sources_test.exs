@@ -16,6 +16,8 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
   @sources %{
     # A ticket summary over its size limit, before the run's agent starts.
     "lib/symphony_elixir/agent_runner.ex" => [:ask],
+    # A coding run refused a handoff twice in a row for its plan's open checks.
+    "lib/symphony_elixir/run_end.ex" => [:ask],
     # An agent's `linear_request_human_action`: a run's own question, a plan's open choices, a
     # rework that failed the same way twice.
     "lib/symphony_elixir/agent_tools/linear.ex" => [:ask],
@@ -113,9 +115,9 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
     assert idle_park =~ "Questions.ask(ticket, hold_question_attrs(name, phase, turns, said(issue_id, run_id)))"
     assert idle_park =~ "Questions.ask(ticket, question_attrs(name, turns))"
 
-    runner = Map.new(lib_files())["lib/symphony_elixir/agent_runner.ex"]
-    assert runner =~ "IdlePark.hold("
-    refute runner =~ "IdlePark.ask("
+    run_end = Map.new(lib_files())["lib/symphony_elixir/run_end.ex"]
+    assert run_end =~ "IdlePark.hold("
+    refute run_end =~ "IdlePark.ask("
 
     backfill = Map.new(lib_files())["lib/symphony_elixir/idle_park/backfill.ex"]
     assert backfill =~ "IdlePark.ask("
