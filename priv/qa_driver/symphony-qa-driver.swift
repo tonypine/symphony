@@ -1036,7 +1036,7 @@ func postDrag(_ type: CGEventType, at point: CGPoint) {
 }
 
 // Drags from one element's centre or point to another, as a person's mouse
-// does (macos/Tests/home-drag-test.py posts the same): the pointer rests at the
+// does (macos/UITests HomeDragTests posts the same): the pointer rests at the
 // start, the button goes down and is held for `holdMs`, the pointer moves to the
 // end in `steps` moves with the button held, rests there, and the button goes up.
 // Both ends pass the checks a click does: the app's own window is on screen

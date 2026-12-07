@@ -81,9 +81,9 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   # The failed steps that drive an app's window: the script of the window tests manifest each runs.
   @window_steps %{
-    {"macos checks", "Test the QA appearance library"} => "macos/Tests/qa-appearance-test.sh",
-    {"macos checks", "Test the QA driver's scrolling"} => "macos/Tests/qa-scroll-test.py",
-    {"macos checks", "Test the QA driver's key shortcuts"} => "macos/Tests/qa-key-test.py"
+    {"macos checks", "Test the QA appearance library"} => "macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift",
+    {"macos checks", "Test the QA driver's scrolling"} => "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
+    {"macos checks", "Test the QA driver's key shortcuts"} => "macos/UITests/SymphonyWindowTests/QaKeyTests.swift"
   }
 
   @typedoc "One thing the step does for a failed check."

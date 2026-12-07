@@ -4,10 +4,12 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
   command (`SymphonyElixir.Config.Schema.Phases.window_tests_command/0`) that runs, in the QA VM, the
   tests that drive an app's window, which no run can launch on Symphony's host.
 
-  Which tests exist, and which paths each covers, is declared in one place: the manifest beside the
-  scripts (`manifest_path/0`), never inferred from file names. Each entry names its `script`, what
-  it tests in plain words (`title`, which the Inbox shows), the shell line that runs it from `macos/` (`run`, as the Mac CI build runs it), the paths it covers
-  (`covers`, globs where `**` spans folders) and, optionally, why it is `off` in the QA VM: an entry
+  Which tests exist, and which paths each covers, is declared in one place: the manifest
+  (`manifest_path/0`), never inferred from file names. The tests are XCUITest classes in
+  `macos/UITests` (one UI testing bundle, `SymphonyWindowTests`). Each entry names its `script` (the
+  class's source file), what it tests in plain words (`title`, which the Inbox shows), the shell
+  line that runs it from `macos/` (`run`, `xcodebuild test` on its class, as the Mac CI build runs
+  it), the paths it covers (`covers`, globs where `**` spans folders) and, optionally, why it is `off` in the QA VM: an entry
   that does not pass on main there is never run. The step runs (`selected/1`) every entry whose
   script or covered path the change touches, every entry when the manifest itself changed, and is
   skipped with the reason when no entry covers the change (`skip_reason/1`). An entry that is off
@@ -24,9 +26,12 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
      every `macos_app` QA pass holds for its whole pass), waiting while a QA pass holds it and
      saying so on the ticket's timeline, with the ticket that holds it;
   3. copies `HEAD` into a run directory of its own on the QA VM (`SymphonyElixir.QaDriver.SafeHost`
-     checks the host first) and runs each selected script there, from `macos/`, with the Mac CI
-     build's environment: the pinned Xcode as `DEVELOPER_DIR` (the VM's selected Xcode, said in the
-     output, when it lacks it) and the built app's path as `SYMPHONY_QA_APP`.
+     checks the host first), makes the window tests' Xcode project there with XcodeGen
+     (`macos/UITests/project.yml`) and runs each selected test's `run` line (`xcodebuild test` on
+     its XCUITest class) from `macos/`, with the Mac CI build's environment: the pinned Xcode as
+     `DEVELOPER_DIR` (the VM's selected Xcode, said in the output, when it lacks it) and the built
+     app's path as `TEST_RUNNER_SYMPHONY_QA_APP`, which `xcodebuild` hands the test runner as
+     `SYMPHONY_QA_APP`.
 
   Every script's output is the step's output. All passing passes the step. A failing test the base
   branch does not run in the QA VM is the change's own (TP-1569): the manifest at the change's
@@ -72,7 +77,8 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
   @why_chars 600
 
   # Runs one test in the commit unpacked in `$1`: from its `macos/` folder, with the pinned Xcode as
-  # the Mac CI build has it, and says how the test ended. A QA VM that can't run it says why.
+  # the Mac CI build has it, once XcodeGen has made the window tests' project (macos/UITests), and
+  # says how the test ended. A QA VM that can't run it says why.
   @run_script """
   cd "$1/macos" 2>/dev/null || { printf 'symphony-qa-window-setup:the commit has no macos folder\\n'; exit 0; }
   if dev=$(sh ../scripts/ci/xcode-developer-dir.sh 2>&1); then
@@ -80,9 +86,13 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
   else
     printf '(the QA VM lacks the pinned Xcode, so the test runs with its selected Xcode: %s)\\n' "$dev"
   fi
-  for tool in python3 swiftc; do
+  for tool in xcodebuild xcodegen; do
     command -v "$tool" > /dev/null 2>&1 || { printf 'symphony-qa-window-setup:the QA VM has no %s\\n' "$tool"; exit 0; }
   done
+  if [ -f UITests/project.yml ]; then
+    gen=$(xcodegen generate --spec UITests/project.yml --quiet 2>&1) ||
+      { printf 'symphony-qa-window-setup:xcodegen could not make the window tests project: %s\\n' "$(printf '%s' "$gen" | tail -c 300)"; exit 0; }
+  fi
   /bin/sh -c "$2" 2>&1
   printf '\\nsymphony-qa-window-exit:%s\\n' "$?"
   """
@@ -429,7 +439,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
     # Not a `$ ` line: the step's reason names the step's own command and the summary line.
     output = output <> "\n== #{test.script} (in macos/: #{test.run})\n"
 
-    case host.cmd.("/bin/sh", args, timeout_ms: remaining, output_limit: @output_limit, remote_env: [{"SYMPHONY_QA_APP", job.app}]) do
+    case host.cmd.("/bin/sh", args, timeout_ms: remaining, output_limit: @output_limit, remote_env: [{"TEST_RUNNER_SYMPHONY_QA_APP", job.app}]) do
       {:ok, {text, 0}} ->
         case ended(text) do
           {:exit, status, printed} ->

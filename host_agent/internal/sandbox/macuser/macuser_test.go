@@ -24,7 +24,8 @@ import (
 )
 
 // fakeTool is every system tool the driver runs, told apart by the name it is called by. Each keeps
-// its command line in <root>/s/argv; the users are files in <root>/s/users/. launchctl keeps its
+// its command line in <root>/s/argv; the users are files in <root>/s/users/, and the user at the
+// desktop is <root>/s/console (symphony-desktop when it is not there). launchctl keeps its
 // environment in <root>/s/env and, for a desktop job, prints its command line. The tools are in
 // <root>/bin: the state folder is found from there, since launchctl gets only the run's variables.
 const fakeTool = `#!/bin/sh
@@ -53,7 +54,7 @@ dscl)
   "-create /Users/"*) [ "$4" = PrimaryGroupID ] && echo "$5" > "$state/users/${3#/Users/}.gid" ;;
   esac
   exit 0 ;;
-stat) echo admin; exit 0 ;;
+stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
 launchctl)
   env | sort > "$state/env"
@@ -88,9 +89,10 @@ func newFixture(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
-	// The console user exists: its id is 502.
+	// The desktop user exists: its id is 502. So does the VM's admin, 503.
 	_ = os.MkdirAll(filepath.Join(state, "users"), 0o755)
-	_ = os.WriteFile(filepath.Join(state, "users", "admin"), []byte("502\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(state, "users", "symphony-desktop"), []byte("502\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(state, "users", "admin"), []byte("503\n"), 0o644)
 	tools := Tools{}
 	for name, field := range map[string]*string{
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
@@ -181,7 +183,7 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
 		"chown -h 501:501 " + home,
-		"chmod +a user:admin allow " + homeRights + " " + home,
+		"chmod +a user:symphony-desktop allow " + homeRights + " " + home,
 		"chmod +a user:" + user + " allow " + homeRights + " " + home,
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
@@ -493,8 +495,8 @@ func TestRemoveCancelsTheRunnerAndDeletesTheUserAndItsHome(t *testing.T) {
 	address := "127.0.0.1:" + strings.TrimSpace(string(port))
 	lines := listen(t, f)
 	// A desktop job's profile goes with it; other tickets' profiles, whose names start alike, stay.
-	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb")
-	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-admin.sb")}
+	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb")
+	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-symphony-desktop.sb")}
 	for _, path := range append([]string{desktopProfile}, others...) {
 		if err := os.WriteFile(path, []byte("(version 1)"), 0o644); err != nil {
 			t.Fatal(err)
@@ -576,7 +578,12 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		return dialer.DialContext(ctx, "unix", socket)
 	}}}
 	home := filepath.Join(f.driver.HomeRoot, user)
-	_ = os.Mkdir(filepath.Join(home, "repo"), 0o700)
+	repo := filepath.Join(home, "repo")
+	project := filepath.Join(repo, "macos", "UITests", "W.xcodeproj")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	macos := filepath.Join(repo, "macos")
 	post := func(body string) (int, desktop.Result) {
 		response, err := client.Post("http://desktop/run/desktop", "application/json", strings.NewReader(body))
 		if err != nil {
@@ -587,19 +594,20 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		_ = json.NewDecoder(response.Body).Decode(&result)
 		return response.StatusCode, result
 	}
-	status, result := post(`{"argv":["xcodebuild","test"],"cwd":"` + home + `/repo","timeout":60}`)
+	job := func(argv string) string { return `{"argv":` + argv + `,"cwd":"` + macos + `","timeout":60}` }
+	status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-only-testing:W/QaKeyTests"]`))
+	state := filepath.Join(resolve(home), ".symphony-desktop")
 	want := "desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.SandboxExec + " -f " +
-		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb") + " /usr/bin/xcodebuild" +
-		" -derivedDataPath " + filepath.Join(resolve(home), ".symphony-desktop", "DerivedData") +
-		" -clonedSourcePackagesDirPath " + filepath.Join(resolve(home), ".symphony-desktop", "SourcePackages") +
-		" -packageCachePath " + filepath.Join(resolve(home), ".symphony-desktop", "PackageCache") + " test\n"
+		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb") + " /usr/bin/xcodebuild test" +
+		" -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages" +
+		" -packageCachePath " + state + "/PackageCache -project UITests/W.xcodeproj -scheme W -only-testing:W/QaKeyTests\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
-	// Nothing of the console user's home is read or written (derived data and packages are the
+	// Nothing of the desktop user's home is read or written (derived data and packages are the
 	// sandbox's own), no other loopback port than the sandbox's proxy, and the simulators' and test
 	// manager's services besides the runner's.
-	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb"))
+	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,45 +622,55 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			t.Fatalf("no %s in\n%s", want, profile)
 		}
 	}
-	for _, refused := range []string{filepath.Join(f.driver.HomeRoot, "admin") + "/", filepath.Join(f.driver.HomeRoot, "admin") + `"`, `"/Library"`, `"/Applications"`, "localhost:*"} {
+	desktopHome := filepath.Join(f.driver.HomeRoot, "symphony-desktop")
+	for _, refused := range []string{desktopHome + "/", desktopHome + `"`, `"/Library"`, `"/Applications"`, "localhost:*"} {
 		if strings.Contains(string(profile), refused) {
 			t.Fatalf("%s in\n%s", refused, profile)
 		}
 	}
 	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
-	if !strings.Contains(string(env), "\nHOME="+filepath.Join(f.driver.HomeRoot, "admin")+"\n") || !strings.Contains(string(env), "USER=admin\n") ||
-		!strings.Contains(string(env), "CFFIXED_USER_HOME="+filepath.Join(resolve(home), ".symphony-desktop", "home")+"\n") {
+	if !strings.Contains(string(env), "\nHOME="+desktopHome+"\n") || !strings.Contains(string(env), "USER=symphony-desktop\n") ||
+		!strings.Contains(string(env), "CFFIXED_USER_HOME="+filepath.Join(state, "home")+"\n") {
 		t.Fatalf("env %s", env)
 	}
-	// The tools a window test runs, by name or path; no shell, interpreter or other tool.
-	state := filepath.Join(resolve(home), ".symphony-desktop")
+	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
+	// test passes; the project by a path from the job's folder or from the root.
 	for argv, ran := range map[string]string{
-		`["/usr/bin/xcodebuild","-scheme","App","test"]`: "/usr/bin/xcodebuild -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " +
-			state + "/SourcePackages -packageCachePath " + state + "/PackageCache -scheme App test",
-		`["xcrun","simctl","list"]`:             "/usr/bin/xcrun simctl list",
-		`["xcrun","simctl","boot","iPhone 17"]`: "/usr/bin/xcrun simctl boot iPhone 17",
-		`["xcrun","simctl","shutdown","all"]`:   "/usr/bin/xcrun simctl shutdown all",
-		`["xcrun","simctl","erase","all"]`:      "/usr/bin/xcrun simctl erase all",
-		`["xcrun","xctrace","list","devices"]`:  "/usr/bin/xcrun xctrace list devices",
-		`["swift","test","--filter","Window"]`: "/usr/bin/swift test --cache-path " + state + "/swiftpm-cache --config-path " + state +
-			"/swiftpm-config --security-path " + state + "/swiftpm-security --filter Window",
+		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
+			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
+			project + " -scheme W -destination platform=macOS -quiet",
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
+			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
+			"UITests/W.xcodeproj -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -configuration Debug",
 	} {
-		status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`)
+		status, result := post(job(argv))
 		if status != http.StatusOK || !strings.HasSuffix(result.Output, ".sb "+ran+"\n") {
 			t.Fatalf("%s: %d %+v\nwant %s", argv, status, result, ran)
 		}
 	}
-	// No shell, interpreter or other tool; no simctl or xctrace subcommand that starts a program
-	// (launchd_sim or Instruments would start it as the console user, outside the profile); no line
-	// that sets the sandbox's own folders itself.
+	// No shell or interpreter, no other tool or xcodebuild action, no project outside the sandbox's
+	// repo (by its path, by climbing out of the folder, or by a link in the home), no workspace or
+	// prebuilt test run in its place, no option a window test does not pass, and no line that sets
+	// the sandbox's own folders itself.
+	outside := filepath.Join(f.driver.HomeRoot, "symphony-desktop", "W.xcodeproj")
+	_ = os.MkdirAll(outside, 0o755)
+	_ = os.Symlink(outside, filepath.Join(macos, "Out.xcodeproj"))
 	for _, argv := range []string{
-		`["sh","-c","id"]`, `["/bin/sh"]`, `["python3","-I","t.py"]`, `["xcrun","clang"]`, `["xcrun"]`, `["xcrun","simctl"]`, `["swift","build"]`, `["/tmp/xcodebuild"]`, `["ls"]`,
-		`["xcrun","simctl","spawn","booted","/Users/x/a.out"]`, `["xcrun","simctl","launch","booted","com.x.app"]`, `["xcrun","simctl","install","booted","x.app"]`,
-		`["xcrun","simctl","openurl","booted","x://"]`, `["xcrun","simctl","privacy","booted","grant","all","com.x"]`, `["xcrun","xctrace","record","--launch","--","/bin/sh"]`,
-		`["xcodebuild","-derivedDataPath","/Users/admin/Library/Developer/Xcode/DerivedData","test"]`, `["xcodebuild","-packageCachePath=/tmp/p","test"]`,
-		`["swift","test","--cache-path","/tmp/c"]`, `["swift","test","--security-path=/tmp/s"]`,
+		`["sh","-c","id"]`, `["/bin/sh","Tests/qa-appearance-test.sh"]`, `["python3","-I","Tests/qa-key-test.py"]`, `["/usr/bin/python3","t.py"]`,
+		`["swift","test"]`, `["xcrun","simctl","list"]`, `["xcrun","xcodebuild","test","-project","UITests/W.xcodeproj"]`, `["/tmp/xcodebuild","test","-project","UITests/W.xcodeproj"]`, `["ls"]`,
+		`["xcodebuild"]`, `["xcodebuild","build","-project","UITests/W.xcodeproj"]`, `["xcodebuild","test"]`, `["xcodebuild","test","-scheme","W"]`,
+		`["xcodebuild","-project","UITests/W.xcodeproj","test"]`, `["xcodebuild","test","-project","UITests/W.xcodeproj","build"]`,
+		`["xcodebuild","test","-project","` + outside + `"]`, `["xcodebuild","test","-project","../../../../Users/symphony-desktop/W.xcodeproj"]`,
+		`["xcodebuild","test","-project","Out.xcodeproj"]`, `["xcodebuild","test","-project","UITests/None.xcodeproj"]`, `["xcodebuild","test","-project"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-project","UITests/W.xcodeproj"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-workspace","/tmp/w.xcworkspace"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-xctestrun","/tmp/w.xctestrun"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-resultBundlePath","/tmp/r"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","OTHER_LDFLAGS=-Wl,-x"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-derivedDataPath","/Users/symphony-desktop/Library/Developer/Xcode/DerivedData"]`,
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-packageCachePath=/tmp/p"]`,
 	} {
-		if status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusUnprocessableEntity {
+		if status, result := post(job(argv)); status != http.StatusUnprocessableEntity {
 			t.Fatalf("%s: %d %+v", argv, status, result)
 		}
 	}
@@ -660,21 +678,71 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	// A folder outside the home, by its path or by a link in the home, is refused.
 	_ = os.Symlink(filepath.Join(f.driver.HomeRoot, "admin"), filepath.Join(home, "out"))
 	for _, cwd := range []string{"/Users/admin", home + "/../admin", f.driver.HomeRoot, home + "/out", home + "/none"} {
-		if status, _ := post(`{"argv":["xcodebuild"],"cwd":"` + cwd + `","timeout":60}`); status != http.StatusUnprocessableEntity {
+		body := `{"argv":["xcodebuild","test","-project","` + project + `"],"cwd":"` + cwd + `","timeout":60}`
+		if status, _ := post(body); status != http.StatusUnprocessableEntity {
 			t.Fatalf("cwd %s: %d", cwd, status)
 		}
 	}
 }
 
-// A refusal says why: the command and what a job may run, or the folder the line set itself.
-func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
-	if _, err := desktopCommand([]string{"xcrun", "simctl", "spawn", "booted", "x"}, "/Users/h"); err == nil ||
-		!strings.Contains(err.Error(), `"xcrun simctl spawn booted x" is not a command a desktop job runs (xcodebuild; xcrun simctl list, boot, shutdown, erase; xcrun xctrace list, version; swift test)`) {
+// A desktop job runs only as symphony-desktop: with anyone else at the desktop, or no one, it is
+// refused, and nothing runs.
+func TestADesktopJobIsRefusedWhenTheDesktopIsNotSymphonyDesktops(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := desktopCommand([]string{"xcodebuild", "-clonedSourcePackagesDirPath=/tmp/s"}, "/Users/h"); err == nil ||
-		err.Error() != "the desktop job sets -clonedSourcePackagesDirPath itself: the host sets it to a folder of the sandbox's own" {
+	macos := filepath.Join(f.driver.HomeRoot, user, "repo", "macos")
+	if err := os.MkdirAll(filepath.Join(macos, "UITests", "W.xcodeproj"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	request := desktop.Request{Argv: []string{"xcodebuild", "test", "-project", "UITests/W.xcodeproj"}, Cwd: macos, Timeout: 60}
+	for console, why := range map[string]string{
+		"admin":       `the desktop belongs to "admin", not symphony-desktop: desktop jobs run only as symphony-desktop`,
+		"loginwindow": "no one is logged in at the desktop",
+	} {
+		_ = os.WriteFile(filepath.Join(f.state, "console"), []byte(console+"\n"), 0o644)
+		f.resetArgv()
+		if _, err := f.driver.prepareDesktopJob(ticket)(request); err == nil || err.Error() != why {
+			t.Fatalf("%s at the desktop: %v", console, err)
+		}
+		if count(f.argv(t), "launchctl") != 0 {
+			t.Fatalf("%s at the desktop: a job ran", console)
+		}
+	}
+}
+
+// The home is shared with symphony-desktop, which runs the desktop jobs, whoever is at the desktop.
+func TestTheHomeIsSharedWithSymphonyDesktopWhoeverIsAtTheDesktop(t *testing.T) {
+	f := newFixture(t)
+	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(f.driver.HomeRoot, user)
+	if !contains(f.argv(t), "chmod +a user:symphony-desktop allow "+homeRights+" "+home) || count(f.argv(t), "chmod +a user:admin") != 0 {
+		t.Fatalf("%s", strings.Join(f.argv(t), "\n"))
+	}
+}
+
+// A refusal says why: the command and what a job may run, or the folder the line set itself.
+func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	home := filepath.Join(root, "h")
+	macos := filepath.Join(home, "repo", "macos")
+	_ = os.MkdirAll(filepath.Join(macos, "W.xcodeproj"), 0o700)
+	_ = os.MkdirAll(filepath.Join(root, "W.xcodeproj"), 0o700)
+	for argv, why := range map[string]string{
+		"python3 -I Tests/qa-key-test.py":                                          `"python3 -I Tests/qa-key-test.py" is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)`,
+		"xcodebuild build -project W.xcodeproj":                                    `"xcodebuild build -project W.xcodeproj" is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)`,
+		"xcodebuild test -scheme W":                                                "the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo",
+		"xcodebuild test -project " + filepath.Join(root, "W.xcodeproj"):           `the desktop job's project "` + filepath.Join(root, "W.xcodeproj") + `" is not in the sandbox's repo`,
+		"xcodebuild test -project W.xcodeproj -xctestrun x":                        "the desktop job passes xcodebuild -xctestrun, which a window test does not (-project, -scheme, -destination, -configuration, -testPlan, -only-testing, -skip-testing, -quiet)",
+		"xcodebuild test -project W.xcodeproj -clonedSourcePackagesDirPath=/tmp/s": "the desktop job sets -clonedSourcePackagesDirPath itself: the host sets it to a folder of the sandbox's own",
+	} {
+		if _, err := desktopCommand(strings.Fields(argv), home, macos); err == nil || err.Error() != why {
+			t.Fatalf("%s: %v\nwant %s", argv, err, why)
+		}
 	}
 }
 

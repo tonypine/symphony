@@ -16,11 +16,16 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
 
   @manifest %{
     "tests" => [
-      %{"script" => "macos/Tests/qa-scroll-test.py", "title" => "scrolling test", "run" => "python3 -I Tests/qa-scroll-test.py", "covers" => ["priv/qa_driver/**"]},
       %{
-        "script" => "macos/Tests/qa-key-test.py",
+        "script" => "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
+        "title" => "scrolling test",
+        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaScrollTests",
+        "covers" => ["priv/qa_driver/**"]
+      },
+      %{
+        "script" => "macos/UITests/SymphonyWindowTests/QaKeyTests.swift",
         "title" => "key test",
-        "run" => "python3 -I Tests/qa-key-test.py",
+        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaKeyTests",
         "covers" => ["priv/qa_driver/**"],
         "off" => "it fails on main there"
       }
@@ -207,8 +212,9 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [
                {:shell, "cd macos && swift test"},
                {:ci_only, "checks / macos checks › Test update, restart and rollback", _why},
-               {:window, "macos/Tests/qa-scroll-test.py"},
-               {:unknown, "the window tests manifest declares no macos/Tests/qa-appearance-test.sh, which the step Test the QA appearance library of checks / macos checks runs"},
+               {:window, "macos/UITests/SymphonyWindowTests/QaScrollTests.swift"},
+               {:unknown,
+                "the window tests manifest declares no macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift, which the step Test the QA appearance library of checks / macos checks runs"},
                {:unknown, "Symphony has no way to run the step Set up mise tools of checks / macos checks outside GitHub"}
              ] = FailedCheck.plan(%{name: "checks / macos checks"}, {:ok, job(%{failed_steps: steps})}, changes())
 
@@ -457,8 +463,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       run = fn answer -> FailedCheck.run(context(checks, jobs, %{opts: [window_tests: vm.(answer)]}), 60_000, shell) end
 
       assert {:ok, {output, 0}} = run.({:ok, {"scrolled", 0}})
-      assert_received {:vm, "TP-88", ["macos/Tests/qa-scroll-test.py"], ["macos/Tests/qa-key-test.py"]}
-      assert output =~ "its failed window test, macos/Tests/qa-scroll-test.py, in the QA VM"
+      assert_received {:vm, "TP-88", ["macos/UITests/SymphonyWindowTests/QaScrollTests.swift"], ["macos/UITests/SymphonyWindowTests/QaKeyTests.swift"]}
+      assert output =~ "its failed window test, macos/UITests/SymphonyWindowTests/QaScrollTests.swift, in the QA VM"
       assert output =~ "scrolled\n"
 
       assert {:ok, {output, 1}} = run.({:ok, {"Broken by this change", 1}})

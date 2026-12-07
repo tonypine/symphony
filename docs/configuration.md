@@ -4316,8 +4316,12 @@ code. An entry with only a `fix` runs it here too, and each file it rewrote is a
 `symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
 runs the tests that drive an app's window, which no run can launch on Symphony's host, in the QA VM
 (`auto_review.worker_host`, [Running QA in a QA VM](#running-qa-in-a-qa-vm)). Which tests exist and
-which paths each covers is declared in one place, `macos/Tests/window-tests.json` beside the scripts:
-each test's `script`, its `title` in plain words, the `run` line the Mac CI build runs from `macos/`,
+which paths each covers is declared in one place, `macos/Tests/window-tests.json`. The tests are
+XCUITest classes of one UI testing bundle in `macos/UITests`, whose Xcode project XcodeGen makes from
+`macos/UITests/project.yml` (the repository manifest's `prepare`; the project is never committed).
+Each test names its `script` (the class's source file), its `title` in plain words, the `run` line
+the Mac CI build runs from `macos/` (`xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj
+-scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/<class>`),
 the `covers` globs (`**` spans folders) and, for a test that does not pass on main in the QA VM, why
 it is `off` there. The step runs every test that is on whose script or covered path the change
 touches (every one when the manifest itself changed), and is skipped, saying why, when no test covers
@@ -4328,9 +4332,13 @@ so a change can turn one test on at a time). Every test ships `off` until a run'
 main in the QA VM.
 It builds the workspace's commit with the QA build a QA pass uses (cached by tree, so the QA pass of
 the same commit reuses it), takes the QA VM, copies the commit to a run directory of its own there
-and runs each test from `macos/` with the Mac CI build's environment: the pinned Xcode as
-`DEVELOPER_DIR` (the VM's own Xcode, said in the output, when it lacks it) and the built app's path
-as `SYMPHONY_QA_APP`. Every test's output is the step's output. A failing test that main does not
+makes the window tests' project there with XcodeGen and runs each test from `macos/` with the Mac CI
+build's environment: the pinned Xcode as `DEVELOPER_DIR` (the VM's own Xcode, said in the output,
+when it lacks it) and the built app's path as `TEST_RUNNER_SYMPHONY_QA_APP`, which `xcodebuild` hands
+the test runner as `SYMPHONY_QA_APP` (without it, a test of the Director launches the `Symphony.app`
+the scheme builds in `macos/build`). A remote run on a macOS host runs each test as a desktop job of
+the host agent instead, as the desktop user `symphony-desktop`
+([infrastructure](design/infrastructure.md)). Every test's output is the step's output. A failing test that main does not
 run in the QA VM (the manifest at the merge-base with the base branch has it `off`, or lacks it) is
 the change's own: the change turned it on, or changed it while it is `off` on main, so the run goes
 back to `code` with what each failing test printed, never asking whether main fails it too (TP-1569).

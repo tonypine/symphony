@@ -1,0 +1,99 @@
+# The window tests (macos/Tests/window-tests.json): XCUITest, run with `xcodebuild test` as a desktop
+# job on the macOS host, as the desktop user symphony-desktop. XcodeGen makes the project from this
+# file (`xcodegen generate --spec macos/UITests/project.yml`, the manifest's prepare step); the
+# .xcodeproj is generated, never committed.
+#
+# - QaFixture: the UI test host, an app whose launch argument picks the pad a QA driver test drives
+#   (scroll, key and click, drag), or the appearance probe.
+# - QaTools: the QA driver (priv/qa_driver/symphony-qa-driver.swift) built as Symphony builds it for
+#   a QA host (`-D SYMPHONY_QA_SSH`), and the appearance library built with build-appearance.sh, into
+#   the build products folder.
+# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeDragTests.
+# - SymphonyWindowTests: one UI testing bundle, a test class per window test.
+name: SymphonyWindowTests
+options:
+  bundleIdPrefix: com.tonypine.symphony
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    # Signed ad hoc: no certificate, and no keychain on the desktop user.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ENABLE_APP_SANDBOX: NO
+targets:
+  QaFixture:
+    type: application
+    platform: macOS
+    sources: [QaFixture]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.qa-fixture
+        PRODUCT_NAME: QaFixture
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+  SymphonyWindowTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: SymphonyWindowTests
+        excludes: [Info.plist]
+    dependencies:
+      - target: QaFixture
+      - target: QaTools
+      - target: SymphonyApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.SymphonyWindowTests
+        TEST_TARGET_NAME: QaFixture
+        INFOPLIST_FILE: SymphonyWindowTests/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+aggregateTargets:
+  QaTools:
+    buildScripts:
+      - name: Build the QA driver and the appearance library
+        inputFiles:
+          - $(SRCROOT)/../../priv/qa_driver/symphony-qa-driver.swift
+          - $(SRCROOT)/../../priv/qa_driver/symphony-qa-appearance.m
+          - $(SRCROOT)/../../priv/qa_driver/build-appearance.sh
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/symphony-qa-driver
+          - $(BUILT_PRODUCTS_DIR)/symphony-qa-appearance.dylib
+        script: |
+          set -eu
+          priv="$SRCROOT/../../priv/qa_driver"
+          # As Symphony builds the driver for a QA host (SymphonyElixir.QaDriver.Remote).
+          xcrun swiftc -D SYMPHONY_QA_SSH -module-cache-path "$DERIVED_FILE_DIR/module-cache" \
+            -o "$BUILT_PRODUCTS_DIR/symphony-qa-driver" "$priv/symphony-qa-driver.swift"
+          sh "$priv/build-appearance.sh" "$priv/symphony-qa-appearance.m" "$BUILT_PRODUCTS_DIR/symphony-qa-appearance.dylib"
+  SymphonyApp:
+    buildScripts:
+      - name: Build Symphony.app
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          # `make app` in macos/, as the QA build makes the app, with Xcode's settings out of the
+          # environment. SwiftPM's own sandbox is off: a desktop job already runs in one, and
+          # sandbox-exec does not nest. Its caches are this build's own.
+          cache="$DERIVED_FILE_DIR/swiftpm"
+          set -- HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8
+          if [ -n "${DEVELOPER_DIR:-}" ]; then set -- "$@" DEVELOPER_DIR="$DEVELOPER_DIR"; fi
+          if [ -n "${CFFIXED_USER_HOME:-}" ]; then set -- "$@" CFFIXED_USER_HOME="$CFFIXED_USER_HOME"; fi
+          exec env -i "$@" make -C "$SRCROOT/.." app \
+            SWIFT_FLAGS="--disable-sandbox --cache-path $cache/cache --config-path $cache/config --security-path $cache/security"
+schemes:
+  SymphonyWindowTests:
+    build:
+      targets:
+        QaFixture: all
+        QaTools: all
+        SymphonyApp: all
+        SymphonyWindowTests: [test]
+    test:
+      targets: [SymphonyWindowTests]

@@ -2,8 +2,9 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @moduledoc """
   A remote run's Window tests on a macOS host (`SymphonyElixir.PhaseSteps.WindowTests`): the
   sandbox cannot reach the desktop, so each test runs as a desktop job of the host agent, which runs
-  it as the user logged in at the desktop, under the sandbox's profile, while it holds the host's
-  desktop lock (the one a QA pass on that host takes too).
+  it as the desktop user `symphony-desktop` (and refuses while anyone else is at the desktop), under
+  the sandbox's profile, while it holds the host's desktop lock (the one a QA pass on that host
+  takes too).
 
   The runner knows a step must run this way by its kind: the Window tests step
   (`SymphonyElixir.Config.Schema.Phases.window_tests_command/0`), on a macOS host whose agent
@@ -14,9 +15,11 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   Each selected test's `run` line is split into its words and sent to `POST /run/desktop` on the
   socket as `{argv, cwd, timeout}`, with the workspace's `macos/` as `cwd` and what is left of the
   step's time as `timeout`; the job's output and exit status are the test's. The host runs only
-  the commands a window test needs (`xcodebuild`, `xcrun simctl` or `xctrace`, `swift test`): a
-  test whose line it refuses (422), or a socket that does not answer, could not run, and the step
-  stops on its question rather than pass.
+  what a window test is, `xcodebuild test -project <a project in the sandbox's repo>` (the XCUITest
+  project the manifest's prepare makes with XcodeGen, `macos/UITests`): a test whose line it
+  refuses (422), or a socket that does not answer, could not run, and the step stops on its
+  question rather than pass. With no `SYMPHONY_QA_APP` the Director's window tests launch the
+  Symphony.app their scheme builds in `macos/build`.
   """
 
   @socket "desktop.sock"

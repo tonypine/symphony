@@ -6,6 +6,8 @@
 # - exunit and swift tests gained a related command, so a change to sources alone still runs its tests.
 # - The QA driver tests left tests: they drive a window, so the Window tests step runs them as a
 #   desktop job from macos/Tests/window-tests.json, for the desktop app Symphony.app.
+# - The window tests are XCUITest (macos/UITests): prepare makes their Xcode project with XcodeGen,
+#   which the toolchain pins; the project is generated, never committed.
 # - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
 #   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
 # - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
@@ -49,6 +51,7 @@ toolchain:
     erlang: "28"
     elixir: "1.19.5-otp-28"
     go: "1.26"
+    xcodegen: "2.49.0"
   install:
     - run: mise install
       source: "docs/development.md Toolchain"
@@ -58,6 +61,9 @@ toolchain:
       source: ".github/workflows/pr-description-check.yml Validate PR description format"
     - run: mix deps.get
       source: ".github/workflows/backend-ci.yml lint Install dependencies"
+  prepare:
+    - run: xcodegen generate --spec macos/UITests/project.yml --quiet
+      source: "macos/UITests/project.yml (the window tests' Xcode project, macos/Tests/window-tests.json)"
   ignore:
     - "_build/**"
     - "deps/**"
@@ -67,6 +73,7 @@ toolchain:
     - "priv/static/assets/**"
     - "macos/build/**"
     - "macos/.build/**"
+    - "macos/UITests/SymphonyWindowTests.xcodeproj/**"
   format:
     - name: mix format
       check: mix format --check-formatted
@@ -404,7 +411,7 @@ ci:
     source: ".github/workflows/release.yml release"
 
 unmapped:
-  - what: "Window tests (macos/Tests/window-tests.json: qa-scroll-test.py, qa-key-test.py, qa-drag-test.py, qa-appearance-test.sh, home-drag-test.py) and the QA driver they cover (priv/qa_driver)"
+  - what: "Window tests (macos/Tests/window-tests.json: the XCUITest classes QaScrollTests, QaKeyTests, QaDragTests, QaAppearanceTests and HomeDragTests in macos/UITests) and the QA driver they cover (priv/qa_driver)"
     source: "macos/Tests/window-tests.json tests"
     reason: "They drive a window on the desktop: the Window tests step runs them as a desktop job for the desktop app Symphony.app, never a per-run user's tests tier."
   - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)

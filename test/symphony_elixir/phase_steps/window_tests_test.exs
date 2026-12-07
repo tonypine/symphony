@@ -38,7 +38,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
     on_exit(fn -> File.rm_rf(root) end)
 
     # The QA VM's tools, as the run script looks for them.
-    for tool <- ["python3", "swiftc"] do
+    for tool <- ["xcodebuild", "xcodegen"] do
       File.write!(Path.join(bin, tool), "#!/bin/sh\nexit 0\n")
       File.chmod!(Path.join(bin, tool), 0o755)
     end
@@ -181,19 +181,28 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
       assert {:error, _off} = WindowTests.parse(~s({"tests": [{"script": "a", "title": "t", "run": "r", "covers": [], "off": true}]}))
     end
 
-    test "the repository's own manifest declares every script the Mac CI build's driver checks run, each with a command" do
+    test "the repository's own manifest declares each window test as an XCUITest class of the window tests' project, run by xcodebuild test" do
       assert {:ok, tests} = File.read!(WindowTests.manifest_path()) |> WindowTests.parse()
+      project = YamlElixir.read_from_file!("macos/UITests/project.yml")
+      bundle = project["targets"]["SymphonyWindowTests"]
 
-      assert Enum.map(tests, & &1.script) |> Enum.sort() == [
-               "macos/Tests/home-drag-test.py",
-               "macos/Tests/qa-appearance-test.sh",
-               "macos/Tests/qa-drag-test.py",
-               "macos/Tests/qa-key-test.py",
-               "macos/Tests/qa-scroll-test.py"
-             ]
+      assert bundle["type"] == "bundle.ui-testing"
+      assert "SymphonyWindowTests" in project["schemes"]["SymphonyWindowTests"]["test"]["targets"]
 
-      assert Enum.all?(tests, &File.exists?(&1.script))
+      classes =
+        for test <- tests do
+          assert [_all, class] = Regex.run(~r{^xcodebuild test -project UITests/SymphonyWindowTests\.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/(\w+)$}, test.run)
+          assert test.script == "macos/UITests/SymphonyWindowTests/#{class}.swift"
+          assert File.read!(test.script) =~ ~r/^final class #{class}: XCTestCase \{$/m, "#{test.script} declares no XCUITest class #{class}"
+          class
+        end
+
+      assert Enum.sort(classes) == ["HomeDragTests", "QaAppearanceTests", "QaDragTests", "QaKeyTests", "QaScrollTests"]
       assert Enum.all?(tests, &is_nil(&1.off)), "TP-1563 turned every window test on once its Window tests step saw it pass in the QA VM"
+
+      for script <- ["home-drag-test.py", "qa-appearance-test.sh", "qa-drag-test.py", "qa-key-test.py", "qa-scroll-test.py"] do
+        refute File.exists?(Path.join("macos/Tests", script)), "#{script} is replaced by its XCUITest class"
+      end
     end
   end
 
@@ -248,13 +257,13 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
 
   describe "a run of the step" do
     test "builds the change with the QA build, runs each selected test in the QA VM from macos/ and passes with their output", ctx do
-      head = commit!(ctx.repo, %{"macos/Tests/pass-test.sh" => "echo \"app=$SYMPHONY_QA_APP\"\necho all good\n"})
+      head = commit!(ctx.repo, %{"macos/Tests/pass-test.sh" => "echo \"app=$TEST_RUNNER_SYMPHONY_QA_APP\"\necho all good\n"})
 
       assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Tests/pass-test.sh"], opts(ctx)))
 
       assert_received {:built, ^head}
       assert_received {:vm_cmd, "sh Tests/pass-test.sh", vm_opts}
-      assert vm_opts[:remote_env] == [{"SYMPHONY_QA_APP", @app}]
+      assert vm_opts[:remote_env] == [{"TEST_RUNNER_SYMPHONY_QA_APP", @app}]
       assert_received {:cleaned, _dir}
 
       assert [%{outcome: "passed"} = passed] = completed()
@@ -492,7 +501,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
       cases = [
         {%{host: %{prepare: fn _home, _canary -> {:error, {:unsafe, "has a private key"}} end}}, "the QA VM could not be used (qa_worker_unsafe)"},
         {%{host: %{ship: fn _tar, _dest -> {:error, "no space"} end}}, "the commit could not be copied to the QA VM: no space"},
-        {%{host: %{cmd: fn _args, _run -> {:ok, {"symphony-qa-window-setup:the QA VM has no swiftc\n", 0}} end}}, "the QA VM has no swiftc"},
+        {%{host: %{cmd: fn _args, _run -> {:ok, {"symphony-qa-window-setup:the QA VM has no xcodegen\n", 0}} end}}, "the QA VM has no xcodegen"},
         {%{host: %{cmd: fn _args, _run -> {:ok, {"half an answer", 0}} end}}, "the QA VM ended the breakable test without saying how"},
         {%{host: %{cmd: fn _args, _run -> {:error, :closed} end}}, "the QA VM could not run the breakable test: :closed"},
         {%{build: fn _sha -> %{status: :unavailable, reason: "the QA host was unreachable"} end}, "the QA build of this change could not run in the QA VM"},
@@ -509,6 +518,23 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
         assert output(paused) =~ "(could not run: #{why}", why
         assert %{options: [_again, _back]} = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
       end
+    end
+
+    test "the QA VM makes the window tests' project with XcodeGen first, and one it can't make could not run", ctx do
+      xcodegen = Path.join(ctx.bin, "xcodegen")
+      File.write!(xcodegen, ~s(#!/bin/sh\necho "args=$*" > "$HOME/xcodegen-args"\nexit 0\n))
+      commit!(ctx.repo, %{"macos/UITests/project.yml" => "name: SymphonyWindowTests\n"})
+      change_flaky!(ctx, "echo fine\n")
+      changed = ["macos/Tests/flaky-test.sh"]
+
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, changed, opts(ctx)))
+      assert File.read!(Path.join(ctx.home, "xcodegen-args")) == "args=generate --spec UITests/project.yml --quiet\n"
+
+      :ok = RunStore.clear()
+      File.write!(xcodegen, "#!/bin/sh\necho 'Spec validation error: bad target'\nexit 1\n")
+      assert {:paused, _step, _question} = walk(context(ctx, changed, opts(ctx)))
+      assert [%{outcome: "paused"} = paused] = completed()
+      assert output(paused) =~ "(could not run: xcodegen could not make the window tests project: Spec validation error: bad target"
     end
 
     test "a build the change broke fails back to the code; a base that can't be read or built could not run", ctx do
