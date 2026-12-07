@@ -354,6 +354,24 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
     end
 
+    test "whose move is still rate-limited when its wait runs out is deferred owing no note, then decided again" do
+      pr_head("sha-rework")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
+      parent = self()
+      runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]]
+      opts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", runner_opts: runner_opts]
+
+      capture_log(fn ->
+        assert finish_remote_run!("Rework", opts) == :awaiting
+        assert_receive {:linear_wait_slept, 30_000}, 5_000
+        eventually(fn -> match?({"run.awaiting", %{ends_on: "github"}}, remote_decision()) end)
+      end)
+
+      assert [%{payload: deferred}, %{payload: %{ends_on: "github"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
+      assert %{ends_on: "linear"} = deferred
+      refute Map.has_key?(deferred, :owed_note)
+    end
+
     test "waits a rate limit out on its park's note, then parks" do
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
 
