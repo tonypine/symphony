@@ -399,7 +399,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, workspace_path: workspace)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile(), workspace_path: workspace)
 
       assert_receive {:memory_tracker_label_added, "issue-dep-hold", "Needs Decision"}, 5_000
       refute_received {:memory_tracker_state_update, "issue-dep-hold", _state}
@@ -549,7 +549,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       result =
         try do
-          AgentRunner.run(on_ticket_record(issue), self(), workspace_path: workspace, agent_module: McpRestartAgent)
+          AgentRunner.run(on_ticket_record(issue), self(), run_profile: local_run_profile(), workspace_path: workspace, agent_module: McpRestartAgent)
         rescue
           error -> {:raise, error}
         catch
@@ -643,7 +643,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", issue.id, "In Progress")
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1
@@ -766,7 +766,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         labels: labels
       }
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1

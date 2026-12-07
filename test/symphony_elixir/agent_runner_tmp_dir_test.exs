@@ -132,6 +132,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Use a private temp folder", state: "In Progress"}
 
     defaults = [
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: TmpDirAgent,
       agent_tmp_bases: ctx.bases,

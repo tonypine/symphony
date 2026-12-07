@@ -480,12 +480,12 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     write_headroom_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{resume_margin_seconds: 0},
       execution_providers: %{anthropic: %{reserve: 0.9}},
-      tracker_active_states: ["Todo", "In Progress"],
+      tracker_active_states: ["Todo", "In Progress", "Merging"],
       poll_interval_ms: 250
     )
 
-    first = issue("issue-headroom-walk", "MT-WALK", %{state: "Todo"})
-    queued = issue("issue-headroom-queued", "MT-QUEUED", %{state: "Todo"})
+    first = issue("issue-headroom-walk", "MT-WALK", %{state: "Merging"})
+    queued = issue("issue-headroom-queued", "MT-QUEUED", %{state: "Merging"})
     tracked!([first])
     name = Module.concat(__MODULE__, :WalkthroughOrchestrator)
     runs_for = fn issue_id -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id)) end
@@ -753,6 +753,9 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     end
 
     test "right after a start, a retry waits for the fresh read: held at the reserve, started below it or on a failed read", ctx do
+      # The retry is a coding run, which starts on a host: the stand-in takes it.
+      SymphonyElixir.HostDispatchDouble.install()
+
       capture_log(fn ->
         {pid, ticket, reader} = retry_waiting_for_read!(ctx, :RetryHeldOrchestrator)
 

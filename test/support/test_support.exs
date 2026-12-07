@@ -45,6 +45,7 @@ defmodule SymphonyElixir.TestSupport do
           put_ticket_record: 1,
           put_ticket_record: 2,
           on_ticket_record: 1,
+          local_run_profile: 0,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -428,6 +429,14 @@ defmodule SymphonyElixir.TestSupport do
     record = SymphonyElixir.RunStore.get_ticket_state(issue_id) || SymphonyElixir.TicketState.new(repo_key, issue_id)
     :ok = record |> SymphonyElixir.TicketState.put_phase(phase) |> SymphonyElixir.RunStore.put_ticket_state()
   end
+
+  @doc """
+  The run profile of a `review_feedback` run under the test's workflow: a kind that runs on this Mac.
+  The coding kinds go to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`), so a test of
+  what a run does in its workspace here (its turns, its tools, how it ends) runs the ticket as this
+  kind, passed to `SymphonyElixir.AgentRunner.run/3` as `run_profile`.
+  """
+  def local_run_profile, do: hd(SymphonyElixir.Config.runs(SymphonyElixir.Config.settings!(), :review_feedback))
 
   @doc """
   Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's

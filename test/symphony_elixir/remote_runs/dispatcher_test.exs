@@ -295,7 +295,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "a run that goes to a host waits for its repository's manifest; any other run is not held" do
       assert HostHold.reason(issue(), "web", @host_kinds) == {"its repository has no .symphony/manifest.yml", :no_manifest}
 
-      assert HostHold.reason(issue(), "web") == nil
+      # The coding kinds go to a host: a Todo ticket's implementation run, a Rework ticket's rework run.
+      assert HostHold.reason(issue(), "web") == {"its repository has no .symphony/manifest.yml", :no_manifest}
+      assert HostHold.reason(issue("Rework"), "web") == {"its repository has no .symphony/manifest.yml", :no_manifest}
+      assert HostHold.reason(issue("Merging"), "web") == nil
+      assert HostHold.reason(issue(), "web", host_kinds: []) == nil
       assert HostHold.reason(issue("Rework"), "web", @host_kinds) == nil
       assert HostHold.reason(issue(), nil, @host_kinds) == nil
     end

@@ -146,6 +146,7 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     File.mkdir_p!(workspace)
 
     AgentRunner.run(on_ticket_record(ctx.issue), nil,
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: SummaryAgent,
       run_id: "run-#{System.unique_integer([:positive])}",

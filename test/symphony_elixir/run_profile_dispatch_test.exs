@@ -66,7 +66,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           max_turns: 1,
           agent_model: "claude-opus-5-5",
           agent_effort: "medium",
-          agent_run_profiles: @run_profiles
+          agent_run_profiles: @run_profiles,
+          tracker_active_states: ["Todo", "In Progress", "Merging"]
         ],
         overrides
       )
@@ -196,9 +197,10 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   end
 
   describe "dispatch" do
+    # A coding run starts on a host, so the runs here are landing runs, which start on this Mac.
     test "starts each run with its kind's flags, records them, and reads the workflow on each dispatch", ctx do
-      write_profile_workflow!(ctx, agent_run_profiles: %{"implementation" => %{"effort" => "high"}})
-      breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"]})
+      write_profile_workflow!(ctx, agent_run_profiles: %{"landing" => %{"effort" => "high"}})
+      breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"], state: "Merging"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [breakdown])
       file_tickets!([breakdown])
 
@@ -215,22 +217,22 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           wait_for_run("issue-profile-breakdown")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=implementation model=claude-opus-5-5 effort=high/
-      assert %{run_kind: "implementation", model: "claude-opus-5-5", effort: "high"} = first_run
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=landing model=claude-opus-5-5 effort=high/
+      assert %{run_kind: "landing", model: "claude-opus-5-5", effort: "high"} = first_run
 
       refute Map.has_key?(first_run, :reviewer_profile)
 
       # Edit the workflow while Symphony runs: the next dispatch uses the new profile.
       write_profile_workflow!(ctx,
         agent_model: nil,
-        agent_run_profiles: %{"implementation" => %{"effort" => "low"}},
+        agent_run_profiles: %{"landing" => %{"effort" => "low"}},
         review_agent: %{enabled: true, kind: "claude", command: ctx.fake_claude, model: "claude-sonnet-5-5"}
       )
 
       # The first run handed its ticket on: Symphony's record leaves the active states, so no
       # continuation of it takes the next run.
       put_ticket_phase(Config.repo_key!(), breakdown.id, "Done")
-      sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2")
+      sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2", %{state: "Merging"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [sub_ticket])
       file_tickets!([sub_ticket])
 
@@ -246,11 +248,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           wait_for_run("issue-profile-sub")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-sub .* run_kind=implementation model=claude-test effort=low\n/
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-sub .* run_kind=landing model=claude-test effort=low\n/
 
-      assert %{run_kind: "implementation", model: "claude-test", effort: "low"} = sub_run
+      assert %{run_kind: "landing", model: "claude-test", effort: "low"} = sub_run
 
-      # Code Review's reviewer runs only in a Code Review run: an implementation run has none.
+      # Code Review's reviewer runs only in a Code Review run: a landing run has none.
       refute Map.has_key?(sub_run, :reviewer_profile)
     end
 
@@ -286,7 +288,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
              } = review_run
     end
 
-    test "dispatches a `plan` ticket like any other: an implementation run with its profile", ctx do
+    test "dispatches a `plan` ticket like any other: an implementation run with its profile, sent to a host", ctx do
+      SymphonyElixir.HostDispatchDouble.install()
       write_profile_workflow!(ctx)
       plan = issue("issue-profile-plan", "MT-PROFILE-3", %{labels: ["Plan"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [plan])
@@ -300,8 +303,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       {plan_run, log} =
         with_log(fn ->
           send(pid, :run_poll_cycle)
-          assert [first] = wait_for_argv_lines(ctx.argv_trace, 1)
-          assert String.ends_with?(first, "--print --model claude-opus-5-5 --effort medium")
+          assert_receive {:host_dispatched, _run_id, %{issue_id: "issue-profile-plan"}, :implementation, _opts}, 10_000
           wait_for_run("issue-profile-plan")
         end)
 
@@ -356,7 +358,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       File.write!(gate, "")
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-continuation") end)
 
-      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace) end)
+      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace) end)
 
       # A config edit mid-run does not change the profile of the running run.
       assert [_first] = wait_for_argv_lines(ctx.argv_trace, 1)
@@ -494,7 +496,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       run_issue = issue("issue-plain", "MT-PLAIN", %{state: "In Progress"})
 
       assert :ok =
-               AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace)
+               AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace)
 
       assert [argv] = argv_lines(ctx.argv_trace)
       assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --exclude-dynamic-system-prompt-sections --verbose --output-format stream-json --print --model claude-test")

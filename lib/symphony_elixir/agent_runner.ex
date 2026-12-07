@@ -43,6 +43,7 @@ defmodule SymphonyElixir.AgentRunner do
     PrWatch,
     QaVerification,
     Questions,
+    RemoteRuns.HostRun,
     RunClaim,
     RunEnd,
     RunKind,
@@ -174,9 +175,31 @@ defmodule SymphonyElixir.AgentRunner do
   # the base branch in place of its change (`SymphonyElixir.ClosedPullRequest`).
   defp guard_closed_pull_request(issue, codex_update_recipient, opts, worker_host) do
     case ClosedPullRequest.guard(issue, Keyword.fetch!(opts, :settings), Keyword.take(opts, [:repo_key, :tracker, :store])) do
-      :run -> run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
+      :run -> run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host)
       :held -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A ticket's coding run goes to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`); every
+  # other kind, and a pull request's run (`prompt_mode: :pr`, which has no ticket), runs here, in its
+  # workspace on this Mac.
+  defp run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host) do
+    profile = Keyword.get_lazy(opts, :run_profile, fn -> run_profile(issue, Keyword.fetch!(opts, :settings), opts) end)
+
+    if profile.kind in RunKind.host_kinds() and Keyword.get(opts, :prompt_mode) not in [:pr, "pr"],
+      do: run_on_host(issue, codex_update_recipient, Keyword.put(opts, :run_profile, profile)),
+      else: run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
+  end
+
+  # A run on a host claims its ticket and passes the ticket summary's gate as a run here does, then
+  # waits on its host (`SymphonyElixir.RemoteRuns.HostRun`); it builds no workspace on this Mac.
+  defp run_on_host(issue, codex_update_recipient, opts) do
+    with {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
+      case PromptBuilder.ticket_ledger_gate(claimed_issue, repo_key: run_repo_key(claimed_issue, opts)) do
+        :start -> HostRun.run(claimed_issue, codex_update_recipient, opts)
+        gate -> stop_for_ticket_summary(gate, claimed_issue, opts)
+      end
     end
   end
 

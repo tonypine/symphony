@@ -117,6 +117,7 @@ defmodule SymphonyElixir.AgentRunnerLeftoverProcessesTest do
 
   defp run!(workspace, opts) do
     defaults = [
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: BackgroundingAgent
     ]

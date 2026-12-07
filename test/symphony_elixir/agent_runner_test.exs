@@ -247,7 +247,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     task =
       Task.async(fn ->
-        AgentRunner.run(on_ticket_record(issue), nil, workspace_path: ctx.workspace, agent_module: WalkAgent, step_command_runner: nothing_changed, run_id: @run_id)
+        AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile(), workspace_path: ctx.workspace, agent_module: WalkAgent, step_command_runner: nothing_changed, run_id: @run_id)
       end)
 
     assert_receive {:turn, 1, 1, first_prompt}, 5_000

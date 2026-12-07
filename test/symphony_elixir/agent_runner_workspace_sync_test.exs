@@ -68,8 +68,10 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
     end
   end
 
-  # A rework whose kept worktree is on the PR's branch is brought to the PR head by the rule, and
-  # reused as it is: no base-ref reset, so nothing is set aside under refs/symphony/orphaned.
+  # A run on the PR whose kept worktree is on the PR's branch is brought to the PR head by the rule,
+  # and reused as it is: no base-ref reset, so nothing is set aside under refs/symphony/orphaned. A
+  # rework runs on a host, so the run here is one that stays on this Mac (`local_run_profile/0`); the
+  # sync names the kind the ticket's phase gives.
   describe "a rework on a kept workspace" do
     test "is synced by the rule instead of a base-ref reset", ctx do
       primary = Path.join(ctx.test_root, "primary")
@@ -102,6 +104,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
       capture_log(fn ->
         assert :ok =
                  AgentRunner.run(on_ticket_record(issue), nil,
+                   run_profile: local_run_profile(),
                    agent_module: HeadAgent,
                    run_id: "run-rework",
                    pr_conflict: %{head_ref: "auto/TP-89", head_sha: pr_head, base_ref: "main"},

@@ -96,6 +96,7 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
     issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Remove the label", state: "Rework", description: description}
 
     AgentRunner.run(on_ticket_record(issue), nil,
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: UnlockAgent,
       run_id: "run-#{System.unique_integer([:positive])}",
