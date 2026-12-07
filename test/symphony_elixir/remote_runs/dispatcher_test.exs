@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.{Infrastructure, ManagedClone, TicketEvents, WorkflowSource}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunnerRelease, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunnerRelease, RunSpec, RunToken}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -128,6 +128,20 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:error, {:no_base_commit, "main"}}
     end
 
+    test "a run the ledger cannot record is taken back: no spec, no token, no slot held" do
+      host_id = host!("linux", 1, 0)
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host_id}
+    end
+
     test "no address a host can reach Symphony at is an error" do
       _host_id = host!("linux", 2, 0)
 
@@ -137,7 +151,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
   describe "stop, cancel and finish" do
     setup do
-      host_id = host!("linux", 2, 0)
+      host_id = host!("linux", 1, 0)
       {:ok, "run-1"} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
       assert {:ok, [%{type: "run.start", run_id: "run-1"}]} = CommandStream.connect(host_id, nil)
       %{host_id: host_id}
@@ -151,13 +165,23 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert is_binary(RunStore.get_run_token_digest("run-1"))
     end
 
-    test "cancel sends stop then remove and revokes the token" do
+    test "cancel sends stop then remove, revokes the token, frees the slot and serves no more secrets", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      {:ok, _secret_id} = Infrastructure.put_secret("application_secret", "web/DATABASE_URL", "test-database-url")
+      :ok = RunStore.put_run_reports("run-1", %{applied_through: 1, repo_key: "web", issue_id: @issue_id})
+      assert Placement.pick(other, :linux) == {:error, :no_free_slot}
+      assert {:ok, "test-database-url"} = Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL")
+
       assert Dispatcher.cancel("run-1") == :ok
 
       assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1", id: stop_id}}
       assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1", id: remove_id}}
       assert stop_id < remove_id
       assert RunStore.get_run_token_digest("run-1") == nil
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_reports("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+      assert Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL") == {:error, :not_found}
     end
 
     test "finish revokes the token and forgets the spec and how far the reports were applied" do

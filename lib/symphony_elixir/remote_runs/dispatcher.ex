@@ -7,7 +7,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   (`SymphonyElixir.RemoteRuns.Placement`), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
   before it mints the run's token (the Run API reads the spec to know the run), records
   `run.dispatched` with the host, and sends `run.start` with the spec, the token and the dependency
-  caches down the host's command stream. A repository without a manifest, a kind no host takes and
+  caches down the host's command stream. When the event or the command fails, the spec and the
+  token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes and
   a kind whose hosts are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
 
   The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
@@ -39,7 +40,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   """
   @spec dispatch(ticket(), RunKind.t(), keyword()) ::
           {:ok, String.t()} | {:held, :no_manifest | :no_host | :no_free_slot} | {:error, term()}
-  def dispatch(%{repo_key: repo_key, issue_id: issue_id} = ticket, kind, opts) do
+  def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
     with {:ok, place} <- place(ticket),
@@ -49,16 +50,28 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
       encoded = RunSpec.encode(spec)
 
-      with :ok <- RunStore.put_run_spec(run_id, encoded),
-           {token, _digest} = RunToken.mint(run_id),
-           payload = %{run_id: run_id, host_id: place.host_id, kind: Atom.to_string(kind)},
-           {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
-           {:ok, _command_id} <- CommandStream.send(place.host_id, %{type: "run.start", run_id: run_id, spec: encoded, run_token: token, caches: caches}) do
-        {:ok, run_id}
+      with :ok <- RunStore.put_run_spec(run_id, encoded) do
+        send_start(ticket, kind, place, run_id, encoded, caches)
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
       other -> other
+    end
+  end
+
+  defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, encoded, caches) do
+    {token, _digest} = RunToken.mint(run_id)
+    payload = %{run_id: run_id, host_id: place.host_id, kind: Atom.to_string(kind)}
+    start = %{type: "run.start", run_id: run_id, spec: encoded, run_token: token, caches: caches}
+
+    with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
+         {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
+      {:ok, run_id}
+    else
+      # Neither the ledger nor the host knows the run: nothing of it may stay behind.
+      error ->
+        :ok = finish(run_id)
+        error
     end
   end
 
@@ -84,13 +97,16 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  @doc "Stops run `run_id`, removes its sandbox and revokes its token: the ticket was cancelled."
+  @doc """
+  Stops run `run_id`, removes its sandbox and cleans up after it as `finish/1` does: the ticket was
+  cancelled, and no `run.finished` can come once its token is revoked.
+  """
   @spec cancel(String.t()) :: :ok | {:error, :unknown_run}
   def cancel(run_id) when is_binary(run_id) do
     with {:ok, host_id} <- host_of(run_id) do
       {:ok, _stop} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
       {:ok, _remove} = CommandStream.send(host_id, %{type: "run.remove", run_id: run_id})
-      RunToken.revoke(run_id)
+      finish(run_id)
     end
   end
 
