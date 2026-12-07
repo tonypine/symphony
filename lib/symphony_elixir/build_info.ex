@@ -1,12 +1,19 @@
 defmodule SymphonyElixir.BuildInfo do
   @moduledoc """
   The build of Symphony that is running: its version, the commit it was built from and the
-  repository that commit lives in.
+  repository that commit lives in, and the runner tree its remote runs run (`runner_tree/0`), from
+  that tree's run image (`run_image/0`).
 
   The release workflow sets `SYMPHONY_BUILD_SHA`, `SYMPHONY_BUILD_REPO` and
   `SYMPHONY_BUILD_NUMBER` when it builds the binary, and `mix.exs` records them in the
-  application environment under `:build`. A build from a checkout has no sha or repository.
+  application environment under `:build`, with the runner tree: `SYMPHONY_RUNNER_TREE`, or the
+  tree of `SYMPHONY_BUILD_SHA`. A build from a checkout has no sha or repository, and its runner
+  tree is the checkout's.
   """
+
+  alias SymphonyElixir.RemoteRuns.RunnerRelease
+
+  @run_image_repository "ghcr.io/tonypine/symphony-run"
 
   @type t :: %{version: String.t(), sha: String.t() | nil, repo: String.t() | nil}
 
@@ -35,6 +42,26 @@ defmodule SymphonyElixir.BuildInfo do
     :symphony_elixir |> Application.spec(:vsn) |> to_string() |> version(Integer.to_string(number))
   end
 
+  @doc """
+  The runner tree of this build: the git tree hash of the source its runner release and run image
+  are built from, which the release workflow publishes them under (`scripts/build-runner.sh`). A
+  released build has the tree it recorded; a build from a checkout reads its `HEAD`'s
+  (`RunnerRelease.current_tree/0`), nil when it is no git checkout.
+  """
+  @spec runner_tree() :: String.t() | nil
+  def runner_tree do
+    case tree(Application.get_env(:symphony_elixir, :build, [])[:runner_tree]) do
+      nil -> RunnerRelease.current_tree()
+      recorded -> recorded
+    end
+  end
+
+  @doc "The run image of runner `tree` (this build's by default): the container a Linux host runs a run in; nil for no tree."
+  @spec run_image(String.t() | nil) :: String.t() | nil
+  def run_image(tree \\ runner_tree()) do
+    if is_binary(tree), do: @run_image_repository <> ":" <> tree
+  end
+
   @doc "The first seven characters of a commit sha, as Git abbreviates it."
   @spec short_sha(String.t()) :: String.t()
   def short_sha(sha) when is_binary(sha), do: String.slice(sha, 0, 7)
@@ -45,6 +72,13 @@ defmodule SymphonyElixir.BuildInfo do
   defp sha(value) do
     case present(value) do
       sha when is_binary(sha) -> if sha =~ ~r/\A[0-9a-f]{7,40}\z/i, do: String.downcase(sha)
+      nil -> nil
+    end
+  end
+
+  defp tree(value) do
+    case present(value) do
+      tree when is_binary(tree) -> if tree =~ ~r/\A[0-9a-f]{40}\z/i, do: String.downcase(tree)
       nil -> nil
     end
   end

@@ -25,9 +25,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   require Logger
 
-  alias SymphonyElixir.{Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
+  alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
-  alias SymphonyElixir.RemoteRuns.{Lockfiles, Placement, RunnerRelease, RunSpec, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Lockfiles, Placement, RunSpec, RunToken, TicketContext}
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -41,7 +41,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `phase`, `resume_id`, `credentials` (names),
-  `egress`, `limits` (default #{inspect(@default_limits)}), `image` (none for a macOS host) and
+  `egress`, `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, the run image of this
+  build's runner tree, `BuildInfo.run_image/1`; none for a macOS host) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
   `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
   or its manifest cannot be read or the command cannot be kept.
@@ -246,6 +247,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp spec(ticket, kind, place, caches, opts) do
+    runner_tree = BuildInfo.runner_tree()
+
     ticket
     |> RunSpec.build(kind, place.manifest,
       run_id: opts[:run_id],
@@ -255,8 +258,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
       base_branch: place.base_branch,
       limits: Keyword.get(opts, :limits, @default_limits),
-      image: Keyword.get(opts, :image),
-      runner_tree: RunnerRelease.current_tree(),
+      image: Keyword.get_lazy(opts, :image, fn -> image(place.manifest, runner_tree) end),
+      runner_tree: runner_tree,
       prompt: opts[:prompt],
       plan: opts[:plan],
       phase: opts[:phase],
@@ -267,6 +270,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       host_id: place.host_id
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
+  end
+
+  # A Linux host runs the run in this build's run image; on a macOS host the host VM's image plays
+  # its part, and the runner tarball is copied in.
+  defp image(manifest, runner_tree) do
+    if RepoManifest.host_kind(manifest) == :linux, do: BuildInfo.run_image(runner_tree)
   end
 
   defp host_of(run_id) do

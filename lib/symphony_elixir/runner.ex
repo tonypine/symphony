@@ -7,6 +7,9 @@ defmodule SymphonyElixir.Runner do
 
       symphony_runner start --spec <path> --control <unix socket path>
 
+  and `symphony_runner version` prints the runner tree it was built from
+  (`SymphonyElixir.BuildInfo.runner_tree/0`), the tag of its run image.
+
   (`rel/runner/overlays/bin/symphony_runner`, which calls `main/3`). The spec is the run spec
   (`SymphonyElixir.RemoteRuns.RunSpec`) as JSON; the runner reads it and deletes the file. It
   holds no secret: the run token comes in the environment as `SYMPHONY_RUN_TOKEN`, and every
@@ -25,9 +28,10 @@ defmodule SymphonyElixir.Runner do
   cannot be written) is a run that could not start.
   """
 
+  alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Runner.{DesktopJobs, ReportBuffer, RunApiClient, Walk}
 
-  @usage "usage: symphony_runner start --spec <path> --control <unix socket path>"
+  @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @stop_wait_ms 30_000
   @delivery_wait_ms 60_000
@@ -35,8 +39,8 @@ defmodule SymphonyElixir.Runner do
   @typedoc "How a run ends."
   @type outcome :: {:walked, Walk.result()} | :stopped | :cancelled | {:reports_refused, term()} | {:crashed, term()}
 
-  @typedoc "What `run/2` answers: how the run ended, or why it could not start."
-  @type result :: {:ended, outcome()} | {:usage, String.t()} | {:error, String.t()}
+  @typedoc "What `run/2` answers: how the run ended, or why it could not start, or the runner tree `version` asks for."
+  @type result :: {:ended, outcome()} | {:usage, String.t()} | {:error, String.t()} | {:version, String.t() | nil}
 
   @doc """
   The release's entry point (`bin/symphony_runner` calls it with the command line's arguments and
@@ -56,9 +60,12 @@ defmodule SymphonyElixir.Runner do
   `stop_wait_ms`, how long a stopped walk may
   take to end before it is killed (30 seconds by default), and `delivery_wait_ms`, how long an
   ended walk's last reports may take to reach Symphony before the run ends without them (a minute
+  by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
   """
   @spec run([String.t()], keyword()) :: result()
+  def run(["version"], options), do: {:version, Keyword.get(options, :runner_tree, &BuildInfo.runner_tree/0).()}
+
   def run(argv, options) do
     env = Keyword.get(options, :env, &System.get_env/1)
 
@@ -237,6 +244,16 @@ defmodule SymphonyElixir.Runner do
   end
 
   defp exit_status({:ended, _handed_off_stopped_or_cancelled}), do: 0
+
+  defp exit_status({:version, nil}) do
+    IO.puts(:stderr, "symphony_runner: this build records no runner tree")
+    1
+  end
+
+  defp exit_status({:version, tree}) do
+    IO.puts(tree)
+    0
+  end
 
   defp exit_status({:usage, message}) do
     IO.puts(:stderr, message)

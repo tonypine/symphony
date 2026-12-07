@@ -1,11 +1,12 @@
 defmodule SymphonyElixir.RemoteRuns.RunnerRelease do
   @moduledoc """
-  The runner a remote run starts (`runner_tree` in the run spec): the git tree of Symphony's own
-  source this engine runs from, which pins the runner to the engine that dispatched it.
+  The runner tree of an engine run from a checkout of Symphony's own source: the git tree of its
+  `HEAD`, which pins the runner to the engine that dispatched it. A released engine records the
+  tree it was built from instead; `SymphonyElixir.BuildInfo.runner_tree/0` is the one answer
+  dispatch asks, and falls back to this one.
 
-  The tree is read from the source at each dispatch, never at compile time, so a commit never
-  leaves it stale; an engine with no git checkout of its source has none. Publishing a runner per
-  tree hash comes later; until then the tree only names the source.
+  The tree is read from the source each time, never at compile time, so a commit never leaves it
+  stale; an engine with no git checkout of its source has none.
   """
 
   alias SymphonyElixir.GitConfigCommands

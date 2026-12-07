@@ -8,20 +8,21 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?} -> {"host_id", "reported_at"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64)    -> the agent's binary
+      GET  /agent/runner/:tree/:arch  (darwin-arm64)              -> the runner release's tarball
 
   Enrolment trades the single-use token cloud-init carried for the agent's credential, answered
   once; every other call but the binary's needs that credential (`SymphonyElixirWeb.Plugs.AgentCredential`).
   The binary holds no secret, so it needs none: cloud-init downloads it before the agent enrols. The
   router keeps Phoenix from logging these calls' parameters (`log: false`). A refusal is
-  `{"error": {"code", "message"}}`: `401` for a token that cannot enrol, `404` for a secret or a
-  binary there is none of, `422` for the rest.
+  `{"error": {"code", "message"}}`: `401` for a token that cannot enrol, `404` for a secret, a
+  binary or a runner there is none of, `422` for the rest.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.AgentBinary
+  alias SymphonyElixir.Infrastructure.{AgentBinary, RunnerTarball}
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
 
@@ -75,6 +76,19 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       {:ok, path} ->
         conn
         |> put_resp_content_type("application/octet-stream")
+        |> send_file(200, path)
+
+      {:error, reason} ->
+        refuse(conn, 404, reason)
+    end
+  end
+
+  @spec runner(Conn.t(), map()) :: Conn.t()
+  def runner(conn, %{"tree" => tree, "arch" => arch}) do
+    case RunnerTarball.path(tree, arch) do
+      {:ok, path} ->
+        conn
+        |> put_resp_content_type("application/gzip", nil)
         |> send_file(200, path)
 
       {:error, reason} ->

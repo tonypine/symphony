@@ -67,6 +67,7 @@ defmodule SymphonyElixirWeb.Router do
     get("/manifest", AgentChannelController, :manifest, log: false)
     get("/secrets", AgentChannelController, :secret, log: false)
     post("/report", AgentChannelController, :report, log: false)
+    get("/runner/:tree/:arch", AgentChannelController, :runner, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)
     post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
   end

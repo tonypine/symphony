@@ -4,11 +4,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, RepoManifest, TicketEvents, WorkflowSource}
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.{Infrastructure, ManagedClone, RepoManifest, TicketEvents, WorkflowSource}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunnerRelease, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -63,11 +63,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
-      assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], image: nil, prompt: "Fix it."} = spec
+      assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/api/v1/runs/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
       assert spec.api_url == "https://symphony.test/api/v1/runs/run-1"
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
-      assert spec.runner_tree == RunnerRelease.current_tree()
+      assert spec.runner_tree == BuildInfo.runner_tree()
+      assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.runner_tree()
       refute spec |> Jason.encode!() |> String.contains?(token)
 
       assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
@@ -123,6 +124,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_host}
       assert Dispatcher.hold(@ticket) == {:no_host, :macos}
+    end
+
+    @tag manifest: "symphony"
+    test "a macOS run names the runner tree and no image: the host VM's image plays its part" do
+      host_id = host!("macos", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{host_id: ^host_id, image: nil, runner_tree: runner_tree} = RunStore.get_run_spec("run-1")
+      assert runner_tree == BuildInfo.runner_tree()
     end
 
     test "a kind whose hosts are all full is held for a slot" do

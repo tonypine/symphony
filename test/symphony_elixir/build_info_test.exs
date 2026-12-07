@@ -2,6 +2,9 @@ defmodule SymphonyElixir.BuildInfoTest do
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.RemoteRuns.RunnerRelease
+
+  @tree "0123456789ABCDEF0123456789ABCDEF01234567"
 
   setup do
     previous = Application.fetch_env(:symphony_elixir, :build)
@@ -43,5 +46,25 @@ defmodule SymphonyElixir.BuildInfoTest do
 
   test "short_sha abbreviates like Git" do
     assert BuildInfo.short_sha("d3d301b0123456789abcdef") == "d3d301b"
+  end
+
+  test "a released build runs remote runs with the runner tree it recorded, from its run image" do
+    Application.put_env(:symphony_elixir, :build, sha: nil, repo: nil, number: "168", runner_tree: " #{@tree} ")
+
+    assert BuildInfo.runner_tree() == String.downcase(@tree)
+    assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> String.downcase(@tree)
+  end
+
+  test "a build from a checkout runs the tree of the checkout's HEAD, the one RunnerRelease reads" do
+    for build <- [[runner_tree: nil], [runner_tree: "main"], []] do
+      Application.put_env(:symphony_elixir, :build, build)
+      assert BuildInfo.runner_tree() == RunnerRelease.current_tree()
+      assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> RunnerRelease.current_tree()
+    end
+  end
+
+  test "a tree names its image, and no tree has none" do
+    assert BuildInfo.run_image("abc123") == "ghcr.io/tonypine/symphony-run:abc123"
+    assert BuildInfo.run_image(nil) == nil
   end
 end
