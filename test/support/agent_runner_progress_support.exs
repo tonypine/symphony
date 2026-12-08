@@ -1,13 +1,10 @@
 defmodule SymphonyElixir.AgentRunnerProgressSupport do
   @moduledoc """
-  What the tests of how an agent run ends (`SymphonyElixir.AgentRunner`'s progress checks) share:
-  the coding-agent and GitHub stand-ins a run is given, and `run_issue!/2`, which runs the ticket
-  `issue-progress` through `AgentRunner.run/3` with them.
+  What the tests of how a coding run's end is decided (`SymphonyElixir.RunEnd`, through
+  `SymphonyElixir.RemoteRuns.FinishedRun`) share: the GitHub stand-in the decision is given, and
+  `finish_remote_run!/2`, which ends a remote run of the ticket `issue-progress`.
   """
 
-  alias SymphonyElixir.AgentRunner
-  alias SymphonyElixir.Config
-  alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.PrWatchSupport
@@ -17,153 +14,16 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   alias SymphonyElixir.Workflow
 
   import ExUnit.Assertions
-  import SymphonyElixir.TestSupport, only: [on_ticket_record: 1, ticket_signals: 1, write_workflow_file!: 2]
+  import SymphonyElixir.TestSupport, only: [ticket_signals: 1, write_workflow_file!: 2]
 
   @pr_url "https://github.com/example/repo/pull/337"
 
-  defmodule ProgressAgent do
-    # Coding-agent stand-in: every turn completes and is reported to the test, or, with
-    # `:progress_api_unreachable` set, ends as Claude's turn does when it can't reach the model API.
-    # `:progress_turn_hook` runs with the turn's options and the turn's ticket as `:turn_issue`, as a
-    # tool the agent calls would. A turn on
-    # a delegated step of the run's step list records the step passed, as the prompt asks
-    # (`SymphonyElixir.PhaseSteps`). `:progress_turn_extra` adds its fields to every turn's result,
-    # as the harness's `background_wait` (TP-1570).
-    def start_session(_workspace, opts) do
-      send(Application.fetch_env!(:symphony_elixir, :progress_agent_recipient), {:progress_session_started, opts})
-      {:ok, %{}}
-    end
-
-    def run_turn(_session, prompt, issue, opts) do
-      count = Application.get_env(:symphony_elixir, :progress_agent_turns, 0) + 1
-      Application.put_env(:symphony_elixir, :progress_agent_turns, count)
-      put_turn_phase(issue, count)
-      send(Application.fetch_env!(:symphony_elixir, :progress_agent_recipient), {:progress_turn, count})
-      if hook = Application.get_env(:symphony_elixir, :progress_turn_hook), do: hook.(Keyword.put(opts, :turn_issue, issue))
-      record_step(prompt, issue, opts)
-
-      case Application.get_env(:symphony_elixir, :progress_api_unreachable) do
-        %{} = info -> {:error, {:model_api_unreachable, info}}
-        nil -> {:ok, Map.merge(%{session_id: "sess-#{count}"}, Application.get_env(:symphony_elixir, :progress_turn_extra, %{}))}
-      end
-    end
-
-    def stop_session(_session), do: :ok
-
-    # The ticket's phase on its record once this turn ends: what the run reads after it.
-    defp put_turn_phase(issue, count) do
-      if states = Application.get_env(:symphony_elixir, :progress_states) do
-        SymphonyElixir.TestSupport.put_ticket_phase("default", issue.id, Enum.at(states, count - 1) || List.last(states))
-      end
-    end
-
-    defp record_step(prompt, issue, opts) do
-      with [_match, id] <- Regex.run(~r/This turn is the `(\w+)` step/, prompt),
-           true <- prompt =~ "End this step by recording `step.completed`" do
-        run_id = Keyword.get(opts, :run_id) || "run-progress"
-        payload = %{step_id: id, title: id, mode: "delegated", outcome: "passed"}
-        SymphonyElixir.TicketEvents.record("default", issue.id, "step.completed", payload, actor: {:agent, run_id, "implementation"}, run_id: run_id)
-      end
-    end
-  end
-
   defmodule ProgressGitHub do
-    # Stands in for GitHub.PullRequest.fetch_ci_status/2 and reports the configured PR head;
-    # `{:by_turn, results}` gives the result read after each turn (the last one repeats).
+    # Stands in for GitHub.PullRequest.fetch_ci_status/2 and reports the configured PR head.
     def fetch_ci_status(pr_url, _opts) do
       send(Application.fetch_env!(:symphony_elixir, :progress_agent_recipient), {:pr_head_fetched, pr_url})
-
-      case Application.fetch_env!(:symphony_elixir, :progress_pr_head_result) do
-        {:by_turn, results} -> Enum.at(results, Application.get_env(:symphony_elixir, :progress_agent_turns, 1) - 1) || List.last(results)
-        result -> result
-      end
+      Application.fetch_env!(:symphony_elixir, :progress_pr_head_result)
     end
-  end
-
-  # `heads` is the workspace HEAD at run start and after each turn (the last one repeats);
-  # `states` is the phase the ticket's record holds after each turn (the last one repeats); the record
-  # starts in `state`. `handoff` is a head the
-  # push and PR tool hooks already emitted the handoff signal for, as a run that pushed it would.
-  # `run_kind` runs the ticket as a run of that kind, as the orchestrator's `:run_profile` would, so a
-  # list under `phases` (`symphony_steps`) applies to a ticket in a coding state; with none, the run
-  # is a `landing` run (`SymphonyElixir.TestSupport.local_run_profile/0`), which ends on this
-  # Mac as every run here does.
-  def run_issue!(state, opts) do
-    heads = Keyword.fetch!(opts, :heads)
-
-    if handoff = Keyword.get(opts, :handoff),
-      do: :ok = SymphonyElixir.Handoff.emit("default", "issue-progress", %{head: handoff, branch: "auto/TP-337"})
-
-    states = Keyword.get(opts, :states, [state])
-    pr_url = Keyword.get(opts, :pr_url, @pr_url)
-    test_root = Path.join(System.tmp_dir!(), "symphony-agent-runner-progress-#{System.unique_integer([:positive])}")
-    workspace = Path.join(test_root, "TP-337")
-    File.mkdir_p!(workspace)
-    if setup_workspace = Keyword.get(opts, :workspace_setup), do: setup_workspace.(workspace)
-    reviewer? = Keyword.get(opts, :reviewer, false)
-
-    write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
-      workspace_root: test_root,
-      max_turns: Keyword.get(opts, :max_turns, 3),
-      auto_review: Keyword.get(opts, :auto_review, %{enabled: true}),
-      repos: Keyword.get(opts, :repos),
-      review_agent: if(reviewer?, do: %{enabled: true, kind: "codex", command: "reviewer app-server"})
-    )
-
-    # These tests follow how a run ends: a coding run's workspace holds no repository manifest, so the
-    # run is one agent session unless a test gives a kind `phases` takes a list.
-    if steps = Keyword.get(opts, :symphony_steps), do: append_symphony_steps!(steps)
-
-    issue =
-      Keyword.get(opts, :issue, %Issue{
-        id: "issue-progress",
-        identifier: "TP-337",
-        title: "Leave Rework",
-        description: "Fix the PR",
-        state: state,
-        repo_key: "default"
-      })
-
-    if pr_url, do: :ok = TicketPullRequest.record_created("default", "issue-progress", pr_url, "auto/TP-337")
-    SymphonyElixir.TestSupport.put_ticket_phase("default", issue.id, state)
-    Application.put_env(:symphony_elixir, :progress_states, states)
-
-    try do
-      AgentRunner.run(
-        on_ticket_record(issue),
-        Keyword.get(opts, :recipient),
-        [
-          workspace_path: workspace,
-          agent_module: ProgressAgent,
-          github: ProgressGitHub,
-          workspace_head_reader: fn ^workspace, nil -> at_turn(heads) end
-        ] ++ run_kind_opts(Keyword.get(opts, :run_kind)) ++ Keyword.get(opts, :runner_opts, [])
-      )
-    after
-      Application.delete_env(:symphony_elixir, :progress_states)
-      File.rm_rf(test_root)
-    end
-  end
-
-  # A coding kind goes to a host's sandbox, so a run given no kind runs as a kind that ends here.
-  defp run_kind_opts(nil), do: [run_profile: SymphonyElixir.TestSupport.local_run_profile()]
-  defp run_kind_opts(kind), do: [run_profile: hd(Config.runs(Config.settings!(), kind))]
-
-  def at_turn(values, offset \\ 0) do
-    Enum.at(values, turns() + offset) || List.last(values)
-  end
-
-  def turns, do: Application.get_env(:symphony_elixir, :progress_agent_turns, 0)
-
-  def append_symphony_steps!(yaml) do
-    path = Workflow.symphony_file_path()
-    tmp = "#{path}.tmp-#{System.unique_integer([:positive])}"
-    File.write!(tmp, File.read!(path) <> "\n" <> yaml)
-    File.touch!(tmp, System.os_time(:second) + 2)
-    File.rename!(tmp, path)
-    Cache.clear()
-    SymphonyElixir.TestSupport.settle_config_cache!([path])
   end
 
   def designed_repos do
@@ -180,10 +40,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     assert [%{name: ^name, details: ^details} | _rest] = ticket_signals("issue-progress")
   end
 
-  # Another run on the same ticket: its turns count from zero, and the pause a park set is lifted, as
-  # a person's Unblock lifts it.
+  # Another run on the same ticket: the pause a park set is lifted, as a person's Unblock lifts it.
   def next_run do
-    Application.delete_env(:symphony_elixir, :progress_agent_turns)
     {:ok, _pause} = Pauses.clear_reasons({:ticket, "default", "issue-progress"}, fn _reason -> true end, by: Pauses.director())
   end
 
@@ -218,13 +76,14 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   A remote run of the ticket `issue-progress` that ended as `opts` say, decided as Symphony decides
   it (`SymphonyElixir.RemoteRuns.FinishedRun`): its `run.finished` report goes through
   `SymphonyElixir.RemoteRuns.Report.apply/2` with the clone's facts, and the decision runs at once
-  with the stand-ins `run_issue!/2` gives an in-app run. Answers what `FinishedRun.decide/2` answers.
+  with this module's GitHub stand-in. Answers what `FinishedRun.decide/2` answers.
 
   `opts`: `start_head` and `head` (the head the walk started from and ended on, `head` defaulting to
   `start_head`), `pushed_head` (default `head`), `clean`, `unpushed_commits`, `took_base`,
   `handed_off` (the list ends on the `handoff` step, true by default), `outcome` (`passed`), `run_id`
-  (a new one by default), and
-  `run_issue!/2`'s `pr_url`, `handoff`, `issue`, `repos`, `auto_review` and `runner_opts`.
+  (a new one by default), `pr_url` (the ticket's PR, recorded), `handoff` (a head the push hooks
+  already handed off), `issue`, `repos`, `auto_review`, `runner_opts` (the decision's options) and
+  `at_run_end` (decide in the task the run's end starts, as `Report` does).
   """
   def finish_remote_run!(state, opts) do
     start_head = Keyword.get(opts, :start_head)

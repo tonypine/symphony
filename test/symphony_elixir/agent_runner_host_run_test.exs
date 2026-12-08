@@ -1,16 +1,17 @@
 defmodule SymphonyElixir.AgentRunnerHostRunTest do
   # Where SymphonyElixir.AgentRunner runs a ticket's run: a coding run (implementation, rework,
-  # CI fix) goes to a host's sandbox (SymphonyElixir.RemoteRuns.HostRun) and builds nothing on this
+  # CI fix, review feedback) goes to a host's sandbox (SymphonyElixir.RemoteRuns.HostRun) and builds nothing on this
   # Mac; its task ends as Symphony read the run's end.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.HostDispatchDouble
   alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.RunKind
 
   setup do
     test_root = Path.join(System.tmp_dir!(), "symphony-agent-runner-host-#{System.unique_integer([:positive])}")
     workspace_root = Path.join(test_root, "workspaces")
-    active = ["Todo", "In Progress", "Rework", "CI Fix"]
+    active = ["Todo", "In Progress", "Rework", "CI Fix", "Merging"]
     write_workflow_file!(Workflow.workflow_file_path(), workspace_root: workspace_root, tracker_active_states: active)
     HostDispatchDouble.install()
     on_exit(fn -> File.rm_rf(test_root) end)
@@ -39,6 +40,19 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
       assert issue_id == issue.id
       assert is_binary(spec[:prompt])
 
+      :ok = HostRun.notify_end(run_id, :decided)
+      assert Task.await(task, 5_000) == :ok
+      refute File.exists?(Path.join([ctx.workspace_root, "default", issue.identifier]))
+    end
+  end
+
+  test "no coding kind runs here: a run given any coding kind's profile goes to a host, whatever the ticket's phase", ctx do
+    for kind <- RunKind.coding_kinds() do
+      issue = issue("TP-#{kind}-profile", "Merging")
+      run_id = "run-profile-#{kind}"
+      task = start_run(issue, run_id, nil, run_profile: hd(Config.runs(Config.settings!(), kind)))
+
+      assert_receive {:host_dispatched, ^run_id, _ticket, ^kind, _spec}, 5_000
       :ok = HostRun.notify_end(run_id, :decided)
       assert Task.await(task, 5_000) == :ok
       refute File.exists?(Path.join([ctx.workspace_root, "default", issue.identifier]))

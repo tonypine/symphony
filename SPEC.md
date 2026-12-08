@@ -107,8 +107,9 @@ Important boundary:
    - Cleans workspaces for terminal issues.
 
 6. `Agent Runner`
-   - Sends a coding run (implementation, rework, CI fix) to a host's sandbox and waits for its end
-     (Section 10.0); the steps below are a run on the Mac.
+   - Sends a coding run (implementation, rework, CI fix, review feedback) to a host's sandbox and
+     waits for its end (Section 10.0); no coding run runs on the Mac. The steps below are a run of
+     another kind on the Mac (landing).
    - Creates workspace.
    - Builds prompt from issue + workflow template.
    - Launches the configured coding-agent adapter.
@@ -585,8 +586,8 @@ Agent runs, the orchestrator and status reporting take a ticket's PR from this r
 spec says a run's or a ticket's "attached PR", it means the PR the record answers:
 
 - The agent run: the renamed-team-key PR head the workspace syncs to, the PR known at dispatch, the
-  post-turn checks (the quiet hand-off on the PR head, the CI wait on a pushed head, a `Rework` that
-  is done, the landing run's CI wait, the run's progress key) and the idle-park note. A
+  landing run's CI wait, the checks that decide a coding run's end on a host (the quiet hand-off on
+  the PR head, the CI wait on a pushed head, a `Rework` that is done) and the idle-park note. A
   run whose ticket had a PR at dispatch logs a warning naming the issue when the record no longer
   answers one.
 - The orchestrator: running and completed run entries, the run records it persists, watching
@@ -5168,11 +5169,11 @@ Protocol source of truth:
 ### 10.0 Where a Run Executes
 
 In the Elixir implementation, a coding run (`implementation`, `rework`, `ci_fix`, `review_feedback`) executes on a
-host's sandbox, never on the Mac; every other kind runs on the Mac under the contract below.
+host's sandbox, never on the Mac: a run given a coding kind goes to a host whatever the ticket's
+phase, and nothing starts one on the Mac. Every other kind runs on the Mac under the contract below.
 
-- The orchestrator's agent task claims the ticket, builds the run's first-turn prompt (the prompt a
-  coding run on the Mac opened with, without the step-list line: the runner adds each step's
-  section) and sends a run spec to a host. The spec carries the ticket, the repository's manifest,
+- The orchestrator's agent task claims the ticket, builds the run's first-turn prompt (without the
+  step-list line: the runner adds each step's section) and sends a run spec to a host. The spec carries the ticket, the repository's manifest,
   the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
@@ -5193,8 +5194,7 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   resets (a minute later when the tracker does not answer). A park whose note the tracker refused
   stands, and its deferred decision posts the note.
 - A passed run's pending review comments are completed as its `run.finished` arrives, before its
-  end is decided, as a run on the Mac completes them when it ends: a comment the run answered holds
-  no wait.
+  end is decided: a comment the run answered holds no wait.
 - A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
   committed in the sandbox once the agent's process group has exited.
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the

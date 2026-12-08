@@ -92,8 +92,6 @@ defmodule SymphonyElixir.MixProject do
           SymphonyElixir.Learnings.Store,
           SymphonyElixir.RunStore,
           SymphonyElixir.AgentRunner,
-          # Moved out of AgentRunner unchanged, with its untested branches.
-          SymphonyElixir.RunEnd,
           SymphonyElixir.ReviewAgent,
           SymphonyElixir.AuditLog,
           SymphonyElixir.ReviewAgent.Context,

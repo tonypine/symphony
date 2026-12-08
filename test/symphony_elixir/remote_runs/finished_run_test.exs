@@ -95,6 +95,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         assert {"run.awaiting", %{reason: "Review comments on the pull request wait for the ticket's next run", ends_on: "next_run"}} = remote_decision()
       end
     end
+
+    test "whose PR head can't be read moves nothing and waits on GitHub" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:error, :gh_unavailable})
+
+      log = capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-rework") == :awaiting end)
+
+      assert log =~ "Could not read the PR head for rework issue_id=issue-progress issue_identifier=TP-337"
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert {"run.awaiting", %{reason: "GitHub could not be read for the ticket's pull request"}} = remote_decision()
+    end
   end
 
   describe "a run whose list ends on the handoff step" do
@@ -821,6 +831,27 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert log =~ "No CI Fix origin recorded for issue_id=issue-progress issue_identifier=TP-337"
     end
+
+    test "a repair whose return move fails records the run's decision failed" do
+      :ok = put_pending_ci_failure(approved: true)
+      :ok = SymphonyElixir.CiFix.record_origin("default", "issue-progress", "Code Review")
+      pr_head("sha-same", @green_checks)
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+
+      capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :failed end)
+
+      assert {"run.decided", %{result: "failed"}} = remote_decision()
+      assert SymphonyElixir.CiFix.origin("issue-progress") == "Code Review"
+    end
+
+    test "a run with no CI failure or conflict on record that pushed nothing is parked on a green head" do
+      pr_head("sha-same", @green_checks)
+
+      capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :decided end)
+
+      assert idle_parked?()
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+    end
   end
 
   describe "a merge-conflict run that pushes nothing" do
@@ -1035,6 +1066,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert {"run.awaiting", %{reason: "CI passed on the run's head; the ticket waits where it is", ends_on: "next_run"}} = remote_decision()
       # The ticket's landing run is not held behind the wait.
       assert HostRunHold.reason("issue-progress") == nil
+    end
+
+    test "landing whose CI can't be read is not held on CI: it waits on GitHub" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:error, :gh_unavailable})
+
+      log = capture_log(fn -> finish_remote_run!("Merging", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) end)
+
+      assert log =~ "Could not read CI status for landing issue_id=issue-progress issue_identifier=TP-337"
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert {"run.awaiting", %{reason: "GitHub could not be read for the ticket's pull request"}} = remote_decision()
     end
   end
 

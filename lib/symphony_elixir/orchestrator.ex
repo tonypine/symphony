@@ -1147,7 +1147,6 @@ defmodule SymphonyElixir.Orchestrator do
         remember_completed_run(state, issue_id, running_entry)
 
       false ->
-        complete_pr_review_comment_cursor(issue_id, running_entry_repo_key(running_entry))
         complete_active_agent_run(state, issue_id, running_entry, session_id)
     end
   end
@@ -1171,7 +1170,6 @@ defmodule SymphonyElixir.Orchestrator do
   # by the lift itself. Its claim is released, so nothing else waits on it.
   defp handle_held_agent_exit(%State{} = state, issue_id, running_entry, session_id) do
     persist_run_completion(running_entry, "success", nil)
-    complete_pr_review_comment_cursor(issue_id, running_entry_repo_key(running_entry))
     Logger.info("Agent task completed for issue_id=#{issue_id} session_id=#{session_id}; its ticket is held, so no continuation is scheduled")
 
     state
@@ -8777,19 +8775,6 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp persist_run_completion(_running_entry, _status, _error), do: :ok
-
-  defp complete_pr_review_comment_cursor(issue_id, repo_key) when is_binary(issue_id) do
-    case PrReviewPoller.complete_pending_reviewer_comments(issue_id, repo_key_opt(repo_key)) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Failed to complete pending PR review comments issue_id=#{issue_id}: #{inspect(reason)}")
-        :ok
-    end
-  end
-
-  defp complete_pr_review_comment_cursor(_issue_id, _repo_key), do: :ok
 
   defp persist_quality_eval_async(%{run_id: run_id} = running_entry, status, error)
        when is_binary(run_id) and is_binary(status) do

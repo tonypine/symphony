@@ -16,6 +16,7 @@ defmodule SymphonyElixir.AgentRunner do
     AgentTools.Linear.CommentRegistry,
     AgentTools.TicketRepo,
     AuditLog,
+    CiPoller,
     ClosedPullRequest,
     CodeReview,
     Conductor.Steer,
@@ -60,6 +61,7 @@ defmodule SymphonyElixir.AgentRunner do
     Verification,
     Workspace,
     WorkspaceCleanup,
+    WorkspaceHead,
     WorkspaceRebuild,
     WorkspaceSync
   }
@@ -812,12 +814,11 @@ defmodule SymphonyElixir.AgentRunner do
         codex_update_recipient: codex_update_recipient,
         opts: run_opts,
         worker_host: worker_host,
-        progress: RunEnd.initial_progress(workspace, worker_host, issue, run_opts),
         dispatch_pr_url: ticket_pr_url(issue, run_opts),
         walk: walk
       }
 
-      send_start_head(codex_update_recipient, issue, run_context.progress.start_head)
+      send_start_head(codex_update_recipient, issue, read_workspace_head(workspace, worker_host, run_opts))
 
       try do
         start_walk(agent_module, run_context, max_turns)
@@ -1080,31 +1081,79 @@ defmodule SymphonyElixir.AgentRunner do
   defp resume_opts(%{resume_session_id: session_id}), do: [resume_session_id: session_id]
   defp resume_opts(_run_context), do: []
 
+  # A run here is never a coding run (those run on hosts, `SymphonyElixir.RunKind.host_kinds/0`), so
+  # no coding rule decides its end: it goes on while its ticket is active, up to `agent.max_turns`,
+  # and a landing run ends early on its PR head's pending checks (`merging_ci_pending?/2`).
   defp continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn_number, max_turns) do
     case continue_with_issue?(issue, opts, run_context) do
       {:continue, refreshed_issue} ->
-        run_context = RunEnd.track_turn_progress(run_context, refreshed_issue)
+        cond do
+          merging_ci_pending?(refreshed_issue, run_context) ->
+            :ok
 
-        case RunEnd.decide_after_turn(refreshed_issue, run_context) do
-          :continue when turn_number < max_turns ->
+          turn_number < max_turns ->
             run_context = %{run_context | issue: refreshed_issue}
             continue_active_issue(agent_module, app_session, run_context, refreshed_issue, turn_number, max_turns)
 
-          :continue ->
+          true ->
             Logger.info("Reached agent.max_turns for #{issue_context(refreshed_issue)} with issue still active; returning control to orchestrator")
-
             :ok
-
-          result ->
-            result
         end
 
-      {:done, refreshed_issue} ->
-        RunEnd.forget_rework_base_outside_rework(refreshed_issue, opts)
-
-      {:error, reason} ->
-        {:error, reason}
+      {:done, _refreshed_issue} ->
+        :ok
     end
+  end
+
+  # A landing agent that ends its turn while the PR head's checks are pending would only spend
+  # turns finding them still pending. End the run and tell the orchestrator, which holds the
+  # issue in `Merging` until the CI poller sees that head settle. Only the checks the base branch
+  # requires count, when it requires any, and none once the poller let the head past them (see
+  # `CiPoller.landing_action/1`).
+  defp merging_ci_pending?(%Issue{} = issue, %{opts: opts} = run_context) do
+    pr_url = ticket_pr_url(issue, opts)
+
+    if merging_state?(issue.state) and is_binary(pr_url) do
+      github = Keyword.get(opts, :github, PullRequest)
+
+      case github.fetch_ci_status(pr_url, cwd: run_context.workspace, required_checks: true) do
+        {:ok, ci_status} ->
+          wait_for_merging_ci?(issue, pr_url, ci_status, run_context)
+
+        {:error, reason} ->
+          Logger.warning("Could not read CI status for landing #{issue_context(issue)}; continuing reason=#{inspect(reason)}")
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp wait_for_merging_ci?(issue, pr_url, ci_status, run_context) do
+    ci_status = CiPoller.put_rerun_pending(ci_status, issue.id, pending_lookup_opts(issue, run_context.opts))
+
+    if CiPoller.landing_action(ci_status) == :pending do
+      commit_sha = Map.get(ci_status, :commit_sha)
+      Logger.info("Stopping landing run for #{issue_context(issue)}; waiting for CI on #{commit_sha}")
+      send_merging_ci_wait(run_context.codex_update_recipient, issue, %{commit_sha: commit_sha, pr_url: pr_url})
+      true
+    else
+      false
+    end
+  end
+
+  defp send_merging_ci_wait(recipient, %Issue{id: issue_id}, wait) when is_pid(recipient),
+    do: send(recipient, {:merging_ci_wait, issue_id, wait})
+
+  defp send_merging_ci_wait(_recipient, _issue, _wait), do: :ok
+
+  defp merging_state?(state_name) when is_binary(state_name), do: normalize_issue_state(state_name) == "merging"
+  defp merging_state?(_state_name), do: false
+
+  # The head the run's workspace holds; tests stand in for git with `workspace_head_reader`.
+  defp read_workspace_head(workspace, worker_host, opts) do
+    reader = Keyword.get(opts, :workspace_head_reader, &WorkspaceHead.read/2)
+    reader.(workspace, worker_host)
   end
 
   # The workspace can be removed mid-turn (for example by PR-merge cleanup) and
@@ -1210,12 +1259,11 @@ defmodule SymphonyElixir.AgentRunner do
   defp remember_turn_session(run_context, _turn_session), do: run_context
 
   # A turn whose agent ended its message while a background command of its own still ran, and
-  # whose harness waited for it, is not idle (TP-1570): `track_turn_progress/2` does not count it,
-  # unless the wait reached its bound, which the ticket's history says.
+  # whose harness waited for it to its bound (TP-1570), says so in the ticket's history.
   defp remember_background_wait(run_context, issue, turn_session) do
     wait = Map.get(turn_session, :background_wait)
     if match?(%{outcome: :bound}, wait), do: record_background_wait_bound(issue, run_context, wait)
-    Map.put(run_context, :background_wait, wait)
+    run_context
   end
 
   defp record_background_wait_bound(%Issue{id: issue_id} = issue, %{opts: opts}, wait) when is_binary(issue_id) do
@@ -1420,7 +1468,7 @@ defmodule SymphonyElixir.AgentRunner do
       {:go_on, _on_fail} ->
         case PhaseSteps.next(walk.steps, step, :passed) do
           {:ok, next_step} -> resume_at(agent_module, run_context, next_step, nil, turn_number, max_turns)
-          :end -> end_machine_walk(run_context, nil)
+          :end -> :ok
         end
 
       {:words, {:ok, %{mode: mode} = on_fail}} when mode != "machine" ->
@@ -1467,26 +1515,11 @@ defmodule SymphonyElixir.AgentRunner do
       {:paused, paused, question_id} ->
         pause_walk(agent_module, run_context, paused, question_id, turn_number, max_turns)
 
-      {:end, carry} ->
+      {:end, _carry} ->
         Logger.info("Step list of #{issue_context(run_context.issue)} ended after its machine steps; ending the run")
-        end_machine_walk(run_context, carry)
+        :ok
     end
   end
-
-  # A list that ends on a machine `handoff` step pushed with its own command, past the tool hooks, and
-  # no agent turn follows to reach the post-turn handoff. The run that pushed the head moves the ticket,
-  # by the rules a post-turn handoff follows. The step may have run long with the slot free, so the ticket's
-  # record is read again first. A step that failed (`carry`) or another last step hands nothing off.
-  defp end_machine_walk(%{walk: %{steps: steps}, issue: issue} = run_context, nil) do
-    with %{id: "handoff"} <- List.last(steps),
-         {:ok, %Issue{} = recorded_issue} <- recorded_issue(issue) do
-      RunEnd.hand_off_machine_head(recorded_issue, run_context)
-    else
-      _no_handoff -> :ok
-    end
-  end
-
-  defp end_machine_walk(_run_context, _failed_step), do: :ok
 
   defp next_walk_turn(agent_module, app_session, run_context, false, turn_number, max_turns) when not is_nil(app_session),
     do: do_run_codex_turns(agent_module, app_session, Map.delete(run_context, :fresh_session), turn_number + 1, max_turns)
@@ -1668,7 +1701,7 @@ defmodule SymphonyElixir.AgentRunner do
           Logger.info("Stopping agent run for #{issue_context(refreshed_issue)}; it waits on a hold or on its decision request")
           {:done, refreshed_issue}
         else
-          continue_unheld_issue?(issue, refreshed_issue, run_context)
+          continue_unheld_issue?(refreshed_issue)
         end
 
       :none ->
@@ -1678,12 +1711,8 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp continue_with_issue?(issue, _opts, _run_context), do: {:done, issue}
 
-  defp continue_unheld_issue?(%Issue{} = issue, %Issue{} = refreshed_issue, run_context) do
+  defp continue_unheld_issue?(%Issue{} = refreshed_issue) do
     cond do
-      RunEnd.post_pr_quiet_continuation?(issue, refreshed_issue, run_context) ->
-        Logger.info("Stopping agent run for #{issue_context(refreshed_issue)} after PR opened; waiting for review, CI, or manual rework signal")
-        RunEnd.hand_off_quiet_pr_head(issue, refreshed_issue, run_context)
-
       waiting_on_sub_issues?(refreshed_issue) ->
         Logger.info("Stopping agent run for #{issue_context(refreshed_issue)}; waiting for its open sub-issues")
         {:done, refreshed_issue}
