@@ -1101,7 +1101,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "Design (judge every screen and UI change against it, in this order):"
       assert prompt =~ "this ticket's and the parent's documents with `linear_get_document`"
       assert prompt =~ "the parent's are under `parentDocuments`"
-      assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this worktree."
+      assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout."
       assert prompt =~ "- `/tmp/symphony-qa-x/design/TP-243-screens.html` (attached to TP-243)"
       refute prompt =~ "No HTML screens or image files are attached"
 
@@ -1586,6 +1586,27 @@ defmodule SymphonyElixir.QaAgentTest do
              """
 
       refute QaAgent.prompt(job(), nil) =~ "actions/runs"
+    end
+
+    test "an epic review on a host judges CI by the runs Symphony passed in, and names no worktree, gh or Mac QA tool" do
+      epic = issue(%{id: "issue-epic", identifier: "TP-243", title: "Epic", description: "- [ ] make all is green"})
+      red = %{id: "7", workflow_name: "CI", status: "completed", conclusion: "failure", url: "https://ci/7", created_at: nil}
+      unnamed = %{id: "8", workflow_name: nil, status: nil, conclusion: nil, url: nil, created_at: nil}
+      on_host = fn runs -> QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main", on_host: true, ci_runs: runs, playbooks: []}), nil) end
+
+      prompt = on_host.([red, unnamed])
+      assert prompt =~ "- CI: completed, conclusion `failure`, https://ci/7"
+      assert prompt =~ "- a workflow: unknown, conclusion `none`, no URL"
+      assert prompt =~ "the run's fresh, disposable checkout in a sandbox on a host"
+      assert prompt =~ "Symphony stops anything still running in the\nsandbox"
+
+      for text <- ["worktree", "gh run", "api.github.com", "github_ci_log", "linear_attach_file", "qa_android_", "qa-evidence"] do
+        refute prompt =~ text, "the host form names #{text}"
+      end
+
+      assert on_host.([]) =~ "CI runs: none; CI has no run for this commit."
+      assert on_host.(nil) =~ "CI runs: Symphony could not read the runs on this commit."
+      assert QaAgent.prompt(job(%{on_host: true}), nil) =~ "checkout in a sandbox on a host"
     end
 
     test "a PR pass skips a criterion only an agent-protected path can meet once it is handed off, and fails a missing unprotected change" do

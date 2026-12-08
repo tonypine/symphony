@@ -93,7 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
         run_id: job.run_id,
         repo_key: repo_key,
         run_profile: %{Keyword.fetch!(opts, :run_profile) | kind: :qa},
-        host_prompt: QaAgent.prompt(job, QaAgent.parent(issue)) <> "\n\n" <> @host_section,
+        host_prompt: QaAgent.prompt(Map.put(job, :on_host, true), QaAgent.parent(issue)) <> "\n\n" <> @host_section,
         qa: pass,
         qa_steps: Keyword.get_lazy(opts, :qa_steps, fn -> PhaseSteps.steps(:qa) end),
         branch: "qa/#{issue.identifier}"

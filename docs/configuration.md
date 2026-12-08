@@ -4765,7 +4765,8 @@ others to the implementation runs.
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |
 | `github_merge_pull_request` | Squash-merges it, only in `Merging` with every check green. |
 
-The epic review uses `github_ci_log` to name why CI failed on the commit it reviews, and Symphony
+The epic review uses `github_ci_log` to name why CI failed on the commit it reviews (on a host,
+where the sandbox has no GitHub tools, its prompt lists the CI runs Symphony read instead), and Symphony
 quotes the same log (failed steps, annotations, the last 60 lines of each failed job) in the
 follow-up it files for that CI. The CI Fix run gets the failed log in its prompt, as before.
 

@@ -2373,7 +2373,10 @@ with `ui_catalog_list` and opened with `ui_open` `{component, state}`.
 
 The epic review's pass goes to a host the same way when the products have an app environment
 (`QaPass.review_epic/3`): at the head of the base branch, which Symphony's clone keeps, with the
-epic review's prompt. Its run's end is not applied as a ticket's QA verdict: it is handed back to
+epic review's prompt in its host form. That form names the run's sandbox checkout, not a worktree,
+lists the CI runs Symphony read on the commit before the pass (workflow, status, conclusion, URL, or
+that they could not be read) in place of `gh` and `github_ci_log`, which the sandbox lacks, and asks
+for the paths the `ui_*` tools answered as evidence. Its run's end is not applied as a ticket's QA verdict: it is handed back to
 the epic review that waits on it, which judges it as a pass on the Mac (verdict, gaps, evidence, a
 host fault as the block's cause), and recorded as decided. A run that could not start or did not
 end as a pass is the review's error: no verdict is recorded and the epic stays in `Epic Review`

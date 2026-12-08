@@ -317,8 +317,7 @@ defmodule SymphonyElixir.EpicReview do
       nil ->
         case ci_gate(issue, workspace, context.sha, opts) do
           {:wait, runs} -> %{ci_pending: %{sha: context.sha, runs: runs}}
-          {:proceed, nil} -> run_qa_agent(issue, workspace, context, settings, opts, checks, started_at)
-          {:proceed, check} -> run_qa_agent(issue, workspace, context, settings, opts, checks ++ [check], started_at)
+          {:proceed, check, runs} -> run_qa_agent(issue, workspace, Map.put(context, :ci_runs, runs), settings, opts, checks ++ List.wrap(check), started_at)
         end
     end
   end
@@ -355,20 +354,24 @@ defmodule SymphonyElixir.EpicReview do
   # (`SymphonyElixir.EpicReview.CiRerun`), and the review waits for that rerun too. Anything that
   # keeps the wait from being sure is not waited on, and the review runs as it would without the
   # wait: runs that cannot be read, and a run still unfinished after `MainCi.stuck_seconds/0`, which
-  # the agent then reports.
+  # the agent then reports. The runs it read go on to the pass (nil when they could not be read): a
+  # pass on a host reads no CI itself.
   defp ci_gate(issue, workspace, sha, opts) do
     case PullRequest.list_commit_runs(sha, [cwd: workspace] ++ Keyword.take(opts, [:gh_runner])) do
       {:ok, runs} ->
         case pending_ci_runs(runs, opts) do
-          [] -> ci_settled(issue, sha, runs, workspace, opts)
+          [] -> issue |> ci_settled(sha, runs, workspace, opts) |> with_runs(runs)
           pending -> {:wait, pending}
         end
 
       {:error, reason} ->
         Logger.warning("Epic review could not read CI on #{short_sha(sha)}; reviewing without waiting for it: #{inspect(reason)}")
-        {:proceed, nil}
+        {:proceed, nil, nil}
     end
   end
+
+  defp with_runs({:proceed, check}, runs), do: {:proceed, check, runs}
+  defp with_runs({:wait, _runs} = wait, _all_runs), do: wait
 
   # No workflow run on the commit is still going: CI settled, so a CI-wait reason left on the pause
   # clears (`SymphonyElixir.CiWait`) before a red run is judged for a rerun.
@@ -381,7 +384,7 @@ defmodule SymphonyElixir.EpicReview do
 
   defp run_label(run), do: "#{run.workflow_name || "a workflow"} (#{run.url || run.id})"
 
-  defp agent_job(issue, workspace, %{sha: sha, base_ref: base_ref}, settings, opts, playbooks) do
+  defp agent_job(issue, workspace, %{sha: sha, base_ref: base_ref} = context, settings, opts, playbooks) do
     %{
       issue: issue,
       # The QA agent's epic-review mode: the epic itself is the issue under test, at the head of the
@@ -390,6 +393,7 @@ defmodule SymphonyElixir.EpicReview do
       epic_checks: Enum.map(plan_checks(issue), &Map.take(&1, [:id, :statement])),
       base_ref: base_ref,
       sha: sha,
+      ci_runs: Map.get(context, :ci_runs),
       workspace_path: workspace,
       repo_key: repo_key(issue, opts),
       run_id: epic_run_id(issue, opts, sha),

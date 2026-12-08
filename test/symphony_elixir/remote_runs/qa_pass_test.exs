@@ -7,6 +7,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   import SymphonyElixir.QaVerificationSupport
 
   alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, QaPass}
 
@@ -351,7 +352,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
         workspace_path: System.tmp_dir!(),
         repo_key: @repo_key,
         run_id: "run-epic",
-        playbooks: SymphonyElixir.QaAgent.Selection.playbooks(%{playbooks: %{}}),
+        playbooks: Selection.playbooks(%{playbooks: %{}}),
         token_limit: nil,
         run_profile: @profile
       }
@@ -381,6 +382,20 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       refute_received {:qa_head, _source}
     end
 
+    test "carries the epic prompt's host form: a sandbox checkout, the CI runs Symphony read, no worktree and no gh" do
+      pass_end = %{verdict: @passed, gaps: [], app_started: true, error: nil, faults: [], files: %{}}
+      assert {{:ok, _result}, opts} = await_epic({:pass, pass_end})
+      prompt = String.replace(opts[:prompt], ~r/\s+/, " ")
+
+      assert prompt =~ "checkout in a sandbox on a host"
+      assert prompt =~ "CI runs: Symphony could not read the runs on this commit."
+      assert prompt =~ "## This pass runs on a host"
+      refute prompt =~ "worktree"
+      refute prompt =~ "gh run"
+      refute prompt =~ "github_ci_log"
+      refute prompt =~ "qa_android_"
+    end
+
     test "a run that ended without a verdict, or whose host could not give what it needed, is a block naming why" do
       pass_end = %{verdict: nil, gaps: [], app_started: false, error: "the sandbox ran out of memory", faults: [], files: %{}}
       assert {{:ok, %{result: result}}, _opts} = await_epic({:pass, pass_end})
@@ -405,7 +420,9 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       HostDispatchDouble.qa_on_host(true)
       agent_job = Map.put(epic_job(), :workspace_path, Path.join(System.tmp_dir!(), "no-such-epic-workspace"))
 
-      capture_log(fn -> QaPass.review_epic(agent_job, settings!(), run_profile: @profile, qa_on_host: false, git: fn _args, _cwd -> {"no", 1} end) end)
+      refused_git = fn _args, _cwd -> {"no", 1} end
+      opts = [run_profile: @profile, qa_on_host: false, git: refused_git]
+      capture_log(fn -> QaPass.review_epic(agent_job, settings!(), opts) end)
       refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
     end
 

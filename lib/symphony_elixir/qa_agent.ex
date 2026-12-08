@@ -87,6 +87,7 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
+  alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PathSafety, PromptSafety, QaDriver, QaModeContract, ReviewAgent}
@@ -166,6 +167,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:epic_review) => boolean(),
           optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
           optional(:base_ref) => String.t(),
+          optional(:on_host) => boolean(),
+          optional(:ci_runs) => [PullRequest.workflow_run()] | nil,
           optional(:journey) => %{
             required(:source) => String.t(),
             required(:text) => String.t() | nil,
@@ -332,7 +335,7 @@ defmodule SymphonyElixir.QaAgent do
                          "status": "pass" | "fail" | "blocked" | "skipped"{{unprovable_status}},
                          "details": "<command and the relevant output, or what you saw>",
                          "environment": "fixture" | "live",
-                         "evidence": ["<linear_attach_file URL or qa-evidence/ path>"]{{checklist_field}}
+                         "evidence": ["{{evidence_entry}}"]{{checklist_field}}
                        }
                      ],
                      "findings": [
@@ -341,7 +344,7 @@ defmodule SymphonyElixir.QaAgent do
                          "viewport": "<the window size it shows at, when it is about layout>",
                          "expected": "<what the ticket says should happen>",
                          "actual": "<what happened instead>",
-                         "evidence": ["<linear_attach_file URL or qa-evidence/ path>"]
+                         "evidence": ["{{evidence_entry}}"]
                        }
                      ],
                      "reason": "<required for blocked>",
@@ -354,7 +357,7 @@ defmodule SymphonyElixir.QaAgent do
                    it.
                    """,
                    PromptTerms.terms(),
-                   keep: ~w(unprovable_status checklist_field scope_field)
+                   keep: ~w(unprovable_status checklist_field scope_field evidence_entry)
                  )
 
   @doc """
@@ -381,17 +384,7 @@ defmodule SymphonyElixir.QaAgent do
 
     #{test_suite_rule(job)}
     #{journey_section(job)}
-    Write every artifact (transcripts, logs, screenshots) under `#{@evidence_dir}/` in this worktree
-    or under `$TMPDIR`. Attach the files reviewers need with `linear_attach_file` and list the
-    returned URLs as evidence.
-
-    Stop every process you start before you answer. Where you can, run servers and other
-    long-running commands in the foreground with a time limit (the command's own timeout option, or
-    `timeout` where it is installed) instead of `nohup`, `setsid` or `&`: the sandbox may not let you
-    stop a detached process later. Symphony stops anything still running from this worktree or
-    `$TMPDIR` when the pass ends.
-
-    #{device_rule()}
+    #{evidence_and_process_rules(job)}
 
     Issue:
     Identifier: #{issue.identifier}
@@ -665,8 +658,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Every sub-ticket of this epic has merged, and the epic now has to close itself: verify that the
     merged result on `#{Map.get(job, :base_ref)}` delivers what the epic's plan describes, judged
-    from the user's point of view, and report what happened. You are in a fresh, disposable worktree
-    checked out at `#{job.sha}`, the head of `#{Map.get(job, :base_ref)}`. Do not edit tracked files,
+    from the user's point of view, and report what happened. You are in #{checkout(job)} checked out
+    at `#{job.sha}`, the head of `#{Map.get(job, :base_ref)}`. Do not edit tracked files,
     commit, push, open PRs, move issues, or post comments: Symphony writes the review report from
     your verdict, files every gap as a follow-up sub-ticket in `Todo`, and moves the epic itself.\
     """
@@ -677,8 +670,8 @@ defmodule SymphonyElixir.QaAgent do
     You are the QA agent in Symphony's QA state.
 
     The executor agent opened a PR for this Linear issue and CI is green. Test the change the way a
-    user would and report what happened. You are in a fresh, disposable worktree checked out at the
-    PR head `#{job.sha}`. Do not edit tracked files, commit, push, open PRs, move the issue, or post
+    user would and report what happened. You are in #{checkout(job)} checked out at the PR head
+    `#{job.sha}`. Do not edit tracked files, commit, push, open PRs, move the issue, or post
     comments: Symphony moves the issue and writes the QA report from your verdict.\
     """
   end
@@ -695,6 +688,34 @@ defmodule SymphonyElixir.QaAgent do
     Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI already
     ran them green on this PR head. Build only what you need to use the change, and judge it by what
     a user sees.\
+    """
+  end
+
+  defp base_head_test_rule(%{on_host: true} = job) do
+    base_ref = Map.get(job, :base_ref)
+
+    """
+    Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs
+    them on every merge to `#{base_ref}`. Judge a criterion that asks for tests, coverage or CI to
+    pass by CI's runs on `#{job.sha}`, the commit you are on. Symphony read them before this pass;
+    this sandbox has no `gh` and no GitHub access, so judge by this list only:
+
+    #{ci_runs_text(Map.get(job, :ci_runs))}
+
+    - Every run completed with conclusion `success`: mark the criterion `pass` and put each run's URL
+      and conclusion in `details`.
+    - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
+      the criterion `fail`, and in `details` and `findings` name the failing workflow with the run
+      URL. A red `#{base_ref}` is a defect. Do not guess why it failed from the workflow's name or the
+      diff: Symphony quotes the failed job's log in the follow-up it files for the run you name.
+    - A run with conclusion `cancelled` did not run: GitHub cancels a run it can't find a machine
+      for, and Symphony reruns it before your review. It is no defect: never fail the criterion or
+      file a follow-up for it. Judge the criterion by the other runs, and name the cancelled run with
+      its URL in `details`.
+    - Mark it `skipped` only when the list says Symphony could not read the runs, or has no run, or a
+      run is still in progress, and say which in `details`, with the run URL when there is one.
+
+    Build only what you need to use the feature, and judge it by what a user sees.\
     """
   end
 
@@ -728,6 +749,49 @@ defmodule SymphonyElixir.QaAgent do
       there is one.
 
     Build only what you need to use the feature, and judge it by what a user sees.\
+    """
+  end
+
+  # The CI runs on the epic's commit as Symphony read them (`SymphonyElixir.EpicReview`), for a pass
+  # on a host, which reads no CI itself.
+  defp ci_runs_text(nil), do: "CI runs: Symphony could not read the runs on this commit."
+  defp ci_runs_text([]), do: "CI runs: none; CI has no run for this commit."
+
+  defp ci_runs_text(runs) do
+    "CI runs:\n" <>
+      Enum.map_join(runs, "\n", fn run ->
+        "- #{run.workflow_name || "a workflow"}: #{run.status || "unknown"}, conclusion " <>
+          "`#{run.conclusion || "none"}`, #{run.url || "no URL"}"
+      end)
+  end
+
+  # Where the pass runs: a worktree on this Mac, or the run's checkout in a sandbox on a host
+  # (`SymphonyElixir.RemoteRuns.QaPass`).
+  defp checkout(%{on_host: true}), do: "the run's fresh, disposable checkout in a sandbox on a host,"
+  defp checkout(_job), do: "a fresh, disposable worktree"
+
+  # Evidence goes where the pass can keep it: on a host the `ui_*` tools keep it (`QaPass`'s host
+  # section), here the agent writes it under the worktree and attaches it.
+  defp evidence_and_process_rules(%{on_host: true}) do
+    """
+    Stop every process you start before you answer. Symphony stops anything still running in the
+    sandbox when the pass ends.\
+    """
+  end
+
+  defp evidence_and_process_rules(_job) do
+    """
+    Write every artifact (transcripts, logs, screenshots) under `#{@evidence_dir}/` in this worktree
+    or under `$TMPDIR`. Attach the files reviewers need with `linear_attach_file` and list the
+    returned URLs as evidence.
+
+    Stop every process you start before you answer. Where you can, run servers and other
+    long-running commands in the foreground with a time limit (the command's own timeout option, or
+    `timeout` where it is installed) instead of `nohup`, `setsid` or `&`: the sandbox may not let you
+    stop a detached process later. Symphony stops anything still running from this worktree or
+    `$TMPDIR` when the pass ends.
+
+    #{device_rule()}\
     """
   end
 
@@ -845,7 +909,13 @@ defmodule SymphonyElixir.QaAgent do
     |> String.replace("{{unprovable_status}}", unprovable_status(job))
     |> String.replace("{{checklist_field}}", checklist_field(job))
     |> String.replace("{{scope_field}}", scope_field(job))
+    |> String.replace("{{evidence_entry}}", evidence_placeholder(job))
   end
+
+  # What a step's evidence names: on a host, the paths the `ui_*` tools answered; here, an upload's
+  # URL or a file under the worktree's evidence folder.
+  defp evidence_placeholder(%{on_host: true}), do: "<a path a ui_* tool answered>"
+  defp evidence_placeholder(_job), do: "<linear_attach_file URL or #{@evidence_dir}/ path>"
 
   defp unprovable_cases(unprovable) do
     playbooks =
@@ -1108,7 +1178,7 @@ defmodule SymphonyElixir.QaAgent do
     Design (judge every screen and UI change against it, in this order):
     1. The Screens documents and HTML screens: #{owners} documents with `linear_get_document` (without
        arguments it lists them; the parent's are under `parentDocuments`), and the files below.
-    2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this worktree.
+    2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout.
     #{design_files_text(Map.get(job, :design_files, []))}
     """
   end
