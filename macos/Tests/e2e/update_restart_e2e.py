@@ -3,7 +3,10 @@
 
 Builds releases N and N+1 of Symphony.app from this checkout, installs N in a
 temporary folder, runs it in scripted QA mode against a fake Linear (the memory
-tracker) and a stub agent, and checks the three things only a real install can prove:
+tracker) and a stub agent, and checks the three things only a real install can prove.
+The stub ticket sits in Merging, so its runs are landing runs, which run in the app: a
+coding run goes to a host's sandbox, and a host run across a restart is the host
+runs' own tests' to prove.
 
 1. Update N -> N+1 while an agent run is active: the old Symphony drains and
    stops (the stub run is held until the test has seen the update wait for it),
@@ -244,7 +247,8 @@ class Instance:
              "commit", "-q", "--allow-empty", "-m", "init"])
         (config / "issues.json").write_text(json.dumps([{
             "id": "e2e-issue-1", "identifier": ISSUE, "title": "Stub run",
-            "description": "End-to-end test issue", "state": "Todo",
+            # Merging: a landing run, which runs in the app (coding runs go to a host's sandbox).
+            "description": "End-to-end test issue", "state": "Merging",
         }]))
         # The hook logs the release its Symphony runs and that release's version, read from the command line of
         # the BEAM it descends from (Symphony clears the launcher's variables before it runs a hook), and the
@@ -300,7 +304,7 @@ class Instance:
         """Writes symphony.yml with the e2e repo's workspace `strategy` and `repo`."""
         self.config.write_text(
             "issues:\n  provider: memory\n  poll_interval_ms: 1000\n  memory:\n    issues_file: issues.json\n"
-            "  states:\n    active: [Todo, In Progress]\n    terminal: [Done]\n"
+            "  states:\n    active: [Todo, In Progress, Merging]\n    terminal: [Done]\n"
             "repositories:\n  - key: e2e\n    workflow: WORKFLOW.md\n"
             f"    workspace:\n      strategy: {strategy}\n      repo: {repo}\n"
             f"workspaces:\n  root: {self.work / 'workspaces'}\n"

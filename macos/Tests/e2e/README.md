@@ -31,6 +31,10 @@ stopped instead of finishing fails the drain check) and a `before_run` hook's lo
 root and version each run came from and the stored secret Symphony was given. Scripted QA mode records the
 notifications and the release notes window in `status.json` with the alerts, so the test reads them there.
 
+The stub ticket is in `Merging`, so each of its runs is a landing run, which runs in the app with the stub agent;
+a coding run would go to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`), and a host run across a
+Symphony restart is the remote runs' own tests' to prove. `symphony.yml` lists `Merging` among the active states.
+
 The stub agent's runs end when the test says so, never after a fixed time: while `<work>/config/hold-runs` exists
 each run waits (at most 5 minutes, so a stuck test can't hang CI), and without it a run ends at once. The stub
 ticket is dispatched again and again without a state move, so the test's `symphony.yml` sets the dispatch-loop
