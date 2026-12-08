@@ -79,6 +79,10 @@ const (
 	WaitingForSize = "Choose VM size in Symphony"
 )
 
+// SizeAsking is the size step while the agent has not yet heard Symphony's settings (just started,
+// or Symphony not reached yet): it asks the person nothing until Symphony says none is chosen.
+const SizeAsking = "Asking Symphony"
+
 // Texts the agent's step shows while the installed agent does not answer.
 const (
 	AgentStarting     = "Starting"
@@ -159,7 +163,12 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	stage := agent.VMStage
 	// A VM made for another pairing is replaced: until then this machine has none of its own.
 	ours := agent.VM.Exists && agent.VM.State != status.ForeignVM
-	if !ours && stage == nil && (agent.Settings == nil || agent.Settings.Current == nil) {
+	switch {
+	case ours || stage != nil:
+	case agent.Settings == nil:
+		set(StepSize, Running, SizeAsking)
+		return steps
+	case agent.Settings.Current == nil:
 		set(StepSize, Waiting, WaitingForSize)
 		return steps
 	}

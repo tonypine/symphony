@@ -179,7 +179,8 @@ words) and shows the agent's own progress from its status page (`/status.json`: 
 `vm_stage` while it makes the VM with the image's bytes as they download, `vm_error`, the VM's state, and
 `host_vm_reported`: whether the host VM's agent has reported since the agent made the VM, or since the agent
 started for a VM made before): agent installed, machine enrolled, VM size chosen ("Choose VM size in
-Symphony" while none is), host VM image, VM created, VM booting, host agent reporting. It says "This PC is
+Symphony" only once Symphony says none is chosen; "Asking Symphony" while a just-started agent has not heard
+its settings), host VM image, VM created, VM booting, host agent reporting. It says "This PC is
 joined" only once `host_vm_reported` is true, the VM runs and Symphony says nothing wrong of the host; it may
 be closed earlier (not while the install or the code's trade runs), and the agent goes on. A window opened
 while the service exists but does not answer (just after a restart) waits for it, keeping the agent's last

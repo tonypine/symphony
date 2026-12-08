@@ -45,6 +45,9 @@ func TestTheStepsFollowTheAgentFromInstallToTheHostVMReporting(t *testing.T) {
 			"agent:done enrolled:failed:This code has expired. Get a new one in Symphony. size:pending image:pending created:pending booting:pending reporting:pending"},
 		{"no size yet", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Suggested: chosen}},
 			"agent:done enrolled:done size:your move:" + WaitingForSize + " image:pending created:pending booting:pending reporting:pending"},
+		// A restarted agent that has not heard Symphony's settings yet asks the person nothing.
+		{"settings not heard yet", Local{}, &status.Snapshot{},
+			"agent:done enrolled:done size:working:" + SizeAsking + " image:pending created:pending booting:pending reporting:pending"},
 		{"size chosen", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}},
 			"agent:done enrolled:done size:done image:working created:pending booting:pending reporting:pending"},
 		{"out of date", Local{AgentOutdated: true}, &status.Snapshot{VM: status.VM{Exists: true, State: "Running"}},
