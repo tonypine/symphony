@@ -48,6 +48,11 @@ When logging Codex execution lifecycle events, include:
 - `WorkspaceCleanup`: removes ended issues' workspaces outside the orchestrator. A removal task that crashes logs `Workspace cleanup failed:`, and one that cannot start logs `Failed to start workspace cleanup:`, both with issue context, `worker_host=` and `reason=`.
 - `PrWatch.Repo`: a ticket that turns silent logs one `pr_watch.silent_wait` line with issue context, `repo_key=`, `phase=`, `since=`, `rule=`, `bound=` and `reason=` (`docs/pr-ci-decisions.md#silent-waits`); a read that leaves under a tenth of GitHub's rate limit logs `pr_watch.rate_limit_low`.
   Each branch upkeep action the watcher applies or fails (`docs/pr-ci-decisions.md#upkeep`) logs one `pr_watch.upkeep` line with issue context, `repo_key=`, `phase=`, `rule=` (`U1` or `U2`), `action=` (`update_branch` or `rerun_failed`), `head_sha=`, `outcome=` (`applied` or `error`) and `reason=`; an upkeep already applied (on the head, or for U2 on the cancellation) logs nothing.
+- `Infrastructure.RunnerBuild` (Symphony's build of a runner it lacks): `runner_build.started` and
+  `runner_build.done` at info, `runner_build.failed` at warning with `cause=` (`dirty_checkout`,
+  `docker_unavailable`, `timeout` or `failed`), `exit_status=` and `output_tail=` (the build's last
+  output lines, which the hold never shows), each with the ticket whose run asked (`issue_id=`,
+  `issue_identifier=`), `runner_tree=` and `platform=`.
 - `QaBuild` (the QA pre-build): `QA build queued`, `QA build started`, `QA build ready`,
   `QA build failed` (with `exit_status=`) and `QA build unavailable` (with `reason=`), each with
   `repo_key=`, `tree=`, `head_sha=` and the ticket that asked (`issue_identifier=`); a build asked

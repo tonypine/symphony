@@ -45,6 +45,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
     # Claude is connected for Symphony's runs on hosts, unless a test disconnects it.
     {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+    # And the image pull credential is set: every Linux run needs one, unless a test drops it.
+    :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
 
     on_exit(fn ->
       restore_app_env(:managed_clone_url_base, previous)
@@ -306,7 +308,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       checkout = Path.join(root, "checkout")
       script = Path.join(checkout, "scripts/build-runner.sh")
       File.mkdir_p!(Path.dirname(script))
-      File.write!(script, "#!/bin/sh\nwhile [ ! -f \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho 'docker: cannot connect'\nexit 1\n")
+      File.write!(script, "#!/bin/sh\nwhile [ ! -f \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho 'docker: Cannot connect to the Docker daemon'\nexit 1\n")
       File.chmod!(script, 0o755)
       Application.put_env(:symphony_elixir, :host_agent, Keyword.delete(Application.get_env(:symphony_elixir, :host_agent), :runner_dir))
       test = self()
@@ -321,12 +323,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       File.write!(Path.join(checkout, "scripts/go"), "")
       assert_receive :dispatch_cycle
-      assert {:no_runner, "linux-arm64", {:failed, "docker: cannot connect", retry_at}} = Dispatcher.hold(@ticket)
+      assert {:no_runner, "linux-arm64", {:failed, "Docker isn't running on this Mac", retry_at}} = Dispatcher.hold(@ticket)
 
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
-               {"Symphony couldn't build the Linux (ARM) runner: docker: cannot connect. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
+               {"Symphony couldn't build the Linux (ARM) runner: Docker isn't running on this Mac. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
 
       refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      # A builder that did not answer in time, and a build the checkout's uncommitted changes failed.
+      assert HostHold.describe({:no_runner, "linux-amd64", {:building, nil}}) == "Symphony is building the Linux runner for this version"
+
+      assert HostHold.describe({:no_runner, "darwin-arm64", {:failed, "the source checkout has uncommitted changes", nil}}) ==
+               "Symphony couldn't build the macOS runner: the source checkout has uncommitted changes. It tries again once they're committed"
     end
 
     test "a run waits while its host reports no platform" do
@@ -376,9 +384,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert_receive {CommandStream, :command, %{type: "run.start", claude_code: %{platform: "linux-arm64"}}}
     end
 
-    test "a run on a host without the private run image waits for an image pull credential, never on a host that holds it" do
-      host_id = host!("linux", 2, 0, %{}, run_images: [])
+    test "a Linux run waits for an image pull credential, even on a host that reported holding the image" do
+      # The host's report lists the run image, but it prunes images: its report may be stale.
+      host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
+      drop_pull_credential!()
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_pull_credential}
       assert Dispatcher.hold(@ticket) == :no_pull_credential
@@ -394,6 +404,26 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert_receive {CommandStream, :command, %{type: "run.start"} = start}
       refute start |> inspect(limit: :infinity, printable_limit: :infinity) |> String.contains?("fake-pull-token")
+    end
+
+    test "a pull credential whose value the secret store no longer holds holds the run, never sends it" do
+      host_id = host!("linux", 2, 0, %{}, run_images: [])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      [secret] = pull_credential_records()
+      :ok = SymphonyElixir.Infrastructure.Secrets.Store.delete(secret.id)
+
+      assert Dispatcher.hold(@ticket) == :no_pull_credential
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_pull_credential}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+    end
+
+    @tag manifest: "symphony"
+    test "a macOS run needs no image pull credential" do
+      host_id = host!("macos", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      drop_pull_credential!()
+
+      assert Dispatcher.hold(@ticket) == nil
     end
 
     test "a run that needs a pull waits while ghcr refused the credential, and goes once a person replaces it" do
@@ -931,6 +961,13 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
   # A host that reports its kind's usual platform and, on Linux, holds this build's run image, unless
   # `facts` names another `platform` (nil: none) or other `run_images`.
+  defp pull_credential_records, do: Enum.filter(Store.read(fn -> Store.all(Secret) end), &(&1.name == "@symphony/image-pull:ghcr.io"))
+
+  defp drop_pull_credential! do
+    for secret <- pull_credential_records(), do: :ok = :mnesia.dirty_delete({Secret.table(), secret.id})
+    :ok
+  end
+
   defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})

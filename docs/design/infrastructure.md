@@ -313,8 +313,10 @@ for the host's platform: a release carries all three (one that lacks it holds `N
 "Update Symphony"), and a build from a source checkout builds the one it lacks itself
 (`SymphonyElixir.Infrastructure.RunnerBuild`: `scripts/build-runner.sh <platform>` into `_build/runner-dist`,
 one build per runner tree and platform), holding `Building the runner` while it runs and `Runner build
-failed` with the last lines of its output once it fails, tried again ten minutes later or at a restart; the
-build's end runs a dispatch cycle at once. On Linux a sandbox is a Docker container
+failed` once it fails, in a plain sentence (uncommitted changes in the checkout, Docker not running, past
+its 20-minute deadline, when its whole process group is killed, or "see the Symphony log", where its
+output goes), tried again ten minutes later or at a restart, and after uncommitted changes once the
+checkout has none or holds another tree; the build's end runs a dispatch cycle at once. On Linux a sandbox is a Docker container
 `symphony-sbx-<ticket>` of the run image, base tools only, with neither the runner nor Claude Code in it
 (`images/run`, tagged by that folder's own git tree, `BuildInfo.run_image/0`, published for linux/amd64
 and linux/arm64 by `.github/workflows/run-image.yml` on any branch push whose tree is not published
@@ -323,9 +325,10 @@ Mac app (Settings › Infrastructure › Run image, write-only), Symphony keeps 
 host without the image asks for it only for the run that needs the pull
 (`GET /agent/image_pull_credential?run_id=`), and pulls through the Docker Engine API
 (`POST /images/create` on the daemon's socket) with the credential in the `X-Registry-Auth` header
-only, nothing written to disk. Without the image and without a credential the dispatch holds (`No image pull
-credential`, "Symphony can't pull the run image"), and so does a credential whose value the secret store
-cannot hand over; saving one runs a dispatch cycle at once. When ghcr refuses the credential (unauthorized, denied) the agent tells Symphony
+only, nothing written to disk. Without a credential every Linux run's dispatch holds (`No image pull credential`, "Symphony can't
+pull the run image"), whatever images its host reported (it prunes them, so a report can be stale), and
+so does a credential whose value the secret store cannot hand over; saving one runs a dispatch cycle at
+once. When ghcr refuses the credential (unauthorized, denied) the agent tells Symphony
 (`POST /agent/image_pull_credential/refused`), which marks it refused, hands it out no more and holds
 the runs that need a pull (`Image pull credential refused`, shown as Refused in the Mac app) until a
 person replaces it; the replacement runs a dispatch cycle at once. The repository's runtimes (the manifest's toolchain `runtimes`) are installed once per host into its runtime cache before a sandbox starts, since the egress proxy reaches no runtime download host: a short-lived helper container from the run image, on Docker's default network with only the cache mounted, runs `mise install`, one fill per tool at a time, merged into the cache only when it succeeds; only backends that download and unpack a published artifact (core, aqua, ubi, github), with names and versions held to an allow list of characters (no tool options), are filled, a registry name such as pnpm by the first backend mise's registry gives it (asked with no network), and any other backend refuses the run's start; a failed fill fails the run's start (`could not install <name> <version> for runs: …`). Every sandbox mounts the cache read-only as mise's shared installs at `/usr/local/share/mise` and a mise system config at `/etc/mise` (`prefer_offline`), and the runner's start copies the cache's version lists into mise's cache, so `mise install` and `mise exec` find the versions offline (`host_agent/internal/sandbox/docker/runtimes.go`). The runner cache is mounted read-only at `/opt/symphony/runners`, the

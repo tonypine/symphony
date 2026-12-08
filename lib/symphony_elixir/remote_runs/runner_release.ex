@@ -14,6 +14,13 @@ defmodule SymphonyElixir.RemoteRuns.RunnerRelease do
   @source_dir Path.expand("../../..", __DIR__)
 
   @doc """
+  Symphony's own source folder, the checkout the runner tree is read from: where a runner is built
+  (`SymphonyElixir.Infrastructure.RunnerBuild`) and its tarball found (`_build/runner-dist`).
+  """
+  @spec source_dir() :: Path.t()
+  def source_dir, do: @source_dir
+
+  @doc """
   The git tree hash of `source_dir`'s `HEAD` (Symphony's own source by default), nil when it is no
   git checkout.
   """

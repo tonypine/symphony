@@ -8,14 +8,15 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarball do
   `run.start` carries (`digest/2`). Only this build's runner tree
   (`SymphonyElixir.BuildInfo.runner_tree/0`) is served, the one its run specs name.
 
-  `scripts/build-runner.sh <platform>` builds a platform's tarball into `_build/runner-dist/` (a
-  checkout); the release carries every platform's in its `priv/runner/`. The first folder that holds
+  `scripts/build-runner.sh <platform>` builds a platform's tarball into `_build/runner-dist/` of
+  Symphony's source checkout (`RunnerRelease.source_dir/0`, the one the runner tree is read from); the release carries every platform's in its `priv/runner/`. The first folder that holds
   the tree's tarball answers. A folder configured under `:host_agent` `runner_dir` is the only one
   searched. A run whose host's platform Symphony holds no tarball for waits; from a checkout,
   Symphony builds it (`SymphonyElixir.Infrastructure.RunnerBuild`).
   """
 
   alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.RemoteRuns.RunnerRelease
 
   @platforms %{linux: ~w(linux-amd64 linux-arm64), macos: ~w(darwin-arm64)}
 
@@ -89,7 +90,7 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarball do
 
   defp folders do
     case Application.get_env(:symphony_elixir, :host_agent, [])[:runner_dir] do
-      nil -> [Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "runner"), Path.join(File.cwd!(), "_build/runner-dist")]
+      nil -> [Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "runner"), Path.join(RunnerRelease.source_dir(), "_build/runner-dist")]
       configured -> [configured]
     end
   end

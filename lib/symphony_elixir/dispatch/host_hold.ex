@@ -101,8 +101,13 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}
 
+  defp line({:no_runner, platform, {:building, nil}}), do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version", :runner_building}
+
   defp line({:no_runner, platform, {:building, since}}),
     do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version · since #{Situation.clock(since)}", :runner_building}
+
+  defp line({:no_runner, platform, {:failed, why, nil}}),
+    do: {"Symphony couldn't build the #{RunnerTarball.platform_name(platform)} runner: #{why}. It tries again once they're committed", :runner_build_failed}
 
   defp line({:no_runner, platform, {:failed, why, retry_at}}),
     do: {"Symphony couldn't build the #{RunnerTarball.platform_name(platform)} runner: #{why}. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}

@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarballTest do
 
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Infrastructure.RunnerTarball
+  alias SymphonyElixir.RemoteRuns.RunnerRelease
 
   @moduletag :tmp_dir
   @tree String.duplicate("e", 40)
@@ -40,6 +41,8 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarballTest do
     assert RunnerTarball.platform_name("linux-amd64") == "Linux"
     assert RunnerTarball.platform_name("linux-arm64") == "Linux (ARM)"
     assert RunnerTarball.platform_name("darwin-arm64") == "macOS"
+    # Every platform served has a name: the hold of a run on it says it.
+    assert Enum.all?(RunnerTarball.platforms(), &is_binary(RunnerTarball.platform_name(&1)))
   end
 
   test "another tree, a platform not served, or a tarball not built has none", %{tmp_dir: tmp_dir} do
@@ -78,7 +81,7 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarballTest do
     Application.put_env(:symphony_elixir, :host_agent, [])
     Application.put_env(:symphony_elixir, :build, [])
     tree = BuildInfo.runner_tree()
-    built = Path.join(File.cwd!(), "_build/runner-dist/symphony-runner-#{tree}-darwin-arm64.tar.gz")
+    built = Path.join(RunnerRelease.source_dir(), "_build/runner-dist/symphony-runner-#{tree}-darwin-arm64.tar.gz")
     expected = if File.regular?(built), do: {:ok, built}, else: {:error, :not_built}
     assert RunnerTarball.path(tree, "darwin-arm64") == expected
   end

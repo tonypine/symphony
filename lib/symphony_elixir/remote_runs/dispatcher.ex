@@ -28,8 +28,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   not hold for the host's platform (`{:no_runner, platform, build}`, with where Symphony's own build
   of it stands, `SymphonyElixir.Infrastructure.RunnerBuild.request/3`, which starts it), a host that does not yet hold
   the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
-  reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
-  hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
+  reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run with a run image
+  (any Linux run, whatever images its host reported: it prunes them, so a report can be stale) while
+  no image pull credential can be handed over (`:no_pull_credential`: the image is private, and the
   host pulls it with the credential Symphony hands over,
   `SymphonyElixir.Infrastructure.image_pull_credential/2`) or while ghcr refused the one set
   (`:pull_credential_refused`, until a person replaces it) hold the ticket, and so does an
@@ -180,8 +181,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Symphony's build of it stands: asking starts it, `RunnerBuild.request/3`),
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
-  `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
-  it is set) or `:pull_credential_refused` (ghcr refused the one set), or
+  `:no_pull_credential` (the run has a run image and no credential to pull it can be handed
+  over) or `:pull_credential_refused` (ghcr refused the one set), or
   `:claude_not_connected` or `:claude_connection_expired` once it would go but Symphony has no
   Claude token to hand it, or only an expired one (`SymphonyElixir.Infrastructure.claude_connection/0`), or
   `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
@@ -431,10 +432,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
          {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)),
          capacity = Infrastructure.host_capacity(host_id),
-         {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity),
+         {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
-         :ok <- image_pull(image, capacity) do
+         :ok <- image_pull(image) do
       place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
       {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
@@ -445,12 +446,16 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # fetches the runner of this build's tree from Symphony (`GET /agent/runner/:tree/:platform`): a
   # run waits while Symphony does not hold the tarball of its host's platform, rather than reach a
   # host that cannot start it. From a source checkout Symphony builds it (`RunnerBuild`).
-  defp runner(runner_tree, capacity) do
+  defp runner(runner_tree, capacity, ticket) do
     case capacity do
       %{"platform" => platform} ->
         case RunnerTarball.digest(runner_tree, platform) do
-          {:ok, digest} -> {:ok, %{tree: runner_tree, platform: platform, sha256: digest}}
-          {:error, _not_held} -> {:held, {:no_runner, platform, RunnerBuild.request(runner_tree, platform)}}
+          {:ok, digest} ->
+            {:ok, %{tree: runner_tree, platform: platform, sha256: digest}}
+
+          {:error, _not_held} ->
+            build = RunnerBuild.request(runner_tree, platform, ticket: build_ticket(ticket))
+            {:held, {:no_runner, platform, build}}
         end
 
       _unreported ->
@@ -479,14 +484,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp pinned_status(%{"version" => version} = status), do: if(version == Release.version(), do: status)
   defp pinned_status(_nothing), do: nil
 
-  # The run image is private: a host that does not hold it pulls it with the credential Symphony
-  # hands over, so the run waits while none is set, or while the one set is one ghcr refused, until
-  # a person replaces it. A host that holds it needs none.
-  defp image_pull(nil, _capacity), do: :ok
+  # The ticket a runner build's log lines name.
+  defp build_ticket(ticket), do: %{issue_id: ticket[:issue_id], identifier: ticket[:identifier]}
 
-  defp image_pull(image, capacity) do
-    if image in Map.get(capacity, "run_images", []), do: :ok, else: pull_credential(Infrastructure.image_pull_credential_state())
-  end
+  # The run image is private: a host pulls it with the credential Symphony hands over, so every run
+  # with a run image waits while none can be handed over, or while the one set is one ghcr refused,
+  # until a person replaces it. Even a host that reported holding it: it prunes images after each
+  # start, so its last report can be stale by the time the run starts.
+  defp image_pull(nil), do: :ok
+  defp image_pull(_image), do: pull_credential(Infrastructure.image_pull_credential_state())
 
   defp pull_credential(:set), do: :ok
   defp pull_credential(:refused), do: {:held, :pull_credential_refused}

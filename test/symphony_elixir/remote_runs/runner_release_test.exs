@@ -10,6 +10,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerReleaseTest do
     assert RunnerRelease.current_tree() =~ ~r/\A[0-9a-f]{40}\z/
   end
 
+  test "the source folder is the checkout this engine's source is in" do
+    assert RunnerRelease.source_dir() == File.cwd!()
+    assert File.regular?(Path.join(RunnerRelease.source_dir(), "mix.exs"))
+  end
+
   test "a source that is no git checkout, or no folder at all, has no tree" do
     # Outside the repository: a folder under it would read the repository's tree.
     tmp_dir = Path.join(System.tmp_dir!(), "symphony-runner-release-#{System.unique_integer([:positive])}")
