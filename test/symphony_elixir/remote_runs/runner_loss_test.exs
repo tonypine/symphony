@@ -202,6 +202,39 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     for run_id <- ["run-refused", "run-recent"], do: RefusedReports.taken(run_id)
   end
 
+  test "hosts or specs Symphony cannot read end nothing and forget no refusal", %{host_id: host_id} do
+    now = DateTime.utc_now()
+    run!("run-1", host_id)
+    :ok = RefusedReports.refused("run-1", later(3_540))
+
+    log =
+      capture_log(fn ->
+        table_unreadable(:symphony_infrastructure_hosts, [:id, :record], fn ->
+          assert RunnerLoss.stop_unheard(host_id, "run-1", now: later(3_600)) == :heard
+          assert RunnerLoss.after_silence(later(3_600), since: DateTime.add(now, -1, :hour)) == :ok
+        end)
+
+        table_unreadable(:symphony_run_store_totals, [:key, :record], fn ->
+          assert RunnerLoss.after_silence(later(3_600)) == :ok
+          assert %{"run-1" => _since} = RefusedReports.all()
+        end)
+      end)
+
+    assert log =~ "Symphony could not read the hosts"
+    assert log =~ "their specs cannot be read"
+    RefusedReports.taken("run-1")
+  end
+
+  defp table_unreadable(table, attributes, fun) do
+    {:atomic, :ok} = :mnesia.delete_table(table)
+
+    try do
+      fun.()
+    after
+      {:atomic, :ok} = :mnesia.create_table(table, attributes: attributes, disc_copies: [node()])
+    end
+  end
+
   test "a stop a silent host cannot hear ends its run stopped; a host that reports hears it", %{host_id: host_id} do
     run!("run-1", host_id)
     now = DateTime.utc_now()

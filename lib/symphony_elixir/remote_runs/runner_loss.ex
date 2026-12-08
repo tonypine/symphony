@@ -99,7 +99,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   def start_declined(host_id, run_id, why) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
     case RunStore.get_run_spec(run_id) do
       %{host_id: ^host_id} ->
-        name = Enum.find_value(List.wrap(Infrastructure.list_hosts()), host_id, &(&1.id == host_id && host_name(&1)))
+        name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
         end_lost(run_id, host_id, String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max))
 
       _other ->
@@ -114,9 +114,19 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   """
   @spec after_silence(DateTime.t(), keyword()) :: :ok
   def after_silence(%DateTime{} = now, opts \\ []) do
-    since = Keyword.get_lazy(opts, :since, &started_at/0)
-    hosts = Map.new(List.wrap(Infrastructure.list_hosts()), &{&1.id, &1})
-    specs = for %{host_id: host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()), is_binary(run_id), do: {run_id, host_id}
+    case RunStore.list_run_specs() do
+      specs when is_list(specs) ->
+        specs = for %{host_id: host_id, run_id: run_id} <- specs, is_binary(run_id), do: {run_id, host_id}
+        end_unheard_runs(specs, Keyword.get_lazy(opts, :since, &started_at/0), now)
+
+      # Symphony cannot tell which runs live: the next poll checks.
+      {:error, reason} ->
+        Logger.warning("The runs of silent hosts were not checked: their specs cannot be read reason=#{inspect(reason)}")
+    end
+  end
+
+  defp end_unheard_runs(specs, since, now) do
+    hosts = Map.new(hosts(), &{&1.id, &1})
 
     for {run_id, host_id} <- specs,
         %{} = host <- [hosts[host_id]],
@@ -175,7 +185,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     since = Keyword.get_lazy(opts, :since, &started_at/0)
 
-    case Enum.find(List.wrap(Infrastructure.list_hosts()), &(&1.id == host_id)) do
+    case Enum.find(hosts(), &(&1.id == host_id)) do
       %{} = host ->
         if silent_seconds(host, since, now) > Placement.silent_after_seconds() do
           end_stopped(run_id, host)
@@ -195,6 +205,18 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
 
     :ended
+  end
+
+  # Every host; none when they cannot be read, so nothing is judged from them.
+  defp hosts do
+    case Infrastructure.list_hosts() do
+      hosts when is_list(hosts) ->
+        hosts
+
+      {:error, reason} ->
+        Logger.warning("Symphony could not read the hosts reason=#{inspect(reason)}")
+        []
+    end
   end
 
   # How long `host` has been silent at `now`, counted from `since` at the earliest.
