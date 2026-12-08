@@ -17,7 +17,7 @@ func (f fixture) fills(t *testing.T) []string {
 	t.Helper()
 	var fills []string
 	for _, line := range f.linesStarting(t, "run ") {
-		if strings.Contains(line, " --entrypoint mise ") {
+		if strings.Contains(line, " install --shared ") {
 			fills = append(fills, line)
 		}
 	}
@@ -209,28 +209,44 @@ func TestARuntimeThatIsNotOneArgumentIsRefused(t *testing.T) {
 	}
 }
 
-func TestOnlyMiseCoreRuntimesAreFilled(t *testing.T) {
+func TestOnlyBackendsThatDownloadAnArtifactAreFilled(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	image := "ghcr.io/tonypine/symphony-run:abc"
-	for _, name := range []string{"node", "python", "go", "erlang", "elixir", "ruby", "bun", "java", "deno", "core:node"} {
+	accepted := []string{"node", "python", "go", "erlang", "elixir", "ruby", "bun", "java", "deno", "core:node", "pnpm", "aqua:jqlang/jq", "ubi:cli/cli", "github:cli/cli", "http:tool"}
+	for _, name := range accepted {
 		if err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// core:node is node, filled already.
-	if fills := f.fills(t); len(fills) != 9 {
+	if fills := f.fills(t); len(fills) != len(accepted)-1 {
 		t.Fatalf("fills %v", fills)
 	}
-	for _, name := range []string{"npm:prettier", "cargo:ripgrep", "ubi:cli/cli", "github:cli/cli", "ref:node", "go:example.com/tool", "aqua:cli/cli", "pnpm"} {
-		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"})
-		var refusal *sandbox.RuntimeError
-		if !errors.As(err, &refusal) || refusal.Reason != "runtime "+name+" uses a mise backend runs cannot install yet; only core runtimes are cached" {
-			t.Errorf("%s: %v", name, err)
+	for _, fill := range f.fills(t) {
+		if !strings.Contains(fill, "-e MISE_DISABLE_BACKENDS=npm,cargo,go,pipx,gem,asdf,vfox,spm,dotnet,conda,packslip ") {
+			t.Errorf("a fill may fall back to a backend that runs code: %s", fill)
 		}
 	}
-	if fills := f.fills(t); len(fills) != 9 {
+	// Only the registry name was looked up, in a container with no network and nothing mounted.
+	lookups := f.linesStarting(t, "run --rm --network none ")
+	if len(lookups) != 1 || lookups[0] != "run --rm --network none --security-opt no-new-privileges --cap-drop ALL --pull never --entrypoint mise "+image+" registry --json pnpm" {
+		t.Fatalf("lookups %v", lookups)
+	}
+
+	refused := map[string]string{"npm:prettier": "1", "cargo:ripgrep": "1", "asdf:node": "1", "go:example.com/tool": "1", "pipx:black": "1", "gem:rails": "1", "vfox:node": "1", "prettier": "1", "not-in-registry": "1", "node": "ref:main"}
+	for name, version := range refused {
+		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: version})
+		var refusal *sandbox.RuntimeError
+		if !errors.As(err, &refusal) || refusal.Reason != "runtime "+name+" uses a mise backend runs cannot install yet; only core runtimes are cached" {
+			t.Errorf("%s@%s: %v", name, version, err)
+		}
+	}
+	if fills := f.fills(t); len(fills) != len(accepted)-1 {
 		t.Fatalf("a refused runtime was filled: %v", fills)
+	}
+	if lookups := f.linesStarting(t, "run --rm --network none "); len(lookups) != 3 {
+		t.Fatalf("lookups %v", lookups)
 	}
 }
 

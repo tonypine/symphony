@@ -78,6 +78,16 @@ rm)
   done
   exit 0 ;;
 run)
+  case "$*" in *" registry --json "*)
+    # mise's registry: pnpm's first backend is aqua, prettier's npm, ripgrep's aqua then cargo;
+    # any other name is not in it.
+    case "$last" in
+    pnpm) echo '{"short":"pnpm","backends":["aqua:pnpm/pnpm","npm:pnpm"]}' ;;
+    prettier) echo '{"short":"prettier","backends":["npm:prettier"]}' ;;
+    *) echo "mise ERROR tool not found in registry: $last" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  esac
   case "$*" in *" install --shared "*)
     # A runtime fill: with $FAKE_FILL_FAILS it fails saying so; else, after $FAKE_FILL_SECONDS, it
     # installs each name@version as installs/<name>/<version>.0 (and the link <version>) in the

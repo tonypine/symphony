@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -37,6 +38,10 @@ import (
 //
 // Both are files, not environment variables: the runner runs prepare's commands with only the agent
 // environment (SymphonyElixir.AgentEnv), which drops every MISE_ variable.
+//
+// A fill installs only with backends that download and unpack a published artifact (core, aqua, ubi,
+// github, http: installBackends); a runtime whose backend runs code at install is refused
+// (checkBackend), a registry name (pnpm) by the backend mise's own registry gives it first.
 //
 // A fill runs, for the tool asked, the versions asked of it before too (RuntimeRoot/filled), so the
 // version list it publishes resolves each of them to a version that is installed. Fills of one tool
@@ -131,25 +136,63 @@ func (d *Driver) fillRuntimes(ctx context.Context, image string, runtimes map[st
 	return nil
 }
 
-// coreRuntimes are mise's core backends (`mise plugins ls --core`): the only runtimes a fill
-// installs. They download a release of the runtime itself; any other backend (npm:, cargo:, go:,
-// ubi:, github:, aqua:, ref:, a registry name such as pnpm) runs install code the repository
-// chooses, which a fill on Docker's default network must not run.
+// installBackends are the mise backends a fill may install with: each only downloads and unpacks
+// a published artifact. Every other backend (npm:, cargo:, go:, pipx:, gem:, asdf:, vfox:, spm:,
+// dotnet:, any backend unknown here) runs code at install, which a fill on Docker's default network
+// must not run.
+var installBackends = map[string]bool{"core": true, "aqua": true, "ubi": true, "github": true, "http": true}
+
+// codeBackends are the backends known to run code at install, which a fill's mise may not fall back
+// to (MISE_DISABLE_BACKENDS) when the backend a registry name was checked with is not usable.
+const codeBackends = "npm,cargo,go,pipx,gem,asdf,vfox,spm,dotnet,conda,packslip"
+
+// coreRuntimes are mise's core backends (`mise plugins ls --core`): a bare name of one is core
+// without asking mise's registry.
 var coreRuntimes = map[string]bool{
 	"bun": true, "deno": true, "dotnet": true, "elixir": true, "erlang": true, "go": true, "java": true,
 	"node": true, "python": true, "ruby": true, "rust": true, "swift": true, "zig": true,
 }
 
-// checkRuntime refuses a runtime that is not a mise core backend, or that cannot be one argument
-// of `mise install`.
+// checkRuntime refuses a runtime that cannot be one argument of `mise install`, or a version mise
+// builds from source or takes from a path (ref:, path:).
 func checkRuntime(name, version string) error {
 	for _, value := range []string{name, version} {
 		if value == "" || strings.HasPrefix(value, "-") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 			return &sandbox.RuntimeError{Reason: fmt.Sprintf("the run spec's runtime %q@%q is not a runtime mise installs", name, version)}
 		}
 	}
-	if !coreRuntimes[strings.TrimPrefix(name, "core:")] {
-		return &sandbox.RuntimeError{Reason: fmt.Sprintf("runtime %s uses a mise backend runs cannot install yet; only core runtimes are cached", name)}
+	if strings.HasPrefix(version, "ref:") || strings.HasPrefix(version, "path:") {
+		return backendRefusal(name)
+	}
+	return nil
+}
+
+func backendRefusal(name string) error {
+	return &sandbox.RuntimeError{Reason: fmt.Sprintf("runtime %s uses a mise backend runs cannot install yet; only core runtimes are cached", name)}
+}
+
+// checkBackend refuses a runtime whose backend runs code at install: an explicit one's
+// (npm:prettier), else a core name's, else the first backend mise's registry gives the name, asked
+// of mise in a container from image with no network and nothing mounted.
+func checkBackend(ctx context.Context, image, name string) error {
+	backend, _, explicit := strings.Cut(name, ":")
+	switch {
+	case explicit:
+	case coreRuntimes[name]:
+		backend = "core"
+	default:
+		output, err := run(ctx, nil, nil, "run", "--rm", "--network", "none", "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+			"--pull", "never", "--entrypoint", "mise", image, "registry", "--json", name)
+		var entry struct {
+			Backends []string `json:"backends"`
+		}
+		if err != nil || json.Unmarshal(output, &entry) != nil || len(entry.Backends) == 0 {
+			return backendRefusal(name)
+		}
+		backend, _, _ = strings.Cut(entry.Backends[0], ":")
+	}
+	if !installBackends[backend] {
+		return backendRefusal(name)
 	}
 	return nil
 }
@@ -164,6 +207,9 @@ func (d *Driver) fillRuntime(ctx context.Context, folders runtimeFolders, image,
 	toolFilled := filepath.Join(folders.filled, url.PathEscape(name))
 	if _, err := os.Stat(filepath.Join(toolFilled, url.PathEscape(version))); err == nil {
 		return nil
+	}
+	if err := checkBackend(ctx, image, name); err != nil {
+		return err
 	}
 	versions, err := filledVersions(toolFilled)
 	if err != nil {
@@ -239,6 +285,7 @@ func (d *Driver) runFill(ctx context.Context, folders runtimeFolders, image, nam
 		"-e", "MISE_DATA_DIR=" + miseSharedDir + "/data",
 		"-e", "MISE_CACHE_DIR=" + miseSharedDir + "/cache",
 		"-e", "MISE_SHARED_INSTALL_DIRS=" + helperInstalledDir,
+		"-e", "MISE_DISABLE_BACKENDS=" + codeBackends,
 		"--pull", "never", "--entrypoint", "mise", image,
 		"install", "--shared", miseSharedDir + "/installs",
 	}
