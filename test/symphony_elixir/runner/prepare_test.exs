@@ -58,7 +58,13 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   end
 
   test "a later run fetches from its own git url, set on origin before the fetch", %{spec: spec, workspace: workspace, root: root, origin: origin, server: server} do
-    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())]
+    options = [
+      workspace: workspace,
+      run_token: fn -> @run_token end,
+      report_buffer: server,
+      command_runner: recording_runner(start_recording())
+    ]
+
     assert Prepare.run(spec, options) == :ok
 
     # The clone's origin is another run's URL, which no longer exists.
