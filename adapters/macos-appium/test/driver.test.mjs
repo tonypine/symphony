@@ -408,9 +408,11 @@ test("resize answers the window's new size", async () => {
   assert.deepEqual(await driver.resize({ width: 800, height: 600 }), { width: 800, height: 600 });
 });
 
-// The desktop user's global defaults as `defaults` keeps them, and the theme-changed posts.
+// The desktop user's global defaults as `defaults` keeps them, and the window server's theme as the
+// SkyLight scripts set it.
 function globalDefaults(world, style) {
   world.globalStyle = style;
+  world.darkTheme = style === "Dark";
   world.themeChanges = 0;
   world.toolAnswers = {
     "/usr/bin/defaults": async ([verb, , , value]) => {
@@ -419,7 +421,12 @@ function globalDefaults(world, style) {
       if (verb === "delete") world.globalStyle = null;
       return "";
     },
-    "/usr/bin/osascript": async () => void (world.themeChanges += 1),
+    "/usr/bin/osascript": async ([, , , script]) => {
+      if (world.themeFails) throw new Error("SkyLight cannot be loaded");
+      world.darkTheme = /SLSSetAppearanceThemeLegacy\(true\)/.test(script);
+      world.themeChanges += 1;
+      return "";
+    },
   };
 }
 
@@ -430,9 +437,9 @@ test("appearance sets the desktop user's global appearance and relaunches the ap
   const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
 
   assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.equal(world.globalStyle, "Dark");
+  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true]);
   assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
-  assert.equal(world.globalStyle, null);
+  assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
   assert.deepEqual(launches(), [target.launch_arguments, target.launch_arguments], "relaunched on each, with no appearance arguments");
   assert.equal(world.themeChanges, 2);
 
@@ -443,7 +450,17 @@ test("appearance sets the desktop user's global appearance and relaunches the ap
   world.globalStyle = "Dark";
   await driver.appearance({ mode: "light" });
   await driver.close();
-  assert.equal(world.globalStyle, "Dark", "close puts back the user's dark appearance");
+  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true], "close puts back the user's dark appearance");
+});
+
+test("appearance fails when the window server's theme cannot be set; close still closes", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  globalDefaults(world, null);
+  world.themeFails = true;
+
+  await assert.rejects(driver.appearance({ mode: "dark" }), (error) => error.code === "environment_fault" && /SkyLight cannot be loaded/.test(error.detail));
+  await driver.close();
 });
 
 test("start puts back the appearance an adapter killed before its close left recorded", async () => {
@@ -467,7 +484,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
   assert.deepEqual(actions.slice(0, 4), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pause", duration: 1 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
-  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
+  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 20, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
 
   // The holds the conformance cases asked for on ci-macos, where the moves' offsets clashed.
   for (const hold of [150, 200]) assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: hold }), { via: "hid", moves: 30 });

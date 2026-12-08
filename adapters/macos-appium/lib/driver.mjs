@@ -65,7 +65,11 @@ const SNAPSHOT_CHILDREN_LIMIT = 1000;
 // The attributes a queried element is read with, as the page source gives them.
 const QUERIED_ATTRIBUTES = ["identifier", "label", "title", "value", "placeholderValue", "enabled", "selected"];
 const DRAG_STEPS = 30;
-const DRAG_MOVE_MS = 10;
+// Each move lasts more than a display frame (16.7 ms at 60 Hz). AppKit hands an app at most one
+// mouse-dragged event per frame, merging the rest, so what arrives is about the drag's length in
+// frames: at 10 ms a move, 30 moves arrived as 18 to 21 on ci-macos. At 20 ms each move gets a
+// frame of its own, as the old XCUITest driver's 16 ms pace between steps did.
+const DRAG_MOVE_MS = 20;
 // The shortest pointer move XCTest takes: it refuses "events that last 1ms or less".
 const SHORTEST_MOVE_MS = 2;
 // A pause after each move. A move leaves an event at its end, at its offset in seconds plus its
