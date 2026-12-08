@@ -27,7 +27,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     * `{error: {code, detail}}` otherwise, as a failed tool call.
 
   `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
-  and file writes, every wait bounded here. A tool that raises answers a failed call
+  and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
+  in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
+  picture or a report, by the path it answers. A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
@@ -55,13 +57,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample)
+                 ui_device ui_sample ui_keep_file)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed)
   @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
   @scoped_depth 4
+  @kept_file_max_bytes 10_000_000
+  @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
   # the app's updater, up to its wait_seconds.
@@ -340,6 +344,9 @@ defmodule SymphonyElixir.Runner.UiTools do
       end
     end)
   end
+
+  defp run("ui_keep_file", %{"path" => path}, state) when is_binary(path), do: keep_agent_file(state, path)
+  defp run("ui_keep_file", _arguments, state), do: {{:error, "invalid_params", "ui_keep_file takes a path"}, state}
 
   defp run("ui_logs", _arguments, state) do
     on_current(state, "ui_logs", [], fn entry, state ->
@@ -793,6 +800,34 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
+  # A file the agent wrote, inside the workspace or `$TMPDIR` and at most `@kept_file_max_bytes`,
+  # kept as a picture (by its extension) or a report, labelled by its path in the workspace (else
+  # its name under `$TMPDIR`).
+  defp keep_agent_file(state, path) do
+    with {:ok, label, absolute} <- agent_file(state.workspace, path),
+         {:ok, %File.Stat{type: :regular, size: size}} when size <= @kept_file_max_bytes <- File.stat(absolute) do
+      kind = if String.downcase(Path.extname(absolute)) in @picture_extensions, do: :picture, else: :report
+      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: File.read!(absolute)})}
+    else
+      {:error, detail} when is_binary(detail) -> {{:error, "invalid_params", detail}, state}
+      {:ok, %File.Stat{type: :regular}} -> {{:error, "invalid_params", "#{path} is over #{div(@kept_file_max_bytes, 1_000_000)} MB"}, state}
+      _not_a_file -> {{:error, "not_found", "#{path} is no file"}, state}
+    end
+  end
+
+  defp agent_file(workspace, path) do
+    absolute = Path.expand(path, workspace)
+    tmp = System.tmp_dir!() |> Path.expand()
+
+    cond do
+      inside?(absolute, workspace) -> {:ok, Path.relative_to(absolute, Path.expand(workspace)), absolute}
+      inside?(absolute, tmp) -> {:ok, Path.relative_to(absolute, tmp), absolute}
+      true -> {:error, "#{path} is outside the workspace and $TMPDIR"}
+    end
+  end
+
+  defp inside?(path, directory), do: String.starts_with?(path, Path.expand(directory) <> "/")
+
   # An app the environment started that has exited is crashed, its log named as a crash report.
   # The app's own log is kept redacted of its secrets; the adapter's crash reports as they are.
   defp with_environment_health(state, entry, status) do
@@ -1142,6 +1177,15 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_requests",
         "The app's network requests to its API that no earlier call returned, oldest first, narrowed by method and path (the URL's path, whole); the ones left out are kept for a later call. At most the last 500 that match, dropped counting the older ones. root: which start's app root (numbered from 1; the last by default).",
         %{"method" => %{"type" => "string"}, "path" => %{"type" => "string"}, "root" => %{"type" => "integer", "minimum" => 1}}
+      )
+
+  defp tool_spec("ui_keep_file"),
+    do:
+      spec(
+        "ui_keep_file",
+        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most 10 MB. Answers the path to name in a step's evidence.",
+        %{"path" => %{"type" => "string"}},
+        ["path"]
       )
 
   defp tool_spec("ui_logs"), do: spec("ui_logs", "The app's console and log entries, and what its app environment printed.", %{})

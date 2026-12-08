@@ -6,8 +6,8 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   Every tool with a protocol method, and every variant (`ui_look.crop`, ...), is declared
   `supported`, `limited` (with the limit) or `unsupported` (with the reason), so a gap is known
   before it is tried. A core tool that is not `supported` makes the file invalid. `ui_wait_for`,
-  `ui_measure` and `ui_put_state` are built by Symphony from `find`/`read` frames and file
-  writes, so they are always supported and never declared.
+  `ui_measure`, `ui_put_state` and `ui_keep_file` are built by Symphony from `find`/`read` frames
+  and file reads and writes, so they are always supported and never declared.
 
   `requires` names the host capabilities the adapter needs, each with a version or `true`; an OS
   permission grant is one of them, named `<what>-grant` (`accessibility-grant`), so placement
@@ -20,7 +20,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   @external_resource @schema_path
   @schema @schema_path |> File.read!() |> Jason.decode!()
   @key {__MODULE__, :resolved}
-  @runner_tools ~w(ui_wait_for ui_measure ui_put_state)
+  @runner_tools ~w(ui_wait_for ui_measure ui_put_state ui_keep_file)
 
   @enforce_keys [:adapter, :protocol]
   defstruct [:adapter, :protocol, tools: %{}, requires: %{}]

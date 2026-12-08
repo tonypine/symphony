@@ -30,6 +30,17 @@ tools. They only act on Symphony's emulator and on the application IDs listed be
 Do not edit tracked files in the worktree: `qa_android_install` refuses a modified checkout. The
 build's own outputs (gitignored files) are fine.
 
+**On a host.** A pass that runs in a sandbox on a host drives the emulator through the `ui_*`
+tools of the `android-appium` adapter instead, and the steps below map one to one:
+`ui_install` installs the build and `ui_start_app` / `ui_stop_app` start and stop the app;
+`ui_look` takes a picture with the screen's element tree, which `ui_find` searches and
+`ui_click`, `ui_type` and `ui_key` act on; `ui_device` rotates, switches dark mode and scales
+fonts; `ui_put_file` puts a file you wrote into the emulator's `Download/` folder. Evidence is what
+those tools keep: name the paths they answer (each `ui_look` picture, a file kept with
+`ui_keep_file`) in a step's `evidence`, never a `qa-evidence/` path or a Linear URL. A tool that
+answers `environment_fault` is what the host lacks: it takes the place of `qa_android_unavailable`
+below.
+
 QA does three things, in this order: (a) the walkthrough steps marked `Proved by: QA` (no test can
 drive them), steps 1 to 6 below; (b) the `Design check` of every UI deliverable, by sight, in light
 and dark (step 7); (c) the device checks: back, the keyboard action and rotation (step 8).
@@ -82,8 +93,9 @@ and dark (step 7); (c) the device checks: back, the keyboard action and rotation
    - rotation: `qa_android_rotate` `landscape`, settle, judge the screen again (typed text and
      state kept, nothing clipped), then `portrait`.
 9. Run `qa_android_stop` when you are done.
-10. Attach the screenshots that show each step's result with `linear_attach_file`
-   (`make_public: false`) and list the returned URLs in that step's `evidence`.
+10. On the Mac, attach the screenshots that show each step's result with `linear_attach_file`
+   (`make_public: false`) and list the returned URLs in that step's `evidence`. On a host, list
+   the paths of the `ui_look` pictures that show it instead.
 
 Verdicts for this playbook:
 

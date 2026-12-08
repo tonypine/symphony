@@ -13,7 +13,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample)
+                 ui_device ui_sample ui_keep_file)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
@@ -310,6 +310,30 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # The run's end carrying it is one Symphony accepts.
     finished = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [fault]}}
     assert {:ok, _payload} = Types.validate("run.finished", finished, :machine, nil)
+  end
+
+  test "ui_keep_file keeps a file the agent wrote in the workspace or $TMPDIR as evidence, by the path it answers; no other", context do
+    state = new_state(context, [web("Web")], %{})
+    File.mkdir_p!(Path.join(context.workspace, "qa-evidence"))
+    File.write!(Path.join(context.workspace, "qa-evidence/cli-transcript.md"), "$ bin/x\nexit: 0\n")
+
+    {%{"kept" => "qa-evidence/cli-transcript.md", "kind" => "report"}, true, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence/cli-transcript.md"})
+
+    tmp_picture = Path.join(System.tmp_dir!(), "ui-keep-#{System.unique_integer([:positive])}.png")
+    File.write!(tmp_picture, "png")
+    on_exit(fn -> File.rm(tmp_picture) end)
+    {%{"kept" => kept, "kind" => "picture"}, true, state} = call!(state, "ui_keep_file", %{"path" => tmp_picture})
+    assert kept == Path.basename(tmp_picture)
+
+    {kept_files, state} = UiTools.take_evidence(state)
+    assert [%{kind: :report, label: "qa-evidence/cli-transcript.md", bytes: "$ bin/x\nexit: 0\n"}, %{kind: :picture, bytes: "png"}] = kept_files
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => outside}}, false, state} = call!(state, "ui_keep_file", %{"path" => "/etc/hosts"})
+    assert outside =~ "outside the workspace and $TMPDIR"
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
+    File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 10_000_001))
+    {%{"error" => %{"detail" => "big.log is over 10 MB"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do

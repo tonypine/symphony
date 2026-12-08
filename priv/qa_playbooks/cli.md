@@ -33,7 +33,8 @@ Judge the change only by what the commands do.
    with one invalid input (missing file, bad flag, malformed config) and check that
    the error is clear and the exit status is non-zero.
 4. For each command record the exact command line, its exit status and the relevant
-   output. Append them to `qa-evidence/cli-transcript.md` as fenced blocks:
+   output. Append them to `qa-evidence/cli-transcript.md` (under the checkout's root) as fenced
+   blocks:
 
    ```text
    $ bin/symphony check --config "$TMPDIR/qa/symphony.yml"
@@ -43,8 +44,9 @@ Judge the change only by what the commands do.
 
 5. Compare what you saw with the acceptance criteria. Any mismatch between the
    documented or expected behaviour and the actual output is a failing step.
-6. Attach `qa-evidence/cli-transcript.md` to the issue with `linear_attach_file` and
-   put the returned URL in the step's `evidence` list.
+6. Keep `qa-evidence/cli-transcript.md` as the steps' evidence. On a host, keep it with
+   `ui_keep_file` and put the path it answers in each step's `evidence` list. On the Mac, attach
+   it to the issue with `linear_attach_file` and put the returned URL there instead.
 
 Do not run long-lived services (`symphony` without a subcommand starts the
 orchestrator); when a walkthrough step needs one, start it with a short timeout and

@@ -1609,6 +1609,16 @@ defmodule SymphonyElixir.QaAgentTest do
       assert QaAgent.prompt(job(%{on_host: true}), nil) =~ "checkout in a sandbox on a host"
     end
 
+    test "the cli and android_app playbooks say how a host keeps their evidence, through the ui_* tools" do
+      android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
+      [cli, android] = Selection.playbooks(%{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"android_app" => android}})
+
+      prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
+      assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"
+      assert prompt =~ "`ui_put_file` puts a file you wrote into the emulator's `Download/` folder"
+      assert prompt =~ "never a `qa-evidence/` path or a Linear URL"
+    end
+
     test "a PR pass skips a criterion only an agent-protected path can meet once it is handed off, and fails a missing unprotected change" do
       ticket = issue(%{description: "- [ ] WORKFLOW.md Step 3 describes the re-review\n- [ ] docs/configuration.md describes the re-review"})
       prompt = QaAgent.prompt(job(%{issue: ticket}), nil)
