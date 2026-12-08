@@ -41,7 +41,7 @@
 #     certificate ("Symphony WebDriverAgent signing", self-signed, made once in the System keychain),
 #     so its designated requirement names that certificate, not one build, and survives a rebuild;
 #     the Accessibility and Screen Recording grants in the system TCC database for its runner
-#     (WebDriverAgentRunner-Runner.app) and for Xcode Helper, each pinned to the binary's own
+#     (WebDriverAgentRunner-Runner.app) and for Xcode Helper where Xcode has one (27 has none), each pinned to the binary's own
 #     designated requirement (without Screen Recording its screenshots show only the desktop); and
 #     /var/db/symphony-agent/grants.json, the grants the host agent offers as capabilities
 #     (`accessibility-grant`, `screen-capture-grant`, `automation-mode-grant`), so placement sends
@@ -247,6 +247,8 @@ appium_mac2() {
     state=true
     reason=""
     for app in "$runner_app" "$helper"; do
+      # Xcode 27 ships no Xcode Helper: the runner's own grant is the one that counts there.
+      [ "$app" = "$helper" ] && [ ! -d "$helper" ] && continue
       tcc_grant "$service" "$app"
       case "$tcc_state" in
         unknown) state=unknown reason=$tcc_reason ;;
