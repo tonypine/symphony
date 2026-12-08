@@ -10,7 +10,8 @@ defmodule SymphonyElixir.WorkspaceFile do
   - the file is a regular file with no other hard link (one could name a file outside) and of at
     most the size asked;
   - the read goes through one descriptor that must be the file just checked, and the path must
-    still lead to it afterwards, so a file or folder swapped during the read is refused.
+    still lead to it afterwards, still with no other hard link, so a file or folder swapped or
+    linked during the read is refused.
 
   A refusal is `{:error, code, message}`: `invalid_params` for a path or file that may not be
   read, `not_found` for one that is not there.
@@ -22,15 +23,19 @@ defmodule SymphonyElixir.WorkspaceFile do
 
   @doc """
   The bytes of `relative_path` under `workspace` and the file's name, read as the moduledoc says.
-  `field` names the argument in a refusal.
+  `field` names the argument in a refusal. `after_read:` is called between the read and the check
+  that follows it, for a test to change the file there.
   """
-  @spec read(Path.t(), term(), non_neg_integer(), String.t()) :: {:ok, %{name: String.t(), bytes: binary()}} | refusal()
-  def read(workspace, relative_path, max_bytes, field) do
+  @spec read(Path.t(), term(), non_neg_integer(), String.t(), after_read: (-> any())) ::
+          {:ok, %{name: String.t(), bytes: binary()}} | refusal()
+  def read(workspace, relative_path, max_bytes, field, options \\ []) do
+    after_read = Keyword.get(options, :after_read, fn -> :ok end)
+
     with {:ok, segments} <- relative_segments(relative_path, field),
          {:ok, root} <- canonical_workspace(workspace),
          {:ok, path, stat} <- walk(root, segments, relative_path),
          :ok <- single_regular_file(stat, relative_path, max_bytes),
-         {:ok, bytes} <- read_checked(root, segments, path, stat, relative_path, max_bytes) do
+         {:ok, bytes} <- read_checked(root, segments, path, stat, {relative_path, max_bytes, after_read}) do
       {:ok, %{name: List.last(segments), bytes: bytes}}
     end
   end
@@ -89,11 +94,11 @@ defmodule SymphonyElixir.WorkspaceFile do
   defp single_regular_file(%File.Stat{type: :regular}, shown, _max_bytes), do: {:error, "invalid_params", "#{shown} has other hard links; write a fresh copy"}
   defp single_regular_file(%File.Stat{type: type}, shown, _max_bytes), do: {:error, "invalid_params", "#{shown} is a #{type}, not a regular file"}
 
-  defp read_checked(root, segments, path, stat, shown, max_bytes) do
+  defp read_checked(root, segments, path, stat, {shown, _max_bytes, _after_read} = reading) do
     case :file.open(path, [:read, :binary, :raw]) do
       {:ok, descriptor} ->
         try do
-          read_opened(descriptor, root, segments, stat, shown, max_bytes)
+          read_opened(descriptor, root, segments, stat, reading)
         after
           :file.close(descriptor)
         end
@@ -103,7 +108,7 @@ defmodule SymphonyElixir.WorkspaceFile do
     end
   end
 
-  defp read_opened(descriptor, root, segments, stat, shown, max_bytes) do
+  defp read_opened(descriptor, root, segments, stat, {shown, max_bytes, after_read}) do
     {:ok, info} = :file.read_file_info(descriptor, time: :posix)
     opened = File.Stat.from_record(info)
 
@@ -113,6 +118,8 @@ defmodule SymphonyElixir.WorkspaceFile do
         :eof -> ""
       end
 
+    after_read.()
+
     unchanged? = same_inode?(opened, stat) and opened.links == 1 and still_at?(root, segments, opened)
 
     if unchanged? and byte_size(bytes) <= max_bytes, do: {:ok, bytes}, else: {:error, "invalid_params", "#{shown} changed while it was read; leave it alone while the tool runs"}
@@ -120,9 +127,13 @@ defmodule SymphonyElixir.WorkspaceFile do
 
   defp same_inode?(a, b), do: {a.type, a.inode, a.major_device} == {b.type, b.inode, b.major_device}
 
-  # A folder on the way swapped for a link after the walk makes the path lead elsewhere: walk it
-  # again and require the same file at its end.
+  # A folder on the way swapped for a link after the walk makes the path lead elsewhere, and a hard
+  # link made meanwhile can name a file outside: walk it again and require the same file at its
+  # end, still with one link.
   defp still_at?(root, segments, %File.Stat{type: type, inode: inode, major_device: device}) do
-    match?({:ok, _path, %File.Stat{type: ^type, inode: ^inode, major_device: ^device}}, walk(root, segments, ""))
+    case walk(root, segments, "") do
+      {:ok, _path, %File.Stat{type: ^type, inode: ^inode, major_device: ^device, links: 1}} -> true
+      _moved_or_linked -> false
+    end
   end
 end

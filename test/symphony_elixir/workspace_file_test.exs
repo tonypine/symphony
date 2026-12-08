@@ -73,4 +73,14 @@ defmodule SymphonyElixir.WorkspaceFileTest do
     assert {:error, "not_found", "locked.txt cannot be read: " <> _reason} = read(workspace, "locked.txt")
     assert {:error, "not_found", "the workspace cannot be read"} = read(Path.join(workspace, "import/rows.csv/inner"), "rows.csv")
   end
+
+  # The descriptor's own stat is taken before the read, so only the walk after it sees a link made
+  # in between.
+  test "refuses a file given another hard link between the open and the check after it", %{workspace: workspace, outside: outside} do
+    file = Path.join(workspace, "import/rows.csv")
+    link_made = fn -> File.ln!(file, Path.join(outside, "rows-link.csv")) end
+
+    assert {:error, "invalid_params", detail} = WorkspaceFile.read(workspace, "import/rows.csv", 1024, "from", after_read: link_made)
+    assert detail =~ "changed while it was read"
+  end
 end
