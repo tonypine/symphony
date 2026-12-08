@@ -62,15 +62,26 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @typedoc "Secrets the run holds no value for: the product whose app names them, and their names."
   @type missing_secrets :: {:missing_secrets, String.t(), [String.t()]}
 
+  @typedoc """
+  A `prepare` step that exited non-zero: the change's own code did not build. The product, the
+  step's command, its exit status and the end of what it printed, secrets redacted.
+  """
+  @type build_failed :: {:build_failed, String.t(), build()}
+
+  @typedoc "A command that exited non-zero: the command, its exit status and the end of what it printed."
+  @type build :: %{command: String.t(), exit_status: pos_integer(), output: String.t()}
+
   @doc """
   Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
   (required), `secrets` (the run's secret reader, `name -> value | nil`), `toolchain` (its
   runtimes wrap each command), `ready_timeout_ms` and `command_timeout_ms`. On a failure the
   products already started are stopped and the answer says which step failed, with the end of
-  what it printed; or, when the run holds no value for secrets a product's app names,
-  `{:missing_secrets, product, names}`, since only a person can give them.
+  what it printed; a `prepare` step that exited non-zero is `{:build_failed, product, build}`
+  (`t:build_failed/0`), since it builds the change's own code; or, when the run holds no value for
+  secrets a product's app names, `{:missing_secrets, product, names}`, since only a person can give
+  them.
   """
-  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets()}
+  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets() | build_failed()}
   def start(products, options) do
     environment = %__MODULE__{products: Enum.map(products, & &1.name), options: options}
 
@@ -106,7 +117,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
            secret_values: secret_values,
            directory: Keyword.fetch!(options, :workspace)
          },
-         :ok <- run_steps(app.prepare, "prepare", started, options),
+         :ok <- run_prepare(app.prepare, started, options),
          {:ok, started} <- run_start(app, started, options),
          :ok <- await_ready(app.ready, started, options) do
       {:ok, started}
@@ -117,6 +128,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
       {:error, {:missing_secrets, secrets}} ->
         {:error, {:missing_secrets, name, secrets}}
+
+      {:error, {:build_failed, build}} ->
+        {:error, {:build_failed, name, build}}
 
       {:error, reason} ->
         {:error, "#{name}: #{reason}"}
@@ -162,6 +176,20 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       {:error, reason} -> {:error, "#{label} `#{step["run"]}` #{reason}: #{redacted_tail(started)}"}
     end
   end
+
+  # A prepare step builds the change's own code: one that exits non-zero is the change's build
+  # failure, kept apart from a step that could not run or did not end, which is the environment's.
+  defp run_prepare([], _started, _options), do: :ok
+
+  defp run_prepare([step | rest], started, options) do
+    case run_command(step, started, options) do
+      {:ok, 0} -> run_prepare(rest, started, options)
+      {:ok, status} -> {:error, {:build_failed, build(step, status, started)}}
+      {:error, reason} -> {:error, "prepare `#{step["run"]}` #{reason}: #{redacted_tail(started)}"}
+    end
+  end
+
+  defp build(step, status, started), do: %{command: step["run"], exit_status: status, output: redacted_tail(started)}
 
   defp run_start(%App{start: nil}, started, _options), do: {:ok, started}
 
@@ -252,16 +280,22 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
   variables `product`'s app gets, as `ui_install` builds one of its `app.builds`: its exit status,
-  or why it could not run. What it prints is added to the product's log. `options` as `start/2`'s.
+  or why it could not run. What it prints is added to the product's log; a step that exits
+  non-zero also answers the end of that log, secrets redacted. `options` as `start/2`'s.
   """
-  @spec run_step(Product.t(), map(), keyword()) :: {:ok, integer()} | {:error, String.t()}
+  @spec run_step(Product.t(), map(), keyword()) ::
+          {:ok, 0} | {:exited, pos_integer(), String.t()} | {:error, String.t()}
   def run_step(%Product{name: name, app: app}, step, options) do
     log = log_path(Keyword.fetch!(options, :log_directory), name)
     File.mkdir_p!(Path.dirname(log))
 
-    case environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
-      {:ok, environment, _secret_values} -> run_command(step, %{log: log, environment: environment, directory: Keyword.fetch!(options, :workspace)}, options)
+    with {:ok, environment, secret_values} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)),
+         started = %{log: log, environment: environment, secret_values: secret_values, directory: Keyword.fetch!(options, :workspace)},
+         {:ok, status} when status != 0 <- run_command(step, started, options) do
+      {:exited, status, redacted_tail(started)}
+    else
       {:error, {:missing_secrets, secrets}} -> {:error, missing_secrets_text(secrets)}
+      other -> other
     end
   end
 

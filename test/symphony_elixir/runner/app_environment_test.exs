@@ -104,8 +104,12 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
   end
 
   test "a failing prepare, a missing secret and a start that exits stop the start, naming why", context do
-    assert {:error, "Broken: prepare `echo oops; exit 3` exited with status 3: oops\n"} =
+    # A prepare step builds the change's own code: its failure is the change's build failure.
+    assert {:error, {:build_failed, "Broken", %{command: "echo oops; exit 3", exit_status: 3, output: "oops\n"}}} =
              AppEnvironment.start([product("Broken", %App{prepare: [step("echo oops; exit 3")]})], context.options)
+
+    assert {:error, {:build_failed, "Leaky", %{output: "key=[redacted]\n"}}} =
+             AppEnvironment.start([product("Leaky", %App{prepare: [step("echo key=$KEY; exit 1")], secrets: ["KEY"]})], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
 
     assert {:error, {:missing_secrets, "Secretive", ["TOKEN"]}} =
              AppEnvironment.start([product("Secretive", %App{secrets: ["TOKEN"]})], context.options)
@@ -135,7 +139,12 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     builder = product("Builder", %App{env: %{"FLAVOUR" => "release"}})
 
     assert {:ok, 0} = AppEnvironment.run_step(builder, step("echo built $FLAVOUR"), context.options)
-    assert {:ok, 2} = AppEnvironment.run_step(product("Bare", nil), step("exit 2"), context.options)
+    assert {:exited, 2, "failing\n"} = AppEnvironment.run_step(product("Bare", nil), step("echo failing; exit 2"), context.options)
+
+    leaky = product("Leaky", %App{secrets: ["KEY"]})
+    secrets = [secrets: fn "KEY" -> "s3cr3t" end]
+    assert {:exited, 1, "key=[redacted]\n"} = AppEnvironment.run_step(leaky, step("echo key=$KEY; exit 1"), context.options ++ secrets)
+
     assert AppEnvironment.tail(AppEnvironment.log_path(context.logs, "Builder")) == "built release\n"
     assert AppEnvironment.tail(Path.join(context.logs, "missing.log")) == ""
     assert {:error, "the run holds no value for the secrets KEY"} = AppEnvironment.run_step(product("Keyed", %App{secrets: ["KEY"]}), step("true"), context.options)

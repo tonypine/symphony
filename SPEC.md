@@ -2346,13 +2346,18 @@ service that exits, and a host that cannot start them (a macOS host) leave the p
 them an environment fault naming the service. The run's `run.finished` carries `qa`: the verdict, the gaps
 (`tool`, `adapter`, `reason`: tools an adapter does not offer, never findings), the evidence,
 whether an app started, and the faults: what the host could not give a product, each of a `kind`
-(`app`, its app did not build or start, with its log; `secret`, the run holds no value for
+(`build`, the change's own code did not build: a `prepare` step or an `app.builds` entry exited
+non-zero, with the `command`, its `exit_status` and the end of its `output`; `app`, its app built
+but did not start, with its log; `secret`, the run holds no value for
 secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`), every kind a
 product met. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it as a pass on the Mac: pass, fail, blocked and inconclusive
-move the ticket the same way; a run that ended without a verdict is a block naming why. A block
+move the ticket the same way; a run that ended without a verdict is a block naming why. A
+`build` fault MUST fail the pass to `Rework` with the build's command, status and output, as a
+failed QA pre-build does on the Mac, whatever verdict the agent recorded (a `fail` keeps its own
+findings beside the build's), and MUST NOT become a fix ticket. A block
 the agent gave no cause of takes the run's fault as its cause, for the self-heal lane as the Mac's
-own QA tools' failures are: an app that did not build or start files a `dev_server` fix ticket in
+own QA tools' failures are: an app that built but did not start files a `dev_server` fix ticket in
 the project's repository, with its log, and holds the ticket on it; an adapter, service or host
 fault files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
 hold at once, its pause line naming the grant or the secrets, and files nothing. A block the agent

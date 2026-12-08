@@ -410,13 +410,17 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # runner's ids of the evidence it kept, whether an app was started, and what the host could not
   # give its products (`SymphonyElixir.Runner.UiTools.faults/1`).
   @run_qa_fault {:map,
-                 [
-                   kind: {:string, 20},
-                   product: {:string, 200},
-                   detail: {:string, 8_000},
-                   grant: {:optional, {:string, 200}},
-                   secrets: {:optional, {:list, {:string, 200}, 50}}
-                 ]}
+   [
+     kind: {:string, 20},
+     product: {:string, 200},
+     detail: {:string, 8_000},
+     grant: {:optional, {:string, 200}},
+     secrets: {:optional, {:list, {:string, 200}, 50}},
+     # A `build` fault: the command that built the change, its exit status and output.
+     command: {:optional, {:string, 2_000}},
+     exit_status: {:optional, :non_neg_integer},
+     output: {:optional, {:string, 8_000}}
+   ]}
   @run_qa {:map,
            [
              verdict: {:optional, :map},

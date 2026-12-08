@@ -301,7 +301,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     failing = desktop("Gallery", app: %App{builds: [%{qa_app | run: "exit 3"}]}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
     state = new_state(context, [failing], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end)
-    {%{"error" => %{"code" => "build_failed"}}, false, _state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "build_failed"}}, false, state} = call!(state, "ui_start_app")
+    assert [%{kind: "build", product: "Gallery", command: "exit 3", exit_status: 3, output: ""}] = UiTools.faults(state)
   end
 
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do
@@ -357,7 +358,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_fake, state} = started(context, failing)
     read_from_git = state.head_tree
     state = %{state | head_tree: fn _workspace -> {:ok, "tree"} end}
-    {%{"error" => %{"code" => "build_failed", "detail" => "broken (`exit 7`) exited with status 7"}}, false, state} = call!(state, "ui_install", %{"build" => "broken"})
+    {%{"error" => %{"code" => "build_failed", "detail" => "Web: broken `exit 7` exited with status 7: "}}, false, state} = call!(state, "ui_install", %{"build" => "broken"})
+    # The change's own build failed: the pass keeps it as a build fault, with what the run needs to report it.
+    assert [%{kind: "build", product: "Web", command: "exit 7", exit_status: 7, output: ""}] = UiTools.faults(state)
 
     state = %{state | app_options: Keyword.put(state.app_options, :command_timeout_ms, 50)}
     {%{"error" => %{"code" => "build_failed", "detail" => "slow (`sleep 5`) did not end within 50 ms"}}, false, _state} = call!(state, "ui_install", %{"build" => "slow"})
@@ -558,11 +561,20 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     broken = web("App", app: %App{prepare: [step("exit 1")]})
     state = new_state(context, [broken], %{"App" => fixture(context)})
-    {%{"error" => %{"code" => "app_not_started", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, state} = call!(state, "ui_start_app")
-    assert UiTools.faults(state) == [%{kind: "app", product: "App", detail: "App: prepare `exit 1` exited with status 1: "}]
+    {%{"error" => %{"code" => "build_failed", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, state} = call!(state, "ui_start_app")
+
+    assert UiTools.faults(state) == [
+             %{kind: "build", product: "App", detail: "App: prepare `exit 1` exited with status 1: ", command: "exit 1", exit_status: 1, output: ""}
+           ]
+
+    # An app that builds but does not start is the app's fault, not the change's build.
+    quitter = web("App", app: %App{start: step("exit 4")})
+    state = new_state(context, [quitter], %{"App" => fixture(context)})
+    {%{"error" => %{"code" => "app_not_started", "detail" => "App: start `exit 4` exited with status 4: "}}, false, state} = call!(state, "ui_start_app")
+    assert UiTools.faults(state) == [%{kind: "app", product: "App", detail: "App: start `exit 4` exited with status 4: "}]
 
     # An app that starts on the agent's next try is no fault of the pass's.
-    flaky = web("App", app: %App{prepare: [step("[ -f tried ] || { touch tried; exit 1; }")]})
+    flaky = web("App", app: %App{start: step("[ -f tried ] || { touch tried; exit 1; }")})
     state = new_state(context, [flaky], %{"App" => fixture(context)})
     {%{"error" => %{"code" => "app_not_started"}}, false, state} = call!(state, "ui_start_app")
     assert [%{kind: "app"}] = UiTools.faults(state)

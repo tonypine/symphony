@@ -55,6 +55,15 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                {:ok, %{text: "Waiting for CI (ci_wait)", signal: "ci_wait", signal_details: %{sha: "abc"}}}
     end
 
+    test "a QA run's end carries its build fault: the command, its exit status and its output" do
+      build = %{kind: "build", product: "Web", detail: "Web: prepare `make` exited with status 2: oops", command: "make", exit_status: 2, output: "oops"}
+      payload = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [build]}}
+      assert Types.validate("run.finished", payload, :machine, nil) == {:ok, payload}
+
+      negative = put_in(payload, [:qa, :faults], [%{build | exit_status: -1}])
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("run.finished", negative, :machine, nil)
+    end
+
     test "a verdict carries the details it was given" do
       assert Types.validate("verdict.recorded", %{kind: "qa", outcome: "blocked", details: %{reason: "no emulator"}}, :machine, nil) ==
                {:ok, %{kind: "qa", outcome: "blocked", details: %{reason: "no emulator"}}}

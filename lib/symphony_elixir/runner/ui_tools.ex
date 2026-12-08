@@ -218,7 +218,10 @@ defmodule SymphonyElixir.Runner.UiTools do
           required(:product) => String.t(),
           required(:detail) => String.t(),
           optional(:grant) => String.t(),
-          optional(:secrets) => [String.t()]
+          optional(:secrets) => [String.t()],
+          optional(:command) => String.t(),
+          optional(:exit_status) => pos_integer(),
+          optional(:output) => String.t()
         }
 
   @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
@@ -227,7 +230,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     products = (Map.keys(faults) ++ Map.keys(app_failures)) |> Enum.uniq() |> Enum.sort()
 
     for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) do
-      named = fault |> Map.take(["grant", "secrets"]) |> Map.new(fn {key, value} -> {String.to_existing_atom(key), value} end)
+      named = fault |> Map.take(~w(grant secrets command exit_status output)) |> Map.new(fn {key, value} -> {String.to_existing_atom(key), value} end)
       Map.merge(%{kind: fault["kind"], product: product, detail: fault["detail"]}, named)
     end
   end
@@ -491,6 +494,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
       {:error, {:missing_secrets, name, secrets}} -> missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
+      {:error, {:build_failed, name, build}} -> change_build_failed(state, product.name, "#{name}: prepare", build)
       {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
     end
   end
@@ -498,6 +502,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An app that did not build or start stays the agent's error to answer (it may start it again),
   # and the pass keeps it, with the log its words end with, until the app starts.
   defp app_failed(state, product, fault), do: %{state | app_failures: Map.put(state.app_failures, product, fault)}
+
+  # The change's own code did not build (a `prepare` step or an `app.builds` entry exited non-zero):
+  # the agent's error too, kept as a `build` fault with the command, its status and its output,
+  # which sends the change back to Rework rather than to a fix of the environment.
+  defp change_build_failed(state, product, label, build) do
+    detail = "#{label} `#{build.command}` exited with status #{build.exit_status}: #{build.output}"
+    fault = %{"kind" => "build", "detail" => detail, "command" => build.command, "exit_status" => build.exit_status, "output" => build.output}
+    {:halt, {:error, "build_failed", detail}, app_failed(state, product, fault)}
+  end
 
   # Secrets the run holds no value for: the agent's error too, kept by their names for a person.
   defp missing_secrets(state, product, reason, secrets) do
@@ -608,6 +621,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           {:ok, path, state}
         else
           {:error, code, detail} -> {:halt, {:error, code, detail}, state}
+          {:halt, _body, _state} = failed -> failed
         end
     end
   end
@@ -793,6 +807,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       request(state, entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
+      {:halt, body, state} -> {body, state}
     end
   end
 
@@ -830,6 +845,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp build_or_fail(state, product, build) do
     case build_once(state, product, build) do
       {:ok, state} -> {:ok, state}
+      {:exited, status, output} -> change_build_failed(state, product.name, "#{product.name}: #{build.name}", %{command: build.run, exit_status: status, output: output})
       {:error, detail} -> {:error, "build_failed", detail}
     end
   end
@@ -845,7 +861,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run_build(state, product, build, tree) do
     case AppEnvironment.run_step(product, %{"run" => build.run}, state.app_options) do
       {:ok, 0} -> {:ok, %{state | built: MapSet.put(state.built, {build.run, tree})}}
-      {:ok, status} -> {:error, "#{build.name} (`#{build.run}`) exited with status #{status}"}
+      {:exited, _status, _output} = exited -> exited
       {:error, reason} -> {:error, "#{build.name} (`#{build.run}`) #{reason}"}
     end
   end

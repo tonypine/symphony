@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.{Handoff, HostDispatchDouble, QaVerification, TicketPullRequest, UsageLimit}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.QaVerificationSupport.{AppPolicy, FakeFixer, LivePolicy, NoPlaybookPolicy, RunPolicy}
   alias SymphonyElixir.RemoteRuns.QaPass
@@ -749,6 +749,73 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       capture_log(fn -> assert :ok = host_run(ended_without_verdict("the sandbox lost its tunnel"), qa_policy: LivePolicy) end)
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**App environments:** fixtures and a live server (the issue has the `qa:live` label)"
+    end
+  end
+
+  # The twins of the Mac's failed QA pre-build (`QaVerification.build_failed/4`): on a host the
+  # change's own code builds in the run's sandbox (a `prepare` step or an `app.builds` entry), and a
+  # build that exits non-zero is a `build` fault the runner reports, which goes to Rework.
+  describe "a change that does not build on the host" do
+    defp build_fault(output) do
+      detail = "Web: prepare `make app` exited with status 65: " <> output
+      %{"kind" => "build", "product" => "Web", "detail" => detail, "command" => "make app", "exit_status" => 65, "output" => output}
+    end
+
+    test "a pre-build that failed carries the build command and its output to Rework, with no agent run" do
+      head = clone!()
+
+      assert :ok = host_run(faulted([build_fault("error: no such module 'Foo'\n")]))
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "**Verdict:** fail → Rework"
+      assert report =~ "The change did not build on the QA host (Web), so QA judged nothing on it."
+      assert report =~ "Symphony ran the build command `make app` on the QA host and it exited with status 65."
+      assert report =~ "```\nerror: no such module 'Foo'\n```"
+      assert report =~ "- The app does not build on this commit: `make app` exits with status 65."
+
+      assert [%{head_sha: ^head, outcome: "fail"}] = verdicts()
+      assert [%{name: "qa", details: %{signal: "qa_fail", reason: "The app does not build on this commit" <> _rest}}] = Handoff.signals(@repo_key, @issue_id)
+      refute_received {:fixer_create, _}
+      refute blocked?(@issue_id)
+    end
+
+    test "a build that failed beside an agent's block or pass still goes to Rework, never to a fix ticket" do
+      for verdict <- [blocked_verdict(["Open the board"], "the app never started"), %{verdict: :pass, summary: "Fine.", steps: []}] do
+        RunStore.delete_ticket_state(@issue_id)
+        clone!()
+
+        assert :ok = host_run(ended(verdict, %{"faults" => [build_fault("ld: symbol not found\n"), app_fault("never ready")]}))
+
+        assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+        assert_received {:memory_tracker_comment, @issue_id, report}
+        assert report =~ "**Verdict:** fail → Rework"
+        assert report =~ "```\nld: symbol not found\n```"
+        refute_received {:fixer_create, _}
+      end
+    end
+
+    test "a fail verdict keeps its own findings beside the build's" do
+      clone!()
+      failed = %{verdict: :fail, summary: "The board is empty.", steps: [], findings: ["The board shows no tickets."]}
+
+      assert :ok = host_run(ended(failed, %{"faults" => [build_fault("warning only\n")]}))
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "The board is empty."
+      assert report =~ "- The board shows no tickets."
+      assert report =~ "- The app does not build on this commit: `make app` exits with status 65."
+    end
+
+    test "an app that builds but does not start stays the app's fault: a dev_server fix ticket, not Rework" do
+      clone!()
+
+      assert :ok = host_run(faulted([app_fault("never ready")]))
+      assert :ok = host_run(faulted([app_fault("never ready")]))
+
+      assert_received {:fixer_create, %{component: "dev_server"}}
+      refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
     end
   end
 end

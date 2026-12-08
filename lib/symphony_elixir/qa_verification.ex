@@ -194,23 +194,54 @@ defmodule SymphonyElixir.QaVerification do
   Linear client.
   """
   @spec build_failed(Issue.t(), String.t(), map(), keyword()) :: :ok | {:error, term()}
-  def build_failed(%Issue{} = issue, head, %{command: command, exit_status: status, output: output}, opts) when is_binary(head) do
-    summary =
-      "The app did not build on this commit, so no QA agent ran. Symphony ran the build command `#{command}` on the QA host " <>
-        "and it exited with status #{status}. The end of its output:\n\n```\n#{String.trim(output)}\n```"
+  def build_failed(%Issue{} = issue, head, build, opts) when is_binary(head) do
+    summary = "The app did not build on this commit, so no QA agent ran. " <> build_report(build)
+    outcome = %{build_failed_outcome(build) | summary: summary}
+    fail_to_rework(issue, opts, Keyword.fetch!(opts, :settings), head, outcome)
+  end
 
-    outcome = %{
+  defp build_report(%{command: command, exit_status: status, output: output}) do
+    "Symphony ran the build command `#{command}` on the QA host and it exited with status #{status}. " <>
+      "The end of its output:\n\n```\n#{String.trim(output)}\n```"
+  end
+
+  defp build_failed_outcome(%{command: command, exit_status: status} = build) do
+    %{
       verdict: :fail,
-      summary: summary,
+      summary: build_report(build),
       steps: [],
-      findings: ["The app does not build on this commit: `#{command}` exits with status #{status}. Fix the build; its output is in the QA report."],
+      findings: [build_finding(command, status)],
       checks: [],
       reason: nil,
       needs_person: false,
       playbooks: []
     }
+  end
 
-    fail_to_rework(issue, opts, Keyword.fetch!(opts, :settings), head, outcome)
+  defp build_finding(command, status),
+    do: "The app does not build on this commit: `#{command}` exits with status #{status}. Fix the build; its output is in the QA report."
+
+  # A pass on a host whose change did not build there (a `build` fault, `HostFaults.build_failure/1`)
+  # fails to Rework with the build's output, as a failed QA pre-build does on the Mac, whatever the
+  # agent recorded: a `fail` keeps its own findings beside the build's, and anything else is replaced
+  # by the build failure. It never becomes a fix ticket of the environment.
+  defp host_build_failed(issue, opts, settings, pass, pass_end, build, extra) do
+    built = build_failed_outcome(build)
+
+    outcome =
+      case Verdict.from_map(pass_end.verdict) do
+        {:ok, %{verdict: :fail} = result} ->
+          build_details = for line <- built.findings, do: %{line: line, step: nil, viewport: nil, evidence: []}
+          details = Map.get(result, :finding_details, []) ++ build_details
+          findings = Enum.uniq(QaAgent.failure_findings(result) ++ built.findings)
+          Map.merge(result, %{summary: result.summary <> "\n\n" <> built.summary, findings: findings, finding_details: details, reason: nil, needs_person: false})
+
+        _no_fail ->
+          %{built | summary: "The change did not build on the QA host (#{build.product}), so QA judged nothing on it. " <> built.summary}
+      end
+
+    outcome = outcome |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil}) |> Map.merge(extra)
+    fail_to_rework(issue, opts, settings, pass.head, outcome)
   end
 
   @doc """
@@ -550,7 +581,9 @@ defmodule SymphonyElixir.QaVerification do
   `gaps` (tools its adapters do not offer, never findings), whether an app started
   (`app_started`, which a `scope: none` pass rests on), the run's `error`, and the `files` of its
   evidence (each evidence path its steps may name, to the artifact Symphony keeps). A run that
-  ended without a verdict, or with one the tool would refuse, is a block naming why. What the host
+  ended without a verdict, or with one the tool would refuse, is a block naming why. A change that
+  did not build on the host (a `build` fault) fails to `Rework` with the build's command, status and
+  output, as `build_failed/4` does on the Mac, never a block or a fix ticket. What the host
   could not give the pass (`faults`) names a block that does not name its own cause
   (`SymphonyElixir.RemoteRuns.HostFaults`): the project's app, Symphony's QA environment, or a
   grant a person gives. `opts` are `run/3`'s, with `repo_key` and the run's `run_id`.
@@ -561,8 +594,12 @@ defmodule SymphonyElixir.QaVerification do
     opts = Keyword.put(opts, :pr_url, pass.pr_url)
     fault = HostFaults.block(Map.get(pass_end, :faults))
     extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps}
+    build = HostFaults.build_failure(Map.get(pass_end, :faults))
 
     case Verdict.from_map(pass_end.verdict) do
+      _verdict when build != nil ->
+        host_build_failed(issue, opts, settings, pass, pass_end, build, extra)
+
       {:ok, result} ->
         started = pass_end.app_started
 

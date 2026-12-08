@@ -7,8 +7,13 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
 
     * A missing grant or secret is a person's (`needs_person`, `{:qa_host_grant, grant, product,
       detail}` or `{:qa_host_secrets, secrets, product}`), named, and asked once: no fix ticket.
-    * An app that did not build or start is the project's own (`{:qa_host_app_failed, product,
-      detail}`, the `dev_server` component, fixed in its repo), its log in the detail.
+    * An app that built but did not start is the project's own environment (`{:qa_host_app_failed,
+      product, detail}`, the `dev_server` component, fixed in its repo), its log in the detail.
+    * The change's own code that did not build (a `build` fault: a `prepare` step or an
+      `app.builds` entry exited non-zero) is the change's: `build_failure/1` reads it, and
+      `SymphonyElixir.QaVerification` sends the change to Rework with the build's output, as a
+      failed QA pre-build on the Mac does. It never becomes a fix ticket; as a block (an epic
+      review's) it is `{:qa_host_build_failed, product, detail}`, which self-heal does not repair.
     * The adapter's environment, the app services the host did not start and what the host never
       gives are Symphony's (`{:qa_host_fault, kind, product, detail}`, the `qa_environment`
       component).
@@ -16,7 +21,7 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   When a pass met several, the one a person must clear comes first, then the app's.
   """
 
-  @order %{"grant" => 0, "secret" => 0, "app" => 1}
+  @order %{"grant" => 0, "secret" => 0, "build" => 1, "app" => 1}
 
   @typedoc "One fault as the run reported it: `kind`, `product`, `detail`; for a grant `grant`, for missing secrets `secrets`."
   @type fault :: map()
@@ -35,6 +40,27 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
     end
   end
 
+  @typedoc "A build of the change's own code that failed on the host."
+  @type build_failure :: %{product: String.t(), command: String.t(), exit_status: pos_integer(), output: String.t()}
+
+  @doc """
+  The build of the change's own code that failed on the host, from `faults`: the first `build`
+  fault's `product`, `command`, `exit_status` and `output`, or nil when no build failed.
+  """
+  @spec build_failure([fault()] | nil) :: build_failure() | nil
+  def build_failure(faults) do
+    Enum.find_value(List.wrap(faults), fn fault ->
+      if field(fault, :kind) == "build" do
+        %{
+          product: field(fault, :product) || "the app",
+          command: field(fault, :command),
+          exit_status: field(fault, :exit_status),
+          output: field(fault, :output) || ""
+        }
+      end
+    end)
+  end
+
   defp read(fault) do
     product = field(fault, :product) || "the app"
     named = %{grant: field(fault, :grant), secrets: field(fault, :secrets)}
@@ -49,6 +75,11 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   defp fault_block(%{kind: "secret", secrets: [_ | _] = secrets} = fault) do
     reason = "the QA run holds no value for the secrets #{Enum.join(secrets, ", ")} that #{fault.product} needs"
     %{reason: reason, cause: {:qa_host_secrets, secrets, fault.product}, needs_person: true}
+  end
+
+  defp fault_block(%{kind: "build"} = fault) do
+    reason = "the change did not build on the QA host (#{fault.product}): #{fault.detail}"
+    %{reason: reason, cause: {:qa_host_build_failed, fault.product, fault.detail}, needs_person: false}
   end
 
   defp fault_block(%{kind: "app"} = fault) do
