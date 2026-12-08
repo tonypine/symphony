@@ -5267,7 +5267,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A run on a host goes on through Symphony's restart: an update or a restart never waits on it
   (it counts as stoppable in the drain and in the update's gate), and the reports its runner sends
   after the restart, in this protocol or the one before it, are applied from the stored spec,
-  token and progress. A run's end that no task waits on after a restart tells the orchestrator
+  token and progress. A runner whose run ended while Symphony was down keeps its reports and stays
+  up until Symphony takes or refuses them, bounded by its sandbox's life rather than a timer, so the
+  run is recorded with its own end, not as lost. A run's end that no task waits on after a restart tells the orchestrator
   itself, so the ticket's next run goes at once. An epic review's pass that ended while no review
   waited is left undecided, and the review that starts again takes it (records it decided) rather
   than running the pass again; a QA run that is lost, like one stopped, applies nothing.

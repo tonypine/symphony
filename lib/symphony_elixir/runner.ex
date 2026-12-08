@@ -19,7 +19,9 @@ defmodule SymphonyElixir.Runner do
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
   in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
   the workspace, then the step list) until the run ends: the walk ends (`{:walked, result}`, once
-  Symphony has its reports, `run.finished` among them, or a minute passed), the host agent stops
+  Symphony has its reports, `run.finished` among them, or refused them for good: a runner whose
+  Symphony is down, for an update or longer, waits for it to come back, as long as its sandbox
+  lets it run, so a run that ended meanwhile is recorded with its own end and never as lost), the host agent stops
   it (the walk stops at its step and keeps the workspace) or cancels it on the control socket,
   Symphony refuses its reports, or the runner's own processes fail beyond their supervisor's
   restarts. A stopped run reports `run.finished` as `stopped` before it exits, so Symphony frees
@@ -34,7 +36,9 @@ defmodule SymphonyElixir.Runner do
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @stop_wait_ms 30_000
-  @delivery_wait_ms 60_000
+  # An ended run's reports are awaited until Symphony takes or refuses them: the run's sandbox, which
+  # the host agent stops or removes, bounds the wait, never a timer.
+  @delivery_wait_ms :infinity
 
   @typedoc "How a run ends."
   @type outcome :: {:walked, Walk.result()} | :stopped | :cancelled | {:reports_refused, term()} | {:crashed, term()}
@@ -59,8 +63,8 @@ defmodule SymphonyElixir.Runner do
   in the calling process, `Walk.run/2` by default), `walk_options` (more options for `Walk.run/2`),
   `stop_wait_ms`, how long a stopped walk may
   take to end before it is killed (30 seconds by default), and `delivery_wait_ms`, how long an
-  ended walk's last reports may take to reach Symphony before the run ends without them (a minute
-  by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
+  ended walk's last reports may take to reach Symphony before the run ends without them (until
+  Symphony takes or refuses them by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
   """
   @spec run([String.t()], keyword()) :: result()

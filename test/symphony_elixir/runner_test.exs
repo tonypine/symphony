@@ -88,6 +88,33 @@ defmodule SymphonyElixir.RunnerTest do
     assert_received {:reports, ["run.finished"]}
   end
 
+  test "a walk that ends while Symphony is down waits for it to come back, and its end reaches it", context do
+    test = self()
+    {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+    # Symphony restarts for an update: its first answers are refused connections, then it takes them.
+    restarting = fn conn ->
+      case Agent.get_and_update(calls, &{&1, &1 + 1}) do
+        call when call < 2 ->
+          conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{"error" => %{"code" => "unavailable"}})
+
+        _back ->
+          {:ok, raw, conn} = Plug.Conn.read_body(conn)
+          %{"reports" => reports} = Jason.decode!(raw)
+          send(test, {:reports, Enum.map(reports, & &1["type"])})
+          Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+      end
+    end
+
+    walk = fn spec ->
+      ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+      {:done, :handed_off}
+    end
+
+    capture_log(fn -> assert Runner.run(argv(context), Keyword.put(options(context, restarting), :walk, walk)) == {:ended, {:walked, {:done, :handed_off}}} end)
+    assert_received {:reports, ["run.finished"]}
+  end
+
   test "a walk whose last reports Symphony does not take in time ends the run all the same", context do
     unavailable = fn conn -> conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{"error" => %{"code" => "unavailable"}}) end
 
