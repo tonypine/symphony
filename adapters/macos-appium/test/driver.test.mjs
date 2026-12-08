@@ -167,7 +167,13 @@ function fakeSession(world) {
     findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "-ios predicate string" ? findByPredicate(world, using, value) : []),
     findElementsFromElement: async (elementId, using, value) => findByPredicate(world, using, value, elementNode(world, elementId)),
     getElementAttribute: (elementId, name) => elementRead(world, () => attributeOf(elementNode(world, elementId), name)),
-    getElementRect: (elementId) => elementRead(world, () => frameOf(elementNode(world, elementId))),
+    // The app's element has no frame: WebDriverAgentMac cannot write its CGRectNull rect.
+    getElementRect: (elementId) =>
+      elementRead(world, () => {
+        const node = elementNode(world, elementId);
+        if (node.type === "Application") throw new Error('Invalid number value (infinite) in JSON write when running "element/rect" with method "GET"');
+        return frameOf(node);
+      }),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
@@ -181,6 +187,7 @@ async function elementRead(world, answer) {
   world.mostReadsInFlight = Math.max(world.mostReadsInFlight, world.readsInFlight);
   try {
     await new Promise((resolve) => setImmediate(resolve));
+    if (world.failReads) throw new Error("timed out waiting for the element's attribute");
     return answer();
   } finally {
     world.readsInFlight -= 1;
@@ -319,6 +326,19 @@ test("a find reads the first FIND_LIMIT elements it matched, and says more match
   assert.ok(world.mostReadsInFlight <= 4, `at most 4 reads in flight at once, not ${world.mostReadsInFlight}`);
   assert.match(stages.at(-1), /^find: 42 matched, 20 described with 1 \+ 140 calls in \d+ ms$/);
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
+});
+
+test("a find whose read failed sends none of its reads still queued, so later calls do not wait behind them", async () => {
+  const { driver, world } = await fixture();
+  const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
+  world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const readsBefore = world.elementReads;
+
+  world.failReads = true;
+  await assert.rejects(driver.find({ role: "text", within: items.handle }), (error) => error.code === "timeout");
+  assert.ok(world.elementReads - readsBefore <= 4, `only the reads already in flight were sent, not ${world.elementReads - readsBefore}`);
 });
 
 test("the attributes a description reads describe every element as all its attributes do", () => {

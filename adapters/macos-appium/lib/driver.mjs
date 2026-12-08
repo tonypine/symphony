@@ -260,19 +260,27 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // One read of an element through WebDriverAgentMac, queued in elementReads; its timer starts
-  // when it is sent.
-  function readOf(elementId, name) {
-    return elementReads(() => {
+  // when it is sent. The read of a find whose earlier read failed is never sent: WebDriverAgentMac
+  // answers one request at a time, so a failed find's reads left in the queue would hold every
+  // later call (on ci-macos, the next tests' calls timed out behind one).
+  function readOf(elementId, name, find = null) {
+    return elementReads(async () => {
+      if (find?.failed) throw find.failed;
       readsSent += 1;
       const session = running();
-      return bounded(name === "rect" ? session.getElementRect(elementId) : session.getElementAttribute(elementId, name));
+      try {
+        return await bounded(name === "rect" ? session.getElementRect(elementId) : session.getElementAttribute(elementId, name));
+      } catch (error) {
+        if (find) find.failed ??= error;
+        throw error;
+      }
     });
   }
 
   // One element as the protocol's, from its own attributes and rect: the ones every element needs,
   // then the ones its role and those leave open (remainingAttributes).
-  async function nativeElement(elementId) {
-    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name)])));
+  async function nativeElement(elementId, find = null) {
+    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name, find)])));
     const { rect, ...first } = await read(["rect", ...FIRST_ATTRIBUTES]);
     const rest = await read(remainingAttributes(first));
     return describeNative({ ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...rest }, rect);
@@ -289,7 +297,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const startedAt = Date.now();
     const readsBefore = readsSent;
     const found = await elementsMatching(predicate, withinId);
-    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId)), handle: handleFor({ elementId }) })));
+    const find = { failed: null };
+    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId, find)), handle: handleFor({ elementId }) })));
     stage(`find: ${found.length} matched, ${elements.length} described with 1 + ${readsSent - readsBefore} calls in ${Date.now() - startedAt} ms`);
     return { elements, matched: found.length };
   }
@@ -737,16 +746,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,
-    // held for hold_ms, moved to to in `steps` moves, released there. Points are the screen's; the
-    // actions take them from the app's frame.
+    // held for hold_ms, moved to to in `steps` moves, released there. Points are the screen's, as
+    // WebDriverAgentMac takes a "viewport" action's x and y: it posts them as they are. The app's
+    // element has no frame to take them from (its rect is CGRectNull, which WebDriverAgentMac
+    // cannot answer: "Invalid number value (infinite) in JSON write").
     async drag({ from, to, hold_ms: holdMs = 0, steps = DRAG_STEPS }) {
       await checkOnApp([from.point, to.point].filter(Boolean));
-      const app = idOfFound(await bounded(running().findElement("class name", "XCUIElementTypeApplication")));
-      if (!app) throw new AdapterError("app_crashed", "the app's element is not found");
-      const origin = await rectOf(app);
       const start = await pointOf(from);
       const end = await pointOf(to);
-      const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
+      const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction), y: Math.round(start.y + (end.y - start.y) * fraction) });
       const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
       const actions = [
         ...moveTo(0, SHORTEST_MOVE_MS),
