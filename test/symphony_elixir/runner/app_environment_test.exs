@@ -130,9 +130,13 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert File.read!(Path.join(context.workspace, "first-stopped")) == "stopped\n"
   end
 
-  test "a command past its bound is stopped", context do
+  test "a command past its bound is stopped, a prepare step or a start step", context do
     assert {:error, "Slow: prepare `sleep 5` did not end within 100 ms: "} =
              AppEnvironment.start([product("Slow", %App{prepare: [step("sleep 5")]})], Keyword.put(context.options, :command_timeout_ms, 100))
+
+    # A start step past its bound is the environment's fault too, not the change's build.
+    assert {:error, "Stuck: start `sleep 5` did not end within 100 ms: "} =
+             AppEnvironment.start([product("Stuck", %App{start: step("sleep 5")})], Keyword.put(context.options, :command_timeout_ms, 100))
   end
 
   test "run_step runs one step with the product's variables and adds what it printed to its log", context do
