@@ -10,7 +10,7 @@
 // loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -273,6 +273,32 @@ export async function forceStop(emulator, appPackage, adbTool = adb) {
 
 export async function startActivity(emulator, appPackage, appActivity, adbTool = adb) {
   await adbTool(emulator, ["shell", "am", "start", "-W", "-n", `${appPackage}/${appActivity}`], { timeout: 30_000 });
+}
+
+// Installs a build's APKs in place of the app: uninstalled first, so it starts without the data an
+// earlier build left (a failed uninstall is an app that was not installed), then each APK.
+export async function installApks(emulator, appPackage, apks, adbTool = adb) {
+  await adbTool(emulator, ["uninstall", appPackage], { timeout: 60_000 }).catch(() => {});
+  for (const apk of apks) {
+    try {
+      await adbTool(emulator, ["install", "-r", apk], { timeout: 180_000 });
+    } catch (error) {
+      throw new AdapterError("adapter_fault", `adb did not install ${apk}: ${String(error?.stderr || error?.stdout || error?.message || error).trim()}`);
+    }
+  }
+}
+
+// The APKs a build's artifact holds: the .apk itself, or the .apk files of its folder.
+export async function apksOf(artifact) {
+  const found = await stat(artifact).catch(() => null);
+  if (!found) throw new AdapterError("not_found", `the build's artifact ${artifact} does not exist: was it built?`);
+  if (!found.isDirectory()) {
+    if (!artifact.endsWith(".apk")) throw new AdapterError("invalid_params", `${artifact} is not an .apk or a folder of them`);
+    return [artifact];
+  }
+  const apks = (await readdir(artifact)).filter((name) => name.endsWith(".apk")).sort().map((name) => join(artifact, name));
+  if (apks.length === 0) throw new AdapterError("not_found", `${artifact} holds no .apk`);
+  return apks;
 }
 
 // A device setting: rotation, font scale, dark mode, through the emulator's shell.

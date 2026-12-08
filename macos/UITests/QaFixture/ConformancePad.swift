@@ -6,7 +6,11 @@ import AppKit
 // its scroll area, and a button (`hang`) that blocks the app for three seconds. At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
-// SymphonyBarCore's QAElementReport has), as a QA-mode Symphony app does.
+// SymphonyBarCore's QAElementReport has), as a QA-mode Symphony app does, and logs its API requests there as
+// SymphonyBarCore's APIFixtures does: a read of GET /api/items at launch (api-reads.jsonl) and a POST /api/items at
+// each Save (api-requests.jsonl). A text (`appearance`) reads the app's effective appearance and the
+// AppleInterfaceStyle its launch arguments gave, or none. Launched on a gallery entry (`--open <component>
+// --variation <state>`, GalleryEntries), a text (`catalog-entry`) names it.
 final class ConformancePad: NSObject {
     let window: NSWindow
     let status = NSTextField(labelWithString: "Ready")
@@ -14,12 +18,15 @@ final class ConformancePad: NSObject {
     let save = NSButton(title: "Save", target: nil, action: nil)
     let hang = NSButton(title: "Hang", target: nil, action: nil)
     let items = NSScrollView()
+    let appearance = NSTextField(labelWithString: "")
+    let catalogEntry: NSTextField?
     var home: NSView!
     var other: NSView!
     var statusItem: NSStatusItem?
     var reportTimer: Timer?
 
-    override init() {
+    init(entry: GalleryEntries.Opened?) {
+        catalogEntry = entry.map { NSTextField(labelWithString: "catalog entry \($0.component) \($0.state)") }
         window = NSWindow(
             contentRect: NSRect(x: 200, y: 200, width: 640, height: 480), styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
@@ -76,7 +83,10 @@ final class ConformancePad: NSObject {
             items.widthAnchor.constraint(equalToConstant: 280),
         ])
 
-        let view = NSStackView(views: [save, status, name, hang, items])
+        appearance.setAccessibilityIdentifier("appearance")
+        catalogEntry?.setAccessibilityIdentifier("catalog-entry")
+
+        let view = NSStackView(views: [save, status, name, hang, items, appearance] + (catalogEntry.map { [$0] } ?? []))
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -91,7 +101,38 @@ final class ConformancePad: NSObject {
         return view
     }
 
-    @objc func saved(_ sender: Any?) { status.stringValue = "Saved" }
+    @objc func saved(_ sender: Any?) {
+        status.stringValue = "Saved"
+        logRequest("api-requests.jsonl", ["method": "POST", "path": "/api/items", "body": ["name": name.stringValue]])
+    }
+
+    // MARK: - The API requests and the appearance
+
+    // One line of a request log under SYMPHONY_BAR_QA_ROOT, as APIFixtures writes it.
+    private func logRequest(_ log: String, _ request: [String: Any]) {
+        guard let root = ProcessInfo.processInfo.environment["SYMPHONY_BAR_QA_ROOT"], !root.isEmpty else { return }
+        var line = request
+        line["at"] = ISO8601DateFormatter().string(from: Date())
+        guard var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
+        data.append(0x0A)
+        let file = URL(fileURLWithPath: root).appendingPathComponent(log)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: file)
+        }
+    }
+
+    private func showAppearance() {
+        let arguments = CommandLine.arguments
+        let given = arguments.firstIndex(of: "-AppleInterfaceStyle").flatMap { index in
+            arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
+        }
+        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none")"
+    }
 
     // Blocks the main thread longer than the suite's two-second bound, as a hung app does.
     @objc func hung(_ sender: Any?) { Thread.sleep(forTimeInterval: 3) }
@@ -164,8 +205,8 @@ final class ConformancePad: NSObject {
         return ["x": frame.minX, "y": height - frame.maxY, "w": frame.width, "h": frame.height]
     }
 
-    static func start() -> ConformancePad {
-        let pad = ConformancePad()
+    static func start(entry: GalleryEntries.Opened? = nil) -> ConformancePad {
+        let pad = ConformancePad(entry: entry)
         // After AppKit finishes launching, so its own handler for URLs never replaces this one.
         DispatchQueue.main.async {
             NSAppleEventManager.shared().setEventHandler(
@@ -177,6 +218,9 @@ final class ConformancePad: NSObject {
         pad.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         pad.startReporting()
+        pad.showAppearance()
+        DispatchQueue.main.async { pad.showAppearance() }
+        pad.logRequest("api-reads.jsonl", ["method": "GET", "path": "/api/items", "status": 200])
         return pad
     }
 }

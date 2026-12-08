@@ -33,9 +33,9 @@ export function freePort() {
   });
 }
 
-export function run(file, args, { timeout = 30_000 } = {}) {
+export function run(file, args, { timeout = 30_000, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
+    execFile(file, args, { timeout, env, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
       if (error) reject(Object.assign(error, { stdout, stderr }));
       else resolve(String(stdout));
     });
@@ -169,6 +169,19 @@ export async function processName(pid, runTool = run) {
   const answer = await runTool("/bin/ps", ["-o", "comm=", "-p", String(pid)]).catch(() => "");
   const path = answer.trim();
   return path ? path.split("/").pop() : null;
+}
+
+// The path of pid's executable; null when it does not run.
+export async function executablePath(pid, runTool = run) {
+  const answer = await runTool("/bin/ps", ["-o", "comm=", "-p", String(pid)]).catch(() => "");
+  return answer.trim() || null;
+}
+
+// The main screen's width in points: a screenshot's pixels over it is the screen's scale.
+export async function screenWidthPoints(runTool = run) {
+  const answer = await runTool("/usr/bin/osascript", ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); $.NSScreen.mainScreen.frame.size.width"]).catch(() => "");
+  const width = Number(answer.trim());
+  return width > 0 ? width : null;
 }
 
 export function kill(pid) {

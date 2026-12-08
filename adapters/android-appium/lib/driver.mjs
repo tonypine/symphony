@@ -388,6 +388,19 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return {};
     },
 
+    // The build's APKs replace the app (its data with it), and a running app is started again.
+    async install({ build }) {
+      session();
+      const artifact = target.builds?.[build];
+      if (!artifact) throw new AdapterError("invalid_params", `the target gives no artifact for the build ${build}: its builds are ${Object.keys(target.builds ?? {}).join(", ") || "none"}`);
+      const apks = await host.apksOf(artifact);
+      const wasRunning = Boolean(await host.appPid(emulator, target.app_package));
+      await endApp();
+      await host.installApks(emulator, target.app_package, apks);
+      if (wasRunning) await relaunchApp();
+      return { installed: build };
+    },
+
     async close() {
       await endApp();
       await endSession();

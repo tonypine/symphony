@@ -111,7 +111,22 @@
         "app_activity": { "type": "string", "minLength": 1 },
         "test_id_attribute": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_:.-]*$" },
         "launch_arguments": { "type": "array", "items": { "type": "string" } },
-        "environment": { "type": "object", "additionalProperties": { "type": "string" } }
+        "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+        "builds": {
+          "type": "object",
+          "description": "The product's app.builds install can install, by name: the absolute path of what each leaves (its artifact). On macOS an .app bundle, a folder holding one, a .zip of one, or an update feed's folder (version.json beside the update's zip); on Android an .apk or a folder of them.",
+          "additionalProperties": { "type": "string", "pattern": "^/" }
+        },
+        "catalog": {
+          "type": "object",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), and opens one when the app is launched with launch_arguments, {component} and {state} filled in.",
+          "required": ["kind", "launch_arguments"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["gallery", "storybook", "url"] },
+            "launch_arguments": { "type": "array", "items": { "type": "string" } }
+          }
+        }
       }
     },
     "app_status": {
@@ -391,7 +406,9 @@
               "method": { "type": "string" },
               "url": { "type": "string" },
               "status": { "type": ["integer", "null"] },
-              "duration_ms": { "type": ["number", "null"] }
+              "duration_ms": { "type": ["number", "null"] },
+              "at": { "type": ["string", "null"], "description": "When the app sent it, ISO 8601." },
+              "body": { "description": "What a move (POST, PUT, DELETE) sent, as the app logged it." }
             }
           }
         }

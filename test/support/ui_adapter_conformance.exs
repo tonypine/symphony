@@ -11,7 +11,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   clicked, a list `items` of Item 1 to Item 30 taller than the view, and a button Hang (`hang`)
   that blocks the app for longer than two seconds; and an `other` view. A web fixture marks its
   elements with `data-cy`. A fixture whose adapter declares `ui_install` names a `build`, and one
-  whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`).
+  whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`). A
+  fixture may also name a `request` its app makes once started (`method`, `path`), which
+  `ui_requests` must list, and the test id the catalog entry shows (`catalog_shows`).
 
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
@@ -130,6 +132,66 @@ defmodule SymphonyElixir.UiAdapterConformance do
       {:unsupported, _reason} -> assert_gap(tool, result)
       status -> check(tool, status, ok!(tool, result), context)
     end
+  end
+
+  @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
+  def tool_cases, do: ~w(ui_install ui_requests ui_catalog_list ui_open.catalog ui_look.crop)
+
+  @doc """
+  One tool's own case: declared unsupported, it answers `gap`; otherwise it does what the tool
+  says, beyond answering in shape.
+  """
+  def tool_case(context, tool) do
+    with_app(context, fn session ->
+      case Capabilities.status(context.capabilities, tool) do
+        {:unsupported, _reason} -> assert_gap(tool, exercise(session, context, tool))
+        _supported_or_limited -> tool_works(session, context, tool)
+      end
+    end)
+  end
+
+  defp tool_works(session, context, "ui_install") do
+    assert ok!("ui_install", exercise(session, context, "ui_install"))["installed"] == context.fixture["build"]
+    assert %{"state" => "running"} = call!(session, "status", %{})
+    call!(session, "open", %{"location" => context.fixture["views"]["home"]})
+    assert find!(session, %{"test_id" => "save"}).name == "Save", "the installed build does not show the fixture app"
+  end
+
+  defp tool_works(session, context, "ui_requests") do
+    requests = ok!("ui_requests", exercise(session, context, "ui_requests"))["requests"]
+
+    case context.fixture["request"] do
+      nil ->
+        :ok
+
+      %{"method" => method, "path" => path} ->
+        assert Enum.any?(requests, &(&1["method"] == method and String.contains?(&1["url"], path))),
+               "the app's #{method} #{path} is not among its requests: #{inspect(requests)}"
+    end
+  end
+
+  defp tool_works(session, context, "ui_catalog_list") do
+    entries = ok!("ui_catalog_list", exercise(session, context, "ui_catalog_list"))["entries"]
+    assert entries != [], "the fixture's catalog is empty"
+
+    with %{"component" => component, "state" => state} <- context.fixture["catalog_entry"] do
+      assert Enum.any?(entries, &(&1["component"] == component and state in &1["states"])), "#{component} in #{state} is not in the catalog: #{inspect(entries)}"
+    end
+  end
+
+  defp tool_works(session, context, "ui_open.catalog") do
+    assert ok!("ui_open.catalog", exercise(session, context, "ui_open.catalog")) == %{}
+
+    with test_id when is_binary(test_id) <- context.fixture["catalog_shows"] do
+      settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => test_id}, @call_timeout_ms)) end, "the catalog entry never showed #{test_id}")
+    end
+  end
+
+  defp tool_works(session, context, "ui_look.crop") do
+    whole = call!(session, "look", %{})
+    cropped = ok!("ui_look.crop", exercise(session, context, "ui_look.crop"))
+    assert_file(context, cropped["picture"])
+    assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
   end
 
   @doc "A handle from before a view change is `stale`, never quietly found again."

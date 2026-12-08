@@ -4,7 +4,7 @@ name: ui-adapters-ci
 # workflow runs on every pull request; the `changes` job reads what the pull request changed and
 # turns on the job of each adapter those paths feed: the adapter's folder, the UI driver protocol
 # (priv/ui_driver/) and the conformance suite (test/ui_adapters/conformance/, its fixture app and
-# test/support/ui_adapter_conformance.exs). A pull request that changes none of them runs no adapter
+# test/support/ui_adapter_conformance.exs and ui_adapter_window_checks.exs). A pull request that changes none of them runs no adapter
 # job, and the gate passes on its own. The release gate (release.yml) calls it with `all`, so every
 # adapter proves itself before its image is published.
 #
@@ -58,7 +58,7 @@ jobs:
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
-          shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_conformance\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/|\.github/workflows/ui-adapters-ci\.yml$)'
+          shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_(conformance|window_checks)\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/|\.github/workflows/ui-adapters-ci\.yml$)'
           if grep -Eq "$shared|^adapters/web-playwright/" changed.txt; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
           else
@@ -201,8 +201,9 @@ jobs:
       - name: Install dependencies
         run: time mix deps.get
 
-      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad), registered with
-      # Launch Services so Mac2 launches it by its bundle id and its qa-fixture:// views open.
+      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad and window pads),
+      # registered with Launch Services so Mac2 launches it by its bundle id and its qa-fixture://
+      # views open. A copy at conformance.json's build path is what ui_install installs.
       - name: Build the fixture app
         working-directory: macos
         run: |
@@ -211,6 +212,8 @@ jobs:
             SYMROOT="$RUNNER_TEMP/qa-fixture"
           /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
             -f "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
+          rm -rf /tmp/symphony-qa-fixture && mkdir -p /tmp/symphony-qa-fixture
+          ditto "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app" /tmp/symphony-qa-fixture/QaFixture.app
 
       - name: Run the conformance suite
         shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}
@@ -272,8 +275,12 @@ jobs:
         working-directory: adapters/android-appium
         run: mise exec node@22 -- npm test
 
+      # A copy at conformance.json's build path is what ui_install installs.
       - name: Build the fixture app
-        run: sh test/ui_adapters/fixtures/android/build.sh "$RUNNER_TEMP/qa-fixture"
+        run: |
+          sh test/ui_adapters/fixtures/android/build.sh "$RUNNER_TEMP/qa-fixture"
+          mkdir -p /tmp/symphony-qa-fixture
+          cp "$RUNNER_TEMP/qa-fixture/qa-fixture.apk" /tmp/symphony-qa-fixture/qa-fixture.apk
 
       - name: Boot the emulator and install the fixture app
         working-directory: adapters/android-appium

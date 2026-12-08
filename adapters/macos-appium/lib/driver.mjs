@@ -11,11 +11,20 @@
 //
 // `stop` and `status` go by the app's pid, never through WebDriverAgentMac, so they answer while a
 // call waits on an app that does not respond.
+//
+// `install` copies a build's app (install.mjs) and every later launch opens that copy by its path;
+// `open {component, state}` relaunches the app on a catalog entry (catalog.mjs); `requests` reads
+// what the app logged under its QA root since it started (requests.mjs); `look {crop}` cuts the
+// region out of the screenshot (png.mjs).
 import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { catalogOf, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
+import { installBuild } from "./install.mjs";
 import { keyPress } from "./keys.mjs";
+import { cropPng } from "./png.mjs";
+import { logEnds, requestsSince } from "./requests.mjs";
 import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, scrollAreaOf } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -27,6 +36,7 @@ const REVEAL_TRIES = 20;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const MENU_TYPES = new Set(["MenuItem"]);
 const MENU_BAR_TYPES = new Set(["MenuBarItem", "StatusItem"]);
+const WINDOW_TYPES = new Set(["Window"]);
 // The variable a QA-mode Symphony app (and the fixture) writes its element report under.
 const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
@@ -65,6 +75,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let paths = [];
   let report = [];
   let pictures = 0;
+  let installedApp = null;
+  let installs = null;
+  let catalogEntry = null;
+  let requestLogEnds = {};
+  let screenScale = null;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -172,16 +187,31 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
-  async function screenshot() {
-    const bytes = Buffer.from(await bounded(running().takeScreenshot()), "base64");
+  // Screenshot pixels per screen point: frames are in points, the picture is in pixels.
+  async function pixelsPerPoint(pictureWidth) {
+    screenScale ??= await host.screenWidthPoints().then((points) => (points ? pictureWidth / points : 1));
+    return screenScale;
+  }
+
+  async function screenshot(crop) {
+    let bytes = Buffer.from(await bounded(running().takeScreenshot()), "base64");
+    if (crop) {
+      const scale = await pixelsPerPoint(pngSize(bytes).width);
+      bytes = cropPng(bytes, { x: crop.x * scale, y: crop.y * scale, width: crop.width * scale, height: crop.height * scale }).bytes;
+    }
     const name = await evidenceFile("look", "png");
     await writeFile(join(evidenceDirectory, name), bytes);
     return { picture: name, ...pngSize(bytes) };
   }
 
   function launchArguments() {
-    const given = target.launch_arguments ?? [];
+    const given = [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
     return dark ? [...given, "-AppleInterfaceStyle", "Dark"] : given;
+  }
+
+  // The app's copy to launch: the installed build's, or the one Launch Services knows by bundle id.
+  function whichApp() {
+    return installedApp ? { path: installedApp } : { bundleId: target.bundle_id };
   }
 
   function environment() {
@@ -216,7 +246,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   }
 
   async function launch() {
-    await bounded(session().execute("macos: launchApp", { bundleId: target.bundle_id, arguments: launchArguments(), environment: environment() }));
+    await bounded(session().execute("macos: launchApp", { ...whichApp(), arguments: launchArguments(), environment: environment() }));
     await findPid();
     newView();
   }
@@ -266,6 +296,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     throw new AdapterError("timeout", `${handle} did not show after ${REVEAL_TRIES} scrolls`);
   }
 
+  // A point drag ends in, or starts from, must be on one of the app's windows: anywhere else it
+  // would act on another app, so it is refused before anything is sent.
+  async function checkOnApp(points) {
+    if (points.length === 0) return;
+    const windows = flatten(await source()).filter((node) => WINDOW_TYPES.has(node.type)).map(frameOf);
+    const off = points.find(({ x, y }) => !windows.some((frame) => x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height));
+    if (off) throw new AdapterError("not_found", `(${off.x}, ${off.y}) is outside the app's windows: a drag there would reach another app`);
+  }
+
   async function visibleOfTypes(types) {
     return flatten(await source())
       .filter((node) => types.has(node.type) && isVisible(node))
@@ -279,10 +318,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       const stopsBefore = stops;
       endApp();
       await endSession();
+      if (appTarget.bundle_id !== target?.bundle_id) installedApp = null;
       target = appTarget;
       dark = false;
+      catalogEntry = null;
       const { appiumPort, wdaUrl } = await servers.get();
       reportRoot = target.environment?.[REPORT_ROOT] ?? (await mkdtemp(join(tmpdir(), "macos-appium-report-")));
+      requestLogEnds = await logEnds(reportRoot);
       let session;
       try {
         session = await remote({
@@ -295,6 +337,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             platformName: "mac",
             "appium:automationName": "Mac2",
             "appium:bundleId": target.bundle_id,
+            ...(installedApp ? { "appium:appPath": installedApp } : {}),
             "appium:arguments": launchArguments(),
             "appium:environment": environment(),
             "appium:webDriverAgentMacUrl": wdaUrl,
@@ -334,14 +377,19 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
     relaunch: relaunchApp,
 
-    async open({ location }) {
+    async open({ location, component, state }) {
+      if (component !== undefined) {
+        catalogOf(target);
+        catalogEntry = { component, state };
+        return relaunchApp().then(() => ({}));
+      }
       await execute("macos: deepLink", { url: location, bundleId: target.bundle_id });
       newView();
       await pause(SETTLE_MS);
       return {};
     },
 
-    async look({ within, depth, app_report: appReport }) {
+    async look({ within, depth, crop, app_report: appReport }) {
       const root = await source();
       const node = within ? await nodeOf(within, root) : root;
       const tree = toWire(node, depth ?? Infinity);
@@ -349,7 +397,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
         report = (await readReport()).elements ?? [];
         tree.children = [...(tree.children ?? []), ...reportElements({ elements: report }, generation)];
       }
-      return { ...(await screenshot()), tree };
+      return { ...(await screenshot(crop)), tree };
     },
 
     async find({ role, name, test_id: testId, text, within }) {
@@ -400,6 +448,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     // are, between their points otherwise.
     async drag({ from, to, hold_ms: holdMs = 0 }) {
       const duration = Math.max(holdMs, 100) / 1000;
+      await checkOnApp([from.point, to.point].filter(Boolean));
       const source = await located(from);
       const destination = await located(to);
       if (source.elementId && destination.elementId) {
@@ -440,6 +489,29 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       dark = mode === "dark";
       await relaunchApp();
       return { mode };
+    },
+
+    async catalog_list() {
+      const catalog = catalogOf(target);
+      running();
+      const executable = await host.executablePath(pid);
+      if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
+      return { entries: await listEntries({ catalog, executable, environment: environment(), runTool: host.run }) };
+    },
+
+    async requests() {
+      session();
+      return { requests: await requestsSince(reportRoot, requestLogEnds) };
+    },
+
+    // The build's app replaces the session's app: copied, registered, and relaunched when the app
+    // runs, so the next look sees the installed build.
+    async install({ build }) {
+      session();
+      installs ??= await mkdtemp(join(tmpdir(), "macos-appium-installs-"));
+      installedApp = await installBuild({ builds: target.builds, build, installs, runTool: host.run });
+      if (host.alive(pid)) await relaunchApp();
+      return { installed: build };
     },
 
     async sample({ seconds }) {

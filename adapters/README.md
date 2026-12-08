@@ -28,7 +28,7 @@ The folder holds:
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
-| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and the test id that entry shows (`catalog_shows`), a `request` the app makes once started (`method`, `path`), and `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`). |
 
 Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
 to `registry.yml`.
@@ -39,6 +39,11 @@ to `registry.yml`.
   token or secret ever reaches it; it needs none.
 - `start {target}`: the product's `ui.target` (`base_url`, `bundle_id`, `app_package`, …). On the web,
   `target.test_id_attribute` (default `data-testid`) is the attribute `find {test_id}` reads.
+- `target.builds`: each of the product's `app.builds` with an artifact, by name, its absolute path
+  in the run's workspace. `install {build}` installs that artifact once Symphony has built it.
+- `target.catalog`: the catalog the product draws (`kind`, `launch_arguments` with `{component}` and
+  `{state}` for the adapter to fill), for `open {component, state}` and `catalog_list`. On the
+  catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony. The adapter answers each one, once, in order.
 
 ## What it answers
@@ -76,8 +81,17 @@ mix ui_adapters.conformance <name>
 The template passes `hello` and fails on the core verbs: the suite catches an empty adapter. The
 adapter is done when the whole suite passes.
 
+Besides the groups, each tool an old QA driver's tool retired into (`priv/ui_driver/tool_mapping.json`)
+has its own case (`tool ui_install`, `tool ui_requests`, `tool ui_catalog_list`, `tool ui_open.catalog`,
+`tool ui_look.crop`) that checks what the tool does, not only its answer's shape. The old QA
+driver's window tests (`macos/UITests/SymphonyWindowTests/Qa{Scroll,Key,Drag,Appearance}Tests.swift`)
+are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
+`window_pads`; `priv/ui_driver/window_test_mapping.json` maps each window test to its case.
+
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
-`qa-fixture://home` and `qa-fixture://other`), built and registered with Launch Services on a Mac
+`qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries` and `--open <component>
+--variation <state>`; its API requests logged under the QA root), with its window pads, built,
+copied to `/tmp/symphony-qa-fixture` as the build `ui_install` installs, and registered with Launch Services on a Mac
 provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
 `/opt/symphony/wda-mac/<version>` signed with the host's own certificate, Automation Mode without a
 password, the Accessibility and Screen Recording grants), on
@@ -86,7 +100,8 @@ the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
 `android-appium`'s fixture is a small app built without Gradle
 (`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,
 `qa-fixture://home` and `qa-fixture://other`), installed on an emulator booted first with
-`node adapters/android-appium/bin/emulator.mjs boot` and `install <apk>`. The suite needs KVM, so it
+`node adapters/android-appium/bin/emulator.mjs boot` and `install <apk>`, and copied to
+`/tmp/symphony-qa-fixture/qa-fixture.apk`, the build `ui_install` installs. The suite needs KVM, so it
 runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
 
 ## A desktop adapter on a host
@@ -94,7 +109,10 @@ runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
 An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as that desktop's user,
 `symphony-desktop`, in a long-lived desktop session (`host_agent/internal/desktop`): refused while
 anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
-pass's sessions) until its last session closes, crashes or the run stops. What it writes under
+pass's sessions) until its last session closes, crashes or the run stops. While the pass holds the
+desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter
+reads the builds the run made there (`ui_install`); the home is closed again when the pass's last
+session ends. What it writes under
 `UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
 (`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as given in
 `/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the

@@ -43,6 +43,18 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     for group <- Cases.groups(), do: Cases.group(context, group)
   end
 
+  test "the fixture app passes each tool's own case; a request or catalog entry it lacks fails it" do
+    context = context()
+    for tool <- Cases.tool_cases(), do: assert(:ok = Cases.tool_case(context, tool))
+
+    fixture = Map.merge(context.fixture, %{"request" => %{"method" => "POST", "path" => "/api/items"}, "catalog_entry" => %{"component" => "Card", "state" => "default"}})
+    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_requests") end
+    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_list") end
+
+    unsupported = FakeAdapter.capabilities(%{"ui_install" => %{"status" => "unsupported", "reason" => "no builds"}})
+    assert :ok = Cases.tool_case(context(capabilities: unsupported), "ui_install")
+  end
+
   test "the fixture app passes the error semantics" do
     context = context()
     Cases.stale_handle(context)

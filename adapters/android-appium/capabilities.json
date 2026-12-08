@@ -23,7 +23,7 @@
     "ui_requests": { "status": "unsupported", "reason": "an Android app's network requests are not observed" },
     "ui_logs": { "status": "unsupported", "reason": "an Android app's logs are not collected yet" },
     "ui_relaunch": { "status": "supported" },
-    "ui_install": { "status": "unsupported", "reason": "the app is built and installed on the emulator before the session" },
+    "ui_install": { "status": "supported" },
     "ui_menu_bar": { "status": "unsupported", "reason": "an Android app has no menu bar" },
     "ui_sample": { "status": "unsupported", "reason": "an Android app's CPU is not sampled yet" },
     "ui_open.catalog": { "status": "unsupported", "reason": "this adapter does not open component catalogs yet" },

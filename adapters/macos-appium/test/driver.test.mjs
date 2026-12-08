@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
+import { encodePng } from "../lib/png.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -31,7 +32,7 @@ function fakeSession(world) {
     },
     findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
-    takeScreenshot: async () => png(2880, 1800).toString("base64"),
+    takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
 }
@@ -40,7 +41,7 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0 };
-  world.answers = { "macos: listWindows": () => windows, "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
+  world.answers = { "macos: listWindows": () => windows, "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
     processName: async () => "QaFixture",
@@ -49,7 +50,12 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
       world.killed.push(pid);
       world.alive = false;
     },
-    run: async (file, args) => world.ran.push([file, ...args]),
+    run: async (file, args, options) => {
+      world.ran.push([file, ...args]);
+      return world.toolAnswers?.[file]?.(args, options) ?? "";
+    },
+    executablePath: async () => "/Applications/QaFixture.app/Contents/MacOS/QaFixture",
+    screenWidthPoints: async () => world.screenPoints ?? 1440,
     grants: async () => recordedGrants,
     checkScreenCapture,
   };
@@ -244,8 +250,83 @@ test("drag between two elements is XCTest's click and drag between them", async 
   await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 });
   assert.deepEqual(world.executed.at(-1), ["macos: clickAndDrag", { sourceElementId: `id:${BUTTON}`, destinationElementId: `id:${ITEMS}`, duration: 0.5 }]);
 
-  await driver.drag({ from: { handle: save.handle }, to: { point: { x: 1, y: 2 } } });
-  assert.deepEqual(world.executed.at(-1), ["macos: clickAndDrag", { startX: 160, startY: 135, endX: 1, endY: 2, duration: 0.1 }]);
+  await driver.drag({ from: { handle: save.handle }, to: { point: { x: 150, y: 200 } } });
+  assert.deepEqual(world.executed.at(-1), ["macos: clickAndDrag", { startX: 160, startY: 135, endX: 150, endY: 200, duration: 0.1 }]);
+});
+
+test("a drag to a point off the app's windows is refused and sends nothing", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  const sent = world.executed.length;
+
+  await assert.rejects(driver.drag({ from: { handle: save.handle }, to: { point: { x: 1, y: 2 } } }), (error) => error.code === "not_found");
+  assert.equal(world.executed.length, sent);
+});
+
+test("look with crop keeps the region at full resolution, its frame in screen points", async () => {
+  const { driver, evidenceDirectory, world } = await fixture();
+  await driver.start({ target });
+  const rows = Array.from({ length: 20 }, () => Buffer.alloc(40 * 3, 200));
+  world.picture = encodePng({ width: 40, height: 20, colour: 2, rows });
+  world.screenPoints = 20;
+
+  const { picture, width, height } = await driver.look({ crop: { x: 2, y: 1, width: 5, height: 4 }, depth: 1 });
+  assert.deepEqual([width, height], [10, 8], "40 pixels over a 20-point screen: 2 pixels a point");
+  assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
+});
+
+test("requests answers what the app logged under its QA root since it started, oldest first", async () => {
+  const { driver } = await fixture();
+  const root = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
+  await writeFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:00Z", method: "POST", path: "/old", body: {} }) + "\n");
+  await driver.start({ target: { ...target, environment: { SYMPHONY_BAR_QA_ROOT: root } } });
+
+  await writeFile(join(root, "api-reads.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:02Z", method: "GET", path: "/api/items", query: "page=1", status: 200 }) + "\n");
+  await appendFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:01Z", method: "POST", path: "/api/items", body: { name: "a" } }) + "\n");
+
+  assert.deepEqual((await driver.requests({})).requests, [
+    { method: "POST", url: "/api/items", status: null, duration_ms: null, at: "2026-01-01T00:00:01Z", body: { name: "a" } },
+    { method: "GET", url: "/api/items?page=1", status: 200, duration_ms: null, at: "2026-01-01T00:00:02Z" },
+  ]);
+});
+
+test("install copies the build's app, registers it, and relaunches the app from that copy", async () => {
+  const { driver, world } = await fixture();
+  const builds = await mkdtemp(join(tmpdir(), "macos-appium-builds-"));
+  await mkdir(join(builds, "release-pair", "1", "QaFixture.app"), { recursive: true });
+  await driver.start({ target: { ...target, builds: { main: join(builds, "release-pair") } } });
+
+  assert.deepEqual(await driver.install({ build: "main" }), { installed: "main" });
+  const copied = world.ran.find(([file]) => file === "/usr/bin/ditto");
+  assert.equal(copied[1], join(builds, "release-pair", "1", "QaFixture.app"));
+  assert.ok(world.ran.some(([file, flag, path]) => file.endsWith("/lsregister") && flag === "-f" && path === copied[2]));
+  const [, launched] = world.executed.findLast(([method]) => method === "macos: launchApp");
+  assert.equal(launched.path, copied[2]);
+  assert.equal(launched.bundleId, undefined);
+
+  await assert.rejects(driver.install({ build: "other" }), (error) => error.code === "invalid_params");
+});
+
+test("a catalog entry relaunches the app with the catalog's arguments filled; catalog_list runs the gallery", async () => {
+  const { driver, world } = await fixture();
+  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}", "--variation", "{state}"] };
+  await driver.start({ target: { ...target, catalog } });
+  world.toolAnswers = { "/Applications/QaFixture.app/Contents/MacOS/QaFixture": () => JSON.stringify({ entries: [{ id: "Button", variations: ["pressed", "idle"] }] }) };
+
+  assert.deepEqual(await driver.open({ component: "Button", state: "pressed" }), {});
+  const [, launched] = world.executed.findLast(([method]) => method === "macos: launchApp");
+  assert.deepEqual(launched.arguments, [...target.launch_arguments, "--open", "Button", "--variation", "pressed"]);
+
+  assert.deepEqual(await driver.catalog_list({}), { entries: [{ component: "Button", states: ["pressed", "idle"] }] });
+  assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
+});
+
+test("a target without a catalog has none to list or open", async () => {
+  const { driver } = await fixture();
+  await driver.start({ target });
+  await assert.rejects(driver.catalog_list({}), (error) => error.code === "not_found");
+  await assert.rejects(driver.open({ component: "Button", state: "pressed" }), (error) => error.code === "not_found");
 });
 
 test("sample keeps the report under the evidence directory; close stops the servers", async () => {

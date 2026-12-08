@@ -1,0 +1,23 @@
+{
+  "description": "Each window test of macos/UITests/SymphonyWindowTests (the old QA driver's, on the QaFixture app) and the UI adapter conformance case that checks the same behaviour through the protocol (test/support/ui_adapter_window_checks.exs, run by test/ui_adapters/conformance/window_checks_test.exs on the macOS adapter's window_pads fixtures). The appearance cases check the macOS adapter's way of setting an appearance (a launch argument), which replaced the injected library the window tests checked.",
+  "cases": [
+    { "window_test": "QaScrollTests.testAnEdgeScrollReachesTheEndOfAScrollViewPastThePagesItLoads", "pad": "scroll", "conformance_case": "scroll: an edge scroll reaches the end of a ScrollView past the pages it loads" },
+    { "window_test": "QaScrollTests.testAnEdgeScrollReachesTheLastRowOfAList", "pad": "scroll", "conformance_case": "scroll: an edge scroll reaches the last row of a List" },
+    { "window_test": "QaScrollTests.testAnEdgeScrollAtAPointScrollsTheListBackToItsFirstRow", "pad": "scroll", "conformance_case": "scroll: an edge scroll at a point scrolls the List back to its first row" },
+    { "window_test": "QaScrollTests.testADeltaScrollMovesTheListByAboutThePointsAskedForAndALineDeltaMovesItDown", "pad": "scroll", "conformance_case": "scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down" },
+    { "window_test": "QaKeyTests.testCommandBracketRunsBackAndCommandOneRunsInbox", "pad": "key", "conformance_case": "key: command-[ runs Back and command-1 runs Inbox" },
+    { "window_test": "QaKeyTests.testCommandCommaOpensSettings", "pad": "key", "conformance_case": "key: command-comma opens Settings" },
+    { "window_test": "QaKeyTests.testCommandWClosesSettingsThenTheMainWindow", "pad": "key", "conformance_case": "key: command-W closes Settings, then the main window" },
+    { "window_test": "QaKeyTests.testAPlainKeyTypesTextIntoTheFocusedField", "pad": "key", "conformance_case": "key: a plain key types text into the focused field" },
+    { "window_test": "QaKeyTests.testAClickPressesAButtonAndSelectsAListRow", "pad": "key", "conformance_case": "key: a click presses a button and selects a list row" },
+    { "window_test": "QaKeyTests.testAClickOpensThePopoverAndAClickOutsideClosesIt", "pad": "key", "conformance_case": "key: a click opens the popover and a click outside closes it" },
+    { "window_test": "QaKeyTests.testAClickFoldsAControlDeepInALongPane", "pad": "key", "conformance_case": "key: a click folds a control deep in a long pane" },
+    { "window_test": "QaKeyTests.testAClickOpensALinkInText", "pad": "key", "conformance_case": "key: a click opens a link in text" },
+    { "window_test": "QaDragTests.testADragFromAnElementToAPointArrivesAsOneMouseDragEndingWhereItWasAimed", "pad": "drag", "conformance_case": "drag: from an element to a point, one mouse drag ending where it was aimed" },
+    { "window_test": "QaDragTests.testADragFromAPointToAnElementEndsAtTheElementsCentre", "pad": "drag", "conformance_case": "drag: from a point to an element, ending at the element's centre" },
+    { "window_test": "QaDragTests.testADragToAPointOffTheAppIsRefusedAndSendsNothing", "pad": "drag", "conformance_case": "drag: to a point off the app, refused, sending nothing" },
+    { "window_test": "QaAppearanceTests.testDarkSetsTheDarkAppearance", "pad": "appearance", "conformance_case": "appearance: dark sets the dark appearance" },
+    { "window_test": "QaAppearanceTests.testLightSetsTheLightAppearance", "pad": "appearance", "conformance_case": "appearance: light sets the light appearance" },
+    { "window_test": "QaAppearanceTests.testNoAppearanceAskedForSetsNone", "pad": "appearance", "conformance_case": "appearance: none asked for sets none" }
+  ]
+}

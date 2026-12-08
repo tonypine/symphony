@@ -214,3 +214,53 @@ func TestAnAdapterThatCannotStartGivesTheLockBack(t *testing.T) {
 	}
 	other.Close()
 }
+
+func TestThePassOpensWhatItsSessionsReadOnceAndClosesItWhenItsLastSessionEnds(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	opens, closes := make(chan struct{}, 4), make(chan struct{}, 4)
+	opening := func(pass string) Session {
+		session := echoing(pass)
+		session.Open = func() (func(), error) {
+			opens <- struct{}{}
+			return func() { closes <- struct{}{} }, nil
+		}
+		return session
+	}
+	primary, err := sessions.Start(context.Background(), opening("pass-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := sessions.Start(context.Background(), opening("pass-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opens) != 1 {
+		t.Fatalf("the pass opened %d times for two sessions", len(opens))
+	}
+	primary.Close()
+	select {
+	case <-closes:
+		t.Fatal("closed while the pass still had a session")
+	case <-time.After(300 * time.Millisecond):
+	}
+	catalog.Close()
+	select {
+	case <-closes:
+	case <-time.After(3 * time.Second):
+		t.Fatal("not closed when the pass's last session ended")
+	}
+}
+
+func TestAPassThatCannotOpenWhatItsSessionsReadStartsNoneAndGivesTheLockBack(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	refused := echoing("pass-1")
+	refused.Open = func() (func(), error) { return nil, errors.New("the desktop user left") }
+	if _, err := sessions.Start(context.Background(), refused); err == nil || !strings.Contains(err.Error(), "the desktop user left") {
+		t.Fatalf("the session started: %v", err)
+	}
+	other, started := startsWithin(t, sessions, "pass-2", 3*time.Second)
+	if !started {
+		t.Fatal("the lock stayed taken after the pass could not open")
+	}
+	other.Close()
+}

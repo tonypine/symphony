@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { startedEarly } from "../lib/host.mjs";
+import { apksOf, installApks, startedEarly } from "../lib/host.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -62,6 +62,8 @@ async function fixture() {
       world.running = true;
     },
     deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    apksOf,
+    installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
   };
   const servers = startedEarly(async () => {
     world.serversStarted += 1;
@@ -277,4 +279,43 @@ test("close ends the app and the session and stops Appium, leaving the emulator 
   await driver.start({ target });
   await driver.close();
   assert.deepEqual([world.ended.length, world.serversStopped], [1, 1]);
+});
+
+test("install replaces the app with the build's APKs and starts it again", async () => {
+  const { driver, world } = await fixture();
+  world.installed = [];
+  const build = await mkdtemp(join(tmpdir(), "android-appium-build-"));
+  await writeFile(join(build, "b.apk"), "");
+  await writeFile(join(build, "a.apk"), "");
+  await driver.start({ target: { ...target, builds: { main: build } } });
+  const started = world.started.length;
+
+  assert.deepEqual(await driver.install({ build: "main" }), { installed: "main" });
+  assert.deepEqual(world.installed, [[target.app_package, join(build, "a.apk"), join(build, "b.apk")]]);
+  assert.equal(world.started.length, started + 1, "the running app is started again");
+  await assert.rejects(driver.install({ build: "other" }), (error) => error.code === "invalid_params");
+});
+
+test("a build's APKs: the .apk, or a folder's; anything else is refused", async () => {
+  const root = await mkdtemp(join(tmpdir(), "android-appium-apks-"));
+  await writeFile(join(root, "app.apk"), "");
+  await writeFile(join(root, "notes.txt"), "");
+  await mkdir(join(root, "empty"));
+  assert.deepEqual(await apksOf(join(root, "app.apk")), [join(root, "app.apk")]);
+  await assert.rejects(apksOf(join(root, "notes.txt")), (error) => error.code === "invalid_params");
+  await assert.rejects(apksOf(join(root, "empty")), (error) => error.code === "not_found");
+  await assert.rejects(apksOf(join(root, "missing")), (error) => error.code === "not_found");
+});
+
+test("installing uninstalls the app first, then installs each APK; a refused APK is an adapter fault", async () => {
+  const calls = [];
+  const adbTool = async (_emulator, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "uninstall") throw new Error("not installed");
+    if (args.at(-1) === "/bad.apk") throw Object.assign(new Error("failed"), { stderr: "INSTALL_FAILED_INVALID_APK" });
+    return "Success";
+  };
+  await installApks({}, "com.example", ["/a.apk"], adbTool);
+  assert.deepEqual(calls, ["uninstall com.example", "install -r /a.apk"]);
+  await assert.rejects(installApks({}, "com.example", ["/bad.apk"], adbTool), (error) => error.code === "adapter_fault" && /INVALID_APK/.test(error.detail));
 });

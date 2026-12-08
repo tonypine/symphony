@@ -6,6 +6,8 @@ import AppKit
 //   -QaFixturePad key      the Director's menus and a SwiftUI pane of controls (QaKeyTests)
 //   -QaFixturePad drag     a pad that counts the mouse events it gets (QaDragTests)
 //   -QaFixturePad conformance  the UI adapters' conformance app (ConformancePad, adapters/macos-appium)
+//   --entries              prints the gallery's entries as JSON and exits (GalleryEntries)
+//   --open <c> --variation <s>  the conformance pad, naming the gallery entry it opens
 //   --appearance-probe     finishes launching, prints its appearance and whether
 //                          DYLD_INSERT_LIBRARIES is still set, and exits (QaAppearanceTests)
 //
@@ -14,14 +16,18 @@ import AppKit
 if CommandLine.arguments.contains("--appearance-probe") {
     AppearanceProbe.run()
 }
+if CommandLine.arguments.contains("--entries") {
+    GalleryEntries.printEntries()
+}
 
 let app = NSApplication.shared
 let pad: AnyObject?
-switch UserDefaults.standard.string(forKey: "QaFixturePad") {
+let entry = GalleryEntries.opened()
+switch entry == nil ? UserDefaults.standard.string(forKey: "QaFixturePad") : "conformance" {
 case "scroll": pad = ScrollPad.start()
 case "key": pad = KeyPad.start()
 case "drag": pad = DragPad.start()
-case "conformance": pad = ConformancePad.start()
+case "conformance": pad = ConformancePad.start(entry: entry)
 default: pad = IdlePad.start()
 }
 withExtendedLifetime(pad) { app.run() }

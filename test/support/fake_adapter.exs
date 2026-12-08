@@ -154,6 +154,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "target" => %{"base_url" => "http://fixture.test", "test_id_attribute" => @marked_with},
       "views" => %{"home" => "/", "other" => "/other"},
       "build" => "main",
+      "request" => %{"method" => "GET", "path" => "/api/items"},
       "catalog_entry" => %{"component" => "Button", "state" => "default"}
     }
   end

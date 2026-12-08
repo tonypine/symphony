@@ -26,7 +26,7 @@ test("every method of the protocol is declared, and each unsupported tool gives 
   }
   const driver = { device: () => assert.fail("the driver was called") };
   await assert.rejects(answer({ identity, driver }, { method: "device", params: {} }), (error) => error.code === "gap");
-  await assert.rejects(answer({ identity, driver }, { method: "look", params: { crop: { x: 0, y: 0, width: 1, height: 1 } } }), (error) => error.code === "gap");
+  await assert.rejects(answer({ identity, driver }, { method: "logs", params: {} }), (error) => error.code === "gap");
 });
 
 test("the adapter needs Xcode, the desktop user, Node 22 and its three grants on its host", () => {

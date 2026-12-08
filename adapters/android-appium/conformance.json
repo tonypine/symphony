@@ -1,8 +1,13 @@
 {
   "fixtures": {
     "main": {
-      "target": { "app_package": "com.tonypine.symphony.qafixture", "app_activity": ".HomeActivity" },
-      "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" }
+      "target": {
+        "app_package": "com.tonypine.symphony.qafixture",
+        "app_activity": ".HomeActivity",
+        "builds": { "main": "/tmp/symphony-qa-fixture/qa-fixture.apk" }
+      },
+      "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" },
+      "build": "main"
     }
   }
 }

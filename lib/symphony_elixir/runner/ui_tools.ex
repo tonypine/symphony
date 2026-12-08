@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   A pass has one primary target: the product `ui_start_app` starts (its app environment,
   `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`). `ui_open {component, state}`
   opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
-  is opened and started and becomes current; `ui_open {route}` makes the primary current again. A
+  is opened and started and becomes current; `ui_open {route}` makes the primary current again.
+  `ui_catalog_list` asks the catalog's product too, and leaves the current product as it was. A
   session on a product whose app runs on another host is refused (`cross_host`): a pass does not
   span hosts.
 
@@ -42,7 +43,7 @@ defmodule SymphonyElixir.Runner.UiTools do
                  ui_logs ui_relaunch ui_install ui_menu_bar ui_put_state ui_device ui_sample)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
-                     ui_appearance ui_catalog_list ui_requests ui_relaunch ui_menu_bar ui_device ui_sample)
+                     ui_appearance ui_requests ui_relaunch ui_menu_bar ui_device ui_sample)
   @locator_fields ~w(role name test_id text within)
   @scoped_depth 4
   @call_timeout_ms 30_000
@@ -209,7 +210,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_start_app", arguments, state) do
     with {:ok, product} <- primary_product(arguments, state),
-         {:ok, _entry, result, state} <- start_session(state, product, []) do
+         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product)) do
       {{:ok, result}, %{state | primary: product.name, current: product.name}}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -265,6 +266,13 @@ defmodule SymphonyElixir.Runner.UiTools do
         other -> other
       end
     end)
+  end
+
+  defp run("ui_catalog_list", _arguments, state) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      primary -> list_catalog(state, primary)
+    end
   end
 
   defp run("ui_install", arguments, state) do
@@ -372,7 +380,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A live session is asked its status; otherwise the app environment starts, a session opens and
   # the adapter starts the app from the product's target.
-  defp start_session(state, product, launch_arguments) do
+  defp start_session(state, product, catalog) do
     entry = state.sessions[product.name]
 
     if entry && Process.alive?(entry.session) do
@@ -380,7 +388,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     else
       with {:ok, state} <- start_environment(state, product),
            {:ok, entry, state} <- open_entry(state, product) do
-        state |> request(entry, "start", %{"target" => target(product, launch_arguments)}) |> continue_with(entry)
+        state |> request(entry, "start", %{"target" => target(state, product, catalog)}) |> continue_with(entry)
       end
     end
   end
@@ -441,12 +449,59 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # The product's ui.target; a desktop app's app.env rides on it, since nothing is written for the
-  # desktop user. No secret goes to an adapter.
-  defp target(product, launch_arguments) do
-    target = for {key, value} <- (product.ui && product.ui.target) || %{}, into: %{}, do: {Atom.to_string(key), value}
-    target = if launch_arguments == [], do: target, else: Map.put(target, "launch_arguments", launch_arguments)
-    environment = (product.app && product.app.env) || %{}
-    if AppEnvironment.desktop_app?(product) and environment != %{}, do: Map.put(target, "environment", environment), else: target
+  # desktop user. No secret goes to an adapter. The artifacts of its builds ride on it as absolute
+  # paths (`builds`), for `install`, and the catalog it draws (`catalog`), for `open {component,
+  # state}` and `catalog_list`: its launch arguments with {component} and {state} for the adapter
+  # to fill.
+  defp target(state, product, catalog) do
+    for({key, value} <- (product.ui && product.ui.target) || %{}, into: %{}, do: {Atom.to_string(key), value})
+    |> put_present("environment", desktop_environment(product))
+    |> put_present("catalog", catalog && %{"kind" => Atom.to_string(catalog.kind), "launch_arguments" => catalog.launch_args})
+    |> put_present("builds", build_artifacts(state, product))
+  end
+
+  defp desktop_environment(%{app: %{env: environment}} = product) when environment != %{} do
+    if AppEnvironment.desktop_app?(product), do: environment
+  end
+
+  defp desktop_environment(_product), do: nil
+
+  defp build_artifacts(state, %{app: %{builds: builds}}) do
+    artifacts = for %{name: name, artifact: artifact} <- builds, artifact, into: %{}, do: {name, Path.expand(artifact, state.workspace)}
+    if artifacts != %{}, do: artifacts
+  end
+
+  defp build_artifacts(_state, _product), do: nil
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # The catalog a product draws itself, when its catalog names no other product.
+  defp own_catalog(%{catalog: %{product: catalog_name} = catalog, name: name}) when catalog_name in [nil, name], do: catalog
+  defp own_catalog(_product), do: nil
+
+  # The primary's catalog lists its entries on the product that draws it, started if it is another
+  # product's; the current product stays as it was.
+  defp list_catalog(state, primary) do
+    product = primary.product
+
+    case product.catalog do
+      nil ->
+        add_gap(state, %{"gap" => "ui_catalog_list", "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+
+      %{product: catalog_name} when catalog_name in [nil, product.name] ->
+        on_session(state, primary, "ui_catalog_list", [], &request(&2, &1, "catalog_list", %{}))
+
+      %{product: catalog_name} = catalog ->
+        with {:ok, catalog_product} <- find_product(state, catalog_name),
+             :ok <- same_host(state, product, catalog_product),
+             {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
+          on_session(state, entry, "ui_catalog_list", [], &request(&2, &1, "catalog_list", %{}))
+        else
+          {:error, code, detail} -> {{:error, code, detail}, state}
+          {:halt, body, state} -> {body, state}
+        end
+    end
   end
 
   defp open_catalog(state, primary, entry_params) do
@@ -459,15 +514,15 @@ defmodule SymphonyElixir.Runner.UiTools do
       %{product: catalog_name} when catalog_name in [nil, product.name] ->
         on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
 
-      %{product: catalog_name, launch_args: launch_arguments} ->
-        open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params)
+      %{product: catalog_name} = catalog ->
+        open_catalog_product(state, primary, catalog_name, catalog, entry_params)
     end
   end
 
-  defp open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params) do
+  defp open_catalog_product(state, primary, catalog_name, catalog, entry_params) do
     with {:ok, catalog_product} <- find_product(state, catalog_name),
          :ok <- same_host(state, primary.product, catalog_product),
-         {:ok, entry, _started, state} <- start_session(state, catalog_product, launch_arguments) do
+         {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
       on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
     else
       {:error, code, detail} -> {{:error, code, detail}, state}

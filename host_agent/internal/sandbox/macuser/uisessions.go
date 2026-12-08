@@ -27,7 +27,10 @@ import (
 // anyone else is at the desktop. The adapter is no job of the sandbox's: it runs outside the profile,
 // from the host's adapter cache, with an allow-listed environment that holds no secret, and binds
 // its driver's server (Appium) to the loopback. Its evidence is written on the host, under
-// EvidenceRoot/<ticket>/<pass>, and read back through the relay (uisession.EvidencePath).
+// EvidenceRoot/<ticket>/<pass>, and read back through the relay (uisession.EvidencePath). While the
+// pass's sessions run, the desktop user holds the sandbox's home (openHome), as it does for a
+// desktop job: the adapter reads the builds the run made there (ui_install) and the catalog app it
+// launches.
 
 // adapterEnvironment is all an adapter's environment: its PATH (the host's Node first, then the
 // tools folders given), its user's HOME, LANG and UI_EVIDENCE_DIR. No proxy, no credential: the
@@ -88,6 +91,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
+		Open:    d.openHome(l.ticket, resolve(d.home(l.ticket))),
 	})
 	if err != nil {
 		return nil, err
