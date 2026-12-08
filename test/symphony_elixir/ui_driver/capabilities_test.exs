@@ -20,8 +20,8 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
     |> Map.merge(%{"adapter" => "macos-appium", "requires" => %{"xcode" => "16", "accessibility-grant" => true}})
   end
 
-  test "declares the protocol versions a session accepts: the current one and the one before it" do
-    assert @schema_path |> File.read!() |> Jason.decode!() |> get_in(["properties", "protocol", "enum"]) == [Protocol.version() - 1, Protocol.version()]
+  test "declares the protocol versions a session accepts" do
+    assert @schema_path |> File.read!() |> Jason.decode!() |> get_in(["properties", "protocol", "enum"]) == Enum.to_list(Protocol.oldest_version()..Protocol.version())
   end
 
   test "loads a capabilities file" do

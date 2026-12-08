@@ -263,5 +263,6 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp open_error({:relay_unanswered, reason}), do: {:environment_fault, %{detail: "the host agent did not answer the session request: #{inspect(reason)}"}}
   defp open_error({:hello_failed, %{code: :environment_fault} = error}), do: {:environment_fault, error}
   defp open_error({"no_adapter", _detail} = error), do: error
+  defp open_error({:protocol_mismatch, detail}), do: {"adapter_fault", detail}
   defp open_error(reason), do: {"adapter_fault", "the adapter's session could not open: #{inspect(reason)}"}
 end

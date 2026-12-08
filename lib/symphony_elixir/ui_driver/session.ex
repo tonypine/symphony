@@ -5,7 +5,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   `open/2` calls `connect` inside the session, so the session owns the stream: a port (the
   adapter process's stdio, or the host agent's relay of it) or a TCP socket. It then says
   `hello`; an adapter answering with a protocol `SymphonyElixir.UiDriver.Protocol` doesn't accept
-  is closed and `open/2` returns `{:error, :protocol_mismatch}`, and the capabilities it sends must
+  is closed and `open/2` returns `{:error, {:protocol_mismatch, detail}}`, the detail naming the
+  protocol needed, and the capabilities it sends must
   be valid (`SymphonyElixir.UiDriver.Capabilities`).
 
   `call/4` checks the params, sends one request, and waits at most `timeout_ms` for its answer:
@@ -48,7 +49,10 @@ defmodule SymphonyElixir.UiDriver.Session do
           capabilities: Capabilities.t()
         }
   @type open_error ::
-          :protocol_mismatch | {:hello_failed, call_error()} | {:invalid_capabilities, [String.t()]} | term()
+          {:protocol_mismatch, String.t()}
+          | {:hello_failed, call_error()}
+          | {:invalid_capabilities, [String.t()]}
+          | term()
 
   @doc """
   Connects and says `hello`. Options: `hello_timeout_ms` (30 s by default), `owner` (the
@@ -77,11 +81,18 @@ defmodule SymphonyElixir.UiDriver.Session do
   defp say_hello(session, timeout_ms) do
     case call(session, Protocol.handshake(), %{"protocol" => Protocol.version()}, timeout_ms) do
       {:ok, %{"protocol" => protocol} = result} ->
-        if Protocol.accepts?(protocol), do: accept(session, result), else: {:error, :protocol_mismatch}
+        if Protocol.accepts?(protocol),
+          do: accept(session, result),
+          else: {:error, {:protocol_mismatch, mismatch(protocol)}}
 
       {:error, error} ->
         {:error, {:hello_failed, error}}
     end
+  end
+
+  defp mismatch(protocol) do
+    needed = Enum.join(Protocol.oldest_version()..Protocol.version(), " or ")
+    "the adapter speaks protocol #{inspect(protocol)}; Symphony needs protocol #{needed}: update the adapter"
   end
 
   defp accept(session, %{"adapter" => adapter} = result) do

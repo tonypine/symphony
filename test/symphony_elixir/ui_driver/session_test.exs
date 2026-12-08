@@ -23,15 +23,15 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       assert [{"hello", %{"protocol" => 2}}] = FakeAdapter.calls(fake)
     end
 
-    test "accepts the protocol before this one" do
-      fake = FakeAdapter.scripted([hello(Protocol.version() - 1)])
-      assert {:ok, session} = Session.open(fake.connect)
-      Session.close(session)
+    test "refuses at hello an adapter speaking protocol 1, whose finds have no limit, naming the protocol needed" do
+      fake = FakeAdapter.scripted([hello(1)])
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 2: update the adapter"}} = Session.open(fake.connect)
+      assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 
     test "closes the session when the adapter speaks protocol 3" do
       fake = FakeAdapter.scripted([hello(3)])
-      assert {:error, :protocol_mismatch} = Session.open(fake.connect)
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 3; " <> _needed}} = Session.open(fake.connect)
       assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 

@@ -132,6 +132,13 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{detail: "Accessibility is not granted", grant: "accessibility-grant"} = fault
   end
 
+  test "an adapter speaking an older protocol is an adapter fault naming the protocol needed", context do
+    fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
+    start_agent(context.socket, relay_to(fake))
+
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 2: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+  end
+
   test "no host agent, no adapter of the run, no adapter for the platform", context do
     no_agent = options(context, agent_socket: nil)
     assert {:error, {:environment_fault, %{detail: "this sandbox has no host agent socket"}}} = UiSessions.open_session(desktop_app(), no_agent)

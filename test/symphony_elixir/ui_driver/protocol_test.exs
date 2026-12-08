@@ -25,12 +25,12 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 2 caps a find's elements at the find limit, with `more`.
-  test "speaks version 2 and accepts it and the version before it" do
+  # Version 2 caps a find's elements at the find limit, with `more`; version 1 did not.
+  test "speaks version 2 and accepts it alone" do
     assert Protocol.version() == 2
+    assert Protocol.oldest_version() == 2
     assert Protocol.accepts?(2)
-    assert Protocol.accepts?(1)
-    refute Protocol.accepts?(0)
+    refute Protocol.accepts?(1)
     refute Protocol.accepts?(3)
     refute Protocol.accepts?("2")
   end
