@@ -58,7 +58,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, ClaudeToken, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.{BuildInfo, ClaudeToken, Config, GitConfigCommands}
+  alias SymphonyElixir.{RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
