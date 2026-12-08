@@ -10,7 +10,6 @@ import (
 	osuser "os/user"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -195,23 +194,27 @@ func TestUserProcessesNamesTheKernelsExecutableWhateverArgv0Says(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copied := filepath.Join(folder, "sleeper")
-	contents, err := os.ReadFile("/bin/sleep")
+	// The test binary itself sleeps (TestLeftoverHelperSleeps): its argv[0] changes nothing, where
+	// a multicall sleep (uutils on Ubuntu) dispatches on it.
+	self, err := os.Executable()
 	if err != nil {
 		t.Skip(err)
 	}
-	if err := os.WriteFile(copied, contents, 0o755); err != nil {
+	contents, err := os.ReadFile(self)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "darwin" {
-		// A platform binary copied out of its system folder is killed at exec unless re-signed.
-		if out, err := exec.Command("codesign", "-f", "-s", "-", copied).CombinedOutput(); err != nil {
-			t.Skipf("codesign: %v %s", err, out)
-		}
+	helper := filepath.Join(folder, "helper")
+	if err := os.WriteFile(helper, contents, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	relative := sleeping(t, copied, "sleeper")
-	spoofed := sleeping(t, copied, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")
-	system := sleeping(t, "/bin/sleep", "sleeper")
+	relative := started(t, &exec.Cmd{Path: "./helper", Dir: folder, Args: append([]string{"helper"}, helperArgs...)})
+	spoofed := started(t, &exec.Cmd{Path: helper, Args: append([]string{"/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"}, helperArgs...)})
+	system := started(t, &exec.Cmd{Path: "/bin/sleep", Args: []string{filepath.Join(folder, "sleep"), "30"}})
+	systemSleep, err := filepath.EvalSymlinks("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	processes, err := UserProcesses(user.Username)(context.Background())
 	if err != nil {
@@ -225,12 +228,12 @@ func TestUserProcessesNamesTheKernelsExecutableWhateverArgv0Says(t *testing.T) {
 		t.Fatal("the agent's own process is listed")
 	}
 	for _, pid := range []int{relative, spoofed} {
-		if paths[pid] != copied {
-			t.Fatalf("pid %d resolved to %q, want %q", pid, paths[pid], copied)
+		if paths[pid] != helper {
+			t.Fatalf("pid %d resolved to %q, want %q", pid, paths[pid], helper)
 		}
 	}
-	if paths[system] != "/bin/sleep" {
-		t.Fatalf("the system sleep resolved to %q", paths[system])
+	if paths[system] != systemSleep || !systemExecutable(systemSleep) {
+		t.Fatalf("the system sleep resolved to %q (/bin/sleep is %q)", paths[system], systemSleep)
 	}
 	swept := map[int]bool{}
 	for _, process := range leftovers(processes) {
@@ -241,11 +244,22 @@ func TestUserProcessesNamesTheKernelsExecutableWhateverArgv0Says(t *testing.T) {
 	}
 }
 
-// sleeping starts path with argv[0] set to name, ended with the test.
-func sleeping(t *testing.T, path, name string) int {
+const leftoverHelperEnv = "SYMPHONY_LEFTOVER_HELPER"
+
+var helperArgs = []string{"-test.run=^TestLeftoverHelperSleeps$"}
+
+// TestLeftoverHelperSleeps is the process the test above starts: it sleeps when asked to.
+func TestLeftoverHelperSleeps(t *testing.T) {
+	if os.Getenv(leftoverHelperEnv) != "1" {
+		t.Skip("only the leftover test's helper process sleeps")
+	}
+	time.Sleep(30 * time.Second)
+}
+
+// started starts command, a helper sleeping, ended with the test.
+func started(t *testing.T, command *exec.Cmd) int {
 	t.Helper()
-	command := exec.Command(path, "30")
-	command.Args[0] = name
+	command.Env = append(os.Environ(), leftoverHelperEnv+"=1")
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
