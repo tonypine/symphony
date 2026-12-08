@@ -92,7 +92,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   @doc """
   Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
-  (`SymphonyElixir.RemoteRuns.Control.decline/3`). A run that is not on that host, or ended
+  (`SymphonyElixir.RemoteRuns.Control.decline/4`). A run that is not on that host, or ended
   already, is left alone.
   """
   @spec start_declined(String.t(), String.t(), String.t()) :: :ok

@@ -79,6 +79,31 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     assert {:ok, []} = CommandStream.connect(host_id, nil)
   end
 
+  test "a run.start declined permanently makes its host refuse runs; a transient decline does not", %{host_id: host_id, credential: credential} do
+    alias SymphonyElixir.Infrastructure
+
+    {:ok, transient} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1", spec: %{"protocol" => 1}})
+    assert %{"id" => ^transient} = decline(transient, credential, %{"reason" => "no digest", "permanent" => "yes"}) |> json_response(200)
+    assert [host] = Infrastructure.list_hosts()
+    assert Infrastructure.run_start_refusal(host) == nil
+
+    # A permanent decline of any other command refuses nothing.
+    {:ok, stop} = CommandStream.send(host_id, %{type: "run.stop", run_id: "run-1"})
+
+    capture_log(fn ->
+      body = %{"reason" => "gone", "permanent" => true}
+      assert %{"id" => ^stop} = decline(stop, credential, body) |> json_response(200)
+    end)
+
+    assert [host] = Infrastructure.list_hosts()
+    assert Infrastructure.run_start_refusal(host) == nil
+
+    {:ok, permanent} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-2", spec: %{"protocol" => 1}})
+    assert %{"id" => ^permanent} = decline(permanent, credential, %{"reason" => "this host has no runner cache", "permanent" => true}) |> json_response(200)
+    assert [host] = Infrastructure.list_hosts()
+    assert Infrastructure.run_start_refusal(host) == "this host has no runner cache"
+  end
+
   test "a command sent while the agent is disconnected comes on connect, and once acked never again", %{port: port, host_id: host_id, credential: credential} do
     {:ok, id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1", spec: %{"protocol" => 1}})
 

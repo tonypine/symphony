@@ -9,7 +9,9 @@ defmodule SymphonyElixir.Infrastructure.Host do
   it), and `recovery` is the step Symphony took for a silent host VM, until it reports again
   (`SymphonyElixir.Infrastructure.HostVm`). A machine keeps its host VM's settings (`vm_settings`:
   `cpu_cores`, `memory_gb`, `disk_gb`) and, while a change waits or is applied, `vm_settings_change`
-  (`wanted`, `by`, `at`, `sent_at` once sent, `failed` with the reason when it failed). A host knows no repository: the repositories on a
+  (`wanted`, `by`, `at`, `sent_at` once sent, `failed` with the reason when it failed). A host whose
+  agent declined a run's start permanently keeps `start_refusal` (`reason`, the `runner_tree` and
+  `agent_started_at` it holds for, `at`; `SymphonyElixir.Infrastructure.run_start_refusal/1`). A host knows no repository: the repositories on a
   host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`).
   """
 
@@ -24,7 +26,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal)a
 
   @impl true
   def append_only?, do: false

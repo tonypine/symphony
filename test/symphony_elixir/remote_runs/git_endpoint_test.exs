@@ -32,6 +32,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
 
     origin = origin!(root, context[:push_check])
+    # A repository named by its own checkout (`workspace.repo`), whose origin is the same remote,
+    # and one whose checkout has no origin.
+    git!(root, ["clone", "-q", origin, Path.join(root, "own")])
+    git!(root, ["init", "-q", "-b", "main", Path.join(root, "loose")])
     write_symphony!(root)
     clone = Path.join([root, "clones", "acme/web"])
     :ok = ManagedClone.sync("web", "acme/web", clone)
@@ -327,6 +331,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert get(conn, "/api/v1/runs/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
+    test "a repository named by its own checkout is served from it; one whose checkout has no origin is not", %{root: root, origin: origin, url: url} do
+      :ok = put_spec("run-3", "own")
+      {own, _digest} = RunToken.mint("run-3")
+      work = Path.join(root, "own-work")
+      assert {_output, 0} = git(root, own, ["clone", "-q", String.replace(url, "run-1", "run-3"), work])
+      assert rev!(work, "HEAD") == rev!(origin, "main")
+
+      :ok = put_spec("run-4", "loose")
+      {loose, _digest} = RunToken.mint("run-4")
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> loose)
+      assert get(conn, "/api/v1/runs/run-4/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+    end
+
     test "a repository whose clone is missing is git's own not found", %{conn: conn, clone: clone} do
       File.rm_rf!(clone)
       assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-upload-pack") |> response(404)
@@ -464,6 +481,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
           projects: [web]
         workspace:
           source: git@github.com:acme/web.git
+      - key: own
+        route:
+          projects: [own]
+        workspace:
+          repo: #{Path.join(root, "own")}
+      - key: loose
+        route:
+          projects: [loose]
+        workspace:
+          repo: #{Path.join(root, "loose")}
     workspaces:
       root: #{Path.join(root, "workspaces")}
       clones_root: #{Path.join(root, "clones")}

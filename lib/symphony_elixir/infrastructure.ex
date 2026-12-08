@@ -67,6 +67,8 @@ defmodule SymphonyElixir.Infrastructure do
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
+  # The longest reason a refusal of a host's runs keeps.
+  @start_refusal_max 1_000
   # The host agent's systemd unit: it starts after Docker and the network, and again when it stops.
   @agent_unit """
   [Unit]
@@ -308,8 +310,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
-  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`, and the runs it
-  reported, which Symphony's startup reads again). A report that changes the status,
+  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`, the runs it
+  reported, which Symphony's startup reads again, and when its agent started, which ends a refusal
+  of its runs: `run_start_refusal/1`). A report that changes the status,
   the services, the manifest or the error is also a `host_reports` row and an
   `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
   each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
@@ -695,6 +698,54 @@ defmodule SymphonyElixir.Infrastructure do
       true -> with {:ok, _secret_id} <- put_secret("application_secret", @image_pull_credential, %{"username" => username, "token" => token}), do: :ok
     end
   end
+
+  @doc """
+  Records that `host_id`'s agent declined a run's start permanently, saying `why`
+  (`SymphonyElixir.RemoteRuns.Control.decline/4`): a start that cannot succeed on the host until a
+  person acts. The refusal names this build's runner tree and the start of the agent that declined
+  (as its last report said), and holds while both stand (`run_start_refusal/1`).
+  """
+  @spec refuse_run_starts(String.t(), String.t()) :: :ok | error()
+  def refuse_run_starts(host_id, why) when is_binary(host_id) and is_binary(why) do
+    now = now()
+
+    Store.write(fn ->
+      case Store.get(Host, host_id) do
+        nil ->
+          {:error, {:unknown_host, host_id}}
+
+        host ->
+          refusal = %{
+            "reason" => String.slice(why, 0, @start_refusal_max),
+            "runner_tree" => BuildInfo.runner_tree(),
+            "agent_started_at" => get_in(host, [:last_report, "agent_started_at"]),
+            "at" => DateTime.to_iso8601(now)
+          }
+
+          {:ok, _host} = Store.update(Host, host_id, %{start_refusal: refusal}, now)
+          {:ok, :ok, []}
+      end
+    end)
+    |> drop_events()
+    |> case do
+      {:ok, :ok} -> :ok
+      error -> error
+    end
+  end
+
+  @doc """
+  Why `host` (a host record, as `list_hosts/0` lists it) refuses runs now, from the last start its
+  agent declined permanently (`refuse_run_starts/2`); nil when it takes them. A refusal ends once
+  the host reports from an agent started since (a person restarted or reinstalled it), or once
+  Symphony runs another build (another runner tree): either may mend what the agent declined.
+  """
+  @spec run_start_refusal(map()) :: String.t() | nil
+  def run_start_refusal(%{start_refusal: %{"reason" => reason} = refusal} = host) do
+    agent_started_at = get_in(host, [:last_report, "agent_started_at"])
+    if refusal["runner_tree"] == BuildInfo.runner_tree() and refusal["agent_started_at"] == agent_started_at, do: reason
+  end
+
+  def run_start_refusal(_host), do: nil
 
   @doc "What `host_id`'s agent last reported of its capacity (`report_host/2`), nil when nothing."
   @spec host_capacity(String.t()) :: map() | nil
@@ -1165,6 +1216,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("runs", report.runs)
+          |> put_present("agent_started_at", report.agent_started_at)
 
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)

@@ -341,10 +341,17 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		"wrong digest":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform, "sha256": strings.Repeat("0", 64)}}),
 		"other platform": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": "linux-arm64", "sha256": runnerDigest(t)}}),
 	}
+	// A start that contradicts itself cannot succeed on this host until Symphony runs another
+	// build: declined permanently. A runner or a secret it could not fetch may come next time.
+	transient := map[string]bool{"missing secret": true, "no digest": true, "wrong digest": true, "other platform": true}
 	for name, c := range cases {
 		runs, driver, _, _ := newRuns(t, t.TempDir())
-		if err := runs.Handle(context.Background(), c); !declined(err) {
+		err := runs.Handle(context.Background(), c)
+		if !declined(err) {
 			t.Errorf("%s: not declined: %v", name, err)
+		}
+		if declinedPermanently(err) == transient[name] {
+			t.Errorf("%s: permanent %v", name, declinedPermanently(err))
 		}
 		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
@@ -358,14 +365,14 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 	// A host with no runner cache cannot start a runner.
 	runs, _, _, _ := newRuns(t, t.TempDir())
 	runs.Runners = nil
-	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "no runner cache") {
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declinedPermanently(err) || !strings.Contains(err.Error(), "no runner cache") {
 		t.Fatalf("no cache: %v", err)
 	}
 
 	// An image that cannot be pulled: declined, saying why, so Symphony ends the run.
 	runs, driver, _, _ := newRuns(t, t.TempDir())
 	driver.failWith = errors.New("docker: pull access denied for run:abc")
-	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "pull access denied") {
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declined(err) || declinedPermanently(err) || !strings.Contains(err.Error(), "pull access denied") {
 		t.Fatalf("err %v", err)
 	}
 	if got := runs.Reported(context.Background(), time.Now()); len(got) != 0 {
@@ -385,6 +392,11 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 func declined(err error) bool {
 	var declined *commands.Declined
 	return errors.As(err, &declined)
+}
+
+func declinedPermanently(err error) bool {
+	var declined *commands.Declined
+	return errors.As(err, &declined) && declined.Permanent
 }
 
 func TestARunWhoseStartIsBeingCarriedOutIsReportedStartingNeverGone(t *testing.T) {
@@ -938,8 +950,9 @@ func TestARefusedPullCredentialIsToldToSymphonyAndTheStartDeclined(t *testing.T)
 		told = append(told, runID+" "+setAt)
 		return errors.New("Symphony is down")
 	}
+	// Symphony holds the runs that need a pull on the refusal it was told of: the decline is not permanent.
 	err := runs.Handle(context.Background(), start(t, "run-1", runSpec))
-	if !declined(err) || !strings.Contains(err.Error(), "unauthorized") {
+	if !declined(err) || declinedPermanently(err) || !strings.Contains(err.Error(), "unauthorized") {
 		t.Fatalf("err %v", err)
 	}
 	if !reflect.DeepEqual(told, []string{"run-1 2026-12-08T09:00:00Z"}) {
@@ -949,7 +962,7 @@ func TestARefusedPullCredentialIsToldToSymphonyAndTheStartDeclined(t *testing.T)
 	// Another failure of the pull is no refusal of the credential.
 	told = nil
 	driver.pullFails = errors.New("pulling run:abc: no space left on device")
-	if err := runs.Handle(context.Background(), start(t, "run-2", runSpec)); !declined(err) || len(told) != 0 {
+	if err := runs.Handle(context.Background(), start(t, "run-2", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1))); !declined(err) || declinedPermanently(err) || len(told) != 0 {
 		t.Fatalf("err %v, told %v", err, told)
 	}
 }

@@ -158,30 +158,51 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 // declineFailedStart declines a run.start the agent could not carry out, saying why (a spec it
 // cannot read, a runner it could not fetch or verify, a secret it could not fetch, an image it could
 // not pull, another runner still up in
-// the ticket's sandbox): Symphony ends the run with the reason rather than wait on it. One the
-// agent's own stop cut short (ctx ended) is refused, and comes again at its next start.
+// the ticket's sandbox): Symphony ends the run with the reason rather than wait on it. A start that
+// cannot succeed on this host until a person acts (permanentStart) is declined permanently, so
+// Symphony sends this host no run until its agent restarts or Symphony runs another build; any
+// other decline may succeed when the run is sent again. One the agent's own stop cut short (ctx
+// ended) is refused, and comes again at its next start.
 func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) error {
 	if err == nil || ctx.Err() != nil {
 		return err
+	}
+	var permanent permanentStart
+	if errors.As(err, &permanent) {
+		r.Log.Printf("run.start for run %s declined permanently: %v", runID, err)
+		return commands.DeclinePermanently(err.Error())
 	}
 	r.Log.Printf("run.start for run %s declined: %v", runID, err)
 	return commands.Decline(err.Error())
 }
 
+// permanentStart is a start failure that no second try can mend until a person acts: a run.start
+// this agent cannot read or that contradicts its own spec (Symphony's build sends it, until another
+// build runs), a host with no runner cache (the agent's setup, until it restarts with another). A
+// pull that failed is not one: an image not yet published may be by the next try, and of one the
+// registry refused the credential Symphony was told (PullRefused), and holds the runs that need a
+// pull until a person replaces the credential.
+type permanentStart struct{ err error }
+
+func (p permanentStart) Error() string { return p.err.Error() }
+func (p permanentStart) Unwrap() error { return p.err }
+
+func permanent(err error) error { return permanentStart{err: err} }
+
 func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	var fields startCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil {
-		return fmt.Errorf("unreadable run.start: %w", err)
+		return permanent(fmt.Errorf("unreadable run.start: %w", err))
 	}
 	if len(fields.Spec) == 0 || fields.RunToken == "" {
-		return errors.New("run.start carries no spec or no run token")
+		return permanent(errors.New("run.start carries no spec or no run token"))
 	}
 	spec, err := sandbox.ParseSpec(fields.Spec)
 	if err != nil {
-		return err
+		return permanent(err)
 	}
 	if spec.RunID != command.RunID {
-		return fmt.Errorf("run.start for run %s carries the spec of run %s", command.RunID, spec.RunID)
+		return permanent(fmt.Errorf("run.start for run %s carries the spec of run %s", command.RunID, spec.RunID))
 	}
 	key := spec.SandboxKey()
 	if r.started(spec.RunID) {
@@ -203,10 +224,10 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		}
 	}
 	if fields.Runner.Tree != spec.RunnerTree {
-		return fmt.Errorf("run.start for run %s names runner %q, its spec %q", spec.RunID, fields.Runner.Tree, spec.RunnerTree)
+		return permanent(fmt.Errorf("run.start for run %s names runner %q, its spec %q", spec.RunID, fields.Runner.Tree, spec.RunnerTree))
 	}
 	if r.Runners == nil {
-		return errors.New("this host has no runner cache")
+		return permanent(errors.New("this host has no runner cache"))
 	}
 	platform, err := HostPlatform(ctx, r.Sandboxes)
 	if err != nil {
@@ -256,7 +277,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields startCommand, platform string) error {
 	claudeCode := fields.ClaudeCode
 	if claudeCode.Version != spec.ClaudeCodeVersion {
-		return fmt.Errorf("run.start for run %s names Claude Code %q, its spec %q", spec.RunID, claudeCode.Version, spec.ClaudeCodeVersion)
+		return permanent(fmt.Errorf("run.start for run %s names Claude Code %q, its spec %q", spec.RunID, claudeCode.Version, spec.ClaudeCodeVersion))
 	}
 	if claudeCode.Platform != platform {
 		return fmt.Errorf("run.start for run %s carries Claude Code for %q, this host runs %s", spec.RunID, claudeCode.Platform, platform)

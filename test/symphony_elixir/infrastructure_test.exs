@@ -566,6 +566,37 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.repositories_on_host("hst_none") == []
     end
 
+    test "a host whose agent declined a start permanently refuses runs until its agent restarts or the build changes" do
+      host = owned_host!()
+      report = %{status: "live", services: %{}, machine: %{}, agent_started_at: "2026-12-08T09:00:00Z"}
+      {:ok, reported} = Infrastructure.report_host(host.id, report)
+      assert reported.last_report["agent_started_at"] == "2026-12-08T09:00:00Z"
+      assert Infrastructure.run_start_refusal(reported) == nil
+
+      events = event_types()
+      assert :ok = Infrastructure.refuse_run_starts(host.id, String.duplicate("x", 1_200))
+      assert event_types() == events
+      [refusing] = Infrastructure.list_hosts()
+      assert Infrastructure.run_start_refusal(refusing) == String.duplicate("x", 1_000)
+
+      # The same agent reports again: it still refuses.
+      {:ok, again} = Infrastructure.report_host(host.id, report)
+      assert Infrastructure.run_start_refusal(again) == String.duplicate("x", 1_000)
+
+      # Symphony runs another build: what the agent declined may be mended.
+      previous_build = Application.get_env(:symphony_elixir, :build)
+      Application.put_env(:symphony_elixir, :build, runner_tree: String.duplicate("b", 40))
+      on_exit(fn -> restore_build(previous_build) end)
+      assert Infrastructure.run_start_refusal(again) == nil
+      restore_build(previous_build)
+
+      # Its agent restarted.
+      {:ok, restarted} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T10:00:00Z"})
+      assert Infrastructure.run_start_refusal(restarted) == nil
+
+      assert Infrastructure.refuse_run_starts("hst_none", "gone") == {:error, {:unknown_host, "hst_none"}}
+    end
+
     test "the steps that need a driver or the agent wait for them" do
       assert Infrastructure.create_host("pac_owned", %{}) == {:error, :not_yet}
     end
@@ -849,4 +880,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       {:error, :not_found} -> with({:ok, _pid} <- GenServer.start(RunStore, [], name: RunStore), do: :ok)
     end
   end
+
+  defp restore_build(nil), do: Application.delete_env(:symphony_elixir, :build)
+  defp restore_build(build), do: Application.put_env(:symphony_elixir, :build, build)
 end

@@ -2,7 +2,8 @@
 // GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
 // host (run.start, run.stop, run.remove, run.steer, answer), POST /agent/commands/<id>/ack once a
 // command was accepted, and POST /agent/commands/<id>/decline with the reason once the handler
-// declined it (Decline: no runner on the host will take it).
+// declined it (Decline: no runner on the host will take it), and whether the decline is permanent
+// (DeclinePermanently: the command cannot succeed on this host until a person acts).
 //
 // The stream is held open and reconnected with backoff when it drops, resuming with
 // Last-Event-ID after the last command handled. A command handled but whose ack or decline failed
@@ -54,9 +55,12 @@ type Stream struct {
 }
 
 // Declined is a handler's answer to a command no runner on the host will take: Symphony is told
-// why, and does not send the command again.
+// why, and does not send the command again. Permanent says the same command cannot succeed on this
+// host until a person acts (the agent restarted with another setup, or Symphony on another build);
+// a decline that is not may succeed when sent again.
 type Declined struct {
-	Reason string
+	Reason    string
+	Permanent bool
 }
 
 func (d *Declined) Error() string { return "declined: " + d.Reason }
@@ -64,7 +68,17 @@ func (d *Declined) Error() string { return "declined: " + d.Reason }
 // Decline is the handler's answer to a command it declines, saying why.
 func Decline(reason string) error { return &Declined{Reason: reason} }
 
+// DeclinePermanently is the handler's answer to a command it declines that cannot succeed on this
+// host until a person acts, saying why.
+func DeclinePermanently(reason string) error { return &Declined{Reason: reason, Permanent: true} }
+
 const ackTimeout = 30 * time.Second
+
+// declineBody is what POST /agent/commands/<id>/decline carries.
+type declineBody struct {
+	Reason    string `json:"reason"`
+	Permanent bool   `json:"permanent"`
+}
 
 // New is the command stream of the channel at baseURL, reconnecting after 1 s, then up to 30 s.
 func New(baseURL, credential string, logger *log.Logger) *Stream {
@@ -188,7 +202,7 @@ func (s *Stream) answer(ctx context.Context, id int64, outcome error) error {
 	var declined *Declined
 	if errors.As(outcome, &declined) {
 		path = "/commands/" + strconv.FormatInt(id, 10) + "/decline"
-		reason, err := json.Marshal(map[string]string{"reason": declined.Reason})
+		reason, err := json.Marshal(declineBody{Reason: declined.Reason, Permanent: declined.Permanent})
 		if err != nil {
 			return err
 		}

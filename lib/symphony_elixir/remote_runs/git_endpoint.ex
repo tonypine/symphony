@@ -3,7 +3,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   Symphony's smart-HTTP git server for remote runs (`/api/v1/runs/:run_id/git/*`,
   `SymphonyElixirWeb.RunGitController`): a runner in a sandbox holds no GitHub credential, so it
   clones from and pushes to Symphony, which serves its own clone of the run's repository
-  (`SymphonyElixir.ManagedClone`) with `git http-backend`. The runner authenticates as on the rest
+  (`SymphonyElixir.RemoteRuns.RepoClone`: the managed clone of `workspace.source`, or the checkout
+  `workspace.repo` names) with `git http-backend`. The runner authenticates as on the rest
   of the Run API, with its run token in `Authorization: Bearer` (`SymphonyElixirWeb.Plugs.RunCredential`);
   a git client sends it with `git -c http.extraHeader="Authorization: Bearer <token>" clone <url>`.
 
@@ -21,7 +22,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   `receive.denyNonFastForwards` and `receive.denyDeletes` (and `receive.fsckObjects`), and a first
   push (an old id of zeros) fails there when the branch exists. Hooks are off.
 
-  Once git has moved the branch, Symphony pushes it to GitHub with its own credentials through the
+  Once git has moved the branch, Symphony pushes it to the clone's origin
+  (`SymphonyElixir.RemoteRuns.RepoClone.origin_url/1`) with its own credentials through the
   guards of `github_push_branch` (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/4`: origin
   and push URLs, protected paths but those the ticket's decisions unlocked, secret patterns in the
   added lines, the repo's push check) and records `git.pushed` on the ticket. When a guard refuses
@@ -47,7 +49,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   alias Plug.Conn
   alias SymphonyElixir.AgentTools.GitHub
-  alias SymphonyElixir.{Config, ManagedClone, PathUnlock, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.RemoteRuns.RepoClone
 
   @services ~w(git-upload-pack git-receive-pack)
   # The most a request body may hold: a fetch's wants and haves, and a push's commands and pack.
@@ -108,8 +111,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   defp run(conn, run_id) do
     with {:spec, %{ticket: %{repo_key: repo_key}} = spec} <- {:spec, RunStore.get_run_spec(run_id)},
-         {:ok, %{path: clone, workspace: %{github: github}}} when is_binary(github) <- Config.repo(repo_key) do
-      {:ok, %{run_id: run_id, spec: spec, clone: clone, github: github, base_branch: Config.base_branch(repo_key)}}
+         {:ok, clone} <- RepoClone.path(repo_key),
+         {:ok, origin_url} <- RepoClone.origin_url(repo_key) do
+      base_branch = Config.base_branch(repo_key)
+      {:ok, %{run_id: run_id, spec: spec, clone: clone, origin_url: origin_url, base_branch: base_branch}}
     else
       {:spec, _none} -> {:error, conn, 404, "No such run"}
       _other -> {:error, conn, 404, "The run's repository is not served"}
@@ -361,12 +366,12 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   # The session `github_push_branch` would have: the run's ticket, Symphony's clone as the workspace,
   # and the clone's own `origin` as the only URL the push may go to.
-  defp push_context(%{spec: %{ticket: ticket}, clone: clone, github: github}) do
+  defp push_context(%{spec: %{ticket: ticket}, clone: clone, origin_url: origin_url}) do
     %{
       issue_id: ticket.issue_id,
       issue: %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier)},
       workspace: clone,
-      command_security: %{workspace: clone, origin_url: ManagedClone.clone_url(github)}
+      command_security: %{workspace: clone, origin_url: origin_url}
     }
   end
 

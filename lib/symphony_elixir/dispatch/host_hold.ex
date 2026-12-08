@@ -2,18 +2,21 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   @moduledoc """
   The dispatch gate of a run that goes to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`):
   a ticket whose next run is of a kind Symphony sends to a host (`SymphonyElixir.RunKind.host_kinds/0`)
-  is held while its repository has no manifest (`:no_manifest`), while no enrolled host takes the
+  is held while its repository's settings name no clone for Symphony to serve it from (`:no_clone`,
+  `SymphonyElixir.RemoteRuns.RepoClone`), while it has no manifest (`:no_manifest`), while no enrolled host takes the
   manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
-  full (`:no_free_slot`), while Symphony does not hold the runner tarball of its build for the
+  full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
+  declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
+  build), while Symphony does not hold the runner tarball of its build for the
   host's platform, or the host reports none (`:no_runner`), which the host would fetch, while the
   host does not hold the pinned Claude Code yet (`:no_claude_code`: it is fetching it, or retrying
   a failed fetch, at the time it says) or what Anthropic serves is not the pinned checksum
   (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
   (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
-  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "No runner build", "No Claude
+  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "No manifest",
+  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
@@ -25,11 +28,13 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   alias SymphonyElixir.RemoteRuns.{HostRun, Placement}
 
   @type gate ::
-          :no_manifest
+          :no_clone
+          | :no_manifest
           | :no_linux_host
           | :no_macos_host
           | :no_capable_host
           | :no_free_slot
+          | :start_refused
           | :no_runner
           | :no_claude_code
           | :claude_code_mismatch
@@ -59,11 +64,15 @@ defmodule SymphonyElixir.Dispatch.HostHold do
     end
   end
 
+  defp line(:no_clone),
+    do: {"its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", :no_clone}
+
   defp line(:no_manifest), do: {"its repository has no .symphony/manifest.yml", :no_manifest}
   defp line({:no_host, :linux}), do: {"no enrolled host takes linux runs", :no_linux_host}
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
+  defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_runner}
   defp line({:no_runner, platforms}), do: {"Symphony holds no runner of its build for #{Enum.join(platforms, ", ")}", :no_runner}
   defp line({:no_claude_code, status}), do: claude_code_line(status)

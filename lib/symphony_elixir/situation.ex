@@ -813,9 +813,13 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # manifest, a kind no host takes, a capability no host has, every host of the kind full, a runner
+  # clone or no manifest, a kind no host takes, a capability no host has, every host of the kind full, a runner
   # tarball of the build Symphony does not hold, a Claude Code its host does not hold yet or whose
   # checksum does not match, a private run image the host cannot pull.
+  defp skipped(:no_clone, skip, _ctx) do
+    base("paused_by_rule", "No clone", skip_cause(skip), "It starts once symphony.yml names its repository's clone (workspace.source or workspace.repo).", skip[:since])
+  end
+
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
   end
@@ -830,6 +834,10 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
+
+  defp skipped(:start_refused, skip, _ctx) do
+    base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
+  end
 
   defp skipped(:no_runner, skip, _ctx) do
     base("waiting_for_build", "No runner build", skip_cause(skip), "It starts once Symphony holds the runner of its build (scripts/build-runner.sh).", skip[:since])

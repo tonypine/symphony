@@ -2,6 +2,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Notifications, Pauses, Questions, Situation, UsageLimit}
+  alias SymphonyElixir.RemoteRuns.HostRun
 
   @anthropic {"anthropic", :all}
   @openai {"openai", :all}
@@ -638,6 +639,9 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     log =
       capture_log(fn ->
         send(pid, {:usage_limit_resume, @anthropic})
+        # The canary goes to a host (the test's stand-in dispatcher), which ends it cleanly.
+        assert_receive {:host_dispatched, canary_run_id, %{issue_id: "issue-usage-resume"}, _kind, _opts}, 5_000
+        :ok = HostRun.notify_end(canary_run_id, :decided)
         wait_until(fn -> Enum.find(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status != "usage_limited")) end)
         wait_until(fn -> :sys.get_state(pid).usage_limits == %{} end)
       end)

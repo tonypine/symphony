@@ -255,6 +255,19 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "image-pull:ghcr.io", run_id: "run-1"}) |> json_response(404)
     end
 
+    test "a report from an agent started since it declined a start permanently ends the host's refusal of runs", %{host_id: host_id, credential: credential} do
+      report = %{"status" => "live", "services" => %{}, "machine" => %{}, "agent_started_at" => "2026-12-08T09:00:00Z"}
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", report, credential) |> json_response(200)
+      :ok = Infrastructure.refuse_run_starts(host_id, "this host has no runner cache")
+
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert Infrastructure.run_start_refusal(Store.read(fn -> Store.get(Host, host_id) end)) == "this host has no runner cache"
+
+      restarted = %{report | "agent_started_at" => "2026-12-08T10:00:00Z"}
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", restarted, credential) |> json_response(200)
+      assert Infrastructure.run_start_refusal(Store.read(fn -> Store.get(Host, host_id) end)) == nil
+    end
+
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
       {:ok, _revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: host_id, services: %{"redis" => %{}}})
       table = HostManifest.table()

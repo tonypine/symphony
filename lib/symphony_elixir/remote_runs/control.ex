@@ -19,7 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   of a run still on a host go down its stream again at startup (`resend_pending_steers/0`) and when
   the host connects. It leaves the store once answered: acked, it is recorded on the ticket as
   delivered at the run's next turn (`SymphonyElixir.Conductor.Steer.record/3`); declined by the agent
-  (`decline/3`: no runner of the run on the host will take it), or still pending when the run ends
+  (`decline/4`: no runner of the run on the host will take it), or still pending when the run ends
   (`drop_pending_steers/2`), it is recorded as undelivered with the reason, which the Conductor reads
   (`SymphonyElixir.Conductor.Steer.record_undelivered/3`). A steer for a run that ended, or that no
   host holds yet, is refused, saying so.
@@ -28,6 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   require Logger
 
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
   alias SymphonyElixir.RemoteRuns.RunnerLoss
@@ -138,15 +139,26 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
   take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
   declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/3`), and a declined
-  `vm.reconfigure` records the machine's settings change failed with it.
+  `vm.reconfigure` records the machine's settings change failed with it. A `run.start` declined
+  `:permanent` (no start can succeed on the host until a person acts) first records that the host
+  refuses runs (`Infrastructure.refuse_run_starts/2`), so placement holds the runs it would take
+  rather than send them again; a `:transient` one may succeed when the run is sent again.
   """
-  @spec decline(String.t(), integer(), String.t()) :: {:ok, CommandStream.command()} | {:error, :not_found}
-  def decline(host_id, command_id, why) when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
+  @spec decline(String.t(), integer(), String.t(), :permanent | :transient) ::
+          {:ok, CommandStream.command()} | {:error, :not_found}
+  def decline(host_id, command_id, why, permanence \\ :transient)
+      when is_binary(host_id) and is_integer(command_id) and is_binary(why) and
+             permanence in [:permanent, :transient] do
     with {:ok, command} <- CommandStream.ack(host_id, command_id) do
+      :ok = refuse_run_starts(host_id, command, why, permanence)
       :ok = record_declined(host_id, command, why)
       {:ok, command}
     end
   end
+
+  defp refuse_run_starts(host_id, %{type: "run.start"}, why, :permanent), do: Infrastructure.refuse_run_starts(host_id, why)
+
+  defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
 
   defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id}), do: RunStore.put_answer_delivered(run_id, question_id)
 

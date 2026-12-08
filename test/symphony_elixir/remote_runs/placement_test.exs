@@ -227,6 +227,27 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       assert Placement.pick_in_order(@ticket, order) == {:error, :no_free_slot}
     end
 
+    test "a host that refuses runs takes none, its ticket's own included, and is the hold when no other has room", %{order: order} do
+      windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
+      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 2)
+      dispatched!(@ticket, "run-0", windows)
+      :ok = Infrastructure.refuse_run_starts(windows, "this host has no runner cache")
+
+      # The full OrbStack host is the nearer cause: a slot comes free there.
+      assert Placement.pick_in_order(@ticket, order) == {:error, :no_free_slot}
+
+      {:ok, _host} = Infrastructure.report_host(orbstack, android_report("linux", "kvm", "orbstack", 2, 1))
+      assert Placement.pick_in_order(@ticket, order) == {:ok, orbstack, :linux}
+
+      silent!(orbstack)
+      assert Placement.pick_in_order(@ticket, order) == {:error, {:refused, "windows-vm", "this host has no runner cache"}}
+
+      # Its agent restarted: the refusal ends.
+      report = put_in(android_report("linux", "kvm", "hyperv", 2, 0), [:agent_started_at], "2026-12-08T10:00:00Z")
+      {:ok, _host} = Infrastructure.report_host(windows, report)
+      assert Placement.pick_in_order(@ticket, order) == {:ok, windows, :linux}
+    end
+
     test "a run of any other kind keeps its manifest's host kind and needs no emulator" do
       {:ok, manifest} = RepoManifest.parse(android_manifest())
       plain = host!("plain", "linux", 2, 0)

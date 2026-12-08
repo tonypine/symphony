@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @doc "How long a host may go without reporting before it is silent, in seconds."
   @spec silent_after_seconds() :: pos_integer()
   def silent_after_seconds, do: @silent_after_seconds
-  @type refusal :: :no_host | :no_free_slot | {:missing, [String.t()]}
+  @type refusal :: :no_host | :no_free_slot | {:missing, [String.t()]} | {:refused, String.t(), String.t()}
 
   @typedoc "Host capabilities a run needs, each with the least version it needs or `true` for any."
   @type requirements :: %{String.t() => String.t() | true}
@@ -79,6 +79,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   the entries share no requirement; else `{:missing, capabilities}` when no host meets any: the
   capabilities every entry requires, by name, which `missing_status/1` reads ("No host with
   android-emulator").
+  A host whose agent declined a start permanently refuses runs
+  (`SymphonyElixir.Infrastructure.run_start_refusal/1`) and meets no entry, the ticket's last host
+  included; when it is a host that would have met one and no other host has room, `{:refused,
+  host_name, reason}`, rather than send it a run it declines again.
   Options are `pick/3`'s, `requires` aside.
   """
   @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
@@ -90,18 +94,26 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
         {host_kind, requirements, taking_hosts(host_kind, all_hosts, opts)}
       end
 
-    capable_by_entry =
-      for {host_kind, requirements, taking} <- taking_by_entry do
-        {host_kind, Enum.filter(taking, &(lacking(&1, requirements) == []))}
-      end
+    {capable_by_entry, refusing} =
+      Enum.map_reduce(taking_by_entry, [], fn {host_kind, requirements, taking}, refusing ->
+        {refused, open} = taking |> Enum.filter(&(lacking(&1, requirements) == [])) |> Enum.split_with(&Infrastructure.run_start_refusal/1)
+        {{host_kind, open}, refusing ++ refused}
+      end)
 
     previous = previous_host(issue_id, opts)
 
     case Enum.find(capable_by_entry, fn {_host_kind, capable} -> Enum.any?(capable, &(&1.id == previous)) end) do
       {host_kind, _capable} -> {:ok, previous, host_kind}
-      nil -> first_with_room(capable_by_entry, unmet_refusal(taking_by_entry, entries))
+      nil -> capable_by_entry |> first_with_room(unmet_refusal(taking_by_entry, entries)) |> or_refused(refusing)
     end
   end
+
+  # A host that refuses runs is why a run that found no room elsewhere is held: it would meet an
+  # entry but for its refusal. A full host elsewhere is the nearer cause: a slot comes free.
+  defp or_refused({:error, refusal}, [host | _refusing]) when refusal != :no_free_slot,
+    do: {:error, {:refused, host.name, Infrastructure.run_start_refusal(host)}}
+
+  defp or_refused(result, _refusing), do: result
 
   # The refusal when no host meets any entry: `:no_host` when no host takes runs of any entry's kind,
   # or the entries require nothing in common (as `pick/3` refuses); else the capabilities they all

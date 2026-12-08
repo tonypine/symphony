@@ -24,8 +24,10 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   The image pull credential is answered `409` `pull_credential_refused` once a host said ghcr
   refused it (`Infrastructure.refuse_image_pull_credential/3`): it is handed out no more until a
-  person replaces it. A report that first says the pinned Claude Code is ready runs a dispatch cycle at
-  once (`SymphonyElixir.Orchestrator.queue_changed/1`), so the runs it held start.
+  person replaces it. A report that first says the pinned Claude Code is ready, or that ends the
+  host's refusal of runs (its agent started since it declined a start permanently:
+  `Infrastructure.run_start_refusal/1`), runs a dispatch cycle at once
+  (`SymphonyElixir.Orchestrator.queue_changed/1`), so the runs it held start.
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
@@ -139,7 +141,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
         })
 
       {:ok, host} ->
-        if not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id)), do: Orchestrator.queue_changed()
+        refused = Infrastructure.run_start_refusal(conn.assigns.host)
+        now_ready = not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id))
+        if now_ready or (refused && !Infrastructure.run_start_refusal(host)), do: Orchestrator.queue_changed()
         json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
 
       {:error, reason} ->

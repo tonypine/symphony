@@ -107,6 +107,9 @@ defmodule SymphonyElixir.TestSupport do
         :ok = SymphonyElixir.TestSupport.clear_run_store!()
         stop_verification_port_pool()
         stop_default_http_server()
+        # The test repository names no clone, which holds every run on a host (`:no_clone`): a
+        # coding run goes to the stand-in dispatcher, unless a test of the real one opts out.
+        SymphonyElixir.HostDispatchDouble.install()
 
         on_exit(fn ->
           stop_verification_port_pool()

@@ -30,6 +30,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   @moduletag manifest: "cal_com"
 
   setup context do
+    # The real dispatcher, which the dispatch gate reads (`HostRun.dispatcher/0`).
+    Application.delete_env(:symphony_elixir, :host_dispatcher)
     :ok = RunStore.clear()
     root = Path.join(System.tmp_dir!(), "symphony-dispatcher-#{System.unique_integer([:positive])}")
     previous = Application.get_env(:symphony_elixir, :managed_clone_url_base)
@@ -306,19 +308,58 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket) == :no_free_slot
     end
 
-    test "a ticket that can go is not held, nor one whose repository cannot be read, which dispatch reports" do
+    test "a ticket that can go is not held; one whose repository names no clone is held, never dispatched", %{root: root} do
       _host_id = host!("linux", 2, 0)
 
       assert Dispatcher.hold(@ticket) == nil
-      assert Dispatcher.hold(%{@ticket | repo_key: "nope"}) == nil
-      assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:error, {:no_clone, "nope"}}
+      assert Dispatcher.hold(%{@ticket | repo_key: "nope"}) == :no_clone
+      assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:held, :no_clone}
+
+      # A repository whose workspaces its hooks make names no clone of Symphony's.
+      write_symphony!(root, "  - key: hooks\n    route: {projects: [hooks]}\n")
+      hooks = %{@ticket | repo_key: "hooks"}
+      assert Dispatcher.hold(hooks) == :no_clone
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "hooks") ==
+               {"its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", :no_clone}
+
+      assert RunStore.get_run_spec("run-1") == nil
+    end
+
+    test "a repository named by its own checkout (workspace.repo) is dispatched from it", %{root: root, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      own = Path.join(root, "own")
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), own])
+      write_symphony!(root, "  - key: own\n    route: {projects: [own]}\n    workspace: {repo: #{own}}\n")
+      :ok = put_ticket_record("issue-own", "own")
+      ticket = %{repo_key: "own", issue_id: "issue-own", identifier: "SY-2"}
+
+      assert Dispatcher.hold(ticket) == nil
+      assert Dispatcher.base_commit("own") == {:ok, base_commit}
+      assert Dispatcher.dispatch(ticket, :implementation, run_id: "run-own") == {:ok, "run-own"}
+      assert %{host_id: ^host_id, repo: %{base_commit: ^base_commit}} = RunStore.get_run_spec("run-own")
+    end
+
+    test "a host whose agent declined a start permanently takes no run: the ticket is held naming it, until its agent restarts" do
+      host_id = host!("linux", 2, 0)
+      [%{name: name}] = Infrastructure.list_hosts()
+      :ok = Infrastructure.refuse_run_starts(host_id, "this host has no runner cache")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:start_refused, name, "this host has no runner cache"}}
+      assert Dispatcher.hold(@ticket) == {:start_refused, name, "this host has no runner cache"}
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"host #{name} refuses its runs: this host has no runner cache", :start_refused}
+
+      report_facts!(host_id, agent_started_at: "2026-12-08T10:00:00Z")
+      assert Dispatcher.hold(@ticket) == nil
     end
 
     test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do
       _host_id = host!("linux", 2, 0)
       on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
       assert Dispatcher.base_commit("web") == {:ok, base_commit}
-      assert {:error, {:no_clone, "nope"}} = Dispatcher.base_commit("nope")
+      assert Dispatcher.base_commit("nope") == {:error, :no_clone}
 
       # A commit of an empty tree has no manifest: the gate reads the commit it is given, not the clone's base.
       {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
@@ -648,7 +689,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.qa_head(@ticket, nil) == {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
       assert {:error, {:qa_head_unreachable, "gone", _output}} = Dispatcher.qa_head(@ticket, "gone")
-      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, {:no_clone, "nope"}}
+      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, :no_clone}
     end
 
     @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
@@ -701,7 +742,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       claude_code: Keyword.get(facts, :claude_code, %{version: Release.version(), state: "ready"})
     }
 
-    {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
+    report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
   end
 
   # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
@@ -737,7 +779,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     String.trim(commit)
   end
 
-  defp write_symphony!(root) do
+  # The repository `web`, Symphony's managed clone of `acme/web`, and the `more` repositories' YAML.
+  defp write_symphony!(root, more \\ "") do
     File.write!(Workflow.symphony_file_path(), """
     issues:
       provider: memory
@@ -747,7 +790,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
           projects: [web]
         workspace:
           source: git@github.com:acme/web.git
-    workspaces:
+    #{more}workspaces:
       root: #{Path.join(root, "workspaces")}
       clones_root: #{Path.join(root, "clones")}
     execution:

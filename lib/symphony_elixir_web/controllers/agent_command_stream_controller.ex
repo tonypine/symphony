@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
       GET  /agent/commands            (Last-Event-ID: <id>?)  -> text/event-stream
       POST /agent/commands/:id/ack                           -> {"id"}
-      POST /agent/commands/:id/decline  {"reason"}            -> {"id"}
+      POST /agent/commands/:id/decline  {"reason", "permanent"?} -> {"id"}
 
   The agent holds the stream open. Each command is one message, its `id:` the command's id and its
   `data:` the command as JSON (`id`, `type`, `run_id` and the fields of its type). On connect come
@@ -16,8 +16,9 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   the first; a write that fails ends the response and the host's connection.
 
   The agent acks a command once its driver accepted it, and declines one no runner on the host will
-  take, saying why (`reason`: a steer for a run the host no longer runs); either way the command is
-  not sent again (`SymphonyElixir.RemoteRuns.Control.decline/3`). All need the agent's credential
+  take, saying why (`reason`: a steer for a run the host no longer runs), and whether no start can
+  succeed on the host until a person acts (`permanent: true`; anything else is transient); either
+  way the command is not sent again (`SymphonyElixir.RemoteRuns.Control.decline/4`). All need the agent's credential
   (`SymphonyElixirWeb.Plugs.AgentCredential`), and the router keeps Phoenix from logging them
   (`log: false`). A refusal is `{"error": {"code", "message"}}`: `404` for a command the host has not
   waiting, `422` for an id that is not a command's or a decline without a reason.
@@ -59,7 +60,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   def decline(conn, %{"id" => id} = params) do
     with {command_id, ""} <- Integer.parse(id),
          reason when is_binary(reason) and reason != "" <- Map.get(params, "reason"),
-         {:ok, command} <- Control.decline(conn.assigns.host.id, command_id, reason) do
+         {:ok, command} <- Control.decline(conn.assigns.host.id, command_id, reason, permanence(params)) do
       json(conn, %{id: command.id})
     else
       {:error, :not_found} -> refuse(conn, 404, :not_found)
@@ -68,6 +69,9 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
       _no_reason -> refuse(conn, 422, :missing_reason)
     end
   end
+
+  defp permanence(%{"permanent" => true}), do: :permanent
+  defp permanence(_params), do: :transient
 
   @doc "How often an open stream sends its keep-alive comment, in milliseconds: 15 seconds unless configured (tests)."
   @spec keep_alive_ms() :: pos_integer()

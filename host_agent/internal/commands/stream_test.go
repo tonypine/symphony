@@ -105,6 +105,8 @@ type recorder struct {
 	handled []Command
 	refuse  map[string]bool
 	decline map[string]string
+	// declinePermanently are the types declined permanently, with why.
+	declinePermanently map[string]string
 }
 
 func (r *recorder) handle(command Command) error {
@@ -116,6 +118,9 @@ func (r *recorder) handle(command Command) error {
 	}
 	if why, ok := r.decline[command.Type]; ok {
 		return Decline(why)
+	}
+	if why, ok := r.declinePermanently[command.Type]; ok {
+		return DeclinePermanently(why)
 	}
 	return nil
 }
@@ -202,12 +207,29 @@ func TestADeclinedCommandIsAnsweredWithItsReasonOnceEvenWhenTheAnswerFailsFirst(
 	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 2 })
 	cancel()
 	<-done
-	want := `6/decline {"reason":"no runner of the run on this host"}`
+	want := `6/decline {"reason":"no runner of the run on this host","permanent":false}`
 	if _, acks := fake.seen(); acks[0] != want || acks[1] != want {
 		t.Fatalf("answers %q", acks)
 	}
 	if ids := handler.ids(); fmt.Sprint(ids) != "[6]" {
 		t.Fatalf("handled %v", ids)
+	}
+}
+
+func TestAPermanentDeclineSaysSo(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(7, "run.start"))
+		return true
+	}}
+	handler := &recorder{declinePermanently: map[string]string{"run.start": "this host has no runner cache"}}
+	_, cancel, done := start(t, fake, handler.handle)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
+	cancel()
+	<-done
+	want := `7/decline {"reason":"this host has no runner cache","permanent":true}`
+	if _, acks := fake.seen(); acks[0] != want {
+		t.Fatalf("answers %q", acks)
 	}
 }
 
