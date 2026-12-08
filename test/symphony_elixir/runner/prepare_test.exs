@@ -145,7 +145,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     spec = Map.put(spec, "manifest", manifest(install: ["mix deps.get"], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
 
     assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
-    assert Agent.get(ran, & &1) == ["mise install elixir@1.19 erlang@28", "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"]
+    assert Agent.get(ran, & &1) == ["mise install elixir@1.19 erlang@28", "mise use --global elixir@1.19 erlang@28", "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"]
   end
 
   test "a runtime mise cannot install fails the runtimes step before any command runs", %{spec: spec, workspace: workspace, server: server} do

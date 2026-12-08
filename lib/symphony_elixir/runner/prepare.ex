@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.Prepare do
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
        kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
        to the head its pass verifies (`qa.head`), whatever the sandbox held;
-    3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, with the agent's
+    3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then `mise use --global` of
+       them so the agent's shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
        tokens;
     4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
@@ -88,12 +89,17 @@ defmodule SymphonyElixir.Runner.Prepare do
   # neither the run token nor the model credential reaches what the repository makes it run.
   defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace, options) when map_size(runtimes) > 0 do
     runner = Keyword.get(options, :command_runner, &run_command/3)
-    command = Enum.join(["mise", "install" | tools(runtimes)], " ")
+    install = Enum.join(["mise", "install" | tools(runtimes)], " ")
+    # The user's global mise config names the runtimes too, so the agent's own shell resolves them
+    # (its mise shims refuse a tool no config sets a version of), as every check's command does.
+    activate = Enum.join(["mise", "use", "--global" | tools(runtimes)], " ")
 
-    case runner.(command, workspace, @command_timeout_ms) do
-      {:ok, {_output, 0}} -> :ok
-      failed -> {:error, "runtimes", failure_output(failed)}
-    end
+    Enum.reduce_while([install, activate], :ok, fn command, :ok ->
+      case runner.(command, workspace, @command_timeout_ms) do
+        {:ok, {_output, 0}} -> {:cont, :ok}
+        failed -> {:halt, {:error, "runtimes", failure_output(failed)}}
+      end
+    end)
   end
 
   defp install_runtimes(_toolchain, _workspace, _options), do: :ok

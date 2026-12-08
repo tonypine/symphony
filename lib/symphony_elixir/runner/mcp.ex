@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, UiSessions}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -47,7 +47,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
   environment as it starts. In a QA run, the runner also answers the `ui_*` QA tools itself
   (`runner_tools`, `SymphonyElixir.Runner.UiTools`) through the pass's `ui_sessions`
-  (`SymphonyElixir.Runner.UiSessions`). Options: `run_api`, `report_buffer` and `ui_sessions`.
+  (`SymphonyElixir.Runner.UiSessions`). Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
+  through the `agent_socket`, in the `workspace`. Options: `run_api`, `report_buffer`, `ui_sessions`,
+  `agent_socket` and `workspace`.
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
@@ -71,11 +73,21 @@ defmodule SymphonyElixir.Runner.Mcp do
       settings: harness_settings(),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"])
-    ] ++ runner_tools(Keyword.get(options, :ui_sessions))
+    ] ++ runner_tools(Keyword.get(options, :ui_sessions), Keyword.get(options, :agent_socket), Keyword.get(options, :workspace))
   end
 
-  defp runner_tools(nil), do: []
-  defp runner_tools(ui_sessions), do: [runner_tools: %{specs: UiSessions.tools(ui_sessions), call: &UiSessions.call_tool(ui_sessions, &1, &2)}]
+  # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`); a QA run the `ui_*` tools too.
+  defp runner_tools(ui_sessions, agent_socket, workspace) do
+    runtime_tool = Runtimes.tool_name()
+    ui_specs = if ui_sessions, do: UiSessions.tools(ui_sessions), else: []
+
+    call = fn
+      ^runtime_tool, arguments -> Runtimes.call(agent_socket, workspace, arguments)
+      name, arguments -> UiSessions.call_tool(ui_sessions, name, arguments)
+    end
+
+    [runner_tools: %{specs: [Runtimes.tool_spec() | ui_specs], call: call}]
+  end
 
   # The harness launches with `--model` and `--effort` for what the spec names; none for what it leaves out.
   defp run_profile(%{} = agent), do: %{model: agent["model"], effort: agent["effort"]} |> Map.reject(fn {_key, value} -> is_nil(value) end)

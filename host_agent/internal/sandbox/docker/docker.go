@@ -200,7 +200,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, fmt.Errorf("container %s has no address on %s", containerName(ticket), networkName(ticket))
 	}
 	d.Proxy.Allow(address, spec.Allowlist())
-	if err := d.serveAgentSocket(ticket, spec.Limits); err != nil {
+	if err := d.serveAgentSocket(ticket, spec.Image, spec.Limits); err != nil {
 		return box, err
 	}
 	return box, nil

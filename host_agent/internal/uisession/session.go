@@ -120,6 +120,9 @@ type Server struct {
 	// Services, when set, starts and removes the sandbox's app services (ServicesPath); a host
 	// without it answers that it starts none.
 	Services Services
+	// Runtimes, when set, fills the host's runtime cache with a runtime the run asks for
+	// (RuntimePath); a host without it answers that it installs none.
+	Runtimes Runtimes
 	Log      *log.Logger
 
 	mu       sync.Mutex
@@ -135,6 +138,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 	if request.URL.Path == ServicesPath {
 		s.serveServices(writer, request)
+		return
+	}
+	if request.URL.Path == RuntimePath {
+		s.serveRuntime(writer, request)
 		return
 	}
 	if request.URL.Path != Path {

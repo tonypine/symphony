@@ -487,7 +487,16 @@ defmodule SymphonyElixir.Runner.Walk do
     harness = context.harness
 
     session_options =
-      Keyword.merge(Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer, ui_sessions: context[:ui_sessions]), context.session_options)
+      Keyword.merge(
+        Mcp.session_options(context.spec, step.id,
+          run_api: context.run_api,
+          report_buffer: context.report_buffer,
+          ui_sessions: context[:ui_sessions],
+          agent_socket: context.agent_socket,
+          workspace: context.workspace
+        ),
+        context.session_options
+      )
 
     prompt = steered(context) <> context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
     owner = self()

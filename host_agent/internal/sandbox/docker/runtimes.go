@@ -446,3 +446,14 @@ func writeFileAtomically(path string, data []byte, mode os.FileMode) error {
 	}
 	return os.Rename(file.Name(), path)
 }
+
+// runtimeFiller fills the cache with one runtime a sandbox's run asks for (uisession.RuntimePath),
+// with the run's image, as Create fills the manifest's.
+type runtimeFiller struct {
+	driver *Driver
+	image  string
+}
+
+func (f runtimeFiller) Fill(ctx context.Context, tool, version string) error {
+	return f.driver.fillRuntimes(ctx, f.image, map[string]string{tool: version})
+}
