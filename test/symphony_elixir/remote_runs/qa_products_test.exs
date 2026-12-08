@@ -27,7 +27,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "## The products this pass drives"
     assert section =~ "- **Symphony.app**, driven by `macos-appium`:"
     assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
-    assert section =~ "  - Gap: `ui_find` limited: answers within 200000 ms: an estimate until CI measures it"
+    assert section =~ "  - Gap: `ui_find` limited: answers within 200000 ms: WebDriverAgentMac snapshots the whole app for every attribute read"
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
     assert section =~ "  - Gap: `ui_requests` limited: the requests a QA-mode app logs under its QA root"
     assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
