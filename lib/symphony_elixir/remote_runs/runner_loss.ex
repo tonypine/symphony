@@ -125,13 +125,18 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   @doc """
   Runs `after_silence/2` now, with `opts`, in a task of `SymphonyElixir.TaskSupervisor`, so the poll
-  does not wait on it.
+  does not wait on it. A task supervisor that is not up (Symphony stopping) skips this poll's check:
+  the next poll runs it.
   """
   @spec start_silence_check(keyword()) :: :ok
   def start_silence_check(opts \\ []) do
     check = fn -> after_silence(DateTime.utc_now(), opts) end
     {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, check)
     :ok
+  catch
+    :exit, reason ->
+      Logger.warning("The runs of silent hosts were not checked at this poll reason=#{inspect(reason)}")
+      :ok
   end
 
   @doc """
