@@ -10,6 +10,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   this Mac would open with, and the ticket's plan as the Conductor last wrote it
   (`SymphonyElixir.TicketPlan.current/1`).
 
+  A pull request's run (`prompt_mode: :pr`, `SymphonyElixir.PrRun`) goes the same way with the pull
+  request as its subject (`SymphonyElixir.RemoteRuns.RunSpec`): it works on the pull request's head
+  branch in a sandbox of its own, and carries no plan and no ticket message, since it has no ticket.
+
   The wait is on what Symphony decides once the run ends (`SymphonyElixir.RemoteRuns.FinishedRun`),
   which tells the waiting task (`notify_end/2`), so nothing is polled:
 
@@ -43,8 +47,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   @doc """
   Sends `issue`'s run to a host and waits for its end (see the moduledoc). `opts` are the agent
-  run's: `run_id`, `repo_key`, `settings` and `run_profile` are required, and every other option
-  goes to the prompt (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
+  run's: `run_id`, `repo_key`, `settings` and `run_profile` are required, and so is `subject` for a
+  pull request's run (`pull_request_run?/1`); every other option goes to the prompt
+  (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
   `dispatcher/0`. `recipient` is the orchestrator, told of the run's
   host; the wait ends with it.
   """
@@ -59,8 +64,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
     # The run's messages are read now and recorded as read only once a host has the run: a dispatch
     # that fails leaves them for the next run.
-    messages = Messages.unread_for_run(issue.id, run_id)
-    dispatch_opts = [run_id: run_id, prompt: prompt(issue, Keyword.put(opts, :messages, messages)), plan: TicketPlan.current(issue.id), phase: issue.state, agent: agent(run_profile)]
+    messages = messages(issue, run_id, opts)
+    prompt = prompt(issue, Keyword.put(opts, :messages, messages))
+    dispatch_opts = [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile)] ++ subject_opts(issue, opts)
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
@@ -112,6 +118,25 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   """
   @spec dispatcher() :: module()
   def dispatcher, do: Application.get_env(:symphony_elixir, :host_dispatcher, Dispatcher)
+
+  @doc "Whether `opts` are a pull request's run's (`prompt_mode: :pr`), which has no ticket."
+  @spec pull_request_run?(keyword()) :: boolean()
+  def pull_request_run?(opts), do: Keyword.get(opts, :prompt_mode) in [:pr, "pr"]
+
+  defp messages(issue, run_id, opts) do
+    if pull_request_run?(opts), do: [], else: Messages.unread_for_run(issue.id, run_id)
+  end
+
+  # A ticket's run carries its plan; a pull request's run (its `subject` given by the dispatch) works
+  # on the pull request's head branch.
+  defp subject_opts(issue, opts) do
+    if pull_request_run?(opts) do
+      context = Keyword.get(opts, :pr_context) || issue.pr_context
+      [subject: Keyword.fetch!(opts, :subject), branch: Map.get(context, :head_ref, Map.get(context, "head_ref"))]
+    else
+      [plan: TicketPlan.current(issue.id)]
+    end
+  end
 
   # The runner starts its agent as the kind's `runs.<kind>` entry says: harness, model and effort.
   defp agent(run_profile), do: Map.take(run_profile, [:harness, :model, :effort])

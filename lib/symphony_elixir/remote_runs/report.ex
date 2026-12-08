@@ -166,7 +166,16 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
   end
 
+  # The run's ticket, or a pull request's run's ledger identity, as its spec names it; a run whose
+  # spec is gone (a lost run) as Symphony recorded it.
   defp start_progress(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{ticket: %{repo_key: repo_key, issue_id: issue_id} = ticket} -> {:ok, %{applied_through: 0, repo_key: repo_key, issue_id: issue_id, identifier: Map.get(ticket, :identifier)}}
+      _none_or_unreadable -> recorded_progress(run_id)
+    end
+  end
+
+  defp recorded_progress(run_id) do
     case RunStore.find_run(run_id) do
       %{repo_key: repo_key, issue_id: issue_id} = run ->
         {:ok, %{applied_through: 0, repo_key: repo_key, issue_id: issue_id, identifier: Map.get(run, :issue_identifier)}}

@@ -462,24 +462,6 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert length(events(ctx.issue_id, "conductor.steer")) == 4
     end
 
-    test "a plan steer queued for a run here that ends before its next turn leaves the plan a rewrite of the code", ctx do
-      conductor_on!()
-      Steer.create_table()
-      run_id = "run-here-#{ctx.n}"
-      put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
-      # A pull request's run works here whatever its profile's kind.
-      profile = %{harness: "codex", kind: :implementation}
-      working = fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_kind: :pr, run_profile: profile} end
-
-      assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"plan" => answered_plan()})}, running: working)) == :ok
-      assert [{_key, [%{plan_version: 2}]}] = :ets.lookup(:symphony_conductor_steer, {:queue, run_id})
-
-      :ok = Steer.drop(run_id)
-      assert [%{payload: dropped}] = events(ctx.issue_id, "conductor.steer")
-      refute Map.has_key?(dropped, :delivered)
-      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
-    end
-
     test "a stop ends the working run and says why; one that stops nothing is only logged", ctx do
       stop = %{"stop" => %{"reason" => "The person no longer wants the filter stored."}}
       test = self()

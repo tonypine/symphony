@@ -73,7 +73,7 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   @doc """
   Delivers `steer` to `run`, a working run as the orchestrator lists it (`run_id`, `run_profile`,
-  `run_kind`): a ticket's run on a host gets it down its host's command stream
+  `run_kind`): a run on a host gets it down its host's command stream
   (`Control.send_steer/2`); any other run has it queued (`queue/2`), and one asked for `now` on the
   Claude harness interrupts the agent turn it is in (`interrupt/1`). `{:refused, why}` when the run
   on a host ended or no host holds it yet.
@@ -89,10 +89,10 @@ defmodule SymphonyElixir.Conductor.Steer do
     end
   end
 
-  # A pull request's run (`run_kind` `pr`) runs here whatever its profile's kind.
+  # A ticket's or a pull request's run of a coding kind runs on a host.
   defp host_run?(run) do
     kind = run |> Map.get(:run_profile) |> profile_field(:kind)
-    to_string(Map.get(run, :run_kind)) != "pr" and kind in Enum.map(RunKind.host_kinds(), &Atom.to_string/1)
+    kind in Enum.map(RunKind.host_kinds(), &Atom.to_string/1)
   end
 
   defp claude_run?(run), do: run |> Map.get(:run_profile) |> profile_field(:harness) == "claude"

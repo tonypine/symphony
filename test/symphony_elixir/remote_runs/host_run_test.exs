@@ -68,6 +68,26 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "of a pull request names the pull request as its subject and works on its head branch, with no plan and no message" do
+      pr_context = %{number: 7, url: "https://github.com/acme/web/pull/7", title: "Fix it", body: "", state: "OPEN", head_ref: "fix-it", base_ref: "main", intent: nil}
+      issue = %Issue{id: "pr:default:7", identifier: "PR-7", title: "Fix it", state: "In Progress", run_kind: :pr, pr_context: pr_context}
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: nil}}
+      opts = run_opts("pr-default-7-1", prompt_mode: :pr, pr_context: pr_context, subject: subject)
+
+      task = Task.async(fn -> HostRun.run(issue, nil, opts) end)
+
+      assert_receive {:host_dispatched, "pr-default-7-1", ticket, :implementation, dispatch_opts}
+      assert ticket == %{repo_key: "default", issue_id: "pr:default:7", identifier: "PR-7"}
+      assert dispatch_opts[:subject] == subject
+      assert dispatch_opts[:branch] == "fix-it"
+      refute Keyword.has_key?(dispatch_opts, :plan)
+      assert HostRun.pull_request_run?(opts)
+      refute HostRun.pull_request_run?(run_opts("run-host-x"))
+
+      :ok = HostRun.notify_end("pr-default-7-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
     test "carries no plan for a ticket that was not groomed" do
       {task, %{opts: opts}} = start_run("run-host-2")
 

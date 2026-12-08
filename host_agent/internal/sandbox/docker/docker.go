@@ -76,11 +76,11 @@ func volumeName(ticket string) string    { return containerName(ticket) + "-work
 // Create makes the ticket's container, its volume and its network, or finds them; starts the
 // container when it is not running, and sets its egress to spec's allowlist.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
-	ticket := spec.TicketKey()
+	ticket := spec.SandboxKey()
 	if err := sandbox.CheckName(ticket); err != nil {
 		return sandbox.Sandbox{}, err
 	}
-	box := sandbox.Sandbox{Ticket: ticket}
+	box := sandbox.Sandbox{Key: ticket}
 	// A container is made from the run's image; a name starting with "-" would be read as a flag.
 	if spec.Image == "" || strings.HasPrefix(spec.Image, "-") {
 		return box, errors.New("the run spec names no image")
@@ -212,7 +212,7 @@ func commentIs(fields []string, comment string) bool {
 }
 
 func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress string) error {
-	ticket := spec.TicketKey()
+	ticket := spec.SandboxKey()
 	if _, err := run(ctx, nil, nil, "volume", "create", "--label", "symphony.ticket="+ticket, volumeName(ticket)); err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func sharedDir(root, dir string) error {
 // StartRunner writes the spec into the container, readable only by the runner's user, and starts
 // the runner on it in the background with start.Env.
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(start.Env))
@@ -276,7 +276,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	container := containerName(box.Ticket)
+	container := containerName(box.Key)
 	written, err := run(ctx, nil, start.Spec, "exec", "-i", container, "sh", "-c", `umask 077 && f=$(mktemp) && cat > "$f" && echo "$f"`)
 	if err != nil {
 		return fmt.Errorf("writing the spec: %w", err)
@@ -317,10 +317,10 @@ func clientEnv(passed []string) []string {
 
 // Deliver writes message as one line of JSON to the runner's control socket.
 func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return err
 	}
@@ -348,10 +348,10 @@ func write(connection net.Conn, message sandbox.ControlMessage) error {
 // Stop tells the runner to stop; the container and its workspace stay. With no runner listening
 // there is nothing to stop.
 func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return nil
 	}
@@ -361,7 +361,7 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 // Remove tells the runner to cancel, then deletes the container, its network, its volume and its
 // control folder, and takes its egress away. The caches stay: other tickets share them.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
-	ticket := box.Ticket
+	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
 		return err
 	}
@@ -397,10 +397,10 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 // Health is missing without a container, stopped when it does not run, running when a runner
 // listens on its control socket, else idle.
 func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State, error) {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return "", err
 	}
-	container, err := d.inspect(ctx, box.Ticket)
+	container, err := d.inspect(ctx, box.Key)
 	if err != nil {
 		return "", err
 	}
@@ -410,7 +410,7 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 	case container.State.Status != "running":
 		return sandbox.StateStopped, nil
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return sandbox.StateIdle, nil
 	}

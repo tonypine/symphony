@@ -1,5 +1,6 @@
 // Package sandbox is what a host's runs run in: one sandbox per ticket, which lives across the
-// ticket's runs (the ticket's workspace), and one runner per run inside it. A driver makes and
+// ticket's runs (the ticket's workspace), one per pull request's run, which is that run's alone,
+// and one runner per run inside it. A driver makes and
 // drives the sandboxes of one host kind: Docker containers on Linux (sandbox/docker), a user
 // account and Seatbelt on macOS.
 package sandbox
@@ -33,9 +34,11 @@ type Driver interface {
 	Health(ctx context.Context, sandbox Sandbox) (State, error)
 }
 
-// Sandbox is one ticket's sandbox, keyed by the ticket ("<repo_key>-<issue_id>"), not by a run.
+// Sandbox is one sandbox, named by its key (Spec.SandboxKey): a ticket's is keyed by the ticket
+// ("<repo_key>-<issue_id>") and lives across its runs, a pull request's run's by the run
+// ("run-<run_id>").
 type Sandbox struct {
-	Ticket string
+	Key string
 }
 
 // RunStart is what a run's runner starts with: the run spec as Symphony sent it, and its
@@ -80,6 +83,7 @@ const (
 // Spec is what a driver reads of a run spec (SymphonyElixir.RemoteRuns.RunSpec).
 type Spec struct {
 	RunID       string   `json:"run_id"`
+	Subject     Subject  `json:"subject"`
 	Ticket      Ticket   `json:"ticket"`
 	Image       string   `json:"image"`
 	Limits      Limits   `json:"limits"`
@@ -101,7 +105,16 @@ type Cache struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Ticket is the ticket a run works on.
+// Subject is what a run works for: a ticket ("ticket") or a pull request with no ticket
+// ("pull_request"). A spec without one is a ticket's.
+type Subject struct {
+	Type string `json:"type"`
+}
+
+// subjectPullRequest is the subject type of a pull request's run.
+const subjectPullRequest = "pull_request"
+
+// Ticket is the ticket a run works on; a pull request's run names its own ledger identity here.
 type Ticket struct {
 	RepoKey string `json:"repo_key"`
 	IssueID string `json:"issue_id"`
@@ -131,8 +144,8 @@ func ParseSpec(data []byte) (Spec, error) {
 	if err := CheckName(spec.RunID); err != nil {
 		return Spec{}, fmt.Errorf("the run spec's run_id: %w", err)
 	}
-	if err := CheckName(spec.TicketKey()); err != nil {
-		return Spec{}, fmt.Errorf("the run spec's ticket: %w", err)
+	if err := CheckName(spec.SandboxKey()); err != nil {
+		return Spec{}, fmt.Errorf("the run spec's sandbox key: %w", err)
 	}
 	if spec.Limits.CPUs <= 0 || spec.Limits.MemoryMB <= 0 {
 		return Spec{}, errors.New("the run spec has no limits")
@@ -150,8 +163,12 @@ func ParseSpec(data []byte) (Spec, error) {
 	return spec, nil
 }
 
-// TicketKey is the ticket's key, which names its sandbox: "<repo_key>-<issue_id>".
-func (s Spec) TicketKey() string {
+// SandboxKey names the run's sandbox: a pull request's run has one of its own, "run-<run_id>"; a
+// ticket's runs share the ticket's, "<repo_key>-<issue_id>".
+func (s Spec) SandboxKey() string {
+	if s.Subject.Type == subjectPullRequest {
+		return "run-" + s.RunID
+	}
 	if s.Ticket.RepoKey == "" || s.Ticket.IssueID == "" {
 		return ""
 	}

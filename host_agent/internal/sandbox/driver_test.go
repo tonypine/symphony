@@ -19,8 +19,8 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.TicketKey() != "formbricks-SY-1" {
-		t.Fatalf("ticket %s", spec.TicketKey())
+	if spec.SandboxKey() != "formbricks-SY-1" {
+		t.Fatalf("ticket %s", spec.SandboxKey())
 	}
 	if got := spec.SecretNames(); !reflect.DeepEqual(got, []string{"CLAUDE_CODE_OAUTH_TOKEN", "DATABASE_URL"}) {
 		t.Fatalf("secrets %v", got)
@@ -32,6 +32,23 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 	}
 	if got := spec.Allowlist(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowlist %v", got)
+	}
+}
+
+func TestAPullRequestsRunHasASandboxOfItsOwnAndATicketsRunsShareTheTickets(t *testing.T) {
+	ticket, err := ParseSpec([]byte(`{"run_id": "run-1", "subject": {"type": "ticket", "issue_id": "SY-1"}, "ticket": {"repo_key": "formbricks", "issue_id": "SY-1"}, "limits": {"cpus": 1, "memory_mb": 1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.SandboxKey() != "formbricks-SY-1" {
+		t.Fatalf("a ticket's run keys %s", ticket.SandboxKey())
+	}
+	pullRequest, err := ParseSpec([]byte(`{"run_id": "pr-formbricks-7-1", "subject": {"type": "pull_request", "repository": "acme/formbricks", "number": 7, "head_sha": null}, "ticket": {"repo_key": "formbricks", "issue_id": "pr:formbricks:7"}, "limits": {"cpus": 1, "memory_mb": 1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pullRequest.SandboxKey() != "run-pr-formbricks-7-1" {
+		t.Fatalf("a pull request's run keys %s", pullRequest.SandboxKey())
 	}
 }
 

@@ -39,21 +39,21 @@ func (s *sandboxes) Create(_ context.Context, spec sandbox.Spec) (sandbox.Sandbo
 	s.mu.Lock()
 	s.created = append(s.created, spec)
 	s.mu.Unlock()
-	return sandbox.Sandbox{Ticket: spec.TicketKey()}, s.record("create " + spec.TicketKey())
+	return sandbox.Sandbox{Key: spec.SandboxKey()}, s.record("create " + spec.SandboxKey())
 }
 
 func (s *sandboxes) StartRunner(_ context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
 	s.mu.Lock()
 	s.started = append(s.started, start)
 	s.mu.Unlock()
-	if err := s.record("start " + box.Ticket); err != nil {
+	if err := s.record("start " + box.Key); err != nil {
 		return err
 	}
 	return s.startFails
 }
 
 func (s *sandboxes) Deliver(_ context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
-	if err := s.record("deliver " + box.Ticket); err != nil {
+	if err := s.record("deliver " + box.Key); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -63,15 +63,15 @@ func (s *sandboxes) Deliver(_ context.Context, box sandbox.Sandbox, message sand
 }
 
 func (s *sandboxes) Stop(_ context.Context, box sandbox.Sandbox) error {
-	return s.record("stop " + box.Ticket)
+	return s.record("stop " + box.Key)
 }
 
 func (s *sandboxes) Remove(_ context.Context, box sandbox.Sandbox) error {
-	return s.record("remove " + box.Ticket)
+	return s.record("remove " + box.Key)
 }
 
 func (s *sandboxes) Health(_ context.Context, box sandbox.Sandbox) (sandbox.State, error) {
-	_ = s.record("health " + box.Ticket)
+	_ = s.record("health " + box.Key)
 	if s.state == "" {
 		return sandbox.StateRunning, nil
 	}
@@ -155,6 +155,33 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	next := strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)
 	if err := runs.Handle(ctx, start(t, "run-2", next)); err != nil {
 		t.Fatal(err)
+	}
+	if runs.SlotsUsed() != 1 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+}
+
+func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096}}`
+
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	// The ticket's runner is up: a pull request's run does not wait on it, in a sandbox of its own.
+	if err := runs.Handle(ctx, start(t, "pr-formbricks-7-1", pullRequestSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if runs.SlotsUsed() != 2 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "pr-formbricks-7-1"})); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"create formbricks-SY-1", "start formbricks-SY-1", "create run-pr-formbricks-7-1", "start run-pr-formbricks-7-1", "remove run-pr-formbricks-7-1"}
+	if !reflect.DeepEqual(driver.calls, want) {
+		t.Fatalf("calls %v", driver.calls)
 	}
 	if runs.SlotsUsed() != 1 {
 		t.Fatalf("slots used %d", runs.SlotsUsed())
@@ -518,11 +545,11 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || runs.SlotsUsed() != 1 {
 		t.Fatalf("calls %v slots %d", driver.calls, runs.SlotsUsed())
 	}
-	if !strings.Contains(logs.String(), "run.stop for run run-1: the ticket's run is now run-2") {
+	if !strings.Contains(logs.String(), "run.stop for run run-1: the sandbox's run is now run-2") {
 		t.Fatalf("logs %q", logs.String())
 	}
 	// The old run is forgotten by its remove; the ticket's run is not.
-	if _, ok := runs.ticketOf("run-1"); ok {
+	if _, ok := runs.sandboxOf("run-1"); ok {
 		t.Fatal("run-1 is still known")
 	}
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 6, "type": "run.stop", "run_id": "run-2"})); err != nil || driver.count("stop ") != 1 {

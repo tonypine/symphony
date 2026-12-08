@@ -5862,11 +5862,13 @@ defmodule SymphonyElixir.Orchestrator do
 
       true ->
         with :ok <- Config.validate!(),
-             {:ok, %{issue: issue, pr: pr, repo_key: repo_key}} <- PrRun.resolve(target, opts),
+             {:ok, %{issue: issue, pr: pr, repo_key: repo_key} = resolved} <- PrRun.resolve(target, opts),
              :ok <- ensure_pr_dispatch_available(state, issue),
+             subject = pull_request_subject(resolved),
+             :ok <- ensure_pull_request_host(issue, repo_key, subject),
              worker_host <- select_worker_host(state, Keyword.get(opts, :worker_host)),
              :ok <- ensure_worker_available(worker_host),
-             {:ok, state} <- spawn_pr_on_worker_host(state, issue, pr, worker_host, repo_key) do
+             {:ok, state} <- spawn_pr_on_worker_host(state, issue, pr, worker_host, repo_key, subject) do
           {:ok,
            %{
              issue_id: issue.id,
@@ -5902,11 +5904,26 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # A pull request's run is a coding run, which runs on a host (`SymphonyElixir.RemoteRuns.HostRun`):
+  # the pull request it works on is its subject, at the head it was dispatched at.
+  defp pull_request_subject(%{issue: %Issue{pr_context: context}, repository: repository}),
+    do: {:pull_request, %{repository: repository, number: context.number, head_sha: Map.get(context, :head_sha)}}
+
+  # A pull request whose run no host can take now is refused, saying why, rather than started to fail.
+  defp ensure_pull_request_host(%Issue{} = issue, repo_key, subject) do
+    ticket = %{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}
+
+    case HostRun.dispatcher().hold(ticket, subject: subject) do
+      nil -> :ok
+      reason -> {:error, {:host_held, reason}}
+    end
+  end
+
   defp ensure_worker_available(:no_worker_capacity), do: {:error, :no_worker_capacity}
   defp ensure_worker_available(_worker_host), do: :ok
 
-  defp spawn_pr_on_worker_host(%State{} = state, issue, pr, worker_host, repo_key) do
-    run_id = new_run_id(issue.id)
+  defp spawn_pr_on_worker_host(%State{} = state, issue, pr, worker_host, repo_key, {:pull_request, pull_request} = subject) do
+    run_id = new_pull_request_run_id(repo_key, pull_request.number)
     settings = Config.settings_for_repo!(repo_key)
 
     case Verification.allocate_for_dispatch(issue, run_id, worker_host,
@@ -5916,7 +5933,8 @@ defmodule SymphonyElixir.Orchestrator do
       {:ok, verification} ->
         runner_opts = [
           prompt_mode: :pr,
-          pr_context: Map.get(issue, :pr_context) || pr
+          pr_context: Map.get(issue, :pr_context) || pr,
+          subject: subject
         ]
 
         running_attrs = %{
@@ -9086,6 +9104,10 @@ defmodule SymphonyElixir.Orchestrator do
   defp new_run_id(issue_id) when is_binary(issue_id) do
     "#{issue_id}-#{System.system_time(:microsecond)}-#{System.unique_integer([:positive])}"
   end
+
+  # A pull request's run id names its sandbox on its host, so it holds only a sandbox name's
+  # characters: never the `pr:` identity's colons (`PrRun.issue_id/2`).
+  defp new_pull_request_run_id(repo_key, number), do: new_run_id("pr-#{repo_key}-#{number}")
 
   defp attempt_count(attempt) when is_integer(attempt) and attempt > 0, do: attempt
   defp attempt_count(_attempt), do: 1

@@ -169,7 +169,7 @@ func count(lines []string, prefix string) int {
 func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T) {
 	f := newFixture(t)
 	box, err := f.driver.Create(context.Background(), spec(t))
-	if err != nil || box.Ticket != ticket {
+	if err != nil || box.Key != ticket {
 		t.Fatalf("%+v %v", box, err)
 	}
 	home := filepath.Join(f.driver.HomeRoot, user)
@@ -439,7 +439,7 @@ func listen(t *testing.T, f *fixture) chan string {
 
 func TestDeliverStopAndHealthGoThroughTheControlSocket(t *testing.T) {
 	f := newFixture(t)
-	box := sandbox.Sandbox{Ticket: ticket}
+	box := sandbox.Sandbox{Key: ticket}
 	if state, err := f.driver.Health(context.Background(), box); err != nil || state != sandbox.StateMissing {
 		t.Fatalf("before: %s %v", state, err)
 	}
@@ -550,7 +550,7 @@ func TestOnlyASandboxUserIsEverDeleted(t *testing.T) {
 	if argv := f.argv(t); len(argv) != 1 || argv[0] != "" {
 		t.Fatalf("ran %v", argv)
 	}
-	if err := f.driver.Remove(context.Background(), sandbox.Sandbox{Ticket: "../admin"}); err == nil {
+	if err := f.driver.Remove(context.Background(), sandbox.Sandbox{Key: "../admin"}); err == nil {
 		t.Fatal("an unsafe ticket was removed")
 	}
 }

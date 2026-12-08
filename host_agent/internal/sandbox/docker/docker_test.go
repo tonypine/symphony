@@ -169,7 +169,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != second || first.Ticket != "formbricks-SY-1" {
+	if first != second || first.Key != "formbricks-SY-1" {
 		t.Fatalf("sandboxes %+v %+v", first, second)
 	}
 
@@ -334,7 +334,7 @@ func receive(t *testing.T, lines <-chan string) string {
 func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
 	f := setup(t)
 	lines := listen(t, f, "formbricks-SY-1")
-	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
 	answer := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: "q-1", Answer: json.RawMessage(`{"text":"yes","option":null,"label":"Yes"}`)}
 	if err := f.driver.Deliver(context.Background(), box, answer); err != nil {
 		t.Fatal(err)
@@ -356,7 +356,7 @@ func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
 
 func TestDeliverWithoutARunnerFailsAndStopIsDone(t *testing.T) {
 	f := setup(t)
-	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
 	if err := f.driver.Deliver(context.Background(), box, sandbox.ControlMessage{Type: sandbox.ControlStop}); err == nil {
 		t.Fatal("delivered to no runner")
 	}
@@ -372,7 +372,7 @@ func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := listen(t, f, box.Ticket)
+	lines := listen(t, f, box.Key)
 	if err := f.driver.Remove(ctx, box); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *t
 			t.Errorf("no %q in %v", want, f.commandLines(t))
 		}
 	}
-	if _, err := os.Stat(filepath.Join(f.control, box.Ticket)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.control, box.Key)); !os.IsNotExist(err) {
 		t.Fatal("the control folder is still there")
 	}
 	if f.proxy.Allows("172.30.0.2", "api.anthropic.com:443") {
@@ -406,7 +406,7 @@ func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *t
 func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
 	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateMissing {
 		t.Fatalf("missing: %s %v", state, err)
 	}
@@ -416,7 +416,7 @@ func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
 	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateIdle {
 		t.Fatalf("idle: %s", state)
 	}
-	listen(t, f, box.Ticket)
+	listen(t, f, box.Key)
 	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateRunning {
 		t.Fatalf("running: %s", state)
 	}
@@ -429,7 +429,7 @@ func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
 func TestASandboxNameMustBeSafe(t *testing.T) {
 	f := setup(t)
 	for _, ticket := range []string{"", "../etc", "a/b", "-x", "a b"} {
-		if _, err := f.driver.Health(context.Background(), sandbox.Sandbox{Ticket: ticket}); err == nil {
+		if _, err := f.driver.Health(context.Background(), sandbox.Sandbox{Key: ticket}); err == nil {
 			t.Errorf("%q accepted", ticket)
 		}
 	}
@@ -473,7 +473,7 @@ func TestTheSandboxNetworkReachesTheHostOnlyAtTheProxy(t *testing.T) {
 		t.Fatalf("iptables %s", data)
 	}
 
-	if err := f.driver.Remove(ctx, sandbox.Sandbox{Ticket: "formbricks-SY-1"}); err != nil {
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Key: "formbricks-SY-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if rules := f.rules(t); len(rules) != 0 {
@@ -488,7 +488,7 @@ func TestRemoveTakesOnlyItsOwnTicketsRules(t *testing.T) {
 	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.driver.Remove(ctx, sandbox.Sandbox{Ticket: "formbricks-SY-1"}); err != nil {
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Key: "formbricks-SY-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if rules := f.rules(t); len(rules) != 1 || !strings.Contains(rules[0], "symphony-sbx-formbricks-SY-10 ") {

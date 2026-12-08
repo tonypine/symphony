@@ -199,6 +199,30 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host_id}
     end
 
+    test "a pull request's run goes on its head branch to the roomiest host, never back to its last, and its sandbox is removed once it ended" do
+      full = host!("linux", 1, 0)
+      roomy = host!("linux", 3, 0)
+      ledger = %{repo_key: "web", issue_id: "pr:web:7", identifier: "PR-7"}
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: String.duplicate("d", 40)}}
+      {:ok, _pending} = CommandStream.connect(roomy, nil)
+      # A run.dispatched on its ledger names the full host: a ticket would go back there, a pull request's run does not.
+      {:ok, _event} = TicketEvents.record("web", "pr:web:7", "run.dispatched", %{run_id: "pr-web-7-0", host_id: full, kind: "implementation"}, run_id: "pr-web-7-0")
+
+      assert Dispatcher.hold(ledger, subject: subject) == nil
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-7-1", subject: subject, branch: "fix-it") == {:ok, "pr-web-7-1"}
+
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "pr-web-7-1", spec: spec}}
+      assert %{host_id: ^roomy, subject: %{type: "pull_request", repository: "acme/web", number: 7}, repo: %{branch: "fix-it"}} = spec
+      assert RunSpec.subject(spec) == subject
+
+      assert Dispatcher.remove_pull_request_sandbox(spec) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "pr-web-7-1"}}
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "pr-web-7-1"}}
+      assert [%{payload: %{run_id: "pr-web-7-1", host_id: ^roomy}}] = TicketEvents.query("pr:web:7", types: ["run.removed"])
+      assert RunStore.get_run_spec("pr-web-7-1") == nil
+      assert Dispatcher.remove_pull_request_sandbox(%{spec | host_id: nil}) == :ok
+    end
+
     test "no address a host can reach Symphony at is an error" do
       _host_id = host!("linux", 2, 0)
 

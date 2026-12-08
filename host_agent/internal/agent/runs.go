@@ -31,14 +31,16 @@ const runTokenVariable = "SYMPHONY_RUN_TOKEN"
 type RunSecretSource func(ctx context.Context, runID, name string) (string, error)
 
 // Runs carries out the commands of the host's command stream on the host's sandboxes: run.start
-// makes the ticket's sandbox and starts the run's runner in it, run.stop stops the runner and
+// makes the run's sandbox (its ticket's, or one of its own for a pull request's run:
+// sandbox.Spec.SandboxKey) and starts the run's runner in it, run.stop stops the runner and
 // keeps the sandbox, run.remove deletes the sandbox, and an answer and a run.steer (the Conductor's
 // guidance) each go to the runner's control socket once.
 //
 // What it knows of its runs is in Dir, so it outlives the agent: runs/<run id> holds the run's
-// ticket, started/<run id> marks a run whose runner was started (it is never started twice),
-// tickets/<ticket> the ticket's latest run, specs/<ticket> that run's spec (which holds no secret).
-// A ticket in tickets/ holds a slot. A ticket runs one runner at a time.
+// sandbox key, started/<run id> marks a run whose runner was started (it is never started twice),
+// tickets/<key> the sandbox's latest run, specs/<key> that run's spec (which holds no secret). The
+// folder keeps its first name, "tickets", so an agent updated in place reads what it knew. A
+// sandbox in tickets/ holds a slot. A sandbox runs one runner at a time.
 type Runs struct {
 	// Sandboxes is the driver of the host's kind; nil refuses every command.
 	Sandboxes sandbox.Driver
@@ -111,20 +113,20 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if spec.RunID != command.RunID {
 		return fmt.Errorf("run.start for run %s carries the spec of run %s", command.RunID, spec.RunID)
 	}
-	ticket := spec.TicketKey()
+	key := spec.SandboxKey()
 	if r.started(spec.RunID) {
 		r.Log.Printf("run.start for run %s: started before", spec.RunID)
 		return nil
 	}
-	if latest := r.latestRun(ticket); latest != "" {
+	if latest := r.latestRun(key); latest != "" {
 		if latest != spec.RunID {
-			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Ticket: ticket})
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key})
 			if err != nil {
 				return err
 			}
 			// Refused, it comes again at the agent's next start.
 			if state == sandbox.StateRunning {
-				return fmt.Errorf("run %s is still running in sandbox %s", latest, ticket)
+				return fmt.Errorf("run %s is still running in sandbox %s", latest, key)
 			}
 		}
 	}
@@ -138,9 +140,9 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	}
 	box, err := r.Sandboxes.Create(ctx, spec)
 	if err != nil {
-		return fmt.Errorf("sandbox %s: %w", spec.TicketKey(), err)
+		return fmt.Errorf("sandbox %s: %w", spec.SandboxKey(), err)
 	}
-	if err := r.record(spec.RunID, box.Ticket, fields.Spec); err != nil {
+	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
 		return err
 	}
 	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env}); err != nil {
@@ -149,30 +151,30 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.markStarted(spec.RunID); err != nil {
 		return err
 	}
-	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Ticket)
+	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
 	return nil
 }
 
-// onLatestRun does action on the sandbox of command's run when it is its ticket's latest run. A run
-// the agent does not know has no sandbox to act on; one its ticket moved on from (a command sent
+// onLatestRun does action on the sandbox of command's run when it is its sandbox's latest run. A run
+// the agent does not know has no sandbox to act on; one its sandbox moved on from (a command sent
 // again late) must not touch the run after it: both are done, and a remove forgets the old run.
 func (r *Runs) onLatestRun(ctx context.Context, command commands.Command, action func(context.Context, sandbox.Sandbox) error) error {
-	ticket, ok := r.ticketOf(command.RunID)
+	key, ok := r.sandboxOf(command.RunID)
 	if !ok {
 		r.Log.Printf("%s for run %s: no sandbox on this host", command.Type, command.RunID)
 		return nil
 	}
-	if latest := r.latestRun(ticket); latest != command.RunID {
-		r.Log.Printf("%s for run %s: the ticket's run is now %s", command.Type, command.RunID, latest)
+	if latest := r.latestRun(key); latest != command.RunID {
+		r.Log.Printf("%s for run %s: the sandbox's run is now %s", command.Type, command.RunID, latest)
 		if command.Type == commandRunRemove {
 			return r.forgetRun(command.RunID)
 		}
 		return nil
 	}
-	if err := action(ctx, sandbox.Sandbox{Ticket: ticket}); err != nil {
-		return fmt.Errorf("%s of sandbox %s: %w", command.Type, ticket, err)
+	if err := action(ctx, sandbox.Sandbox{Key: key}); err != nil {
+		return fmt.Errorf("%s of sandbox %s: %w", command.Type, key, err)
 	}
-	r.Log.Printf("%s for run %s done in sandbox %s", command.Type, command.RunID, ticket)
+	r.Log.Printf("%s for run %s done in sandbox %s", command.Type, command.RunID, key)
 	return nil
 }
 
@@ -180,7 +182,7 @@ func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
 	if err := r.Sandboxes.Remove(ctx, box); err != nil {
 		return err
 	}
-	return r.forget(box.Ticket)
+	return r.forget(box.Key)
 }
 
 // answer delivers an answer to its run's runner once. An answer no runner will take (a run the
@@ -194,11 +196,11 @@ func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	if r.answered[fields.QuestionID] {
 		return nil
 	}
-	ticket, ok := r.ticketOf(command.RunID)
-	if !ok || r.latestRun(ticket) != command.RunID {
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok || r.latestRun(key) != command.RunID {
 		return r.drop(fields.QuestionID, command.RunID, "no runner of the run on this host")
 	}
-	box := sandbox.Sandbox{Ticket: ticket}
+	box := sandbox.Sandbox{Key: key}
 	state, err := r.Sandboxes.Health(ctx, box)
 	if err != nil {
 		return err
@@ -227,11 +229,11 @@ func (r *Runs) steer(ctx context.Context, command commands.Command) error {
 	if r.steered[fields.SteerID] {
 		return nil
 	}
-	ticket, ok := r.ticketOf(command.RunID)
-	if !ok || r.latestRun(ticket) != command.RunID {
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok || r.latestRun(key) != command.RunID {
 		return r.declineSteer(fields.SteerID, command.RunID, "no runner of the run on this host")
 	}
-	box := sandbox.Sandbox{Ticket: ticket}
+	box := sandbox.Sandbox{Key: key}
 	state, err := r.Sandboxes.Health(ctx, box)
 	if err != nil {
 		return err
@@ -272,7 +274,7 @@ func (r *Runs) markAnswered(questionID string) {
 	r.answered[questionID] = true
 }
 
-// SlotsUsed is the number of tickets with a sandbox on this host. It reads Dir without waiting for
+// SlotsUsed is the number of sandboxes on this host. It reads Dir without waiting for
 // a command being carried out (a sandbox's image may take minutes to pull).
 func (r *Runs) SlotsUsed() int {
 	entries, err := os.ReadDir(filepath.Join(r.Dir, "tickets"))
@@ -282,7 +284,7 @@ func (r *Runs) SlotsUsed() int {
 	return len(entries)
 }
 
-// Restore sets up again the sandboxes of the tickets the agent holds, from their latest specs, as
+// Restore sets up again the sandboxes the agent holds, from their latest specs, as
 // the agent starts: their egress lives in the agent's process, and a host's restart stops them.
 func (r *Runs) Restore(ctx context.Context) {
 	r.mu.Lock()
@@ -290,9 +292,9 @@ func (r *Runs) Restore(ctx context.Context) {
 	if r.Sandboxes == nil {
 		return
 	}
-	tickets, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
-	for _, ticket := range tickets {
-		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", ticket.Name()))
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", key.Name()))
 		if err == nil {
 			var spec sandbox.Spec
 			if spec, err = sandbox.ParseSpec(data); err == nil {
@@ -300,38 +302,38 @@ func (r *Runs) Restore(ctx context.Context) {
 			}
 		}
 		if err != nil {
-			r.Log.Printf("sandbox %s not restored: %v", ticket.Name(), err)
+			r.Log.Printf("sandbox %s not restored: %v", key.Name(), err)
 		}
 	}
 }
 
-func (r *Runs) record(runID, ticket string, spec []byte) error {
+func (r *Runs) record(runID, key string, spec []byte) error {
 	for _, dir := range []string{"runs", "tickets", "specs", "started"} {
 		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o700); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(r.Dir, "runs", runID), []byte(ticket), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Dir, "runs", runID), []byte(key), 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(r.Dir, "specs", ticket), spec, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Dir, "specs", key), spec, 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(r.Dir, "tickets", ticket), []byte(runID), 0o600)
+	return os.WriteFile(filepath.Join(r.Dir, "tickets", key), []byte(runID), 0o600)
 }
 
-// forget deletes what the agent knew of the ticket and its runs.
-func (r *Runs) forget(ticket string) error {
+// forget deletes what the agent knew of the sandbox and its runs.
+func (r *Runs) forget(key string) error {
 	runs, _ := os.ReadDir(filepath.Join(r.Dir, "runs"))
 	for _, run := range runs {
-		if known, _ := r.ticketOf(run.Name()); known == ticket {
+		if known, _ := r.sandboxOf(run.Name()); known == key {
 			if err := r.forgetRun(run.Name()); err != nil {
 				return err
 			}
 		}
 	}
 	for _, dir := range []string{"specs", "tickets"} {
-		if err := os.Remove(filepath.Join(r.Dir, dir, ticket)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(filepath.Join(r.Dir, dir, key)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -358,15 +360,15 @@ func (r *Runs) started(runID string) bool {
 	return err == nil
 }
 
-func (r *Runs) ticketOf(runID string) (string, bool) {
+func (r *Runs) sandboxOf(runID string) (string, bool) {
 	if sandbox.CheckName(runID) != nil {
 		return "", false
 	}
 	return readName(filepath.Join(r.Dir, "runs", runID))
 }
 
-func (r *Runs) latestRun(ticket string) string {
-	runID, _ := readName(filepath.Join(r.Dir, "tickets", ticket))
+func (r *Runs) latestRun(key string) string {
+	runID, _ := readName(filepath.Join(r.Dir, "tickets", key))
 	return runID
 }
 

@@ -5204,6 +5204,13 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
   run will take it) or the run ends first. A steer for a run that has ended, or that no host holds
   yet, is refused. Each steer not delivered is said in a status note the Conductor reads.
+- A pull request's run (a run dispatched for a pull request, with no ticket) is a coding run too
+  and goes to a host the same way. Its run spec names the pull request as its subject (repository,
+  number, and the head it was dispatched at) and carries no plan and no ticket context; it works on
+  the pull request's head branch in a sandbox of its own, keyed by its run id, placed afresh on the
+  roomiest host. A dispatch that no host can take now is refused with the reason. Its end is applied
+  to the pull request: its pushes went through Symphony's git endpoint during the run, a comment
+  on the pull request names the run's outcome, its sandbox is removed, and no ticket moves.
 
 ### 10.1 Launch Contract
 

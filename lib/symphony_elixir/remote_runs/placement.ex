@@ -7,7 +7,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   sandbox lives there and already holds its slot. A sandbox removed since (a `run.removed` after
   that `run.dispatched`: the ticket ended or started over) holds nothing there any more, so the
   ticket is placed afresh like any other: on the enrolled host of the kind with the most free slots,
-  the oldest first on a tie.
+  the oldest first on a tie. A run with a sandbox of its own (a pull request's run, whose sandbox is
+  made for it and removed at its end) has no host to go back to, and is placed afresh too.
 
   A host takes runs of the kind its agent last reported (`last_report["capacity"]["host_kind"]`,
   `linux` or `macos`) while it reports: a host whose last report is older than three minutes (six
@@ -38,13 +39,14 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   The host for the next run of `ticket` (`issue_id`) on a host of `host_kind`: the ticket's last
   host while its sandbox is there, else the host of the kind with the most free slots. `:no_host`
   when no enrolled host that still reports takes runs of the kind, `:no_free_slot` when every one
-  is full. Option: `now` (the time host reports are measured against, now by default).
+  is full. Options: `now` (the time host reports are measured against, now by default) and
+  `own_sandbox` (true for a run whose sandbox is its own, which goes back to no host).
   """
   @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     hosts = Enum.filter(Infrastructure.list_hosts(), &(takes?(&1, host_kind) and reporting?(&1, reported_since)))
-    previous = previous_host(issue_id)
+    previous = if Keyword.get(opts, :own_sandbox, false), do: nil, else: previous_host(issue_id)
 
     cond do
       hosts == [] -> {:error, :no_host}

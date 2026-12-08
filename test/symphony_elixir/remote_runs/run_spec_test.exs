@@ -51,6 +51,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["credentials"] == ["claude_token"]
     assert decoded["caches"] == [%{"path" => "mix.lock", "sha256" => String.duplicate("c", 64)}]
     assert decoded["ticket"] == %{"repo_key" => "symphony", "issue_id" => "issue-1", "identifier" => "SY-9"}
+    assert decoded["subject"] == %{"type" => "ticket", "issue_id" => "issue-1"}
     assert decoded["repo"]["branch"] == "auto/SY-9"
     assert decoded["repo"]["base_branch"] == "dev"
     assert decoded["kind"] == "implementation"
@@ -63,6 +64,24 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]
     assert is_list(events) and answer in ["retry", "ask"]
     refute json =~ @fake_token
+  end
+
+  test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do
+    head = String.duplicate("b", 40)
+    subject = {:pull_request, %{repository: "acme/symphony", number: 7, head_sha: head}}
+    ledger = %{repo_key: "symphony", issue_id: "pr:symphony:7", identifier: "PR-7"}
+
+    encoded = ledger |> RunSpec.build(:implementation, manifest, Keyword.merge(options(), subject: subject, branch: "fix-it")) |> RunSpec.encode()
+    decoded = encoded |> Jason.encode!() |> Jason.decode!()
+
+    assert decoded["subject"] == %{"type" => "pull_request", "repository" => "acme/symphony", "number" => 7, "head_sha" => head}
+    assert decoded["repo"]["branch"] == "fix-it"
+    assert %{"events" => [], "unproved_checks" => [], "interrupted_run" => nil, "answered_questions" => [], "handoff_state" => nil} = decoded["context"]
+    assert RunSpec.subject(encoded) == subject
+
+    assert RunSpec.subject(@ticket |> RunSpec.build(:implementation, manifest, options()) |> RunSpec.encode()) == {:ticket, "issue-1"}
+    # A spec kept before runs had a subject is its ticket's.
+    assert RunSpec.subject(%{ticket: @ticket}) == {:ticket, "issue-1"}
   end
 
   test "the steps are the central list for the kind, each a JSON-safe map", %{manifest: manifest} do

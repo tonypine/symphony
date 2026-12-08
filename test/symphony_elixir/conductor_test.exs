@@ -1297,11 +1297,10 @@ defmodule SymphonyElixir.ConductorTest do
       assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} is on no host yet"))
       :ok = RunStore.delete_run_spec(run_id)
 
-      # A pull request's run works on this Mac whatever its profile's kind.
+      # A pull request's run of a coding kind is on a host too: nothing is queued here for it.
       pr_run = Map.put(run, :run_kind, :pr)
       assert Conductor.watch(pr_run, "step_failed", turn: turn) == :ok
-      assert [{_key, [%{text: "Read the build error first."}]}] = :ets.lookup(:symphony_conductor_steer, {:queue, run_id})
-      Steer.drop(run_id)
+      assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
     end
 
     test "a steer for now interrupts the run's live Claude turn", ctx do

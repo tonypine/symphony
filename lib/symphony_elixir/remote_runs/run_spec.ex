@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @moduledoc """
-  What Symphony hands a runner in a remote sandbox to run a ticket: the ticket and repository it
-  works on, the run `kind` and its prompt and plan, the agent that runs it (`agent`: the harness,
+  What Symphony hands a runner in a remote sandbox to run a ticket or a pull request: the run's
+  `subject`, the ticket and repository it works on, the run `kind` and its prompt and plan, the agent that runs it (`agent`: the harness,
   model and effort of the kind's `runs.<kind>` entry, `SymphonyElixir.Config.Runs`), the repository's manifest, the central step
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
   runner tree it runs from, the dependency caches its lockfiles key, the NAMES of the credentials the runner asks Symphony for, and the
@@ -13,6 +13,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
   stores.
 
+  A run's `subject` is what it works for: a ticket (`{:ticket, issue_id}`) or a pull request with
+  no ticket (`{:pull_request, %{repository, number, head_sha}}`: its GitHub repository as `gh`
+  names it, its number and the head it was dispatched at). A pull request's run has no ticket: its
+  `ticket` names the run's own ledger identity (`SymphonyElixir.PrRun.issue_id/2`, `PR-<number>`),
+  which its events are recorded on, its context is empty (`TicketContext.empty/0`: the run has no
+  ticket past), and its end is applied to the pull request, never to a ticket
+  (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`). The run id, its token, its reports and its
+  `run.finished` are keyed by the run, whatever its subject.
+
   The runner's reports (`SymphonyElixir.RemoteRuns.Report`) carry `protocol`; the engine accepts
   this one and the one before it (`accepted_protocols/0`).
   """
@@ -23,9 +32,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
 
   @protocol 1
 
-  @enforce_keys [:run_id, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]
+  @enforce_keys [:run_id, :subject, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]
   defstruct protocol: @protocol,
             run_id: nil,
+            subject: nil,
             ticket: nil,
             repo: nil,
             kind: nil,
@@ -45,9 +55,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             api_url: nil,
             context: TicketContext.empty()
 
+  @typedoc "What a run works for: a ticket, or a pull request with no ticket (see the moduledoc)."
+  @type subject ::
+          {:ticket, String.t()}
+          | {:pull_request, %{repository: String.t(), number: pos_integer(), head_sha: String.t() | nil}}
+
   @type t :: %__MODULE__{
           protocol: pos_integer(),
           run_id: String.t(),
+          subject: subject(),
           ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
           repo: %{git_url: String.t(), base_commit: String.t(), branch: String.t(), base_branch: String.t()},
           kind: RunKind.t(),
@@ -88,13 +104,17 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `SymphonyElixir.RemoteRuns.Lockfiles`), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
+  `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
+  no ticket context.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
     runner_tree = Keyword.get_lazy(opts, :runner_tree, &BuildInfo.runner_tree/0)
+    subject = Keyword.get(opts, :subject, {:ticket, issue_id})
 
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
+      subject: subject,
       ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
       repo: %{git_url: Keyword.fetch!(opts, :git_url), base_commit: Keyword.fetch!(opts, :base_commit), branch: Keyword.fetch!(opts, :branch), base_branch: Keyword.fetch!(opts, :base_branch)},
       kind: kind,
@@ -112,9 +132,22 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
-      context: TicketContext.gather(%{repo_key: repo_key, issue_id: issue_id}, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))
+      context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
   end
+
+  defp context({:pull_request, _pull_request}, _ticket, _kind, _opts), do: TicketContext.empty()
+  defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))
+
+  @doc """
+  The subject of a spec as kept (`encode/1`): `{:ticket, issue_id}` or `{:pull_request, ...}`. A spec
+  kept before runs had a subject names its ticket only, and is that ticket's.
+  """
+  @spec subject(map()) :: subject()
+  def subject(%{subject: %{type: "pull_request", repository: repository, number: number} = pull_request}),
+    do: {:pull_request, %{repository: repository, number: number, head_sha: Map.get(pull_request, :head_sha)}}
+
+  def subject(%{ticket: %{issue_id: issue_id}}), do: {:ticket, issue_id}
 
   @doc """
   The spec Symphony kept for run `run_id` when it dispatched it (`SymphonyElixir.RunStore.get_run_spec/1`),
@@ -135,8 +168,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @doc "The spec as a JSON-safe map: what the runner receives."
   @spec encode(t()) :: map()
   def encode(%__MODULE__{} = spec) do
-    spec |> Map.from_struct() |> Map.update!(:kind, &Atom.to_string/1) |> Map.update!(:context, &TicketContext.encode/1)
+    spec
+    |> Map.from_struct()
+    |> Map.update!(:kind, &Atom.to_string/1)
+    |> Map.update!(:subject, &encode_subject/1)
+    |> Map.update!(:context, &TicketContext.encode/1)
   end
+
+  defp encode_subject({:ticket, issue_id}), do: %{type: "ticket", issue_id: issue_id}
+  defp encode_subject({:pull_request, pull_request}), do: Map.put(pull_request, :type, "pull_request")
 
   defp encode_step(%Step{} = step) do
     step

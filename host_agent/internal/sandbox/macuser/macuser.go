@@ -161,11 +161,11 @@ func (a account) owner() string { return a.uid + ":" + a.gid }
 // Create makes the ticket's user, its home and its folders, or finds them, and (again after the
 // agent's restart) has the sandbox's proxy listener and desktop socket serve.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
-	ticket := spec.TicketKey()
+	ticket := spec.SandboxKey()
 	if err := sandbox.CheckName(ticket); err != nil {
 		return sandbox.Sandbox{}, err
 	}
-	box := sandbox.Sandbox{Ticket: ticket}
+	box := sandbox.Sandbox{Key: ticket}
 	user, found, err := d.lookup(ctx, userName(ticket))
 	if err != nil {
 		return box, err
@@ -681,7 +681,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 // StartRunner writes the spec into the home, the user's alone, and starts the runner on it as the
 // user under the profile, in the background, with start.Env and the sandbox's own variables only.
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
-	ticket := box.Ticket
+	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
 		return err
 	}
@@ -767,10 +767,10 @@ func (d *Driver) writeSpec(ctx context.Context, home string, user account, spec 
 
 // Deliver writes message as one line of JSON to the runner's control socket.
 func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return err
 	}
@@ -798,10 +798,10 @@ func write(connection net.Conn, message sandbox.ControlMessage) error {
 // Stop tells the runner to stop; the user and its home stay. With no runner listening there is
 // nothing to stop.
 func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return nil
 	}
@@ -811,7 +811,7 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 // Remove tells the runner to cancel, stops the user's processes, deletes the user, its home and
 // its folders, and closes its proxy listener and desktop socket.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
-	ticket := box.Ticket
+	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
 		return err
 	}
@@ -864,17 +864,17 @@ func (d *Driver) deleteUser(ctx context.Context, name string) error {
 // Health is missing without the user, running when a runner listens on its control socket, else
 // idle. A user does not stop: no sandbox here is ever stopped.
 func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State, error) {
-	if err := sandbox.CheckName(box.Ticket); err != nil {
+	if err := sandbox.CheckName(box.Key); err != nil {
 		return "", err
 	}
-	_, found, err := d.lookup(ctx, userName(box.Ticket))
+	_, found, err := d.lookup(ctx, userName(box.Key))
 	if err != nil {
 		return "", err
 	}
 	if !found {
 		return sandbox.StateMissing, nil
 	}
-	connection, err := d.dialControl(ctx, box.Ticket)
+	connection, err := d.dialControl(ctx, box.Key)
 	if err != nil {
 		return sandbox.StateIdle, nil
 	}

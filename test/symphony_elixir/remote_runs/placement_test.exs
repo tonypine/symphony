@@ -23,6 +23,14 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:ok, small}
   end
 
+  test "a run with a sandbox of its own is placed afresh, never back on its ticket's last host" do
+    small = host!("small", "linux", 2, 1)
+    big = host!("big", "linux", 8, 0)
+    dispatched!(@ticket, "run-0", small)
+
+    assert Placement.pick(@ticket, :linux, own_sandbox: true) == {:ok, big}
+  end
+
   test "any other ticket goes to the host of its kind with the most free slots" do
     _full = host!("full", "linux", 2, 2)
     roomy = host!("roomy", "linux", 4, 1)

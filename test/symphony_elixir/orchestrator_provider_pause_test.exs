@@ -297,6 +297,34 @@ defmodule SymphonyElixir.OrchestratorProviderPauseTest do
       gh_runner = fn ["pr", "view", "123" | _rest], _opts -> {pr, 0} end
       assert {:error, {:provider_paused, "anthropic"}} = Orchestrator.dispatch_pr(pid, "123", gh_runner: gh_runner)
     end
+
+    test "is refused saying why when no host can take the pull request's run now", ctx do
+      root = Path.join(ctx.test_root, "pr-repo-held")
+      File.mkdir_p!(root)
+      {_, 0} = System.cmd("git", ["-C", root, "init", "-b", "main"], stderr_to_stdout: true)
+      {_, 0} = System.cmd("git", ["-C", root, "remote", "add", "origin", "git@github.com:example/repo.git"], stderr_to_stdout: true)
+      write_provider_workflow!(ctx, workspace_strategy: "worktree", workspace_repo: root)
+      SymphonyElixir.HostDispatchDouble.install()
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
+      pid = start_orchestrator(:HostHeldPrDispatch)
+
+      pr =
+        Jason.encode!(%{
+          "number" => 124,
+          "state" => "OPEN",
+          "title" => "Fix CI",
+          "body" => "",
+          "url" => "https://github.com/example/repo/pull/124",
+          "headRefName" => "feature/fix-ci",
+          "headRefOid" => String.duplicate("a", 40),
+          "baseRefName" => "main",
+          "headRepository" => %{"nameWithOwner" => "example/repo"}
+        })
+
+      gh_runner = fn ["pr", "view", "124" | _rest], _opts -> {pr, 0} end
+      assert {:error, {:host_held, :no_free_slot}} = Orchestrator.dispatch_pr(pid, "124", gh_runner: gh_runner)
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+    end
   end
 
   describe "the state's providers" do

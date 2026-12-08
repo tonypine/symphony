@@ -1,6 +1,9 @@
 defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @moduledoc """
-  Sends a ticket's run to a host's sandbox, and stops, cancels and cleans up after it.
+  Sends a ticket's run, or a pull request's (its `subject`, `SymphonyElixir.RemoteRuns.RunSpec`), to
+  a host's sandbox, and stops, cancels and cleans up after it. A ticket's runs share the ticket's
+  sandbox; a pull request's run gets a sandbox of its own, placed afresh and removed once its end is
+  applied (`remove_pull_request_sandbox/1`).
 
   `dispatch/3` reads the repository's manifest (`.symphony/manifest.yml`) at the base commit of
   Symphony's clone (`origin/<base branch>`), picks the host of the manifest's kind
@@ -52,7 +55,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
-    with {:ok, place} <- place(ticket),
+    with {:ok, place} <- place(ticket, Keyword.take(opts, [:subject])),
          {:ok, symphony_url} <- symphony_url(opts) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
@@ -89,7 +92,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:no_host, host_kind}` or `:no_free_slot`; nil when it can go, and when the repository cannot be
   read, which its dispatch then reports. Option `base_commit`: the base commit the caller read for
   this pass (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil
-  is a base it could not read. Without it the base commit is read here.
+  is a base it could not read. Without it the base commit is read here. Option `subject`: the run's
+  (`dispatch/3`), a ticket's by default.
   """
   @spec hold(ticket(), keyword()) :: hold() | nil
   def hold(ticket, opts \\ []) do
@@ -181,6 +185,18 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   @doc """
+  Removes the sandbox of a pull request's run, from `spec` as Symphony kept it
+  (`SymphonyElixir.RemoteRuns.RunSpec.encode/1`), once the run's end was applied: the sandbox was
+  made for that run alone. Sends `run.stop` then `run.remove` to the run's host, records
+  `run.removed` and cleans up after the run as `finish/1` does. A spec that names no host is `:ok`.
+  """
+  @spec remove_pull_request_sandbox(map()) :: :ok | {:error, term()}
+  def remove_pull_request_sandbox(%{run_id: run_id, host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(host_id),
+    do: remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
+
+  def remove_pull_request_sandbox(_spec_without_host), do: :ok
+
+  @doc """
   Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
   spec (its host's slot is free) and how far its reports were applied, and records the steers its
   runner never took as undelivered (`Control.drop_pending_steers/2`).
@@ -193,13 +209,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     :ok = Control.drop_pending_steers(run_id)
   end
 
-  defp place(%{repo_key: repo_key} = ticket, opts \\ []) do
+  defp place(%{repo_key: repo_key} = ticket, opts) do
     base_branch = Config.base_branch(repo_key)
 
     with {:ok, clone} <- clone(repo_key),
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
-         {:ok, host_id} <- placement(ticket, RepoManifest.host_kind(manifest)) do
+         {:ok, host_id} <- placement(ticket, RepoManifest.host_kind(manifest), Keyword.get(opts, :subject)) do
       {:ok, %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest, host_id: host_id}}
     end
   end
@@ -253,8 +269,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     read
   end
 
-  defp placement(ticket, host_kind) do
-    case Placement.pick(ticket, host_kind) do
+  # A pull request's run has a sandbox of its own, so no host to go back to.
+  defp placement(ticket, host_kind, subject) do
+    case Placement.pick(ticket, host_kind, own_sandbox: match?({:pull_request, _pull_request}, subject)) do
       {:ok, host_id} -> {:ok, host_id}
       {:error, :no_host} -> {:held, {:no_host, host_kind}}
       {:error, :no_free_slot} -> {:held, :no_free_slot}
@@ -285,6 +302,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       prompt: opts[:prompt],
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
+      subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
       egress: Keyword.get(opts, :egress, []),

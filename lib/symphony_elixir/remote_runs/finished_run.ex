@@ -39,7 +39,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   alias SymphonyElixir.{CiWait, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
-  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
 
   @handoff_step "handoff"
@@ -67,12 +67,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc """
   The run `run_id` of `spec` (as kept, `SymphonyElixir.RemoteRuns.RunSpec.encode/1`) ended with the
-  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A spec
-  that names no ticket decides nothing.
+  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A pull
+  request's run (its `subject`) has its end applied to the pull request, with no ticket move
+  (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`). A spec that names no ticket decides nothing.
   """
   @spec start(String.t(), map() | nil, map(), keyword()) :: :ok
   def start(run_id, spec, payload, opts \\ []) do
     case spec do
+      %{subject: %{type: "pull_request"}} ->
+        in_task(fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
+
       %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(repo_key) and is_binary(issue_id) ->
         handed_off = ends_on_handoff?(spec)
         finished = %{run_id: run_id, repo_key: repo_key, issue_id: issue_id, handed_off: handed_off, payload: payload}

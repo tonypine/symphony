@@ -181,13 +181,13 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  # A ticket's coding run goes to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`); every
-  # other kind, and a pull request's run (`prompt_mode: :pr`, which has no ticket), runs here, in its
-  # workspace on this Mac.
+  # A coding run goes to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`), a ticket's and a
+  # pull request's (`prompt_mode: :pr`, whose sandbox is its own); every other kind runs here, in
+  # its workspace on this Mac.
   defp run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host) do
     profile = Keyword.get_lazy(opts, :run_profile, fn -> run_profile(issue, Keyword.fetch!(opts, :settings), opts) end)
 
-    if profile.kind in RunKind.host_kinds() and Keyword.get(opts, :prompt_mode) not in [:pr, "pr"],
+    if profile.kind in RunKind.host_kinds(),
       do: run_on_host(issue, codex_update_recipient, Keyword.put(opts, :run_profile, profile)),
       else: run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
   end
