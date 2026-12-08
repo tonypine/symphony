@@ -183,7 +183,8 @@ defmodule SymphonyElixir.Runner do
   # up to `wait_ms`. The host agent is heard meanwhile: a stop leaves them `stop_ms` more at most,
   # a cancel ends the wait, so a run whose reports Symphony does not take still ends when told to.
   defp await_delivered(reference, wait_ms, waits) do
-    delivery = Task.async(&delivered/0)
+    runner = self()
+    delivery = Process.spawn(fn -> send(runner, {:delivered, self(), delivered()}) end, [:link, :monitor])
     await_delivery(reference, delivery, wait_ms, waits)
   end
 
@@ -194,23 +195,29 @@ defmodule SymphonyElixir.Runner do
     :exit, _gone -> :gone
   end
 
-  defp await_delivery(reference, %Task{ref: delivery_ref} = delivery, wait_ms, waits) do
+  defp await_delivery(reference, {delivery_pid, delivery_monitor} = delivery, wait_ms, waits) do
     receive do
-      {^delivery_ref, _delivered_or_refused} ->
-        Process.demonitor(delivery_ref, [:flush])
+      {:delivered, ^delivery_pid, _delivered_or_refused} ->
+        Process.demonitor(delivery_monitor, [:flush])
+        Process.unlink(delivery_pid)
         :ok
 
       {^reference, :stopped} ->
         await_delivery(reference, delivery, min(wait_ms, waits.stop_ms), waits)
 
       {^reference, :cancelled} ->
-        Task.shutdown(delivery, :brutal_kill)
-        :ok
+        end_delivery(delivery)
     after
       wait_ms ->
-        Task.shutdown(delivery, :brutal_kill)
-        :ok
+        end_delivery(delivery)
     end
+  end
+
+  defp end_delivery({delivery_pid, delivery_monitor}) do
+    Process.unlink(delivery_pid)
+    Process.exit(delivery_pid, :kill)
+    Process.demonitor(delivery_monitor, [:flush])
+    :ok
   end
 
   defp flush_exits do
