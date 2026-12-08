@@ -259,11 +259,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp reported(key, value), do: [{key, value}]
 
-  defp capped(text, cap) when is_binary(text) do
-    if String.length(text) > cap, do: String.slice(text, -cap, cap), else: text
-  end
-
-  defp capped(text, _cap), do: text
+  defp capped(text, cap), do: if(String.length(text) > cap, do: String.slice(text, -cap, cap), else: text)
 
   @doc "The evidence the pass gathered since the last take, oldest first, and the state without it."
   @spec take_evidence(t()) :: {[evidence()], t()}

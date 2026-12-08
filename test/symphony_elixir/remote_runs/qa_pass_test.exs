@@ -428,6 +428,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
     test "a run that did not end as a pass is the review's error, and a usage limit stays one" do
       assert {{:error, {:host_run_failed, {:host_run_ended, "failed", "boom"}}, _tokens}, _opts} = await_epic({:ended, "failed", "boom"})
+      # A run Symphony decided without a pass hands back none.
+      assert {{:error, {:host_run_failed, :no_pass}, _tokens}, _opts} = await_epic(:decided)
 
       held = {:usage_limited, %{provider: "anthropic"}}
       assert {{:error, ^held, _tokens}, _opts} = await_epic({:held, held})
