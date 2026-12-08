@@ -149,6 +149,34 @@ defmodule SymphonyElixir.QaDriver.DevServerLeaseTest do
     assert DevServerLease.waiting(lease, "id-TP-2") == nil
   end
 
+  test "holder/2 names who holds the desktop, and a pass waiting for it reads what that holder holds it for", %{lease: lease} do
+    desktop = {"qa-vm", :desktop}
+    assert DevServerLease.holder(lease, desktop) == nil
+
+    first = owner()
+    assert DevServerLease.acquire(lease, desktop, holder(first, "TP-1")) == :ok
+    assert %{ticket: "TP-1"} = DevServerLease.holder(lease, desktop)
+    # A holder that names no use holds the desktop for a QA pass.
+    assert DevServerLease.use_of(DevServerLease.holder(lease, desktop)) == "QA pass"
+    assert DevServerLease.use_of(%{ticket: "TP-1", use: "window tests"}) == "window tests"
+
+    capture_log(fn ->
+      second = holder(owner(), "TP-2")
+      task = Task.async(fn -> DevServerLease.acquire(lease, desktop, second) end)
+      await_waiting(lease, "id-TP-2")
+      assert DevServerLease.waiting(lease, "id-TP-2") == %{worker_host: "qa-vm", port: :desktop, held_by: "TP-1", held_for: "QA pass"}
+      assert DevServerLease.release(lease, first) == :ok
+      assert Task.await(task) == :ok
+    end)
+
+    assert %{ticket: "TP-2"} = DevServerLease.holder(lease, desktop)
+  end
+
+  test "holder/2 without the manager is nil" do
+    assert DevServerLease.holder(:no_such_lease_manager, {"qa-vm", :desktop}) == nil
+    assert DevServerLease.holder({"no-such-vm", :desktop}) == nil
+  end
+
   test "reason/1 is the orchestrator's dispatch reason for a waiting pass" do
     assert DevServerLease.reason(%{worker_host: "admin@qa-vm", port: 8090, held_by: "TP-1124"}) ==
              "waiting for the QA host's dev server port: 8090 on admin@qa-vm is held by TP-1124's QA pass"
