@@ -176,7 +176,7 @@ public struct ProvidersPage: Equatable {
         return "\(word) \(formatter.string(from: expiresAt))"
     }
 
-    /// The engine's refusal of a Connect, Finish or Disconnect as a one-line Situation line.
+    /// The engine's refusal of a Connect, Finish or Disconnect as a Situation line.
     public static func claudeRefusalState(_ refusal: String) -> State {
         State(status: .problem, word: claudeRefusedWord, cause: refusal, waits: nil, short: claudeRefusedWord, live: false)
     }

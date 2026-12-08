@@ -113,11 +113,11 @@ final class ProvidersPageViewTests: XCTestCase {
         XCTAssertEqual(connected, notConnected, accuracy: 1)
         XCTAssertEqual(expired, notConnected, accuracy: 1)
         XCTAssertEqual(signingIn, notConnected, accuracy: 1)
-        // A refusal adds one line under the row, however long it is.
+        // A refusal reads whole under the row: a long sentence wraps rather than being cut.
         let refused = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false), refusal: "Claude Code's sign-in failed."))
         let longRefusal = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false), refusal: String(repeating: "refused ", count: 40)))
         XCTAssertGreaterThan(refused, notConnected)
-        XCTAssertEqual(longRefusal, refused, accuracy: 1)
+        XCTAssertGreaterThan(longRefusal, refused + 1, "a long refusal wraps onto more lines")
     }
 
     // MARK: The Key block (TP-1540)

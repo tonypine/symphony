@@ -10,8 +10,8 @@ import SymphonyBarCore
 // Remove Key on one line, and the test's result as a one-line Situation line under it. A provider whose usage Symphony
 // reads (TP-1535) has "Stop new runs at" and its pop-up on one line under its meters, after a separator (`.use-set`),
 // and each meter's stop mark at that reserve. Anthropic has a Claude block under its head: the connection on one line
-// with Connect, or Reconnect and Disconnect; during the login the code field and Finish; a refusal as a one-line
-// Situation line under it.
+// with Connect, or Reconnect and Disconnect; during the login the code field and Finish; a refusal as a Situation line
+// under it, wrapping at the reading measure so the whole sentence reads.
 
 /// What the page asks of whoever holds it.
 public struct ProvidersPageActions {
@@ -259,7 +259,7 @@ struct ProviderKeyBlock: View {
 
 /// Anthropic's Claude block: the connection on one line, "Not connected" with Connect, or "Connected · expires <date>"
 /// (or "Expired <date>") with Reconnect and Disconnect, which asks first; during the login (the sign-in page open in the
-/// browser) the code field and Finish; the engine's refusal on one line under it.
+/// browser) the code field and Finish; the engine's refusal under it, whole, wrapping at the reading measure.
 struct ProviderClaudeBlock: View {
     let row: ClaudeAccountRow
     let actions: ProvidersPageActions
@@ -304,7 +304,7 @@ struct ProviderClaudeBlock: View {
                 }
             }
             if let refusal = row.refusal {
-                ProviderSituationLine(state: ProvidersPage.claudeRefusalState(refusal), oneLine: true)
+                ProviderSituationLine(state: ProvidersPage.claudeRefusalState(refusal))
                     .qaName("providers-claude-refusal")
             }
         }
