@@ -720,7 +720,8 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 
 // StartRunner writes the spec into the home, the user's alone, and starts the runner of
 // start.RunnerTree on it as the user under the profile, in the background, with start.Env and the
-// sandbox's own variables only, its release's bin/ first on the PATH.
+// sandbox's own variables only, its release's bin/, then that of the Claude Code of
+// start.ClaudeCodeVersion (read from the same root-owned cache), first on the PATH.
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -729,7 +730,11 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	if err := runnerrelease.CheckTree(start.RunnerTree); err != nil {
 		return err
 	}
+	if err := runnerrelease.CheckClaudeCodeVersion(start.ClaudeCodeVersion); err != nil {
+		return err
+	}
 	runnerBin := filepath.Join(d.RunnerRoot, start.RunnerTree, "bin")
+	claudeBin := filepath.Join(d.RunnerRoot, runnerrelease.ClaudeCodeFolder(start.ClaudeCodeVersion), "bin")
 	names := make([]string, 0, len(start.Env))
 	for name := range start.Env {
 		if !sandbox.IsVariableName(name) {
@@ -761,7 +766,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		filepath.Join(runnerBin, "symphony_runner"), "start", "--spec", specPath,
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{
-		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + searchPath,
+		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + claudeBin + ":" + searchPath,
 		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
 	}, proxyEnv(d.proxyPort(ticket))...)
 	for _, name := range names {

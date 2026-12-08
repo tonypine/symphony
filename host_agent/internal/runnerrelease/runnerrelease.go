@@ -1,11 +1,15 @@
-// Package runnerrelease is a host's cache of the runner release, the same on every host kind: a
-// run's runner is the release of the runner tree its spec names (SymphonyElixir.BuildInfo
-// .runner_tree), which the agent downloads from Symphony over the agent channel
-// (GET /agent/runner/<tree>/<platform>, with its own credential) for the platform the host reports,
-// checks against the SHA-256 run.start carries for that platform, and unpacks once per tree into
-// <Root>/<tree>, root's and readable by all, with the digest it was checked against beside it
-// (<tree>/.sha256). A Linux host's sandboxes mount Root read-only, a macOS host's read it under
-// their profile: the runner starts from <tree>/bin/symphony_runner. Prune drops the trees no
+// Package runnerrelease is a host's cache of what a run starts from outside its image, the same on
+// every host kind: the runner release and Claude Code. A run's runner is the release of the runner
+// tree its spec names (SymphonyElixir.BuildInfo.runner_tree), which the agent downloads from
+// Symphony over the agent channel (GET /agent/runner/<tree>/<platform>, with its own credential)
+// and unpacks into <Root>/<tree>. Its Claude Code is the version its spec names
+// (SymphonyElixir.ClaudeCode.Release), Anthropic's native binary, which the agent downloads from
+// Anthropic's release bucket (ClaudeCodeDownload) into <Root>/claude-code-<version>/bin/claude.
+// Both are fetched for the platform the host reports, checked against the SHA-256 run.start carries
+// for that platform, kept root's and readable by all with the digest they were checked against
+// beside them (.sha256), checked against it again at each use, and fetched again when the folder
+// lost its executable. A download that stalls is cancelled (download.Guarded). A Linux host's
+// sandboxes mount Root read-only, a macOS host's read it under their profile. Prune drops what no
 // sandbox's latest run names.
 package runnerrelease
 
@@ -33,19 +37,37 @@ const Executable = "bin/symphony_runner"
 // digestRecord is the file of a release that holds the SHA-256 its tarball was checked against.
 const digestRecord = ".sha256"
 
+// ClaudeCodeExecutable is Claude Code's command in its folder, from the folder's root.
+const ClaudeCodeExecutable = "bin/claude"
+
 // maxReleaseBytes bounds a release's unpacked files: ERTS and Symphony's code, nothing else.
 var maxReleaseBytes int64 = 1 << 30
 
-// Download writes the tarball of runner tree for platform to out: the agent channel's
-// GET /agent/runner/<tree>/<platform> (channel.Client.Runner).
-type Download func(ctx context.Context, tree, platform string, out io.Writer) error
+// maxDownloadBytes bounds a download: a runner tarball, a Claude Code binary (some 430 MB).
+var maxDownloadBytes int64 = 1 << 30
 
-// Cache holds the runner releases of a host, one folder per tree.
+// Download writes what key names (a runner tree, a Claude Code version) for platform to out: the
+// agent channel's GET /agent/runner/<tree>/<platform> (channel.Client.Runner), Anthropic's release
+// of a Claude Code version (ClaudeCodeDownload).
+type Download func(ctx context.Context, key, platform string, out io.Writer) error
+
+// Cache holds a host's runner releases, one folder per tree, and its Claude Code versions, one
+// folder per version (ClaudeCodeFolder).
 type Cache struct {
-	// Root holds a folder per tree.
+	// Root holds a folder per tree and per Claude Code version.
 	Root string
 
 	mu sync.Mutex
+}
+
+// artifact is one kind of what the cache holds.
+type artifact struct {
+	// what names it in errors: "runner 0123…", "Claude Code 2.1.337".
+	what string
+	// executable must be in its folder, from the folder's root.
+	executable string
+	// settle puts the checked download in partial, a folder that does not exist yet.
+	settle func(download *os.File, partial string) error
 }
 
 // Platform is the platform of the agent's own binary as Symphony names a runner tarball:
@@ -66,6 +88,19 @@ func CheckTree(tree string) error {
 // Folder is the release of tree in the cache.
 func (c *Cache) Folder(tree string) string { return filepath.Join(c.Root, tree) }
 
+var versionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// CheckClaudeCodeVersion refuses a name that is not a Claude Code version (2.1.337).
+func CheckClaudeCodeVersion(version string) error {
+	if !versionName.MatchString(version) {
+		return fmt.Errorf("%q is not a Claude Code version", version)
+	}
+	return nil
+}
+
+// ClaudeCodeFolder is the name of the folder of Claude Code version in the cache.
+func ClaudeCodeFolder(version string) string { return "claude-code-" + version }
+
 // Fetch answers the release of tree for platform in the cache. A release there that was checked
 // against digest, and holds its executable, is kept; any other (another digest, none recorded, a
 // folder left without the runner) is fetched again and replaced. The tarball must match digest,
@@ -74,18 +109,46 @@ func (c *Cache) Fetch(ctx context.Context, tree, platform, digest string, downlo
 	if err := CheckTree(tree); err != nil {
 		return "", err
 	}
+	runner := artifact{what: "runner " + tree, executable: Executable, settle: func(tarball *os.File, partial string) error {
+		if err := unpack(tarball, partial); err != nil {
+			return fmt.Errorf("unpacking runner %s: %w", tree, err)
+		}
+		return nil
+	}}
+	return c.fetch(ctx, runner, tree, tree, platform, digest, download)
+}
+
+// FetchClaudeCode answers the folder of Claude Code version for platform in the cache, its binary
+// at ClaudeCodeExecutable: kept, fetched and replaced as Fetch does a release, the binary checked
+// against digest, its SHA-256.
+func (c *Cache) FetchClaudeCode(ctx context.Context, version, platform, digest string, download Download) (string, error) {
+	if err := CheckClaudeCodeVersion(version); err != nil {
+		return "", err
+	}
+	claudeCode := artifact{what: "Claude Code " + version, executable: ClaudeCodeExecutable, settle: func(binary *os.File, partial string) error {
+		if err := os.MkdirAll(filepath.Join(partial, filepath.Dir(ClaudeCodeExecutable)), 0o755); err != nil {
+			return err
+		}
+		return writeFile(filepath.Join(partial, ClaudeCodeExecutable), binary, 0o755)
+	}}
+	return c.fetch(ctx, claudeCode, ClaudeCodeFolder(version), version, platform, digest, download)
+}
+
+// fetch answers the folder name of item in the cache, fetching key for platform with download when
+// the folder is not what digest says (see Fetch).
+func (c *Cache) fetch(ctx context.Context, item artifact, name, key, platform, digest string, download Download) (string, error) {
 	want := strings.ToLower(digest)
 	if want == "" {
-		return "", fmt.Errorf("Symphony gave no digest of runner %s for %s", tree, platform)
+		return "", fmt.Errorf("Symphony gave no digest of %s for %s", item.what, platform)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	folder := c.Folder(tree)
-	if c.holds(folder, want) {
+	folder := c.Folder(name)
+	if holds(folder, item.executable, want) {
 		return folder, nil
 	}
 	if download == nil {
-		return "", errors.New("no way to download the runner")
+		return "", fmt.Errorf("no way to download %s", item.what)
 	}
 	if err := os.MkdirAll(c.Root, 0o755); err != nil {
 		return "", err
@@ -93,27 +156,28 @@ func (c *Cache) Fetch(ctx context.Context, tree, platform, digest string, downlo
 	if err := os.Chmod(c.Root, 0o755); err != nil {
 		return "", err
 	}
-	tarball, err := os.CreateTemp(c.Root, ".download-*")
+	downloaded, err := os.CreateTemp(c.Root, ".download-*")
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tarball.Name())
-	defer tarball.Close()
+	defer os.Remove(downloaded.Name())
+	defer downloaded.Close()
 	hash := sha256.New()
-	if err := download(ctx, tree, platform, io.MultiWriter(tarball, hash)); err != nil {
-		return "", fmt.Errorf("downloading runner %s for %s: %w", tree, platform, err)
+	out := &boundedWriter{out: io.MultiWriter(downloaded, hash), left: maxDownloadBytes}
+	if err := download(ctx, key, platform, out); err != nil {
+		return "", fmt.Errorf("downloading %s for %s: %w", item.what, platform, err)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return "", fmt.Errorf("runner %s for %s: the tarball's SHA-256 is %s, Symphony gave %s", tree, platform, got, want)
+		return "", fmt.Errorf("%s for %s: the download's SHA-256 is %s, Symphony gave %s", item.what, platform, got, want)
 	}
-	if _, err := tarball.Seek(0, io.SeekStart); err != nil {
+	if _, err := downloaded.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
 	partial := folder + ".partial"
 	if err := os.RemoveAll(partial); err != nil {
 		return "", err
 	}
-	if err := c.settle(tarball, partial, tree, want); err != nil {
+	if err := settle(item, downloaded, partial, want); err != nil {
 		os.RemoveAll(partial)
 		return "", err
 	}
@@ -124,25 +188,39 @@ func (c *Cache) Fetch(ctx context.Context, tree, platform, digest string, downlo
 	return folder, nil
 }
 
-// holds says whether folder is a release checked against digest that still has its executable.
-func (c *Cache) holds(folder, digest string) bool {
-	if _, err := os.Stat(filepath.Join(folder, Executable)); err != nil {
+// holds says whether folder was checked against digest and still has its executable.
+func holds(folder, executable, digest string) bool {
+	if _, err := os.Stat(filepath.Join(folder, executable)); err != nil {
 		return false
 	}
 	recorded, err := os.ReadFile(filepath.Join(folder, digestRecord))
 	return err == nil && strings.TrimSpace(string(recorded)) == digest
 }
 
-// settle unpacks the tarball into partial and records digest in it: a release that holds no
-// runner is refused.
-func (c *Cache) settle(tarball io.Reader, partial, tree, digest string) error {
-	if err := unpack(tarball, partial); err != nil {
-		return fmt.Errorf("unpacking runner %s: %w", tree, err)
+// settle puts the download in partial as item says and records digest in it: one that leaves no
+// executable is refused.
+func settle(item artifact, downloaded *os.File, partial, digest string) error {
+	if err := item.settle(downloaded, partial); err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(partial, Executable)); err != nil {
-		return fmt.Errorf("runner %s holds no %s", tree, Executable)
+	if _, err := os.Stat(filepath.Join(partial, item.executable)); err != nil {
+		return fmt.Errorf("%s holds no %s", item.what, item.executable)
 	}
 	return writeFile(filepath.Join(partial, digestRecord), strings.NewReader(digest+"\n"), 0o644)
+}
+
+// boundedWriter refuses to write past left bytes.
+type boundedWriter struct {
+	out  io.Writer
+	left int64
+}
+
+func (w *boundedWriter) Write(data []byte) (int, error) {
+	if int64(len(data)) > w.left {
+		return 0, fmt.Errorf("the download is larger than %d bytes", maxDownloadBytes)
+	}
+	w.left -= int64(len(data))
+	return w.out.Write(data)
 }
 
 // replace puts partial in folder's place: a folder already there (a release fetched for another
@@ -161,13 +239,14 @@ func replace(folder, partial string) error {
 	return os.Rename(partial, folder)
 }
 
-// Prune removes from the cache every tree not in keep, and what an interrupted fetch left.
+// Prune removes from the cache every folder not in keep (runner trees, ClaudeCodeFolder names),
+// and what an interrupted fetch left.
 func (c *Cache) Prune(keep []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kept := map[string]bool{}
-	for _, tree := range keep {
-		kept[tree] = true
+	for _, name := range keep {
+		kept[name] = true
 	}
 	entries, err := os.ReadDir(c.Root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -287,7 +366,7 @@ func within(folder, path string) bool {
 	return path == folder || strings.HasPrefix(path, folder+string(filepath.Separator))
 }
 
-// writeFile writes a file readable by all, executable by all when the tarball's was.
+// writeFile writes a file readable by all, executable by all when mode is.
 func writeFile(path string, contents io.Reader, mode os.FileMode) error {
 	permissions := os.FileMode(0o644)
 	if mode&0o111 != 0 {

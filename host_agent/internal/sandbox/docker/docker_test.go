@@ -410,9 +410,10 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 		t.Fatal(err)
 	}
 	start := sandbox.RunStart{
-		Spec:       []byte(specJSON),
-		Env:        map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
-		RunnerTree: runnerTree,
+		Spec:              []byte(specJSON),
+		Env:               map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
+		RunnerTree:        runnerTree,
+		ClaudeCodeVersion: "2.1.337",
 	}
 	if err := f.driver.StartRunner(ctx, box, start); err != nil {
 		t.Fatal(err)
@@ -432,7 +433,7 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 		t.Fatalf("exec -d %v", runs)
 	}
 	want := "exec -d -e CLAUDE_CODE_OAUTH_TOKEN -e DATABASE_URL -e SYMPHONY_RUN_TOKEN symphony-sbx-formbricks-SY-1 sh -c " +
-		runnerScript + " runner /opt/symphony/runners/" + runnerTree + " start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
+		runnerScript + " runner /opt/symphony/runners/" + runnerTree + " /opt/symphony/runners/claude-code-2.1.337 start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
 	if runs[0] != want {
 		t.Fatalf("exec -d\n got %s\nwant %s", runs[0], want)
 	}
@@ -450,7 +451,7 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 func TestStartRunnerRefusesAVariableNameThatIsNotOne(t *testing.T) {
 	f := setup(t)
 	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
-	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}, RunnerTree: runnerTree})
+	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}, RunnerTree: runnerTree, ClaudeCodeVersion: "2.1.337"})
 	if err == nil || len(f.linesStarting(t, "exec -d ")) != 0 {
 		t.Fatalf("err %v", err)
 	}
@@ -460,9 +461,15 @@ func TestStartRunnerRefusesARunnerTreeThatIsNotOne(t *testing.T) {
 	f := setup(t)
 	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
 	for _, tree := range []string{"", "../etc", strings.Repeat("g", 40)} {
-		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: tree})
+		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: tree, ClaudeCodeVersion: "2.1.337"})
 		if err == nil {
 			t.Errorf("tree %q started", tree)
+		}
+	}
+	for _, version := range []string{"", "../etc", "latest"} {
+		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: runnerTree, ClaudeCodeVersion: version})
+		if err == nil {
+			t.Errorf("Claude Code %q started", version)
 		}
 	}
 	if runs := f.linesStarting(t, "exec "); len(runs) != 0 {

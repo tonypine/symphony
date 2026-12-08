@@ -2,15 +2,20 @@
 #
 # The run image: the container a Linux host runs a remote run in (the host agent's Docker driver,
 # `host_agent/internal/sandbox/docker`). Base tools only: Debian slim with git, mise, Node and pnpm,
-# Claude Code, the libraries ERTS and headless Chromium need, and the Android SDK's emulator with
-# one system image of the image's own architecture, for QA's Android UI adapter
-# (adapters/android-appium). No runner: the host agent fetches the runner release of the run's
-# tree from Symphony (`GET /agent/runner/<tree>/linux-<arch>`), keeps it in its cache and mounts
-# the cache read-only at /opt/symphony/runners, and the driver puts <tree>/bin first on the PATH.
-# The image is tagged by this folder's own git tree, ghcr.io/tonypine/symphony-run:<tree of
-# images/run> (`SymphonyElixir.BuildInfo.run_image/0`): the release workflow builds it only when
-# that tag is not on ghcr yet, so a commit that leaves images/run alone builds no image. A
-# repository's own runtimes come from its manifest through mise at prepare.
+# the libraries ERTS and headless Chromium need, and the Android SDK's emulator with one system
+# image of the image's own architecture, for QA's Android UI adapter (adapters/android-appium).
+# No runner and no Claude Code, so neither an upgrade of Symphony nor one of Claude Code rebuilds
+# the image: the host agent fetches the runner release of the run's tree from Symphony
+# (`GET /agent/runner/<tree>/<platform>`) and the Claude Code version Symphony pins
+# (`SymphonyElixir.ClaudeCode.Release`) from Anthropic's native releases, checks each against the
+# SHA-256 run.start carries, keeps both in its cache and mounts the cache read-only at
+# /opt/symphony/runners; the driver puts <tree>/bin, then claude-code-<version>/bin, first on the
+# PATH. The image is tagged by this folder's own git tree, ghcr.io/tonypine/symphony-run:<tree of
+# images/run> (`SymphonyElixir.BuildInfo.run_image/0`), a private package: CI
+# (.github/workflows/run-image.yml) builds it for linux/amd64 and linux/arm64 on a push of any
+# branch only when that tag is not on ghcr yet, so a commit that leaves images/run alone builds no
+# image, and a host pulls it from ghcr itself with the pull credential Symphony hands over for the
+# run. A repository's own runtimes come from its manifest through mise at prepare.
 #
 #   docker build images/run
 #
@@ -26,7 +31,6 @@ ARG MISE_SHA256_AMD64=144e9d71401f86e975375a1b466e8ee419f2e0c3f7a5d5d217e436545e
 ARG MISE_SHA256_ARM64=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c65365c6
 ARG NODE_VERSION=24
 ARG PNPM_VERSION=12.26.0
-ARG CLAUDE_CODE_VERSION=2.1.337
 ARG ANDROID_CMDLINE_TOOLS_VERSION=11076708
 ARG ANDROID_CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
 ARG ANDROID_API=35
@@ -105,8 +109,6 @@ RUN set -eu; \
 RUN useradd --create-home --uid 1000 --shell /bin/sh runner \
  && mkdir -p /opt/mise/config /work \
  && mise use --global "node@${NODE_VERSION}" "pnpm@${PNPM_VERSION}" \
- && npm install --global --prefix /usr/local "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && npm cache clean --force \
  && mise reshim \
  && chown -R runner:runner /opt/mise /work
 

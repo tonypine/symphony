@@ -834,6 +834,10 @@ defmodule SymphonyElixir.Situation do
     base("waiting_for_build", "No runner build", skip_cause(skip), "It starts once Symphony holds the runner of its build (scripts/build-runner.sh).", skip[:since])
   end
 
+  defp skipped(:no_claude_code, skip, _ctx) do
+    base("paused_by_rule", "No Claude Code", skip_cause(skip), "It starts once the host's agent restarts and fetches it again.", skip[:since])
+  end
+
   defp skipped(:no_pull_credential, skip, _ctx) do
     base("paused_by_rule", "No image pull credential", skip_cause(skip), "It starts once an image pull credential is set in Settings › Infrastructure.", skip[:since])
   end

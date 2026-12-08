@@ -113,7 +113,8 @@ type Machine struct {
 // node: "24", or a permission granted), which places the runs that require it. Platform is what
 // its sandboxes run, as Symphony names a runner tarball (linux-arm64): Symphony sends that
 // platform's runner. RunImages are the run images a host that pulls its own holds: a run on one of
-// them needs no image pull credential.
+// them needs no image pull credential. ClaudeCodeUnavailable are the Claude Code versions the host
+// could not fetch since its agent started: a run that needs one waits rather than come again.
 type Capacity struct {
 	HostKind     string            `json:"host_kind"`
 	Platform     string            `json:"platform,omitempty"`
@@ -121,4 +122,6 @@ type Capacity struct {
 	SlotsUsed    int               `json:"slots_used"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
 	RunImages    []string          `json:"run_images,omitempty"`
+	// ClaudeCodeUnavailable: see Capacity.
+	ClaudeCodeUnavailable []string `json:"claude_code_unavailable,omitempty"`
 }

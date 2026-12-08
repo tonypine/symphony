@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,12 @@ type Runs struct {
 	// fetches a release from Symphony into it.
 	Runners        *runnerrelease.Cache
 	DownloadRunner runnerrelease.Download
+	// DownloadClaudeCode fetches a Claude Code version from Anthropic into the same cache
+	// (runnerrelease.ClaudeCodeDownload).
+	DownloadClaudeCode runnerrelease.Download
+	// Changed, when set, is told when what the host reports changed outside a report (a Claude Code
+	// it could not fetch), so the agent reports it at once rather than at its next pass.
+	Changed func()
 	// PullCredential fetches from Symphony the credential of the pull a run's image needs, when
 	// the host does not hold it (a driver that pulls images: sandbox.ImagePuller).
 	PullCredential PullCredentialSource
@@ -73,6 +80,13 @@ type Runs struct {
 	// steered are the steers that reached their runner. It is held in memory only: after the agent
 	// restarts, a steer Symphony sends again because its ack was lost reaches the runner again.
 	steered map[string]bool
+
+	// unavailableMu guards unavailable apart from mu, as startingMu does starting.
+	unavailableMu sync.Mutex
+	// unavailable are the Claude Code versions the host could not fetch, reported until the agent
+	// restarts (UnavailableClaudeCode): Symphony holds the runs that need one rather than send them
+	// again, and the agent's restart is what tries again.
+	unavailable map[string]bool
 
 	// startingMu guards starting apart from mu, which a run.start holds while it works, so Reported
 	// reads it without waiting.
@@ -88,8 +102,9 @@ type Runs struct {
 type PullCredentialSource func(ctx context.Context, runID string) (sandbox.RegistryCredential, error)
 
 // startCommand is what run.start carries beside its type: the run spec as Symphony built it, the
-// run's token, and the runner: its tree, the platform the host reported, and the SHA-256 of that
-// platform's tarball.
+// run's token, the runner (its tree, the platform the host reported, and the SHA-256 of that
+// platform's tarball) and Claude Code (its version, the platform, and the SHA-256 of that
+// platform's binary).
 type startCommand struct {
 	Spec     json.RawMessage `json:"spec"`
 	RunToken string          `json:"run_token"`
@@ -98,6 +113,11 @@ type startCommand struct {
 		Platform string `json:"platform"`
 		SHA256   string `json:"sha256"`
 	} `json:"runner"`
+	ClaudeCode struct {
+		Version  string `json:"version"`
+		Platform string `json:"platform"`
+		SHA256   string `json:"sha256"`
+	} `json:"claude_code"`
 }
 
 // answerCommand is what an answer carries.
@@ -198,6 +218,9 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, platform, fields.Runner.SHA256, r.DownloadRunner); err != nil {
 		return err
 	}
+	if err := r.fetchClaudeCode(ctx, spec, fields, platform); err != nil {
+		return err
+	}
 	if err := r.pullImage(ctx, spec); err != nil {
 		return err
 	}
@@ -216,7 +239,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
 		return err
 	}
-	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree}); err != nil {
+	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion}); err != nil {
 		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
 	}
 	if err := r.markStarted(spec.RunID); err != nil {
@@ -225,6 +248,60 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
 	r.prune(ctx)
 	return nil
+}
+
+// fetchClaudeCode fetches into the cache the Claude Code version the spec names, for the host's
+// platform. A version the host could not fetch is marked unavailable and reported (Changed): the
+// run is declined, and a later run.start for it is declined at once, with no second download, until
+// the agent restarts.
+func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields startCommand, platform string) error {
+	claudeCode := fields.ClaudeCode
+	if claudeCode.Version != spec.ClaudeCodeVersion {
+		return fmt.Errorf("run.start for run %s names Claude Code %q, its spec %q", spec.RunID, claudeCode.Version, spec.ClaudeCodeVersion)
+	}
+	if claudeCode.Platform != platform {
+		return fmt.Errorf("run.start for run %s carries Claude Code for %q, this host runs %s", spec.RunID, claudeCode.Platform, platform)
+	}
+	if r.claudeCodeUnavailable(claudeCode.Version) {
+		return fmt.Errorf("Claude Code %s could not be fetched on this host since its agent started", claudeCode.Version)
+	}
+	_, err := r.Runners.FetchClaudeCode(ctx, claudeCode.Version, platform, claudeCode.SHA256, r.DownloadClaudeCode)
+	if err != nil && ctx.Err() == nil {
+		r.markClaudeCodeUnavailable(claudeCode.Version)
+	}
+	return err
+}
+
+func (r *Runs) claudeCodeUnavailable(version string) bool {
+	r.unavailableMu.Lock()
+	defer r.unavailableMu.Unlock()
+	return r.unavailable[version]
+}
+
+func (r *Runs) markClaudeCodeUnavailable(version string) {
+	r.unavailableMu.Lock()
+	if r.unavailable == nil {
+		r.unavailable = map[string]bool{}
+	}
+	r.unavailable[version] = true
+	r.unavailableMu.Unlock()
+	if r.Changed != nil {
+		r.Changed()
+	}
+}
+
+// UnavailableClaudeCode are the Claude Code versions the host could not fetch since the agent
+// started, sorted (manifest.Capacity.ClaudeCodeUnavailable). It does not wait on a command being
+// carried out.
+func (r *Runs) UnavailableClaudeCode() []string {
+	r.unavailableMu.Lock()
+	defer r.unavailableMu.Unlock()
+	versions := make([]string, 0, len(r.unavailable))
+	for version := range r.unavailable {
+		versions = append(versions, version)
+	}
+	sort.Strings(versions)
+	return versions
 }
 
 // HostPlatform is the platform of the host's sandboxes, as Symphony names a runner tarball: the
@@ -257,9 +334,9 @@ func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
 	return puller.PullImage(ctx, spec.Image, credential)
 }
 
-// prune drops the runner trees and the run images no sandbox's latest run names: the one just
-// started is the latest of its sandbox, so it stays. What it could not remove is logged and tried
-// again at the next start.
+// prune drops the runner trees, the Claude Code versions and the run images no sandbox's latest run
+// names: the one just started is the latest of its sandbox, so it stays. What it could not remove
+// is logged and tried again at the next start.
 func (r *Runs) prune(ctx context.Context) {
 	var trees, images []string
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
@@ -272,7 +349,7 @@ func (r *Runs) prune(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		trees = append(trees, spec.RunnerTree)
+		trees = append(trees, spec.RunnerTree, runnerrelease.ClaudeCodeFolder(spec.ClaudeCodeVersion))
 		if spec.Image != "" {
 			images = append(images, spec.Image)
 		}

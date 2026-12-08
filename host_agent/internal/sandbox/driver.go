@@ -42,12 +42,14 @@ type Sandbox struct {
 }
 
 // RunStart is what a run's runner starts with: the run spec as Symphony sent it, its environment
-// (the run token and the credentials the spec names), and the runner tree whose release the host
-// fetched into its runner cache (runnerrelease), which the driver starts.
+// (the run token and the credentials the spec names), the runner tree whose release the host
+// fetched into its runner cache (runnerrelease), which the driver starts, and the Claude Code
+// version the host fetched into the same cache, which the driver puts on the runner's PATH.
 type RunStart struct {
-	Spec       []byte
-	Env        map[string]string
-	RunnerTree string
+	Spec              []byte
+	Env               map[string]string
+	RunnerTree        string
+	ClaudeCodeVersion string
 }
 
 // ImagePruner is a driver whose sandboxes run from images it pulls (Docker): PruneImages removes
@@ -120,11 +122,13 @@ type Spec struct {
 	Ticket  Ticket  `json:"ticket"`
 	Image   string  `json:"image"`
 	// RunnerTree names the runner release the run's runner is (runnerrelease).
-	RunnerTree  string   `json:"runner_tree"`
-	Limits      Limits   `json:"limits"`
-	Egress      []string `json:"egress"`
-	Credentials []string `json:"credentials"`
-	APIURL      string   `json:"api_url"`
+	RunnerTree string `json:"runner_tree"`
+	// ClaudeCodeVersion names the Claude Code the run uses (runnerrelease.FetchClaudeCode).
+	ClaudeCodeVersion string   `json:"claude_code_version"`
+	Limits            Limits   `json:"limits"`
+	Egress            []string `json:"egress"`
+	Credentials       []string `json:"credentials"`
+	APIURL            string   `json:"api_url"`
 	// Caches are the repository's lockfiles at the run's commit, each with its SHA-256: each hash
 	// is a cache folder on the host, shared by the sandboxes of the same lockfile.
 	Caches   []Cache `json:"caches"`

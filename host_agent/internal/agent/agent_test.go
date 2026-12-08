@@ -369,6 +369,45 @@ func TestTheHeartbeatSaysWhatTheHostIsDoingWhenThePassIsQuiet(t *testing.T) {
 	}
 }
 
+func TestAClaudeCodeTheHostCouldNotFetchIsReportedAtOnce(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	a.Sandboxes = &sandboxes{}
+	a.Runners = cachedRunner(t)
+	a.Interval = time.Hour
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		a.beat(ctx)
+		close(done)
+	}()
+	a.runs.markClaudeCodeUnavailable("2.1.337")
+	// A second ask while one waits is covered by it.
+	a.askReport()
+	a.askReport()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fake.mu.Lock()
+		var last manifest.Report
+		if len(fake.reports) > 0 {
+			last = fake.reports[len(fake.reports)-1]
+		}
+		fake.mu.Unlock()
+		if last.Capacity != nil && reflect.DeepEqual(last.Capacity.ClaudeCodeUnavailable, []string{"2.1.337"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no report of the unavailable Claude Code: %+v", last.Capacity)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
 func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 	fake := &symphony{manifest: "{not json"}
 	a, logs := setup(t, fake, &docker{})
@@ -382,7 +421,8 @@ func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 }
 
 var twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\",\"run_token\":\"rt\",\"spec\":" + runSpec +
-	",\"runner\":{\"tree\":\"" + runnerTree + "\",\"platform\":\"" + testPlatform + "\",\"sha256\":\"" + strings.Repeat("0", 64) + "\"}}\n\n" +
+	",\"runner\":{\"tree\":\"" + runnerTree + "\",\"platform\":\"" + testPlatform + "\",\"sha256\":\"" + strings.Repeat("0", 64) + "\"}" +
+	",\"claude_code\":{\"version\":\"2.1.337\",\"platform\":\"" + testPlatform + "\",\"sha256\":\"" + strings.Repeat("0", 64) + "\"}}\n\n" +
 	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\",\"answer\":{\"text\":\"yes\"}}\n\n"
 
 func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCapacity(t *testing.T) {
@@ -458,6 +498,16 @@ func cachedRunner(t *testing.T) *runnerrelease.Cache {
 	}
 	// The digest twoCommands' run.start carries.
 	if err := os.WriteFile(filepath.Join(cache.Folder(runnerTree), ".sha256"), []byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(cache.Folder(runnerrelease.ClaudeCodeFolder("2.1.337")), runnerrelease.ClaudeCodeExecutable)
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.Folder(runnerrelease.ClaudeCodeFolder("2.1.337")), ".sha256"), []byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return cache

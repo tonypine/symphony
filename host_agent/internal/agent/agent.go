@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,8 +45,11 @@ type Agent struct {
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
 	Sandboxes sandbox.Driver
-	// Runners is the runner cache the driver starts runners from, filled from Symphony.
-	Runners *runnerrelease.Cache
+	// Runners is the runner cache the driver starts runners from, filled from Symphony, and the
+	// Claude Code versions its runs use, filled from Anthropic with DownloadClaudeCode
+	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
+	Runners            *runnerrelease.Cache
+	DownloadClaudeCode runnerrelease.Download
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
 	MaxSlots int
 	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
@@ -74,6 +78,8 @@ type Agent struct {
 	lastManifest  string
 	machine       machineState
 	heartbeat     heartbeat
+	// reportNow asks the heartbeat to report at once (askReport).
+	reportNow chan struct{}
 }
 
 // heartbeat is what the host last said of its environments and when it last reported, so a pass
@@ -158,9 +164,15 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
+	downloadClaudeCode := a.DownloadClaudeCode
+	if downloadClaudeCode == nil {
+		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
+	}
+	a.reportNow = make(chan struct{}, 1)
 	a.runs = &Runs{
-		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner,
+		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
+		Changed: a.askReport,
 	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
@@ -243,7 +255,7 @@ func (a *Agent) apply(ctx context.Context, m manifest.Manifest, changed bool) er
 	return a.applier.Apply(ctx, m, changed)
 }
 
-// beat runs Heartbeat every Interval until ctx ends.
+// beat runs Heartbeat every Interval until ctx ends, and reports at once when asked (askReport).
 func (a *Agent) beat(ctx context.Context) {
 	for {
 		select {
@@ -251,7 +263,18 @@ func (a *Agent) beat(ctx context.Context) {
 			return
 		case <-time.After(a.Interval):
 			a.Heartbeat(ctx, time.Now())
+		case <-a.reportNow:
+			a.Heartbeat(ctx, time.Now().Add(a.Interval))
 		}
+	}
+}
+
+// askReport asks the heartbeat to report now: what the host reports changed between passes. A
+// request already waiting covers it.
+func (a *Agent) askReport() {
+	select {
+	case a.reportNow <- struct{}{}:
+	default:
 	}
 }
 
@@ -368,6 +391,7 @@ func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
 		}
 		capacity.RunImages = images
 	}
+	capacity.ClaudeCodeUnavailable = a.runs.UnavailableClaudeCode()
 }
 
 func readText(path string) (string, error) {

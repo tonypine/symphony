@@ -1180,12 +1180,14 @@ defmodule SymphonyElixir.Infrastructure do
   defp capacity(_capacity), do: nil
 
   # What picks a run's runner and image on the host: the platform its sandboxes run, one of its
-  # kind's runner platforms (`RunnerTarball.platforms/1`), and the run images it holds. A platform
-  # that is not one is left out, and the host's runs wait for one.
+  # kind's runner platforms (`RunnerTarball.platforms/1`), the run images it holds, and the Claude
+  # Code versions it could not fetch since its agent started. A platform that is not one is left
+  # out, and the host's runs wait for one.
   defp runner_facts(kind, capacity) do
     platform = attr(capacity, :platform)
     images = for image <- List.wrap(attr(capacity, :run_images)), is_binary(image), do: image
-    facts = %{"run_images" => images}
+    unavailable = for version <- List.wrap(attr(capacity, :claude_code_unavailable)), is_binary(version), do: version
+    facts = %{"run_images" => images, "claude_code_unavailable" => unavailable}
     if platform in RunnerTarball.platforms(kind), do: Map.put(facts, "platform", platform), else: facts
   end
 

@@ -20,7 +20,8 @@
     "slots_total": 2,
     "slots_used": 1,
     "capabilities": {"node": "24", "android-emulator": "kvm"},
-    "run_images": ["ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"]
+    "run_images": ["ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"],
+    "claude_code_unavailable": ["2.1.300"]
   },
   "runs": [
     {"run_id": "run-starting", "starting": true, "runner_gone": false},

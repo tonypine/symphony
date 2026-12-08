@@ -35,6 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   """
 
   alias SymphonyElixir.{BuildInfo, PhaseSteps, RepoManifest, RunKind, RunStore, StepList, TicketEvents}
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
@@ -64,6 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             egress: [],
             image: nil,
             runner_tree: nil,
+            claude_code_version: nil,
             credentials: [],
             caches: [],
             adapters: [],
@@ -95,6 +97,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           egress: [String.t()],
           image: String.t() | nil,
           runner_tree: String.t() | nil,
+          claude_code_version: String.t() | nil,
           credentials: [String.t()],
           caches: [%{path: String.t(), sha256: String.t()}],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
@@ -143,7 +146,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
   (`cpus`, `memory_mb`) are required. `runner_tree` defaults to this build's
-  (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, and `image` to
+  (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, `claude_code_version`
+  to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
   (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
   `model` and `effort`; anything else it carries is left out), `egress`,
@@ -177,6 +181,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       egress: Keyword.get(opts, :egress, []),
       image: Keyword.get_lazy(opts, :image, &BuildInfo.run_image/0),
       runner_tree: runner_tree,
+      claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),

@@ -14,11 +14,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `run.dispatched` with the host, and sends `run.start` with the spec, the token, the dependency
   caches and the runner the host fetches from Symphony (`runner`: this build's runner tree, the
   platform the host reported, `capacity.platform`, and the SHA-256 of that platform's tarball,
-  `SymphonyElixir.Infrastructure.RunnerTarball`) down the host's command stream. When the event or the command fails, the spec and the
+  `SymphonyElixir.Infrastructure.RunnerTarball`) and the Claude Code the host fetches from
+  Anthropic (`claude_code`: the pinned version, the platform and its binary's SHA-256) down the
+  host's command stream. When the event or the command fails, the spec and the
   token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes,
   a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
   are all full, a host that reports no platform (`:no_platform`), a runner tarball Symphony does
-  not hold for the host's platform (`{:no_runner, platforms}`) and a run image the host does not
+  not hold for the host's platform (`{:no_runner, platforms}`), a Claude Code the host could not
+  fetch (`:no_claude_code`: the host reports the pinned version unavailable,
+  `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
   hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
   host pulls it with the credential Symphony hands over,
   `SymphonyElixir.Infrastructure.image_pull_credential/2`) hold the ticket (`hold/2` reads which,
@@ -45,6 +49,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   require Logger
 
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RunnerLoss, RunSpec, RunToken}
@@ -65,6 +70,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | :no_platform
           | {:no_runner, [String.t()]}
+          | :no_claude_code
           | :no_pull_credential
   @type held ::
           :no_manifest
@@ -73,6 +79,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | :no_platform
           | {:no_runner, [String.t()]}
+          | :no_claude_code
           | :no_pull_credential
 
   @doc """
@@ -105,7 +112,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       encoded = RunSpec.encode(spec)
 
       with :ok <- RunStore.put_run_spec(run_id, encoded) do
-        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner})
+        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code})
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
@@ -133,7 +140,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_manifest`,
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
   `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platforms}` (the
-  placed host's platform, whose runner tarball of this build Symphony does not hold) or
+  placed host's platform, whose runner tarball of this build Symphony does not hold),
+  `:no_claude_code` (the placed host could not fetch the pinned Claude Code) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
   it is set); nil when it can go, and when the repository cannot be read, which its dispatch
   then reports. Option `base_commit`: the base commit the caller read for this pass
@@ -346,10 +354,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)),
          capacity = Infrastructure.host_capacity(host_id),
          {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity),
+         {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
          :ok <- image_pull(image, capacity) do
       place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
-      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, image: image})}
+      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
   end
 
@@ -368,6 +377,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
       _unreported ->
         {:held, :no_platform}
+    end
+  end
+
+  # What `run.start` names of Claude Code: the pinned version, the host's platform and that
+  # platform's binary's SHA-256 (`SymphonyElixir.ClaudeCode.Release`). The host downloads it from
+  # Anthropic and caches it beside the runner. A host that could not fetch this version reports it
+  # (`capacity.claude_code_unavailable`) until its agent restarts: the run waits rather than reach a
+  # host that would fail it again.
+  defp claude_code(platform, capacity) do
+    with {:ok, claude_code} <- Release.for_platform(platform),
+         false <- claude_code.version in Map.get(capacity, "claude_code_unavailable", []) do
+      {:ok, claude_code}
+    else
+      _unavailable -> {:held, :no_claude_code}
     end
   end
 
@@ -523,6 +546,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       limits: Keyword.get(opts, :limits, @default_limits),
       image: place.image,
       runner_tree: place.runner.tree,
+      claude_code_version: place.claude_code.version,
       prompt: prompt(kind, opts[:prompt], place.manifest),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),

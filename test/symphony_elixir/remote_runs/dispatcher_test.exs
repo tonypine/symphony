@@ -5,6 +5,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
   alias SymphonyElixir.Linear.Issue
@@ -72,9 +73,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                {:ok, "run-1"}
 
       assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"} = start}
-      %{spec: spec, run_token: token, caches: caches, runner: runner} = start
+      %{spec: spec, run_token: token, caches: caches, runner: runner, claude_code: claude_code} = start
       assert RunToken.verify("run-1", token) == :ok
       assert runner == %{tree: BuildInfo.runner_tree(), platform: "linux-arm64", sha256: sha256("runner linux-arm64")}
+      assert {:ok, ^claude_code} = Release.for_platform("linux-arm64")
+      assert %{version: version, sha256: <<_::binary-size(64)>>} = claude_code
       assert caches == [%{path: "yarn.lock", sha256: :sha256 |> :crypto.hash("lock\n") |> Base.encode16(case: :lower)}]
 
       assert RunStore.get_run_spec("run-1") == spec
@@ -85,6 +88,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
+      assert spec.claude_code_version == version
       assert spec.image == BuildInfo.run_image()
       refute spec |> Jason.encode!() |> String.contains?(token)
 
@@ -212,6 +216,23 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket) == :no_platform
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_runner}
+    end
+
+    test "a run waits while its host could not fetch the pinned Claude Code, and goes once its agent no longer reports it" do
+      host_id = host!("linux", 2, 0, %{}, claude_code_unavailable: [Release.version(), "1.0.0"])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_claude_code}
+      assert Dispatcher.hold(@ticket) == :no_claude_code
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host could not fetch Claude Code #{Release.version()}", :no_claude_code}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      # Another version it could not fetch holds nothing: the run names the pinned one.
+      report_facts!(host_id, claude_code_unavailable: ["1.0.0"])
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", claude_code: %{platform: "linux-arm64"}}}
     end
 
     test "a run on a host without the private run image waits for an image pull credential, never on a host that holds it" do
@@ -617,12 +638,26 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
-    {platform, images} = if host_kind == "linux", do: {"linux-arm64", [BuildInfo.run_image()]}, else: {"darwin-arm64", []}
-    platform = Keyword.get(facts, :platform, platform)
-    runner_facts = %{platform: platform, run_images: Keyword.get(facts, :run_images, images)}
-    capacity = Map.merge(%{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}, runner_facts)
-    {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
+    report_facts!(host.id, [host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities] ++ facts)
     host.id
+  end
+
+  # Reports host `host_id` with its kind's usual facts, overridden by `facts`.
+  defp report_facts!(host_id, facts) do
+    host_kind = Keyword.get(facts, :host_kind, "linux")
+    {platform, images} = if host_kind == "linux", do: {"linux-arm64", [BuildInfo.run_image()]}, else: {"darwin-arm64", []}
+
+    capacity = %{
+      host_kind: host_kind,
+      slots_total: Keyword.get(facts, :slots_total, 2),
+      slots_used: Keyword.get(facts, :slots_used, 0),
+      capabilities: Keyword.get(facts, :capabilities, %{}),
+      platform: Keyword.get(facts, :platform, platform),
+      run_images: Keyword.get(facts, :run_images, images),
+      claude_code_unavailable: Keyword.get(facts, :claude_code_unavailable, [])
+    }
+
+    {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
   end
 
   # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture

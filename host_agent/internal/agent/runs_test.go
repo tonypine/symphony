@@ -150,7 +150,7 @@ func (s *secrets) fetch(_ context.Context, runID, name string) (string, error) {
 // runnerTree is the runner tree of the specs; runnerTarball is its release, as Symphony serves it.
 var runnerTree = strings.Repeat("a", 40)
 
-const runSpec = `{"run_id":"run-1","ticket":{"repo_key":"formbricks","issue_id":"SY-1"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limits":{"cpus":2,"memory_mb":4096},"credentials":["CLAUDE_CODE_OAUTH_TOKEN"],"api_url":"https://symphony.tail.ts.net/api/v1/runs/run-1","manifest":{"toolchain":{"secrets":["DATABASE_URL"]}}}`
+const runSpec = `{"run_id":"run-1","ticket":{"repo_key":"formbricks","issue_id":"SY-1"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","claude_code_version":"2.1.337","limits":{"cpus":2,"memory_mb":4096},"credentials":["CLAUDE_CODE_OAUTH_TOKEN"],"api_url":"https://symphony.tail.ts.net/api/v1/runs/run-1","manifest":{"toolchain":{"secrets":["DATABASE_URL"]}}}`
 
 func command(t *testing.T, fields map[string]any) commands.Command {
 	t.Helper()
@@ -169,11 +169,13 @@ func command(t *testing.T, fields map[string]any) commands.Command {
 func start(t *testing.T, runID, spec string) commands.Command {
 	t.Helper()
 	var named struct {
-		RunnerTree string `json:"runner_tree"`
+		RunnerTree        string `json:"runner_tree"`
+		ClaudeCodeVersion string `json:"claude_code_version"`
 	}
 	_ = json.Unmarshal([]byte(spec), &named)
 	runner := map[string]any{"tree": named.RunnerTree, "platform": testPlatform, "sha256": runnerDigest(t)}
-	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value", "runner": runner})
+	claudeCode := map[string]any{"version": named.ClaudeCodeVersion, "platform": testPlatform, "sha256": claudeCodeDigest}
+	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value", "runner": runner, "claude_code": claudeCode})
 }
 
 // testPlatform is the platform the tests' runner cache is for.
@@ -202,10 +204,30 @@ func runnerDigest(t *testing.T) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// downloads is a fake GET /agent/runner: it serves runnerTarball and keeps what it was asked.
+// claudeCodeBinary is the tests' Claude Code: no test downloads the real one.
+var claudeCodeBinary = []byte("#!/bin/sh\necho fake claude\n")
+
+var claudeCodeDigest = func() string {
+	sum := sha256.Sum256(claudeCodeBinary)
+	return hex.EncodeToString(sum[:])
+}()
+
+// downloads is a fake GET /agent/runner and a fake of Anthropic's releases: it serves
+// runnerTarball and claudeCodeBinary, fails Claude Code while failClaudeCode is set, and keeps what
+// it was asked.
 type downloads struct {
-	t     *testing.T
-	asked []string
+	t              *testing.T
+	asked          []string
+	failClaudeCode bool
+}
+
+func (d *downloads) claudeCode(_ context.Context, version, platform string, into io.Writer) error {
+	d.asked = append(d.asked, "claude "+version+" "+platform)
+	if d.failClaudeCode {
+		return errors.New("GET claude: 503 Service Unavailable")
+	}
+	_, err := into.Write(claudeCodeBinary)
+	return err
 }
 
 func (d *downloads) download(_ context.Context, tree, platform string, into io.Writer) error {
@@ -225,7 +247,7 @@ func newRuns(t *testing.T, dir string) (*Runs, *sandboxes, *secrets, *bytes.Buff
 	runners := &runnerrelease.Cache{Root: filepath.Join(dir, "runners")}
 	fetch := &downloads{t: t}
 	return &Runs{
-		Sandboxes: driver, Runners: runners, DownloadRunner: fetch.download,
+		Sandboxes: driver, Runners: runners, DownloadRunner: fetch.download, DownloadClaudeCode: fetch.claudeCode,
 		Secret: source.fetch, Dir: dir, Log: log.New(&logs, "", 0),
 	}, driver, source, &logs
 }
@@ -249,6 +271,9 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	}
 	if _, err := os.Stat(filepath.Join(runs.Runners.Folder(runnerTree), runnerrelease.Executable)); err != nil {
 		t.Fatalf("the runner was not fetched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(runs.Runners.Folder(runnerrelease.ClaudeCodeFolder("2.1.337")), runnerrelease.ClaudeCodeExecutable)); err != nil || started.ClaudeCodeVersion != "2.1.337" {
+		t.Fatalf("Claude Code %q was not fetched: %v", started.ClaudeCodeVersion, err)
 	}
 	want := map[string]string{
 		"SYMPHONY_RUN_TOKEN":      "rt-value",
@@ -279,7 +304,7 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t *testing.T) {
 	runs, driver, _, _ := newRuns(t, t.TempDir())
 	ctx := context.Background()
-	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limits":{"cpus":2,"memory_mb":4096}}`
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","claude_code_version":"2.1.337","limits":{"cpus":2,"memory_mb":4096}}`
 
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
@@ -736,7 +761,7 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	dir := t.TempDir()
 	runs, driver, _, _ := newRuns(t, dir)
 	ctx := context.Background()
-	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096},"runner_tree":"` + runnerTree + `"}`
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096},"runner_tree":"` + runnerTree + `","claude_code_version":"2.1.337"}`
 	if got := runs.Reported(ctx, time.Now()); len(got) != 0 || got == nil {
 		t.Fatalf("no run: %v", got)
 	}
@@ -785,7 +810,7 @@ func TestAStartedRunKeepsOnlyTheRunnerTreesAndImagesOfTheSandboxesLatestRuns(t *
 	runs, driver, _, _ := newRuns(t, t.TempDir())
 	ctx := context.Background()
 	otherTree := strings.Repeat("b", 40)
-	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request"},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:def","runner_tree":"` + otherTree + `","limits":{"cpus":2,"memory_mb":4096}}`
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request"},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:def","runner_tree":"` + otherTree + `","claude_code_version":"2.1.300","limits":{"cpus":2,"memory_mb":4096}}`
 
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
@@ -793,9 +818,9 @@ func TestAStartedRunKeepsOnlyTheRunnerTreesAndImagesOfTheSandboxesLatestRuns(t *
 	if err := runs.Handle(ctx, start(t, "pr-formbricks-7-1", pullRequestSpec)); err != nil {
 		t.Fatal(err)
 	}
-	for _, tree := range []string{runnerTree, otherTree} {
-		if _, err := os.Stat(runs.Runners.Folder(tree)); err != nil {
-			t.Fatalf("runner %s is not kept: %v", tree, err)
+	for _, name := range []string{runnerTree, otherTree, runnerrelease.ClaudeCodeFolder("2.1.337"), runnerrelease.ClaudeCodeFolder("2.1.300")} {
+		if _, err := os.Stat(runs.Runners.Folder(name)); err != nil {
+			t.Fatalf("%s is not kept: %v", name, err)
 		}
 	}
 	if got := driver.keptImages[len(driver.keptImages)-1]; !reflect.DeepEqual(sorted(got), []string{"run:abc", "run:def"}) {
@@ -810,14 +835,74 @@ func TestAStartedRunKeepsOnlyTheRunnerTreesAndImagesOfTheSandboxesLatestRuns(t *
 	if err := runs.Handle(ctx, start(t, "run-2", secondRunSpec)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(runs.Runners.Folder(otherTree)); !os.IsNotExist(err) {
-		t.Fatalf("runner %s is still kept: %v", otherTree, err)
+	for _, name := range []string{otherTree, runnerrelease.ClaudeCodeFolder("2.1.300")} {
+		if _, err := os.Stat(runs.Runners.Folder(name)); !os.IsNotExist(err) {
+			t.Fatalf("%s is still kept: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(runs.Runners.Folder(runnerrelease.ClaudeCodeFolder("2.1.337"))); err != nil {
+		t.Fatalf("the Claude Code of the ticket's run is gone: %v", err)
 	}
 	if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err != nil {
 		t.Fatalf("runner %s is gone: %v", runnerTree, err)
 	}
 	if got := driver.keptImages[len(driver.keptImages)-1]; !reflect.DeepEqual(got, []string{"run:abc"}) {
 		t.Fatalf("images kept %v", got)
+	}
+}
+
+func TestAClaudeCodeTheHostCannotFetchDeclinesTheRunOnceAndIsReportedUntilTheAgentRestarts(t *testing.T) {
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	fetch := &downloads{t: t, failClaudeCode: true}
+	runs.DownloadRunner, runs.DownloadClaudeCode = fetch.download, fetch.claudeCode
+	changed := 0
+	runs.Changed = func() { changed++ }
+	ctx := context.Background()
+
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503") {
+		t.Fatalf("err %v", err)
+	}
+	if got := runs.UnavailableClaudeCode(); !reflect.DeepEqual(got, []string{"2.1.337"}) || changed != 1 {
+		t.Fatalf("unavailable %v, %d changes", got, changed)
+	}
+	// Sent again, the run is declined at once: no second download, no loop.
+	if err := runs.Handle(ctx, start(t, "run-2", strings.Replace(runSpec, `"run-1"`, `"run-2"`, 1))); !declined(err) || !strings.Contains(err.Error(), "could not be fetched on this host since its agent started") {
+		t.Fatalf("err %v", err)
+	}
+	claudeAsked := 0
+	for _, asked := range fetch.asked {
+		if strings.HasPrefix(asked, "claude ") {
+			claudeAsked++
+		}
+	}
+	if claudeAsked != 1 || len(driver.started) != 0 || !strings.Contains(logs.String(), "declined") {
+		t.Fatalf("asked %v, started %d", fetch.asked, len(driver.started))
+	}
+
+	// The agent's restart (a new Runs) tries again.
+	again, _, _, _ := newRuns(t, t.TempDir())
+	if len(again.UnavailableClaudeCode()) != 0 {
+		t.Fatal("a restarted agent still reports the version unavailable")
+	}
+	if err := again.Handle(ctx, start(t, "run-3", strings.Replace(runSpec, `"run-1"`, `"run-3"`, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	// A run.start whose Claude Code is not its spec's, or not for this host, is declined and marks nothing.
+	runs, _, _, _ = newRuns(t, t.TempDir())
+	command := start(t, "run-1", runSpec)
+	for name, data := range map[string]string{
+		"another version":  strings.Replace(string(command.Data), `"version":"2.1.337"`, `"version":"2.1.300"`, 1),
+		"another platform": strings.Replace(string(command.Data), `"platform":"linux-amd64","sha256":"`+claudeCodeDigest, `"platform":"linux-arm64","sha256":"`+claudeCodeDigest, 1),
+	} {
+		other := command
+		other.Data = []byte(data)
+		if err := runs.Handle(ctx, other); !declined(err) || !strings.Contains(err.Error(), "Claude Code") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(runs.UnavailableClaudeCode()) != 0 {
+		t.Fatalf("a refused command marked %v", runs.UnavailableClaudeCode())
 	}
 }
 

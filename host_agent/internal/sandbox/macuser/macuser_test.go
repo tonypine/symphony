@@ -368,7 +368,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	}
 	f.resetArgv()
 	tree := strings.Repeat("a", 40)
-	start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "oauth-value"}, RunnerTree: tree}
+	start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "oauth-value"}, RunnerTree: tree, ClaudeCodeVersion: "2.1.337"}
 	if err := f.driver.StartRunner(context.Background(), box, start); err != nil {
 		t.Fatal(err)
 	}
@@ -402,17 +402,20 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("no %s in\n%s", want, env)
 		}
 	}
-	if !strings.Contains(env, "\nPATH=/opt/symphony/runners/"+tree+"/bin:") {
+	if !strings.Contains(env, "\nPATH=/opt/symphony/runners/"+tree+"/bin:/opt/symphony/runners/claude-code-2.1.337/bin:") {
 		t.Fatalf("the release's bin/ is not first on the PATH:\n%s", env)
 	}
 	if !strings.Contains(env, "HTTPS_PROXY=http://127.0.0.1:") || strings.Contains(env, "AGENT_ONLY_SECRET") {
 		t.Fatalf("env\n%s", env)
 	}
-	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Env: map[string]string{"A=B": "x"}, RunnerTree: tree}); err == nil {
+	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Env: map[string]string{"A=B": "x"}, RunnerTree: tree, ClaudeCodeVersion: "2.1.337"}); err == nil {
 		t.Fatal("a bad variable name was passed")
 	}
 	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{RunnerTree: "../runner"}); err == nil {
 		t.Fatal("a runner tree that is not one was started")
+	}
+	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{RunnerTree: tree, ClaudeCodeVersion: "../2.1.337"}); err == nil {
+		t.Fatal("a Claude Code version that is not one was started")
 	}
 }
 

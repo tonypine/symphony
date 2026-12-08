@@ -344,6 +344,9 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	if err := runnerrelease.CheckTree(start.RunnerTree); err != nil {
 		return err
 	}
+	if err := runnerrelease.CheckClaudeCodeVersion(start.ClaudeCodeVersion); err != nil {
+		return err
+	}
 	names := make([]string, 0, len(start.Env))
 	for name := range start.Env {
 		if !sandbox.IsVariableName(name) {
@@ -368,16 +371,17 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		env = append(env, name+"="+start.Env[name])
 	}
 	args = append(args, container, "sh", "-c", runnerScript, "runner", runnersDir+"/"+start.RunnerTree,
-		"start", "--spec", specPath, "--control", controlDir+"/"+controlSocket)
+		runnersDir+"/"+runnerrelease.ClaudeCodeFolder(start.ClaudeCodeVersion), "start", "--spec", specPath, "--control", controlDir+"/"+controlSocket)
 	if _, err := run(ctx, env, nil, args...); err != nil {
 		return fmt.Errorf("starting the runner: %w", err)
 	}
 	return nil
 }
 
-// runnerScript puts the release's bin/ ($1) first on the image's PATH, so symphony_runner is on it
-// for the runner and what it starts, and runs the runner with the rest of the arguments.
-const runnerScript = `release="$1"; shift; PATH="$release/bin:$PATH"; export PATH; exec symphony_runner "$@"`
+// runnerScript puts the release's bin/ ($1), then Claude Code's ($2), first on the image's PATH, so
+// symphony_runner and claude are on it for the runner and what it starts (the image holds no Claude
+// Code), and runs the runner with the rest of the arguments.
+const runnerScript = `release="$1"; claude="$2"; shift 2; PATH="$release/bin:$claude/bin:$PATH"; export PATH; exec symphony_runner "$@"`
 
 // PruneImages removes the run images (RunImageRepository) no container uses and keep does not name:
 // a host keeps only the images its sandboxes run.

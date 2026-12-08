@@ -149,6 +149,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{last_report: %{"capacity" => capacity}} = Store.read(fn -> Store.get(Host, host_id) end)
       refute Map.has_key?(capacity, "platform")
       assert capacity["run_images"] == ["ghcr.io/tonypine/symphony-run:x"]
+      assert capacity["claude_code_unavailable"] == ["2.1.300"]
+
+      unavailable = put_in(report, ["capacity", "claude_code_unavailable"], ["2.1.337", 9])
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", unavailable, credential) |> json_response(200)
+      assert %{last_report: %{"capacity" => %{"claude_code_unavailable" => ["2.1.337"]}}} = Store.read(fn -> Store.get(Host, host_id) end)
 
       odd_capacity = Map.put(report, "capacity", %{"host_kind" => "windows", "slots_total" => 2, "slots_used" => 0})
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_capacity, credential) |> json_response(200)
