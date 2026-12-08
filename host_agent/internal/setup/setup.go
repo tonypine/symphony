@@ -4,11 +4,13 @@
 // Both go to Symphony through the agent, which keeps nothing Symphony has not taken: an unreachable
 // Symphony changes nothing. A request whose Host is not the page's own address, or a form posted
 // from another origin, is refused, so no other page the person opens can pair or change the machine.
-// The page has the Mac app's look (webui).
+// The page has the Mac app's look (webui). A form posted with `Accept: application/json` (the
+// installer's window pairs this way) is answered 204, or 422 with the refusal as JSON (Refusal).
 package setup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -37,6 +39,23 @@ type Page struct {
 // Unreachable is what the page says when Symphony does not answer.
 const Unreachable = "Symphony unreachable"
 
+// Refusal is a form's refusal as a JSON answer: Code is Symphony's error code (expired, used,
+// unknown, too_many_attempts...) or one of the page's own (RefusedNoCode, RefusedAlreadyPaired,
+// RefusedInvalid, RefusedUnreachable, RefusedOther), Message what the page says.
+type Refusal struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// The page's own refusal codes.
+const (
+	RefusedNoCode        = "no_code"
+	RefusedAlreadyPaired = "already_paired"
+	RefusedInvalid       = "invalid"
+	RefusedUnreachable   = "unreachable"
+	RefusedOther         = "other"
+)
+
 // Handler serves GET /setup, POST /setup/pair and POST /setup/settings.
 func (p Page) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -48,25 +67,29 @@ func (p Page) Handler() http.Handler {
 		}
 		p.render(w, http.StatusOK, "")
 	})
-	mux.HandleFunc("/setup/pair", p.post(func(r *http.Request) string {
+	mux.HandleFunc("/setup/pair", p.post(func(r *http.Request) *Refusal {
 		code := strings.TrimSpace(r.PostFormValue("code"))
 		if code == "" {
-			return "Type the code Symphony shows."
+			return &Refusal{Code: RefusedNoCode, Message: "Type the code Symphony shows."}
 		}
-		return problem(p.Machine.Pair(r.Context(), code))
+		if p.Machine.Paired() {
+			return &Refusal{Code: RefusedAlreadyPaired, Message: "This machine is paired already."}
+		}
+		return refusal(p.Machine.Pair(r.Context(), code))
 	}))
-	mux.HandleFunc("/setup/settings", p.post(func(r *http.Request) string {
+	mux.HandleFunc("/setup/settings", p.post(func(r *http.Request) *Refusal {
 		settings, ok := formSettings(r)
 		if !ok {
-			return "Cores, memory and disk are whole numbers."
+			return &Refusal{Code: RefusedInvalid, Message: "Cores, memory and disk are whole numbers."}
 		}
-		return problem(p.Machine.ChangeVMSettings(r.Context(), settings))
+		return refusal(p.Machine.ChangeVMSettings(r.Context(), settings))
 	}))
 	return p.sameMachineOnly(mux)
 }
 
-// post is a form's action: done, back to the page; refused, the page again with why.
-func (p Page) post(act func(r *http.Request) string) http.HandlerFunc {
+// post is a form's action: done, back to the page; refused, the page again with why. Asked for
+// JSON: 204, or 422 with the Refusal.
+func (p Page) post(act func(r *http.Request) *Refusal) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -77,8 +100,20 @@ func (p Page) post(act func(r *http.Request) string) http.HandlerFunc {
 			http.Error(w, "a form from another page", http.StatusForbidden)
 			return
 		}
-		if why := act(r); why != "" {
-			p.render(w, http.StatusUnprocessableEntity, why)
+		why := act(r)
+		if r.Header.Get("Accept") == "application/json" {
+			w.Header().Set("Cache-Control", "no-store")
+			if why == nil {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(why)
+			return
+		}
+		if why != nil {
+			p.render(w, http.StatusUnprocessableEntity, why.Message)
 			return
 		}
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
@@ -97,23 +132,27 @@ func (p Page) sameMachineOnly(next http.Handler) http.Handler {
 	})
 }
 
-// problem is what the page says of err: nothing when it is nil, Symphony's own words when it
-// refused, Unreachable when it did not answer (or a proxy in front of it answered for it).
-func problem(err error) string {
+// refusal is what the page says of err: nothing when it is nil, Symphony's own code and words when
+// it refused, Unreachable when it did not answer (or a proxy in front of it answered for it).
+func refusal(err error) *Refusal {
 	var refused *channel.RefusedError
 	var unanswered *url.Error
+	code := RefusedOther
+	if errors.As(err, &refused) && refused.Code != "" {
+		code = refused.Code
+	}
 	switch {
 	case err == nil:
-		return ""
+		return nil
 	case errors.As(err, &refused) && refused.Message != "":
-		return refused.Message
+		return &Refusal{Code: code, Message: refused.Message}
 	case errors.As(err, &refused) && refused.Status < http.StatusInternalServerError:
-		return refused.Error()
+		return &Refusal{Code: code, Message: refused.Error()}
 	case errors.As(err, &refused), errors.As(err, &unanswered):
-		return Unreachable
+		return &Refusal{Code: RefusedUnreachable, Message: Unreachable}
 	}
 	text := err.Error()
-	return strings.ToUpper(text[:1]) + text[1:] + "."
+	return &Refusal{Code: code, Message: strings.ToUpper(text[:1]) + text[1:] + "."}
 }
 
 func formSettings(r *http.Request) (channel.Settings, bool) {

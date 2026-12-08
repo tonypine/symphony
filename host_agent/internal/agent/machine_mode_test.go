@@ -208,12 +208,16 @@ func TestAVMThatCannotBePreparedIsReportedAndTriedAgainLater(t *testing.T) {
 	if report.HostVM.State != "Missing" || !strings.Contains(report.Error, "qemu-img") {
 		t.Fatalf("report = %+v", report)
 	}
+	// The installer's window shows it on the step the agent stopped at.
+	if snapshot := a.Board.Snapshot(); !strings.Contains(snapshot.VMError, "qemu-img") || snapshot.VMStage != nil {
+		t.Fatalf("board = %+v", snapshot)
+	}
 
 	PrepareRetry = 0
 	vm.fail = nil
 	a.PrepareVM(context.Background())
 	a.MachinePass(context.Background())
-	if strings.Count(vm.seen(), "create") != 2 || fake.reports[len(fake.reports)-1].Error != "" {
+	if strings.Count(vm.seen(), "create") != 2 || fake.reports[len(fake.reports)-1].Error != "" || a.Board.Snapshot().VMError != "" {
 		t.Fatalf("calls = %s, report %+v", vm.seen(), fake.reports[len(fake.reports)-1])
 	}
 	if strings.Count(vm.seen(), "create") != 2 {

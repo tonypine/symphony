@@ -213,3 +213,29 @@ func TestServeListensOnLoopbackOnly(t *testing.T) {
 		t.Fatal("the page's address is the loopback")
 	}
 }
+
+// The steps of making the host VM, and why it could not be made, are on the board for the
+// installer's window; the stage ends when the agent is done with the VM.
+func TestTheBoardKeepsTheHostVMsStageAndError(t *testing.T) {
+	board := NewBoard("0.4.0")
+	board.Doing("Creating VM")
+	board.AtVMStage("downloading_image", 300, 700)
+	board.SawVMError("the cloud image: offline")
+	snapshot := board.Snapshot()
+	if snapshot.VMStage == nil || *snapshot.VMStage != (VMStage{Name: "downloading_image", Done: 300, Total: 700}) || snapshot.VMError != "the cloud image: offline" {
+		t.Fatalf("%+v", snapshot)
+	}
+	snapshot.VMStage.Done = 0
+	if board.Snapshot().VMStage.Done != 300 {
+		t.Fatal("a snapshot is a copy")
+	}
+	board.Doing("Restarting VM")
+	if board.Snapshot().VMStage == nil {
+		t.Fatal("another change keeps the stage")
+	}
+	board.Doing("")
+	board.SawVMError("")
+	if snapshot := board.Snapshot(); snapshot.VMStage != nil || snapshot.VMError != "" {
+		t.Fatalf("%+v", snapshot)
+	}
+}

@@ -50,6 +50,16 @@ type Runner interface {
 // Fetcher downloads image to path, checked against its SHA-256.
 type Fetcher func(ctx context.Context, image Image, path string) error
 
+// The steps of making the VM, as Create reports them to Stage.
+const (
+	// StagePrepare: the VM is about to be made (its host enrolled with Symphony); its maker sets it.
+	StagePrepare = "preparing_vm"
+	// StageImage: the cloud image downloads (its bytes so far and in all).
+	StageImage = "downloading_image"
+	// StageCreate: the image is on disk; the VM's disks and the VM itself are made and started.
+	StageCreate = "creating_vm"
+)
+
 // State is what Hyper-V says of the VM: whether it exists, its state (Running, Off, ...), its
 // heartbeat integration service (OkApplicationsUnknown, LostCommunication, ...) and whether the
 // guest answers on its static address.
@@ -134,6 +144,9 @@ type VM struct {
 	Fetch   Fetcher
 	// Now names a seed's instance, so cloud-init runs again on a recreated disk.
 	Now func() time.Time
+	// Stage, when set, hears the step of making the VM Create is at (StageImage, StageCreate);
+	// the image's bytes reach it from a Fetch made with DownloadReporting.
+	Stage func(stage string, done, total int64)
 }
 
 // New is the host VM `symphony-host` under dir, on its own switch.
@@ -254,10 +267,12 @@ func (v *VM) Create(ctx context.Context, userData string, settings Settings, own
 	defer os.RemoveAll(v.seedDir())
 	image := filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img")
 	if _, err := os.Stat(image); err != nil {
+		v.stage(StageImage, 0, 0)
 		if err := v.Fetch(ctx, v.Image, image); err != nil {
 			return fmt.Errorf("the cloud image: %w", err)
 		}
 	}
+	v.stage(StageCreate, 0, 0)
 	if err := v.writeSeed(userData); err != nil {
 		return fmt.Errorf("the cloud-init seed: %w", err)
 	}
@@ -290,6 +305,12 @@ Start-VM -Name %[7]s`,
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	return nil
+}
+
+func (v *VM) stage(name string, done, total int64) {
+	if v.Stage != nil {
+		v.Stage(name, done, total)
+	}
 }
 
 // Restart turns the VM off and starts it again: a silent guest may not shut down by itself, and

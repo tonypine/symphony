@@ -272,16 +272,19 @@ func (a *Agent) PrepareVM(ctx context.Context) {
 	if errors.Is(err, errNoSettingsYet) {
 		// Prepared again at the next pass, or at once when the settings are chosen.
 		a.machine.nextPrepare, a.machine.lastError = time.Time{}, ""
+		a.Board.SawVMError("")
 		return
 	}
 	if err != nil {
 		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
 		a.machine.lastError = err.Error()
+		a.Board.SawVMError(err.Error())
 		a.Log.Printf("host VM: %v; again in %s", err, PrepareRetry)
 		a.Board.Record("Could not prepare the host VM: "+err.Error(), "")
 		return
 	}
 	a.machine.lastError = ""
+	a.Board.SawVMError("")
 	// A seed left by a VM made before this start is removed as one made now.
 	a.awaitSeedRemoval()
 }
@@ -316,6 +319,7 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	} else {
 		a.Board.Doing("Creating VM")
 	}
+	a.Board.AtVMStage(hyperv.StagePrepare, 0, 0)
 	defer a.Board.Doing("")
 	enrolment, err := a.client.HostVMEnrolment(ctx)
 	if err != nil {

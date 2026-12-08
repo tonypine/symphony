@@ -48,6 +48,23 @@ func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
 	return string(output), nil
 }
 
+// counting tells progress the bytes read so far through it.
+type counting struct {
+	reader   io.Reader
+	done     int64
+	total    int64
+	progress func(done, total int64)
+}
+
+func (c *counting) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	if n > 0 {
+		c.done += int64(n)
+		c.progress(c.done, c.total)
+	}
+	return n, err
+}
+
 func tail(text string, size int) string {
 	text = strings.TrimSpace(text)
 	if len(text) > size {
@@ -58,6 +75,18 @@ func tail(text string, size int) string {
 
 // Download fetches image to path, through path.part, and keeps it only when its SHA-256 matches.
 func Download(ctx context.Context, image Image, path string) error {
+	return DownloadReporting(nil)(ctx, image, path)
+}
+
+// DownloadReporting is Download telling progress, when set, the bytes so far and in all (0 when
+// the server does not say) as they arrive.
+func DownloadReporting(progress func(done, total int64)) Fetcher {
+	return func(ctx context.Context, image Image, path string) error {
+		return download(ctx, image, path, progress)
+	}
+}
+
+func download(ctx context.Context, image Image, path string, progress func(done, total int64)) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, image.URL, nil)
 	if err != nil {
 		return err
@@ -76,7 +105,16 @@ func Download(ctx context.Context, image Image, path string) error {
 		return err
 	}
 	hash := sha256.New()
-	_, err = io.Copy(io.MultiWriter(file, hash), response.Body)
+	var body io.Reader = response.Body
+	if progress != nil {
+		total := response.ContentLength
+		if total < 0 {
+			total = 0
+		}
+		progress(0, total)
+		body = &counting{reader: response.Body, total: total, progress: progress}
+	}
+	_, err = io.Copy(io.MultiWriter(file, hash), body)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}

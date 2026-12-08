@@ -97,6 +97,42 @@ func TestWhatSymphonySaidIsOnThePage(t *testing.T) {
 	}
 }
 
+// The installer's window pairs through the same form, asking for JSON: 204, or the refusal's code
+// and words.
+func TestAFormAskedForJSONAnswersTheRefusalAsJSON(t *testing.T) {
+	asJSON := func(form url.Values) *http.Request {
+		request := postForm("/setup/pair", form)
+		request.Header.Set("Accept", "application/json")
+		return request
+	}
+	cases := []struct {
+		m    *machine
+		code string
+		want string
+	}{
+		{&machine{err: &channel.RefusedError{Status: 422, Code: "expired", Message: "This code has expired: mint another in Symphony."}}, "", `{"code":"expired","message":"This code has expired: mint another in Symphony."}`},
+		{&machine{err: &channel.RefusedError{Status: 429, Code: "too_many_attempts", Message: "Too many wrong codes: try again in 10 minutes."}}, "", `{"code":"too_many_attempts","message":"Too many wrong codes: try again in 10 minutes."}`},
+		{&machine{err: &url.Error{Op: "Post", URL: "http://symphony", Err: errors.New("connection refused")}}, "", `{"code":"unreachable","message":"Symphony unreachable"}`},
+		{&machine{err: errors.New("disk full")}, "", `{"code":"other","message":"Disk full."}`},
+		{&machine{paired: true}, "", `{"code":"already_paired","message":"This machine is paired already."}`},
+		{&machine{}, " ", `{"code":"no_code","message":"Type the code Symphony shows."}`},
+	}
+	for _, c := range cases {
+		code := "K7MP-2XQD"
+		if c.code != "" {
+			code = c.code
+		}
+		response, body := serve(c.m, asJSON(url.Values{"code": {code}}))
+		if response.StatusCode != http.StatusUnprocessableEntity || response.Header.Get("Content-Type") != "application/json" || strings.TrimSpace(body) != c.want {
+			t.Fatalf("%v: %d %s", c.m.err, response.StatusCode, body)
+		}
+	}
+	m := &machine{}
+	if response, body := serve(m, asJSON(url.Values{"code": {"K7MP-2XQD"}})); response.StatusCode != http.StatusNoContent || body != "" || !m.paired {
+		t.Fatalf("paired: %d %q", response.StatusCode, body)
+	}
+}
+
 func TestAPairedMachineChoosesItsSettingsWithinItsLimits(t *testing.T) {
 	m := &machine{paired: true, settings: &channel.VMSettings{
 		Limits:    map[string]channel.Limit{"cpu_cores": {Min: 1, Max: 14}, "memory_gb": {Min: 4, Max: 28}, "disk_gb": {Min: 100, Max: 480}},

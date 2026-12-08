@@ -70,8 +70,21 @@ type Snapshot struct {
 	WaitingForPairing bool `json:"waiting_for_pairing,omitempty"`
 	// Settings is what Symphony last said of the host VM's settings; nil before it said anything.
 	Settings *channel.VMSettings `json:"vm_settings,omitempty"`
-	Events   []Event             `json:"events"`
-	Log      []string            `json:"log"`
+	// VMStage is the step of making the host VM the agent is at, while it makes one; nil otherwise.
+	VMStage *VMStage `json:"vm_stage,omitempty"`
+	// VMError is why the host VM could not be prepared last time, until it is; the agent tries
+	// again by itself.
+	VMError string   `json:"vm_error,omitempty"`
+	Events  []Event  `json:"events"`
+	Log     []string `json:"log"`
+}
+
+// VMStage is a step of making the host VM (hyperv.StagePrepare, StageImage, StageCreate) and, while the
+// cloud image downloads, its bytes so far and in all (Total 0 when unknown).
+type VMStage struct {
+	Name  string `json:"name"`
+	Done  int64  `json:"done,omitempty"`
+	Total int64  `json:"total,omitempty"`
 }
 
 // Board is the agent's status, kept as things happen. Its Write takes the agent's log lines.
@@ -125,11 +138,28 @@ func (b *Board) SawVM(vm VM) {
 	b.snapshot.VM = vm
 }
 
-// Doing records what the agent does to the VM now; empty when it is done.
+// Doing records what the agent does to the VM now; empty when it is done, which ends its stage too.
 func (b *Board) Doing(doing string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot.Doing = doing
+	if doing == "" {
+		b.snapshot.VMStage = nil
+	}
+}
+
+// AtVMStage records the step of making the host VM the agent is at (hyperv.VM's Stage).
+func (b *Board) AtVMStage(name string, done, total int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.VMStage = &VMStage{Name: name, Done: done, Total: total}
+}
+
+// SawVMError records why the host VM could not be prepared; empty once it was.
+func (b *Board) SawVMError(text string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.VMError = text
 }
 
 // Record adds an event, with Symphony's reason when it has one; the oldest go past maxEvents.
@@ -166,6 +196,10 @@ func (b *Board) Snapshot() Snapshot {
 	if b.snapshot.HostVM != nil {
 		hostVM := *b.snapshot.HostVM
 		snapshot.HostVM = &hostVM
+	}
+	if b.snapshot.VMStage != nil {
+		stage := *b.snapshot.VMStage
+		snapshot.VMStage = &stage
 	}
 	return snapshot
 }

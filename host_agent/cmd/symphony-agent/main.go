@@ -4,10 +4,11 @@
 //
 // On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
 // person downloads the installer from Symphony's /join page), with Symphony's address in
-// C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types on its setup page,
-// pairs as a machine and owns the machine's host VM in Hyper-V (agent.RunMachine), and serves its
-// status and setup pages on 127.0.0.1 only. `symphony-agent tray` is the machine's tray icon,
-// started at every login.
+// C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types in the
+// installer's window or on its setup page, pairs as a machine and owns the machine's host VM in
+// Hyper-V (agent.RunMachine), and serves its status and setup pages on 127.0.0.1 only (the
+// installer's window follows its progress on the status page). `symphony-agent tray` is the
+// machine's tray icon, started at every login.
 //
 // `symphony-agent as-user <uid> <gid> -- <program> [arguments...]` is its own helper on macOS: it
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
@@ -108,6 +109,11 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		output = file
 	}
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
+	// The steps of making the host VM, and the image's bytes as they download, are on the board:
+	// the installer's window shows them.
+	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
+	vm.Stage = board.AtVMStage
+	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
 	a := &agent.Agent{
 		ConfigDir: configDir,
 		StateDir:  stateDir,
@@ -116,7 +122,7 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		Hostname:  os.Hostname,
 		Machine:   machine.New(),
 		Kind:      "machine",
-		VM:        hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"}),
+		VM:        vm,
 		Board:     board,
 		Log:       logger,
 	}

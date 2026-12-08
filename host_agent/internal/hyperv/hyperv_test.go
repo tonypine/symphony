@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -501,6 +502,52 @@ func TestDownloadKeepsOnlyTheImageItExpects(t *testing.T) {
 	}
 	if err := Download(context.Background(), Image{URL: server.URL + "/image", SHA256: "00"}, filepath.Join(dir, "none", "x.img")); err == nil {
 		t.Fatal("a folder that does not exist is an error")
+	}
+}
+
+func TestDownloadReportingTellsTheBytesAsTheyArrive(t *testing.T) {
+	body := []byte(strings.Repeat("cloud image ", 10_000))
+	sum := sha256.Sum256(body)
+	chunked := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if chunked {
+			w.(http.Flusher).Flush() // no Content-Length: the size is unknown
+		} else {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
+		w.Write(body)
+	}))
+	defer server.Close()
+	for _, unknown := range []bool{false, true} {
+		chunked = unknown
+		var seen [][2]int64
+		fetch := DownloadReporting(func(done, total int64) { seen = append(seen, [2]int64{done, total}) })
+		if err := fetch(context.Background(), Image{URL: server.URL, SHA256: hex.EncodeToString(sum[:])}, filepath.Join(t.TempDir(), "image.img")); err != nil {
+			t.Fatal(err)
+		}
+		total := int64(len(body))
+		if unknown {
+			total = 0
+		}
+		last := seen[len(seen)-1]
+		if len(seen) < 2 || seen[0] != [2]int64{0, total} || last != [2]int64{int64(len(body)), total} {
+			t.Fatalf("unknown size %v: first %v, last %v of %d", unknown, seen[0], last, len(seen))
+		}
+	}
+}
+
+// Create tells Stage the step it is at: the download only when the image is not on disk yet.
+func TestCreateTellsItsStages(t *testing.T) {
+	vm, _ := testVM(t, &fakeRunner{})
+	var stages []string
+	vm.Stage = func(stage string, _, _ int64) { stages = append(stages, stage) }
+	for i := 0; i < 2; i++ {
+		if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(stages, " ") != StageImage+" "+StageCreate+" "+StageCreate {
+		t.Fatalf("stages %v", stages)
 	}
 }
 
