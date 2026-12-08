@@ -2,7 +2,9 @@
 // Mac2's `macos: keys` types, and its modifiers as XCUIKeyModifierFlags.
 import { AdapterError } from "./errors.mjs";
 
-export const MODIFIER_FLAGS = { shift: 1 << 17, control: 1 << 18, alt: 1 << 19, meta: 1 << 20 };
+// XCUIKeyModifierFlags, not NSEvent's modifier flags: XCTest reads a flag it does not know as none,
+// so ⌘[ typed [ (on ci-macos it logged "modifiers '' (0x100000)").
+export const MODIFIER_FLAGS = { shift: 1 << 1, control: 1 << 2, alt: 1 << 3, meta: 1 << 4 };
 
 const NAMED_KEYS = {
   Tab: "\t",
@@ -35,4 +37,9 @@ export function keyPress(key, modifiers = []) {
     modifierFlags |= MODIFIER_FLAGS[modifier];
   }
   return { key: typed, modifierFlags };
+}
+
+// Text as `macos: keys`' single keys: one per character, a line break as Return.
+export function typedKeys(text) {
+  return Array.from(text.replaceAll("\r\n", "\n")).map((character) => (character === "\n" ? NAMED_KEYS.Return : character));
 }

@@ -28,7 +28,7 @@ import { basename, join } from "node:path";
 import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
-import { keyPress } from "./keys.mjs";
+import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
 import { startFeed } from "./feed.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
@@ -55,10 +55,16 @@ const APPEARANCE_ARGUMENTS = {
   dark: ["-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
   light: ["-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
 };
+// How long a click waits for its answer. XCTest answers a click only once the app is idle again,
+// so a click on a button that hangs the app would wait out the hang and hide it from the next
+// call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
+// so the next call waits behind it and meets the hang as a timeout.
+const CLICK_ANSWER_WAIT_MS = 500;
+const MISSES_KEPT = 3;
 const DRAG_STEPS = 30;
 const DRAG_MOVE_MS = 10;
-// The shortest pointer move WebDriverAgentMac takes: it refuses one of 0 ms.
-const SHORTEST_MOVE_MS = 1;
+// The shortest pointer move XCTest takes: it refuses "events that last 1ms or less".
+const SHORTEST_MOVE_MS = 2;
 // An edge scroll scrolls a page at a time until the content stays where it is twice running.
 const EDGE_ROUNDS = 40;
 const EDGE_STILL = 2;
@@ -87,7 +93,7 @@ export function reportElements(report, generation) {
   });
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   let pid = null;
@@ -111,6 +117,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let feed = null;
   let relaunchStandIn = null;
   let screenScale = null;
+  let lastSource = null;
+  let missesKept = 0;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -140,6 +148,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   const execute = (method, args = {}) => bounded(running().execute(method, args));
 
+  // A click answered within its wait, or delivered: an error past the wait is only logged.
+  async function clicked(method, where) {
+    let timer;
+    const answer = execute(method, where);
+    const waited = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), clickAnswerWaitMs);
+    });
+    try {
+      const answered = await Promise.race([answer.then(() => true), waited]);
+      if (!answered) answer.catch((error) => stage(`a late ${method} failed: ${error.message}`));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function newView() {
     generation += 1;
     ids = new Map();
@@ -162,7 +185,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   async function source() {
-    return parseSource(await bounded(running().getPageSource()));
+    lastSource = await bounded(running().getPageSource());
+    return parseSource(lastSource);
+  }
+
+  // The page source a find matched nothing in, kept as evidence for the first few misses of a
+  // session: what the app showed is what tells a missing element from a wrongly read one.
+  async function keepMissedSource() {
+    if (missesKept >= MISSES_KEPT || lastSource === null) return;
+    missesKept += 1;
+    await writeFile(join(evidenceDirectory, await evidenceFile("find-miss", "xml")), lastSource).catch(() => {});
   }
 
   function parseHandle(handle) {
@@ -571,7 +603,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         .map((node) => ({ node, element: describe(node) }))
         .filter(({ element }) => Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value))
         .map(({ node }) => toWire(node, 1));
-      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      if (elements.length === 0) {
+        await keepMissedSource();
+        throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      }
       return { elements };
     },
 
@@ -581,17 +616,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
-      if (button === "right") await execute("macos: rightClick", where);
-      else if (count === 2) await execute("macos: doubleClick", where);
-      else for (let click = 0; click < count; click += 1) await execute("macos: click", where);
+      if (button === "right") await clicked("macos: rightClick", where);
+      else if (count === 2) await clicked("macos: doubleClick", where);
+      else for (let click = 0; click < count; click += 1) await clicked("macos: click", where);
       return {};
     },
 
+    // Text goes in through XCUIElement typeText (WebDriver's send keys) on an element; with no
+    // element, one key at a time, since `macos: keys` takes single keys only.
     async type({ target: typeTarget, text, replace = false }) {
       const where = typeTarget ? await located(typeTarget) : null;
       if (where) await execute("macos: click", where);
       if (replace) await execute("macos: keys", { keys: [keyPress("a", ["meta"]), keyPress("Backspace")] });
-      if (text !== "") await execute("macos: keys", { keys: [text] });
+      if (text === "") return {};
+      if (where?.elementId) await bounded(running().elementSendKeys(where.elementId, text));
+      else await execute("macos: keys", { keys: typedKeys(text) });
       return {};
     },
 

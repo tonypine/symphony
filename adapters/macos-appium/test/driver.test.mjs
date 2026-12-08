@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,17 +36,21 @@ function findByXPath(world, query) {
 function fakeSession(world) {
   return {
     getPageSource: async () => world.source,
+    // `macos: keys` takes single keys, as WebDriverAgentMac does: it refused "Ada" on ci-macos.
     execute: async (method, args) => {
+      if (method === "macos: keys" && args.keys.some((key) => typeof key === "string" && Array.from(key).length > 1))
+        throw new Error("Input key is too long. Use XCUIElement.typeText to type text");
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    // WebDriverAgentMac refuses a pointer move under 1 ms, as it refused the drag on ci-macos.
+    // XCTest refuses a pointer move of 1 ms or less ("duration > 0.001"), as it refused the drag on ci-macos.
     performActions: async (actions) => {
-      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration >= 1))))
-        throw new Error("Pointer move duration must be greater or equal to 1ms");
+      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration > 1))))
+        throw new Error("Invalid parameter not satisfying: duration > 0.001");
       world.executed.push(["actions", actions]);
     },
+    elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
     findElement: async (_using, query) => findByXPath(world, query),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
@@ -55,7 +59,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true } } = {}) {
+async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
@@ -89,7 +93,7 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
     world.alive = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, clickAnswerWaitMs, crashReports });
   return { driver, world, evidenceDirectory, crashReports };
 }
 
@@ -203,13 +207,34 @@ test("typing with replace selects all and deletes before typing", async () => {
   await driver.type({ target: { handle: name.handle }, text: "Ada", replace: true });
 
   assert.deepEqual(
-    world.executed.map(([method, args]) => [method, args.keys ?? args.elementId]),
+    world.executed.map(([method, args]) => [method, args.keys ?? args.text ?? args.elementId]),
     [
       ["macos: click", "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeTextField[1]"],
-      ["macos: keys", [{ key: "a", modifierFlags: 1 << 20 }, { key: "\u007f", modifierFlags: 0 }]],
-      ["macos: keys", ["Ada"]],
+      ["macos: keys", [{ key: "a", modifierFlags: 1 << 4 }, { key: "\u007f", modifierFlags: 0 }]],
+      ["send keys", "Ada"],
     ],
   );
+});
+
+test("typing with no target sends the text a key at a time, a line break as Return", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.executed = [];
+
+  await driver.type({ text: "Hi\nyo" });
+
+  assert.deepEqual(world.executed, [["macos: keys", { keys: ["H", "i", "\r", "y", "o"] }]]);
+});
+
+test("a find that matches nothing keeps the page source it searched as evidence, for the first three misses", async () => {
+  const { driver, evidenceDirectory } = await fixture();
+  await driver.start({ target });
+
+  for (let miss = 0; miss < 4; miss += 1) await assert.rejects(driver.find({ name: "Collapse deep" }), (error) => error.code === "not_found");
+
+  const kept = (await readdir(evidenceDirectory)).filter((name) => name.startsWith("find-miss-"));
+  assert.equal(kept.length, 3);
+  assert.equal(await readFile(join(evidenceDirectory, kept[0]), "utf8"), SOURCE);
 });
 
 test("revealing an element scrolls its scroll area until it shows", async () => {
@@ -270,6 +295,19 @@ test("a call to a hung app is a timeout, and stop ends it by its pid without Web
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
+test("a click that hangs the app counts as delivered, and the next call meets the hang as a timeout", async () => {
+  const { driver, world } = await fixture({ clickAnswerWaitMs: 50 });
+  await driver.start({ target });
+  // XCTest answers a click once the app is idle again: a click that hangs it does not answer.
+  world.answers["macos: click"] = () => {
+    world.hang = true;
+    return new Promise(() => {});
+  };
+
+  assert.deepEqual(await driver.click({ target: { point: { x: 1, y: 1 } } }), {});
+  await assert.rejects(driver.type({ text: "a" }), (error) => error.code === "timeout");
+});
+
 test("an app that went away is crashed, with its crash reports kept", async () => {
   const { driver, world, crashReports, evidenceDirectory } = await fixture();
   await driver.start({ target });
@@ -310,7 +348,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
-  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 1, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
   assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
   assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });
@@ -503,6 +541,17 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
 
   world.toolAnswers = {};
   await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+
+  // A gallery exits non-zero on an entry it does not have, as the QA fixture's did on ci-macos.
+  const listedOnlyButton = JSON.stringify({ entries: [{ id: "Button", variations: ["pressed"] }] });
+  world.toolAnswers = {
+    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async (args) => {
+      if (args[0] === "--entries") return listedOnlyButton;
+      throw Object.assign(new Error("exit 1"), { stderr: "no such component" });
+    },
+  };
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Button", state: "pressed" }), (error) => error.code === "adapter_fault", "a listed entry it fails to draw is the gallery's fault");
 });
 
 test("a target without a catalog has none to list or open", async () => {
