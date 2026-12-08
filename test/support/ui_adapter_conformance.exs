@@ -157,6 +157,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
         conform(session, context, tool)
         close_menu(session)
 
+      tool == "ui_scroll.edge" and supported?(context, tool) ->
+        conform(session, context, tool)
+        scroll_to_top(session)
+
       true ->
         conform(session, context, tool)
     end
@@ -168,6 +172,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   # closes it, so the group's next tool finds the view and not the menu, which on Android hides
   # the window behind it.
   defp close_menu(session), do: call!(session, "key", %{"key" => "Escape"})
+
+  # An edge scroll leaves the list at its bottom, where a scroll by lines down moves nothing; it is
+  # scrolled back up, so the group's next tool finds the list as its own case does.
+  defp scroll_to_top(session), do: call!(session, "scroll", %{"target" => items_target(session), "to" => "top"})
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
