@@ -816,7 +816,7 @@ defmodule SymphonyElixir.Situation do
   # clone, a clone not on this Mac or no manifest, a kind no host takes, a capability no host has,
   # every host of the kind full, a runner tarball of the build Symphony does not hold, a Claude Code
   # its host does not hold yet or whose checksum does not match, a private run image the host
-  # cannot pull.
+  # cannot pull, an address of Symphony a sandbox cannot reach (not HTTPS).
   defp skipped(:no_clone, skip, _ctx) do
     base("paused_by_rule", "No clone", skip_cause(skip), "It starts once symphony.yml names its repository's clone (workspace.source or workspace.repo).", skip[:since])
   end
@@ -862,6 +862,10 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:pull_credential_refused, skip, _ctx) do
     base("paused_by_rule", "Image pull credential refused", skip_cause(skip), "It starts once the image pull credential is replaced in Settings › Infrastructure.", skip[:since])
+  end
+
+  defp skipped(:symphony_not_https, skip, _ctx) do
+    base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's address for hosts is HTTPS (Tailscale Serve).", skip[:since])
   end
 
   # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).

@@ -374,6 +374,31 @@ defmodule SymphonyElixir.RunnerTest do
     assert {:error, "credentials named in the spec are not set: CLAUDE_CODE_OAUTH_TOKEN"} = Runner.run(argv(context), [env: env] ++ options(context))
   end
 
+  test "behind its sandbox's egress proxy a runner calls Symphony through it, and only over HTTPS", context do
+    context = %{context | env: Map.put(context.env, "https_proxy", "http://10.0.0.1:3128")}
+    task = start_run(context)
+
+    assert %{req_options: [connect_options: [proxy: {:http, "10.0.0.1", 3128, []}], plug: _plug]} = :sys.get_state(RunApiClient)
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+
+    write_spec(context.spec, %{"api_url" => "http://symphony.test/api/v1/runs/run-1"})
+
+    assert Runner.run(argv(context), options(context)) == {:error, "Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"}
+    refute File.exists?(context.socket)
+  end
+
+  test "without a proxy a runner calls Symphony directly, at whatever address it is given", context do
+    write_spec(context.spec, %{"api_url" => "http://symphony.test/api/v1/runs/run-1"})
+    task = start_run(context)
+
+    assert %{req_options: [plug: _plug]} = :sys.get_state(RunApiClient)
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+  end
+
   test "a runner whose tree cannot start is refused with why", context do
     argv = ["start", "--spec", context.spec, "--control", Path.join([context.root, "missing", "control.sock"])]
 

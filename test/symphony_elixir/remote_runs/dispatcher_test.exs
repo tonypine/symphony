@@ -130,12 +130,36 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "names the image, the limits, the branch and the address it is given" do
       host_id = host!("linux", 2, 0, %{}, run_images: ["ghcr.io/symphony/sandbox:abc"])
 
-      opts = [run_id: "run-1", image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, branch: "sy-1", symphony_url: "http://mac.tailnet:4000/"]
+      opts = [run_id: "run-1", image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, branch: "sy-1", symphony_url: "https://mac.tailnet:4000/"]
       assert Dispatcher.dispatch(@ticket, :rework, opts) == {:ok, "run-1"}
 
       spec = RunStore.get_run_spec("run-1")
       assert %{image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, host_id: ^host_id, kind: "rework"} = spec
-      assert %{branch: "sy-1", git_url: "http://mac.tailnet:4000/api/v1/runs/run-1/git"} = spec.repo
+      assert %{branch: "sy-1", git_url: "https://mac.tailnet:4000/api/v1/runs/run-1/git"} = spec.repo
+    end
+
+    test "an address of Symphony that is not HTTPS holds the run with why, and nothing is kept or sent; HTTPS goes" do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      host_agent = Application.get_env(:symphony_elixir, :host_agent)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "http://mac.example:4000/agent"))
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:symphony_not_https, "http://mac.example:4000"}}
+      assert Dispatcher.hold(@ticket) == {:symphony_not_https, "http://mac.example:4000"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony's address for hosts, http://mac.example:4000, is not HTTPS; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
+
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "https://mac.example/agent"))
+
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/api/v1/runs/run-1/git"
     end
 
     @tag manifest: nil

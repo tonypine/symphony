@@ -16,10 +16,11 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
   (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
-  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
+  replaces it), and while Symphony's address for hosts is not `https://` (`:symphony_not_https`:
+  a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
-  credential refused". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
+  credential refused", "Symphony not on HTTPS". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
   """
 
@@ -42,6 +43,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :claude_code_mismatch
           | :no_pull_credential
           | :pull_credential_refused
+          | :symphony_not_https
 
   @doc """
   Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
@@ -89,6 +91,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
 
   defp line(:pull_credential_refused),
     do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
+
+  defp line({:symphony_not_https, url}),
+    do: {"Symphony's address for hosts, #{url}, is not HTTPS; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
 
   # What the host said of the pinned Claude Code, as the reason line and the gate.
   defp claude_code_line(%{"state" => "mismatch", "version" => version}),

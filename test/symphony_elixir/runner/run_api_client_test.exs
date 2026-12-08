@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{EgressProxy, ReportBuffer, RunApiClient}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @api_url "https://symphony.test/api/v1/runs/run-1"
@@ -243,6 +243,113 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
     RunApiClient.flush(context.client)
     refute_receive {:request, _auth, _body}, 50
+  end
+
+  describe "through the sandbox's egress proxy" do
+    # Symphony's Run API over HTTPS on loopback (a test certificate), behind a CONNECT-only proxy
+    # on 127.0.0.1 as a macOS sandbox's is: the proxy tells the test each request line it read.
+    setup context do
+      test = self()
+
+      symphony = fn conn, _options ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        body = if raw == "", do: %{}, else: Jason.decode!(raw)
+        send(test, {:symphony, conn.method, conn.request_path, Plug.Conn.get_req_header(conn, "authorization"), body})
+        applied = body |> Map.get("reports", [%{"seq" => 0}]) |> List.last() |> Map.fetch!("seq")
+        Req.Test.json(conn, %{"applied_through" => applied, "unproved" => []})
+      end
+
+      rsa_key = [key: {:rsa, 2048, 65_537}]
+      server_chain = %{root: rsa_key, intermediates: [], peer: rsa_key}
+      chains = %{server_chain: server_chain, client_chain: %{root: [], intermediates: [], peer: []}}
+      server_config = :public_key.pkix_test_data(chains)[:server_config]
+
+      transport_options = [cert: server_config[:cert], key: server_config[:key]]
+      island_options = [transport_options: transport_options]
+      bandit_options = [plug: symphony, scheme: :https, ip: :loopback, port: 0, thousand_island_options: island_options]
+      bandit = start_supervised!({Bandit, bandit_options})
+      {:ok, {_ip, symphony_port}} = ThousandIsland.listener_info(bandit)
+
+      proxy_port = start_connect_proxy(test)
+      [connect_options: proxy] = EgressProxy.req_options(&Map.get(%{"https_proxy" => "http://127.0.0.1:#{proxy_port}"}, &1))
+      # The test certificate is its own: the run's real address is checked as any other.
+      req_options = [connect_options: proxy ++ [transport_opts: [verify: :verify_none]]]
+
+      Map.merge(context, %{symphony_port: symphony_port, req_options: req_options})
+    end
+
+    test "reports and the run's other calls reach Symphony over HTTPS through a CONNECT tunnel", context do
+      start_buffer(context)
+      append(context, 2)
+
+      start_client(Map.put(context, :plug, nil),
+        api_url: "https://localhost:#{context.symphony_port}/api/v1/runs/run-1",
+        req_options: context.req_options
+      )
+
+      assert_receive {:proxy, connect_line}, 5_000
+      assert connect_line == "CONNECT localhost:#{context.symphony_port} HTTP/1.1"
+      assert_receive {:symphony, "POST", "/api/v1/runs/run-1/reports", ["Bearer " <> @fake_run_token], %{"reports" => [%{"seq" => 1}, %{"seq" => 2}]}}, 5_000
+      eventually(fn -> ReportBuffer.unacked(context.buffer) == [] end)
+
+      assert {:ok, %{"unproved" => []}} = RunApiClient.unproved_checks(context.client)
+      assert_receive {:symphony, "GET", "/api/v1/runs/run-1/unproved_checks", ["Bearer " <> @fake_run_token], %{}}
+    end
+  end
+
+  # A CONNECT-only proxy on 127.0.0.1, as the host agent's: a CONNECT is tunnelled to its target,
+  # any other request (a plain http:// one, forwarded by absolute URI) is refused.
+  defp start_connect_proxy(test) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
+    {:ok, port} = :inet.port(listener)
+    acceptor = spawn_link(fn -> accept_tunnels(listener, test) end)
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+    on_exit(fn -> Process.exit(acceptor, :kill) end)
+    port
+  end
+
+  defp accept_tunnels(listener, test) do
+    {:ok, client} = :gen_tcp.accept(listener)
+    tunnel = spawn(fn -> receive(do: (:owned -> open_tunnel(client, test))) end)
+    :ok = :gen_tcp.controlling_process(client, tunnel)
+    send(tunnel, :owned)
+    accept_tunnels(listener, test)
+  end
+
+  defp open_tunnel(client, test) do
+    head = read_request_head(client, "")
+    [request_line | _headers] = String.split(head, "\r\n")
+    send(test, {:proxy, request_line})
+
+    case String.split(request_line, " ") do
+      ["CONNECT", authority, _version] ->
+        [host, port] = String.split(authority, ":")
+        {:ok, upstream} = :gen_tcp.connect(String.to_charlist(host), String.to_integer(port), [:binary, active: true])
+        :ok = :gen_tcp.send(client, "HTTP/1.1 200 Connection established\r\n\r\n")
+        :ok = :inet.setopts(client, active: true)
+        relay(client, upstream)
+
+      _not_connect ->
+        :gen_tcp.send(client, "HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\n\r\n")
+        :gen_tcp.close(client)
+    end
+  end
+
+  defp read_request_head(client, read) do
+    if String.contains?(read, "\r\n\r\n") do
+      read
+    else
+      {:ok, more} = :gen_tcp.recv(client, 0, 5_000)
+      read_request_head(client, read <> more)
+    end
+  end
+
+  defp relay(client, upstream) do
+    receive do
+      {:tcp, ^client, data} -> :gen_tcp.send(upstream, data) && relay(client, upstream)
+      {:tcp, ^upstream, data} -> :gen_tcp.send(client, data) && relay(client, upstream)
+      {:tcp_closed, _either} -> :gen_tcp.close(client) && :gen_tcp.close(upstream)
+    end
   end
 
   defp eventually(check, tries \\ 200) do

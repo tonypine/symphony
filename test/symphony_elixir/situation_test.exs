@@ -712,6 +712,7 @@ defmodule SymphonyElixir.SituationTest do
       {:claude_code_mismatch, "Claude Code 2.1.337 from Anthropic does not match the checksum Symphony pins", "paused_by_rule", "Claude Code checksum mismatch"},
       {:no_pull_credential, "its host does not hold the run image, and no image pull credential is set", "paused_by_rule", "No image pull credential"},
       {:pull_credential_refused, "ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", "paused_by_rule", "Image pull credential refused"},
+      {:symphony_not_https, "Symphony's address for hosts, http://mac.example:4000, is not HTTPS; a sandbox reaches Symphony only over HTTPS", "paused_by_rule", "Symphony not on HTTPS"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]
 

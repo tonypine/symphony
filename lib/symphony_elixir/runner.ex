@@ -14,7 +14,12 @@ defmodule SymphonyElixir.Runner do
   (`SymphonyElixir.RemoteRuns.RunSpec`) as JSON; the runner reads it and deletes the file. It
   holds no secret: the run token comes in the environment as `SYMPHONY_RUN_TOKEN`, and every
   credential the spec names (`credentials`, such as `CLAUDE_CODE_OAUTH_TOKEN`) must be set in the
-  environment too; a missing one is refused by its name, and no value is ever printed.
+  environment too; a missing one is refused by its name, and no value is ever printed. In a
+  sandbox every call to Symphony goes through the sandbox's egress proxy
+  (`SymphonyElixir.Runner.EgressProxy`, read from `https_proxy` / `HTTPS_PROXY`), which tunnels
+  HTTPS only: a runner with a proxy whose spec's `api_url` is not `https://` does not start
+  ("Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"). Its git commands
+  inherit the same variables, which git reads itself.
 
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
   in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
@@ -32,10 +37,11 @@ defmodule SymphonyElixir.Runner do
   """
 
   alias SymphonyElixir.BuildInfo
-  alias SymphonyElixir.Runner.{DesktopJobs, ReportBuffer, RunApiClient, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
+  @symphony_not_https "Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"
   @stop_wait_ms 30_000
   # An ended run's reports are awaited until Symphony takes or refuses them, never a timer: a stop
   # from the host agent bounds the wait to @stop_wait_ms, a cancel ends it.
@@ -60,7 +66,8 @@ defmodule SymphonyElixir.Runner do
   @doc """
   Reads the spec `argv` names, starts the runner's tree and waits until the run ends. Options, for
   tests: `directory` (where run buffers go, `ReportBuffer.default_directory/0` by default), `env`
-  (reads an environment variable), `req_options` for the Run API client, `walk` (walks the spec
+  (reads an environment variable, the egress proxy's among them), `req_options` for the Run API
+  client (after the egress proxy's), `walk` (walks the spec
   in the calling process, `Walk.run/2` by default), `walk_options` (more options for `Walk.run/2`),
   `stop_wait_ms`, how long a stopped walk may
   take to end before it is killed, and how long its last reports may then take to reach Symphony
@@ -77,7 +84,8 @@ defmodule SymphonyElixir.Runner do
 
     with {:ok, spec_path, control_path} <- parse(argv),
          {:ok, spec} <- read_spec(spec_path),
-         {:ok, run_token} <- credentials(spec, env) do
+         {:ok, run_token} <- credentials(spec, env),
+         {:ok, proxy_options} <- proxy_options(spec, env) do
       read_run_token = fn -> run_token end
       owner = self()
       reference = make_ref()
@@ -89,7 +97,7 @@ defmodule SymphonyElixir.Runner do
           control_path: control_path,
           api_url: spec["api_url"],
           run_token: read_run_token,
-          req_options: Keyword.get(options, :req_options, []),
+          req_options: proxy_options ++ Keyword.get(options, :req_options, []),
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
@@ -267,6 +275,15 @@ defmodule SymphonyElixir.Runner do
       is_nil(env.(@run_token_variable)) -> {:error, "#{@run_token_variable} is not set"}
       missing != [] -> {:error, "credentials named in the spec are not set: #{Enum.join(missing, ", ")}"}
       true -> {:ok, env.(@run_token_variable)}
+    end
+  end
+
+  # Behind its sandbox's egress proxy the runner reaches Symphony only over HTTPS: the proxy
+  # tunnels CONNECT and nothing else (`SymphonyElixir.Runner.EgressProxy`).
+  defp proxy_options(spec, env) do
+    case EgressProxy.req_options(env) do
+      [] -> {:ok, []}
+      proxy_options -> if URI.parse(spec["api_url"]).scheme == "https", do: {:ok, proxy_options}, else: {:error, @symphony_not_https}
     end
   end
 

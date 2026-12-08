@@ -31,8 +31,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
   host pulls it with the credential Symphony hands over,
   `SymphonyElixir.Infrastructure.image_pull_credential/2`) or while ghcr refused the one set
-  (`:pull_credential_refused`, until a person replaces it) hold the ticket (`hold/2` reads which,
-  as the dispatch gate does).
+  (`:pull_credential_refused`, until a person replaces it) hold the ticket, and so does an
+  address of Symphony that is not `https://` (`{:symphony_not_https, url}`: the runner reaches
+  Symphony through its sandbox's egress proxy, which tunnels HTTPS only,
+  `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does).
 
   A QA run goes to a host only when the manifest has a product with an app environment
   (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
@@ -86,6 +88,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
+          | {:symphony_not_https, String.t()}
   @type held ::
           :no_clone
           | {:clone_missing, Path.t(), String.t()}
@@ -99,6 +102,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
+          | {:symphony_not_https, String.t()}
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
@@ -164,8 +168,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
-  it is set) or `:pull_credential_refused` (ghcr refused the one set); nil when it can go, and when the repository cannot be read, which its dispatch
-  then reports. Option `base_commit`: the base commit the caller read for this pass
+  it is set) or `:pull_credential_refused` (ghcr refused the one set), or
+  `{:symphony_not_https, url}` once it would go but Symphony's address for hosts
+  (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`) is not `https://`; nil when it can go, and
+  when the repository cannot be read or Symphony has no address, which its dispatch then reports. Option `base_commit`: the base commit the caller read for this pass
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
   (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
@@ -178,7 +184,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     else
       case place(ticket, opts) do
         {:held, reason} -> reason
-        _placed_or_unreadable -> nil
+        {:ok, _place} -> symphony_url_hold(opts)
+        _unreadable -> nil
       end
     end
   end
@@ -594,10 +601,24 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  # The address the runner reaches Symphony at. A sandbox reaches it only through its egress proxy,
+  # which tunnels HTTPS and nothing else, so an address that is not `https://` holds the run rather
+  # than start a runner that could never report.
   defp symphony_url(opts) do
     case Keyword.get_lazy(opts, :symphony_url, fn -> AgentUrl.resolve() end) do
-      url when is_binary(url) and url != "" -> {:ok, url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")}
-      _none -> {:error, :no_agent_url}
+      url when is_binary(url) and url != "" ->
+        url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")
+        if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
+
+      _none ->
+        {:error, :no_agent_url}
+    end
+  end
+
+  defp symphony_url_hold(opts) do
+    case symphony_url(opts) do
+      {:held, reason} -> reason
+      _https_or_none -> nil
     end
   end
 

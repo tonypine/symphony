@@ -5235,6 +5235,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
+- The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
+  proxy, which tunnels HTTPS (`CONNECT`) and nothing else, so the address the spec names MUST be
+  `https://`. While Symphony's address for hosts is not, a run that would go to a host is held, not
+  sent ("Symphony not on HTTPS"); a runner started behind a proxy with an address that is not
+  `https://` exits at once, saying so, rather than wait on calls that cannot leave.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
