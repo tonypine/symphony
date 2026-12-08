@@ -18,7 +18,9 @@ defmodule SymphonyElixir.Infrastructure.SecretsKeySourceEnvTest do
     assert :ok = Store.set_key_source_from_env(" keychain ")
     assert Application.get_env(:symphony_elixir, :infrastructure_secrets)[:key_source] == Keychain
 
-    assert_raise ArgumentError, ~r/keychain or file/, fn -> Store.set_key_source_from_env("vault") end
+    assert {:error, message} = Store.set_key_source_from_env("vault")
+    assert message =~ "keychain or file"
+    assert Application.get_env(:symphony_elixir, :infrastructure_secrets)[:key_source] == Keychain
     # With no argument it reads the variable, unset in tests.
     if System.get_env("SYMPHONY_SECRETS_KEY_SOURCE") == nil, do: assert(Store.set_key_source_from_env() == :ok)
   end

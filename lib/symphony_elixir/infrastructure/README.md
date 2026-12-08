@@ -300,7 +300,8 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
 - Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`) on a
   Mac, and a file, `<state root>/infrastructure/secrets.key` (mode 0600, the key in hex), on any other
   machine (`Secrets.KeyFile`). The boot environment variable `SYMPHONY_SECRETS_KEY_SOURCE` (`keychain`
-  or `file`) overrides that choice; any other value stops the boot, saying so. The key is read once at
+  or `file`) overrides that choice, read before the application starts in every environment but test
+  (`SymphonyElixir.CLI`, and `config/runtime.exs` in a release); any other value stops the boot, saying so. The key is read once at
   boot by `Secrets.Store` and held only in that process's memory (redacted from its status), never
   logged.
 - A key is made, at random, only while no store file exists. When the store file is there and its key is

@@ -6,7 +6,10 @@ if config_env() == :prod do
   SymphonyElixir.Paths.set_logs_root_from_env()
   # Where the infrastructure secret store's key is kept: the Keychain on a Mac, a file elsewhere;
   # SYMPHONY_SECRETS_KEY_SOURCE=file|keychain overrides it.
-  SymphonyElixir.Infrastructure.Secrets.Store.set_key_source_from_env()
+  with {:error, message} <- SymphonyElixir.Infrastructure.Secrets.Store.set_key_source_from_env() do
+    raise ArgumentError, message
+  end
+
   # The release launcher (bin/symphony-app) boots the BEAM directly, without
   # distribution, and never sources rel/env.sh. Resolve the secure cookie here (state root must be
   # resolved first) so a bad cookie fails the boot; SymphonyElixir.ReleaseNode

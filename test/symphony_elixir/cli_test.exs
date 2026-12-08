@@ -18,6 +18,7 @@ defmodule SymphonyElixir.CLITest do
         set_state_root_from_env: fn -> :ok end,
         set_logs_root: fn _path -> :ok end,
         set_logs_root_from_env: fn -> :ok end,
+        set_secrets_key_source_from_env: fn -> :ok end,
         set_server_host_override: fn _host -> :ok end,
         set_server_port_override: fn _port -> :ok end,
         ensure_all_started: fn -> {:ok, [:symphony_elixir]} end,
@@ -226,6 +227,31 @@ defmodule SymphonyElixir.CLITest do
 
     assert {:error, message} = CLI.evaluate(["--qa-seed", " "], deps)
     assert message =~ "[--qa-seed <dir>]"
+  end
+
+  test "configure and run read the secrets key source from the environment after the roots, and a bad one stops the boot" do
+    parent = self()
+
+    deps =
+      base_deps(%{
+        set_logs_root_from_env: fn ->
+          send(parent, :logs_root_from_env)
+          :ok
+        end,
+        set_secrets_key_source_from_env: fn ->
+          send(parent, :secrets_key_source_from_env)
+          :ok
+        end
+      })
+
+    assert :ok = CLI.configure([], deps)
+    assert_received :logs_root_from_env
+    assert_received :secrets_key_source_from_env
+
+    refused = base_deps(%{set_secrets_key_source_from_env: fn -> {:error, "SYMPHONY_SECRETS_KEY_SOURCE is \"vault\"; it takes keychain or file"} end})
+    assert {:error, message} = CLI.configure([], refused)
+    assert message =~ "keychain or file"
+    assert {:error, ^message, 2} = CLI.evaluate(["run", "TP-1"], refused)
   end
 
   test "configure applies runtime inputs without starting the application" do

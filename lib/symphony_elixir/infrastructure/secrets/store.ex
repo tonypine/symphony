@@ -51,11 +51,13 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
   end
 
   @doc """
-  Reads `SYMPHONY_SECRETS_KEY_SOURCE` at boot (`config/runtime.exs`): `keychain` or `file` sets the
-  key source, overriding the default (a Mac process with no Keychain it can reach uses `file`);
-  unset or empty changes nothing. Any other value stops the boot, naming the values it takes.
+  Reads `SYMPHONY_SECRETS_KEY_SOURCE` at boot, before the application starts (`SymphonyElixir.CLI`
+  in every environment but test, and `config/runtime.exs` in a release): `keychain` or `file` sets
+  the key source, overriding the default (a Mac process with no Keychain it can reach uses `file`);
+  unset or empty changes nothing. Any other value is an error naming the values it takes, which
+  stops the boot.
   """
-  @spec set_key_source_from_env(String.t() | nil) :: :ok
+  @spec set_key_source_from_env(String.t() | nil) :: :ok | {:error, String.t()}
   def set_key_source_from_env(value \\ System.get_env(@key_source_env)) do
     case {String.trim(value || ""), Map.fetch(@key_sources, String.trim(value || ""))} do
       {"", _source} ->
@@ -66,7 +68,7 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
         Application.put_env(:symphony_elixir, :infrastructure_secrets, Keyword.put(config, :key_source, source))
 
       {value, :error} ->
-        raise ArgumentError, "#{@key_source_env} is #{inspect(value)}; it takes keychain or file"
+        {:error, "#{@key_source_env} is #{inspect(value)}; it takes keychain or file"}
     end
   end
 
