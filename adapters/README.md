@@ -132,7 +132,9 @@ the suite prints their last lines; CI uploads them when the job fails.
 `/tmp/symphony-qa-fixture/qa-fixture.apk`, the build `ui_install` installs and the target's `app_path`
 each case starts from. A session uninstalls at close only the packages it installed that the emulator
 did not hold when it started, so the fixture installed first outlives every case. The suite needs KVM, so it
-runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
+runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host. The adapter keeps
+its logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `appium.log`, and at close
+`logcat.log`, the device's last warnings and errors (the app's and UiAutomator2's crashes and ANRs).
 
 ## A desktop adapter on a host
 

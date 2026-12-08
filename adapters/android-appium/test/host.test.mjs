@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { androidEnvironment, androidSdk, appPid, avdFiles, forceStop, freeConsolePort, onPath, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+import { androidEnvironment, androidSdk, appPid, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
 
 // An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
 // PATH), emulator/emulator and one system image.
@@ -86,6 +86,14 @@ test("the app's process, stopping it and starting its activity go through adb on
     ["shell", "am", "force-stop", "com.example"],
     ["shell", "am", "start", "-W", "-n", "com.example/.Home"],
   ]);
+});
+
+test("the device's log of warnings and errors is kept from adb logcat", async () => {
+  const calls = [];
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "logcat.log");
+  await keepDeviceLog({ serial: "emulator-5554" }, file, async (_emulator, args) => (calls.push(args), "E AndroidRuntime: FATAL EXCEPTION\n"));
+  assert.deepEqual(calls, [["logcat", "-d", "-t", "2000", "*:W"]]);
+  assert.equal(await readFile(file, "utf8"), "E AndroidRuntime: FATAL EXCEPTION\n");
 });
 
 test("the servers start once, early, and again after a start that failed", async () => {

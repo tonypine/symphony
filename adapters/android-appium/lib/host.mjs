@@ -9,7 +9,7 @@
 // another sandbox's; isolation from another sandbox's emulator is the host's (a container's own
 // loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, openSync, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -239,14 +239,16 @@ async function answers(url) {
 }
 
 // Starts the sandbox's emulator (or finds it warm) and the Appium server, and answers where Appium
-// listens, the emulator, and how to stop Appium.
-export async function startServers({ folder, timeoutMs = STARTUP_TIMEOUT_MS }) {
+// listens, the emulator, and how to stop Appium. Appium's own log goes to logs/appium.log when
+// `logs` names a folder.
+export async function startServers({ folder, logs = null, timeoutMs = STARTUP_TIMEOUT_MS }) {
   const emulator = await warmEmulator();
   const appiumPort = await freePort();
+  const log = logs ? openSync(join(logs, "appium.log"), "a") : "ignore";
   const appium = spawn(
     process.execPath,
-    [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "error", "--allow-insecure", "uiautomator2:adb_shell"],
-    { env: { ...emulator.env, APPIUM_HOME: folder }, stdio: ["ignore", "ignore", "ignore"] },
+    [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "info", "--log-timestamp", "--allow-insecure", "uiautomator2:adb_shell"],
+    { env: { ...emulator.env, APPIUM_HOME: folder }, stdio: ["ignore", log, log] },
   );
   const stop = () => appium.exitCode === null && appium.kill("SIGKILL");
   const deadline = Date.now() + timeoutMs;
@@ -362,6 +364,12 @@ export async function pushDownload(emulator, name, bytes, adbTool = adb) {
 // Removes the files a session put into Downloads.
 export async function removeDownloads(emulator, names, adbTool = adb) {
   for (const name of names) await adbTool(emulator, ["shell", "rm", "-f", `${DOWNLOADS}/${name}`], { timeout: 10_000 }).catch(() => {});
+}
+
+// The device's log of warnings and errors (crashes, ANRs, the UiAutomator2 server's failures), its
+// last lines, written to `file`.
+export async function keepDeviceLog(emulator, file, adbTool = adb) {
+  await writeFile(file, await adbTool(emulator, ["logcat", "-d", "-t", "2000", "*:W"], { timeout: 15_000 }));
 }
 
 // Starts the servers at once, so they are up by the first `start`. `get` gives them: the same
