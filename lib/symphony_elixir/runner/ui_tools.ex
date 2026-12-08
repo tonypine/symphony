@@ -224,16 +224,42 @@ defmodule SymphonyElixir.Runner.UiTools do
           optional(:output) => String.t()
         }
 
+  @fault_text_caps %{detail: 8_000, command: 2_000, output: 8_000}
+
   @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
   @spec faults(t()) :: [fault()]
   def faults(%__MODULE__{faults: faults, app_failures: app_failures}) do
     products = (Map.keys(faults) ++ Map.keys(app_failures)) |> Enum.uniq() |> Enum.sort()
 
     for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) do
-      named = fault |> Map.take(~w(grant secrets command exit_status output)) |> Map.new(fn {key, value} -> {String.to_existing_atom(key), value} end)
-      Map.merge(%{kind: fault["kind"], product: product, detail: fault["detail"]}, named)
+      named =
+        fault
+        |> Map.take(~w(grant secrets command exit_status output))
+        |> Enum.flat_map(fn {key, value} -> reported(String.to_existing_atom(key), value) end)
+        |> Map.new()
+
+      Map.merge(%{kind: fault["kind"], product: product, detail: capped(fault["detail"], @fault_text_caps.detail)}, named)
     end
   end
+
+  # What `run.finished` accepts of a fault's text (`SymphonyElixir.TicketEvents.Types`): a blank
+  # command or output (a build that printed nothing) is left out, and a long one keeps its end
+  # (the output and the detail) or its start (the command) within the cap.
+  defp reported(key, value) when key in [:command, :output] and is_binary(value) do
+    cond do
+      String.trim(value) == "" -> []
+      key == :command -> [{key, String.slice(value, 0, @fault_text_caps.command)}]
+      true -> [{key, capped(value, @fault_text_caps.output)}]
+    end
+  end
+
+  defp reported(key, value), do: [{key, value}]
+
+  defp capped(text, cap) when is_binary(text) do
+    if String.length(text) > cap, do: String.slice(text, -cap, cap), else: text
+  end
+
+  defp capped(text, _cap), do: text
 
   @doc "The evidence the pass gathered since the last take, oldest first, and the state without it."
   @spec take_evidence(t()) :: {[evidence()], t()}

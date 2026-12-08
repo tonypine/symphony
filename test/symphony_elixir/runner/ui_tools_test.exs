@@ -302,7 +302,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     failing = desktop("Gallery", app: %App{builds: [%{qa_app | run: "exit 3"}]}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
     state = new_state(context, [failing], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end)
     {%{"error" => %{"code" => "build_failed"}}, false, state} = call!(state, "ui_start_app")
-    assert [%{kind: "build", product: "Gallery", command: "exit 3", exit_status: 3, output: ""}] = UiTools.faults(state)
+    # A build that printed nothing reports no output: `run.finished` refuses a blank one.
+    assert [%{kind: "build", product: "Gallery", command: "exit 3", exit_status: 3} = fault] = UiTools.faults(state)
+    refute Map.has_key?(fault, :output)
+
+    # The run's end carrying it is one Symphony accepts.
+    finished = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [fault]}}
+    assert {:ok, _payload} = SymphonyElixir.TicketEvents.Types.validate("run.finished", finished, :machine, nil)
   end
 
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do
@@ -360,7 +366,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = %{state | head_tree: fn _workspace -> {:ok, "tree"} end}
     {%{"error" => %{"code" => "build_failed", "detail" => "Web: broken `exit 7` exited with status 7: "}}, false, state} = call!(state, "ui_install", %{"build" => "broken"})
     # The change's own build failed: the pass keeps it as a build fault, with what the run needs to report it.
-    assert [%{kind: "build", product: "Web", command: "exit 7", exit_status: 7, output: ""}] = UiTools.faults(state)
+    assert [%{kind: "build", product: "Web", command: "exit 7", exit_status: 7} = fault] = UiTools.faults(state)
+    refute Map.has_key?(fault, :output)
 
     state = %{state | app_options: Keyword.put(state.app_options, :command_timeout_ms, 50)}
     {%{"error" => %{"code" => "build_failed", "detail" => "slow (`sleep 5`) did not end within 50 ms"}}, false, _state} = call!(state, "ui_install", %{"build" => "slow"})
@@ -564,8 +571,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "build_failed", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, state} = call!(state, "ui_start_app")
 
     assert UiTools.faults(state) == [
-             %{kind: "build", product: "App", detail: "App: prepare `exit 1` exited with status 1: ", command: "exit 1", exit_status: 1, output: ""}
+             %{kind: "build", product: "App", detail: "App: prepare `exit 1` exited with status 1: ", command: "exit 1", exit_status: 1}
            ]
+
+    # A long command and a long log are cut to what `run.finished` accepts.
+    long = ": #{String.duplicate("a", 2_100)}; head -c 9000 /dev/zero | tr '\\0' x; exit 2"
+    noisy = web("App", app: %App{prepare: [step(long)]})
+    state = new_state(context, [noisy], %{"App" => fixture(context)})
+    {%{"error" => %{"code" => "build_failed"}}, false, state} = call!(state, "ui_start_app")
+    assert [%{kind: "build", command: command, detail: detail} = fault] = UiTools.faults(state)
+    assert command == String.slice(long, 0, 2_000)
+    assert String.length(detail) <= 8_000
+    assert String.length(Map.get(fault, :output, "")) <= 8_000
 
     # An app that builds but does not start is the app's fault, not the change's build.
     quitter = web("App", app: %App{start: step("exit 4")})

@@ -519,6 +519,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"kind" => "services", "product" => "Web", "detail" => "Web (nosuch) need app.services the host did not start: " <> _why} = fault
   end
 
+  test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => false, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "build_failed"
+      {:ok, %{}}
+    end
+
+    spec = update_in(qa_spec(context, []), ["manifest", "products"], fn [web] -> [put_in(web, ["app", "prepare"], [%{"run" => "exit 3", "source" => "test"}])] end)
+    capture_log(fn -> Walk.run(spec, walk_options(context, script)) end)
+
+    finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+    assert %{"payload" => %{"qa" => %{"faults" => [%{"kind" => "build", "command" => "exit 3", "exit_status" => 3} = fault]}}} = finished
+    refute Map.has_key?(fault, "output")
+    assert {:ok, [_report]} = SymphonyElixir.RemoteRuns.Report.validate("run-1", [finished])
+  end
+
   test "app services the host cannot start leave the products a fault; a stop removes them; a QA run with none asks nothing", context do
     Process.register(self(), :walk_test)
     nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
