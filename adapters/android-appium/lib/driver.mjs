@@ -30,6 +30,9 @@ const DRAG_STEPS = 10;
 const DRAG_MS = 300;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
+// A file put_file puts: its name (protocol.schema.json, file_name) and its most bytes.
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_FILE_BYTES = 1024 * 1024;
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -55,6 +58,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let present = null;
   const installed = new Set();
   let installedFrom = null;
+  // The files the session put into the emulator's Downloads, removed at close.
+  const downloads = new Set();
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -310,8 +315,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
     relaunch: relaunchApp,
 
-    async open({ location }) {
-      await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
+    // A deep link, or back: the system Back, which goes back to the screen before (the app's
+    // history is its activities and their back stack).
+    async open({ location, back }) {
+      if (back) await execute("mobile: pressKey", keyPress("BrowserBack"));
+      else await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
       newView();
       await settled();
       return {};
@@ -442,12 +450,26 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return { installed: build };
     },
 
+    // A file into the emulator's shared Downloads, where the system file picker lists it, so a
+    // step that imports a file picks it there. It stays across a reinstall, until the session closes.
+    async put_file({ name, content_base64: content }) {
+      session();
+      if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+      const bytes = Buffer.from(content ?? "", "base64");
+      if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+      downloads.add(name);
+      const size = await host.pushDownload(emulator, name, bytes);
+      return { path: `Download/${name}`, size };
+    },
+
     // The session's installs leave with it: the apps it installed that the emulator did not hold
-    // when it started are uninstalled.
+    // when it started are uninstalled, and the files it put into Downloads are removed.
     async close() {
       await endApp();
       await endSession();
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
+      if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
+      downloads.clear();
       installed.clear();
       installedFrom = null;
       await servers.stop();

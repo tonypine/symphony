@@ -13,13 +13,26 @@ defmodule SymphonyElixir.UiAdapterConformance do
   elements with `data-cy`. A fixture whose adapter declares `ui_install` names a `build`, and one
   whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`). A
   fixture may also name a `request` its app makes once started (`method`, `path`), which
-  `ui_requests` must list, and the test id the catalog entry shows (`catalog_shows`).
+  `ui_requests` must list, a `move` it makes once started (`method`, `path`, the `body` it sends),
+  which `ui_requests` must list with that body, and the test id the catalog entry shows
+  (`catalog_shows`).
 
   A fixture whose adapter declares `ui_install.feed` names an `update`: the `build` installed (the
   release N, version `from`), the `feed` build served to its updater (N+1, version `to`), and the
   test ids of the button that checks for updates (`check`), the text that tells what the check
   found (`status`: `Update: up to date`, `Update: forbidden`) and the text showing the version
   (`version`).
+
+  A fixture whose adapter declares the web's tools names them on its home view: `files`, the test
+  ids of a file input (`input`), optionally of a drop zone (`drop`), and of the text naming the
+  files last given (`shows`: `Attached: <name> (<size> bytes)`, comma separated); `dialog`, the
+  test ids of a button that opens a confirm dialog (`opens`), which once accepted opens an alert,
+  and of the text telling the confirm's answer
+  (`shows`: `Answer: confirmed` or `Answer: cancelled`); `select`, the test id of a select
+  (`target`), the label of one of its options (`option`) and that option's `value`; and
+  `tab_link`, the test id of a link that opens the `other` view in a new tab; and `motion`, the
+  test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
+  `Motion: full` otherwise.
 
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
@@ -36,6 +49,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   # Driven through the update flow in ui_update_feed's own case, not one by one in a group run.
   @flow_tools ~w(ui_update_feed ui_install.feed ui_relaunch.follow_update)
+  # Tools a lone request cannot show working (a dialog must be opened first, a tab or a page in
+  # the history made): a group run drives their own case.
+  @driven_in_group ~w(ui_dialog ui_tabs ui_open.back ui_appearance.reduced_motion)
+  @file_content "conformance file\n"
 
   @type context :: %{
           adapter: String.t(),
@@ -104,6 +121,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       call!(session, "scroll", %{"reveal" => last.handle})
       settle!(fn -> :visible in read!(session, last).states end, "Item 30 was not shown after scrolling to it")
       assert element!(call!(session, "look", %{"within" => items.handle})["tree"]).role == :list
+      assert find!(session, %{"name" => "Item 30", "within" => items.handle}).name == "Item 30"
+
+      assert {:error, %{code: :not_found}} = Session.call(session, "find", %{"name" => "Save", "within" => items.handle}, @call_timeout_ms),
+             "a find within the list matched Save, outside it"
 
       assert %{"state" => "running"} = call!(session, "status", %{})
       assert %{"state" => "stopped"} = call!(session, "stop", %{})
@@ -149,22 +170,23 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp exercise_in_group(session, context, tool) do
-    cond do
-      tool in @flow_tools and supported?(context, tool) ->
-        :ok
-
-      tool == "ui_context_menu" and supported?(context, tool) ->
-        conform(session, context, tool)
-        close_menu(session)
-
-      tool == "ui_scroll.edge" and supported?(context, tool) ->
-        conform(session, context, tool)
-        scroll_to_top(session)
-
-      true ->
-        conform(session, context, tool)
-    end
+    if supported?(context, tool), do: exercise_supported(session, context, tool), else: conform(session, context, tool)
   end
+
+  defp exercise_supported(_session, _context, tool) when tool in @flow_tools, do: :ok
+  defp exercise_supported(session, context, tool) when tool in @driven_in_group, do: tool_works(session, context, tool)
+
+  defp exercise_supported(session, context, "ui_context_menu") do
+    conform(session, context, "ui_context_menu")
+    close_menu(session)
+  end
+
+  defp exercise_supported(session, context, "ui_scroll.edge") do
+    conform(session, context, "ui_scroll.edge")
+    scroll_to_top(session)
+  end
+
+  defp exercise_supported(session, context, tool), do: conform(session, context, tool)
 
   defp supported?(context, tool), do: not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool))
 
@@ -179,7 +201,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
-    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag)
+    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
+       ui_put_file ui_upload ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
   @doc """
@@ -254,6 +277,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
         assert {:error, %{code: :invalid_params}} = Session.call(session, "requests", %{"root" => first["root"] + 1}, @call_timeout_ms),
                "a root the session never started was read"
+
+        if move = context.fixture["move"], do: move_sent!(session, move)
     end
   end
 
@@ -290,7 +315,77 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
   end
 
+  defp tool_works(session, context, "ui_upload") do
+    files = context.fixture["files"] || flunk("the fixture names no files, so no upload can be shown")
+    upload_shown!(session, files, files["input"], "picked.txt")
+    if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
+  end
+
+  defp tool_works(session, context, "ui_dialog") do
+    dialog = context.fixture["dialog"] || flunk("the fixture names no dialog, so none can be opened")
+    assert {:error, %{code: :not_found}} = Session.call(session, "dialog", %{}, @call_timeout_ms), "a dialog was answered while none was open"
+
+    for {accept, handled, answer} <- [{true, "accepted", "Answer: confirmed"}, {false, "dismissed", "Answer: cancelled"}] do
+      click_test_id!(session, dialog["opens"])
+      assert %{"type" => "confirm", "message" => message} = ok!("ui_dialog", Session.call(session, "dialog", %{}, @call_timeout_ms))
+      assert message != "", "the confirm dialog has no message"
+      assert ok!("ui_dialog", Session.call(session, "dialog", %{"accept" => accept}, @call_timeout_ms))["handled"] == handled
+      if accept, do: answer_alert!(session)
+      shown = fn -> read!(session, find!(session, %{"test_id" => dialog["shows"]})).text end
+      settle!(fn -> shown.() == answer end, "the page never showed #{answer} once the dialog was #{handled}")
+    end
+  end
+
+  defp tool_works(session, context, "ui_select") do
+    select = context.fixture["select"] || flunk("the fixture names no select")
+    target = %{"handle" => find!(session, %{"test_id" => select["target"]}).handle}
+    assert ok!("ui_select", Session.call(session, "select", %{"target" => target, "values" => [select["option"]]}, @call_timeout_ms)) == %{"selected" => [select["value"]]}
+    settle!(fn -> read!(session, find!(session, %{"test_id" => select["target"]})).value == select["option"] end, "the select never showed #{select["option"]}")
+
+    assert {:error, %{code: :not_found}} = Session.call(session, "select", %{"target" => target, "values" => ["No such option"]}, @call_timeout_ms),
+           "an option the select lacks was chosen"
+  end
+
+  defp tool_works(session, context, "ui_tabs") do
+    link = context.fixture["tab_link"] || flunk("the fixture names no tab_link, so no tab can be opened")
+    assert [%{"index" => 0, "current" => true}] = call!(session, "tabs", %{})["tabs"]
+    click_test_id!(session, link)
+    settle!(fn -> length(call!(session, "tabs", %{})["tabs"]) == 2 end, "the link opened no second tab")
+
+    assert [%{"current" => false}, %{"current" => true}] = call!(session, "tabs", %{"action" => "select", "index" => 1})["tabs"]
+    assert find!(session, %{"test_id" => "title"}), "the second tab does not show the other view"
+
+    assert [%{"index" => 0, "current" => true}] = call!(session, "tabs", %{"action" => "close"})["tabs"]
+    assert find!(session, %{"test_id" => "save"}).name == "Save", "closing the second tab did not come back to the first"
+    assert {:error, %{code: :invalid_params}} = Session.call(session, "tabs", %{"action" => "close"}, @call_timeout_ms), "the last tab was closed"
+  end
+
+  defp tool_works(session, context, "ui_open.back") do
+    call!(session, "open", %{"location" => context.fixture["views"]["other"]})
+    assert ok!("ui_open.back", Session.call(session, "open", %{"back" => true}, @call_timeout_ms)) == %{}
+    settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => "save"}, @call_timeout_ms)) end, "going back from the other view did not show home")
+  end
+
+  defp tool_works(session, context, "ui_appearance.reduced_motion") do
+    motion = context.fixture["motion"] || flunk("the fixture names no motion text, so reduced motion cannot be seen")
+    shown = fn -> read!(session, find!(session, %{"test_id" => motion})).text end
+
+    for {reduced, text} <- [{true, "Motion: reduced"}, {false, "Motion: full"}] do
+      assert ok!("ui_appearance.reduced_motion", Session.call(session, "appearance", %{"mode" => "light", "reduced_motion" => reduced}, @call_timeout_ms)) == %{"mode" => "light"}
+      settle!(fn -> shown.() == text end, "the page never read #{text} with reduced_motion #{reduced}")
+    end
+  end
+
   defp tool_works(session, context, tool), do: check(tool, :supported, ok!(tool, exercise(session, context, tool)), context)
+
+  defp upload_shown!(session, files, test_id, name) do
+    target = %{"handle" => find!(session, %{"test_id" => test_id}).handle}
+    file = %{"name" => name, "content_base64" => Base.encode64(@file_content), "mime_type" => "text/plain"}
+    size = byte_size(@file_content)
+    assert ok!("ui_upload", Session.call(session, "upload", %{"target" => target, "files" => [file]}, @call_timeout_ms)) == %{"uploaded" => [%{"name" => name, "size" => size}]}
+    shown = fn -> read!(session, find!(session, %{"test_id" => files["shows"]})).text end
+    settle!(fn -> shown.() == "Attached: #{name} (#{size} bytes)" end, "the page never showed #{name} given to #{test_id}")
+  end
 
   defp assert_version(session, context, version) do
     call!(session, "open", %{"location" => context.fixture["views"]["home"]})
@@ -300,6 +395,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp taken(%{"requests" => []}), do: nil
   defp taken(answer), do: answer
+
+  # The move the app made once started, listed with the body it sent.
+  defp move_sent!(session, %{"method" => method, "path" => path, "body" => body}) do
+    narrowed = %{"method" => String.downcase(method), "path" => path}
+    moves = settle_value!(fn -> taken(call!(session, "requests", narrowed)) end, "the app's #{method} #{path} is not among its requests")["requests"]
+    assert Enum.any?(moves, &(&1["body"] == body)), "the app's #{method} #{path} was listed without the body it sent, #{inspect(body)}: #{inspect(moves)}"
+  end
+
+  # The alert a confirmed delete opens: a dialog the answer to another opened stays open to be
+  # answered, and the page waits on it.
+  defp answer_alert!(session) do
+    assert %{"type" => "alert", "message" => message} = ok!("ui_dialog", Session.call(session, "dialog", %{}, @call_timeout_ms)), "the alert the confirm opened was lost"
+    assert message != "", "the alert has no message"
+    assert ok!("ui_dialog", Session.call(session, "dialog", %{"accept" => true}, @call_timeout_ms))["handled"] == "accepted"
+  end
 
   defp check_update(session, update, status) do
     click_test_id!(session, update["check"])
@@ -374,6 +484,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp request(_session, _context, "ui_look.crop"), do: {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
   defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"app_report" => true}}
   defp request(_session, _context, "ui_sample"), do: {"sample", %{"seconds" => 1}}
+  defp request(_session, _context, "ui_put_file"), do: {"put_file", %{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}}
+  defp request(_session, _context, "ui_dialog"), do: {"dialog", %{}}
+  defp request(_session, _context, "ui_tabs"), do: {"tabs", %{}}
+  defp request(_session, _context, "ui_open.back"), do: {"open", %{"back" => true}}
+  defp request(_session, _context, "ui_appearance.reduced_motion"), do: {"appearance", %{"mode" => "light", "reduced_motion" => true}}
+
+  defp request(session, context, "ui_upload") do
+    target = fixture_target(session, get_in(context.fixture, ["files", "input"]))
+    {"upload", %{"target" => target, "files" => [%{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}]}}
+  end
+
+  defp request(session, context, "ui_select") do
+    select = Map.get(context.fixture, "select", %{"option" => "Large"})
+    {"select", %{"target" => fixture_target(session, select["target"]), "values" => [select["option"]]}}
+  end
 
   defp request(_session, context, "ui_open.catalog") do
     {"open", Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})}
@@ -405,6 +530,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_look.app_report", _status, result, _context), do: element!(result["tree"])
   defp check("ui_look.crop", _status, result, context), do: assert_file(context, result["picture"])
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
+
+  defp check("ui_put_file", _status, result, _context) do
+    assert result == %{"path" => "Download/conformance.txt", "size" => byte_size(@file_content)}, "the file put is not the one given: #{inspect(result)}"
+  end
+
+  defp check("ui_upload", _status, result, _context), do: assert(result == %{"uploaded" => [%{"name" => "conformance.txt", "size" => byte_size(@file_content)}]})
+  defp check("ui_select", _status, result, context), do: assert(result == %{"selected" => [get_in(context.fixture, ["select", "value"])]})
   defp check(tool, _status, result, _context) when tool in ~w(ui_context_menu ui_menu_bar), do: Enum.each(result["items"], &element!/1)
   defp check(_tool, _status, _result, _context), do: :ok
 
@@ -494,6 +626,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp items_target(session), do: %{"handle" => find!(session, %{"test_id" => "items"}).handle}
 
   defp save_target(session), do: %{"handle" => find!(session, %{"test_id" => "save"}).handle}
+
+  # The fixture's element by its test id; Save when the fixture names none, as an adapter that
+  # declares the tool unsupported answers gap whatever the target.
+  defp fixture_target(session, nil), do: save_target(session)
+  defp fixture_target(session, test_id), do: %{"handle" => find!(session, %{"test_id" => test_id}).handle}
 
   defp element!(wire) do
     case Element.from_wire(wire) do

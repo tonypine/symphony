@@ -7,6 +7,16 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
   @priv Path.expand("../../../priv", __DIR__)
 
+  # Every tool the retired browser MCP, @playwright/mcp@0.0.83 started with its default
+  # capabilities (no --caps), offered the QA agent, as that release's README lists them. Fixed
+  # here, so a tool the mapping leaves out fails the test.
+  @playwright_mcp_tools ~w(browser_click browser_close browser_console_messages browser_drag browser_drop
+                           browser_emulate_media browser_evaluate browser_file_upload browser_fill_form browser_find
+                           browser_handle_dialog browser_hover browser_navigate browser_navigate_back
+                           browser_network_request browser_network_requests browser_press_key browser_resize
+                           browser_run_code_unsafe browser_select_option browser_snapshot browser_take_screenshot
+                           browser_type browser_wait_for browser_tabs)
+
   @element %{
     "role" => "button",
     "name" => "Save",
@@ -29,7 +39,8 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Protocol.methods() ==
              Enum.sort(
                ~w(start stop status open look find click type key scroll read drag hover context_menu resize appearance) ++
-                 ~w(device catalog_list catalog_draw requests logs relaunch install update_feed menu_bar sample)
+                 ~w(device catalog_list catalog_draw requests logs relaunch install update_feed menu_bar sample) ++
+                 ~w(put_file upload dialog select tabs)
              )
 
     assert Protocol.tool("start") == "ui_start_app"
@@ -40,6 +51,9 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Protocol.variants()["ui_look.crop"] == %{method: "look", param: "crop", group: "capture"}
     assert Protocol.variants()["ui_scroll.edge"] == %{method: "scroll", param: "to", group: "scroll"}
     assert Protocol.variants()["ui_install.feed"] == %{method: "install", param: "feed", group: "lifecycle"}
+    assert Protocol.variants()["ui_open.back"] == %{method: "open", param: "back", group: "navigation"}
+    assert Protocol.variants()["ui_appearance.reduced_motion"] == %{method: "appearance", param: "reduced_motion", group: "window"}
+    assert Protocol.group("upload") == "files"
     refute Enum.any?(Protocol.methods(), &(Protocol.tool(&1) in Capabilities.runner_tools()))
   end
 
@@ -116,15 +130,14 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
   describe "tool mapping" do
     setup do
-      %{"tools" => tools} = @priv |> Path.join("ui_driver/tool_mapping.json") |> File.read!() |> Jason.decode!()
-      %{mapping: Map.new(tools, &{&1["old"], &1})}
+      %{"tools" => tools, "retired_without_replacement" => retired} = @priv |> Path.join("ui_driver/tool_mapping.json") |> File.read!() |> Jason.decode!()
+      %{mapping: Map.new(tools, &{&1["old"], &1}), retired: Map.new(retired, &{&1["old"], &1["reason"]})}
     end
 
-    test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping} do
-      browser_tools = for "browser_" <> _ = old <- Map.keys(mapping), do: old
+    test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping, retired: retired} do
+      browser_tools = @playwright_mcp_tools -- Map.keys(retired)
       old_tools = QaDriver.tools() ++ QaAndroid.Driver.tools() ++ browser_tools
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
-      assert browser_tools != []
 
       for old <- old_tools do
         assert %{"new" => new, "retires_with" => adapter} = mapping[old], "#{old} has no replacement in tool_mapping.json"
@@ -143,6 +156,17 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       named = ~r/`(ui_[a-z_]+)`/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
       assert "ui_start_app" in named
       assert named -- new_tools == []
+    end
+
+    test "a browser MCP tool retires without a replacement only with the reason QA has no use for it", %{mapping: mapping, retired: retired} do
+      for {old, reason} <- retired do
+        assert old in @playwright_mcp_tools, "#{old} is not a tool of the retired browser MCP"
+        refute Map.has_key?(mapping, old), "#{old} is both mapped and retired without a replacement"
+        assert is_binary(reason) and String.trim(reason) != "", "#{old} retires without a reason"
+      end
+
+      browser_rows = for "browser_" <> _ = old <- Map.keys(mapping), do: old
+      assert browser_rows -- @playwright_mcp_tools == [], "the mapping names browser tools the MCP never offered"
     end
 
     test "names only variants the protocol has", %{mapping: mapping} do

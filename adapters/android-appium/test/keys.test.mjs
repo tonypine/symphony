@@ -10,6 +10,8 @@ test("named keys, characters and modifiers become Android key codes and meta sta
   assert.deepEqual(keyPress("7"), { keycode: 14, metastate: 0 });
   assert.deepEqual(keyPress("/", ["alt"]), { keycode: 76, metastate: 0x2 });
   assert.deepEqual(keyPress("F12"), { keycode: 142, metastate: 0 });
+  assert.deepEqual(keyPress("BrowserBack"), { keycode: 4, metastate: 0 });
+  assert.deepEqual(keyPress("NumpadEnter"), { keycode: 160, metastate: 0 });
 });
 
 test("a key no Android key types, or an unknown modifier, is invalid", () => {

@@ -18,7 +18,8 @@ const TOOLS = {
   drag: "ui_drag", hover: "ui_hover", context_menu: "ui_context_menu", resize: "ui_resize",
   appearance: "ui_appearance", device: "ui_device", catalog_list: "ui_catalog_list", catalog_draw: "ui_catalog_draw",
   requests: "ui_requests", logs: "ui_logs", relaunch: "ui_relaunch", install: "ui_install", update_feed: "ui_update_feed",
-  menu_bar: "ui_menu_bar", sample: "ui_sample",
+  menu_bar: "ui_menu_bar", sample: "ui_sample", put_file: "ui_put_file", upload: "ui_upload", dialog: "ui_dialog",
+  select: "ui_select", tabs: "ui_tabs",
 };
 const ERRORS = { gap: -32004, invalid_params: -32602, adapter_fault: -32603 };
 
@@ -28,6 +29,8 @@ function toolsOf(method, params) {
   if (method === "look" && "crop" in params) tools.push("ui_look.crop");
   if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
   if (method === "open" && "component" in params) tools.push("ui_open.catalog");
+  if (method === "open" && "back" in params) tools.push("ui_open.back");
+  if (method === "appearance" && "reduced_motion" in params) tools.push("ui_appearance.reduced_motion");
   if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
   if (method === "scroll" && "lines" in params) tools.push("ui_scroll.lines");
   if (method === "install" && "feed" in params) tools.push("ui_install.feed");

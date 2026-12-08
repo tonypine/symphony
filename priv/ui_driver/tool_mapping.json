@@ -1,5 +1,5 @@
 {
-  "description": "Every QA tool the old drivers serve, the ui_* tool that replaces it, and the adapter whose conformance pass retires it. An old tool retires only once its replacement exists and passes conformance; none is turned into a gap. with names the variant or argument of the new tool that carries the old one's job.",
+  "description": "Every QA tool the old drivers serve, the ui_* tool that replaces it, and the adapter whose conformance pass retires it. An old tool retires only once its replacement exists and passes conformance; none is turned into a gap without a reason recorded in retired_without_replacement. with names the variant or argument of the new tool that carries the old one's job. The browser_* tools are every tool the retired browser MCP (@playwright/mcp@0.0.83, default capabilities) offered the QA agent; retired_without_replacement names the ones QA has no use for, each with why.",
   "tools": [
     { "old": "qa_build", "new": "ui_start_app", "retires_with": "macos-appium", "note": "Symphony builds the product's app.builds per tree hash before the app starts; building is not a UI verb." },
     { "old": "qa_launch_app", "new": "ui_start_app", "retires_with": "macos-appium" },
@@ -41,11 +41,11 @@
     { "old": "qa_android_ui_tree", "new": "ui_look", "retires_with": "android-appium" },
     { "old": "qa_android_tap", "new": "ui_click", "retires_with": "android-appium" },
     { "old": "qa_android_type", "new": "ui_type", "retires_with": "android-appium" },
-    { "old": "qa_android_key", "new": "ui_key", "retires_with": "android-appium" },
+    { "old": "qa_android_key", "new": "ui_key", "retires_with": "android-appium", "note": "back is BrowserBack (or ui_open with back), ime_action NumpadEnter, enter Enter, tab Tab, del Backspace, escape Escape, dpad_* the arrow keys." },
     { "old": "qa_android_rotate", "new": "ui_device", "with": "rotation", "retires_with": "android-appium" },
     { "old": "qa_android_dark_mode", "new": "ui_device", "with": "appearance", "retires_with": "android-appium" },
     { "old": "qa_android_font_scale", "new": "ui_device", "with": "font_scale", "retires_with": "android-appium" },
-    { "old": "qa_android_put_file", "new": "ui_put_state", "retires_with": "android-appium" },
+    { "old": "qa_android_put_file", "new": "ui_put_file", "retires_with": "android-appium" },
 
     { "old": "browser_navigate", "new": "ui_open", "retires_with": "web-playwright" },
     { "old": "browser_snapshot", "new": "ui_look", "retires_with": "web-playwright" },
@@ -55,6 +55,24 @@
     { "old": "browser_take_screenshot", "new": "ui_look", "retires_with": "web-playwright" },
     { "old": "browser_console_messages", "new": "ui_logs", "retires_with": "web-playwright" },
     { "old": "browser_resize", "new": "ui_resize", "retires_with": "web-playwright" },
-    { "old": "browser_run_code", "new": "ui_appearance", "retires_with": "web-playwright", "note": "The web playbook runs code only to switch the colour scheme; no code runs through the new tools." }
+    { "old": "browser_run_code_unsafe", "new": "ui_appearance", "retires_with": "web-playwright", "note": "The web playbook ran code (as browser_run_code) only to switch the colour scheme; no code runs through the new tools." },
+    { "old": "browser_navigate_back", "new": "ui_open", "with": "ui_open.back", "retires_with": "web-playwright" },
+    { "old": "browser_file_upload", "new": "ui_upload", "retires_with": "web-playwright" },
+    { "old": "browser_drop", "new": "ui_upload", "retires_with": "web-playwright", "note": "Files dropped onto an element that is not a file input; MIME-typed text is not dropped." },
+    { "old": "browser_handle_dialog", "new": "ui_dialog", "retires_with": "web-playwright" },
+    { "old": "browser_select_option", "new": "ui_select", "retires_with": "web-playwright" },
+    { "old": "browser_tabs", "new": "ui_tabs", "retires_with": "web-playwright" },
+    { "old": "browser_hover", "new": "ui_hover", "retires_with": "web-playwright" },
+    { "old": "browser_drag", "new": "ui_drag", "retires_with": "web-playwright" },
+    { "old": "browser_press_key", "new": "ui_key", "retires_with": "web-playwright" },
+    { "old": "browser_find", "new": "ui_find", "retires_with": "web-playwright" },
+    { "old": "browser_network_requests", "new": "ui_requests", "retires_with": "web-playwright" },
+    { "old": "browser_network_request", "new": "ui_requests", "retires_with": "web-playwright", "note": "The body a move (POST, PUT, PATCH, DELETE) sent, beside its method, URL and status; not the headers or the response body." },
+    { "old": "browser_fill_form", "new": "ui_type", "retires_with": "web-playwright", "note": "One field at a time: ui_type for a text field, ui_select for a select, ui_click for a checkbox." },
+    { "old": "browser_emulate_media", "new": "ui_appearance", "with": "ui_appearance.reduced_motion", "retires_with": "web-playwright", "note": "The colour scheme and reduced motion; forced colours and contrast are not emulated." },
+    { "old": "browser_close", "new": "ui_stop_app", "retires_with": "web-playwright" }
+  ],
+  "retired_without_replacement": [
+    { "old": "browser_evaluate", "reason": "It runs any script in the page. QA judges the page as a person sees and uses it: ui_read and ui_look read what the page shows." }
   ]
 }

@@ -31,6 +31,13 @@
     { "tool_case": "ui_look.crop", "old_tools": ["qa_crop"], "conformance_case": "tool ui_look.crop" },
     { "tool_case": "ui_scroll.edge", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.edge" },
     { "tool_case": "ui_scroll.lines", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.lines" },
-    { "tool_case": "ui_drag", "old_tools": ["qa_drag"], "conformance_case": "tool ui_drag" }
+    { "tool_case": "ui_drag", "old_tools": ["qa_drag"], "conformance_case": "tool ui_drag" },
+    { "tool_case": "ui_put_file", "old_tools": ["qa_android_put_file"], "conformance_case": "tool ui_put_file" },
+    { "tool_case": "ui_upload", "old_tools": ["browser_file_upload", "browser_drop"], "conformance_case": "tool ui_upload" },
+    { "tool_case": "ui_dialog", "old_tools": ["browser_handle_dialog"], "conformance_case": "tool ui_dialog" },
+    { "tool_case": "ui_select", "old_tools": ["browser_select_option"], "conformance_case": "tool ui_select" },
+    { "tool_case": "ui_tabs", "old_tools": ["browser_tabs"], "conformance_case": "tool ui_tabs" },
+    { "tool_case": "ui_open.back", "old_tools": ["browser_navigate_back"], "conformance_case": "tool ui_open.back" },
+    { "tool_case": "ui_appearance.reduced_motion", "old_tools": ["browser_emulate_media"], "conformance_case": "tool ui_appearance.reduced_motion" }
   ]
 }

@@ -18,11 +18,15 @@ function fakePlaywright({ launchError, launched } = {}) {
       calls.push(["goto", location]);
       return { status: () => 200 };
     },
+    emulateMedia: async (media) => calls.push(["emulateMedia", media]),
   };
+  const contextListeners = {};
   const context = {
     setDefaultTimeout: () => {},
+    on: (event, listener) => (contextListeners[event] = listener),
     newPage: async () => {
       calls.push(["newPage"]);
+      contextListeners.page?.(page);
       return page;
     },
     close: async () => {},
@@ -119,19 +123,43 @@ test("a stop that overtakes a start closes the browser the start launched", asyn
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
-test("requests answers the API requests no earlier call returned, narrowed by method and path, at most the last 500", async () => {
+test("appearance emulates the colour scheme, and reduced motion when it is asked", async () => {
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
-  const request = (method, url) => ({ resourceType: () => "fetch", timing: () => ({ responseEnd: 5 }), response: async () => ({ status: () => 200 }), method: () => method, url: () => url });
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: true }), { mode: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: false }), { mode: "light" });
+  assert.deepEqual(
+    playwright.calls.filter(([name]) => name === "emulateMedia").map(([, media]) => media),
+    [{ colorScheme: "dark" }, { colorScheme: "light", reducedMotion: "reduce" }, { colorScheme: "light", reducedMotion: "no-preference" }],
+  );
+});
+
+test("requests answers the API requests no earlier call returned, narrowed by method and path, at most the last 500, with what a move sent", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  const request = (method, url, body = null) => ({
+    resourceType: () => "fetch",
+    timing: () => ({ responseEnd: 5 }),
+    response: async () => ({ status: () => 200 }),
+    method: () => method,
+    url: () => url,
+    postData: () => body,
+  });
   await playwright.listeners.requestfinished(request("GET", "http://app.test/api/items?page=1"));
-  await playwright.listeners.requestfinished(request("POST", "http://app.test/api/items"));
+  await playwright.listeners.requestfinished(request("POST", "http://app.test/api/items", '{"name":"Ada"}'));
+  await playwright.listeners.requestfinished(request("PUT", "http://app.test/api/items/1", "name=Ada"));
+  await playwright.listeners.requestfinished(request("DELETE", "http://app.test/api/items/1"));
 
   assert.deepEqual(await driver.requests({ method: "post", path: "/api/items" }), {
-    requests: [{ method: "POST", url: "http://app.test/api/items", status: 200, duration_ms: 5 }],
+    requests: [{ method: "POST", url: "http://app.test/api/items", status: 200, duration_ms: 5, body: { name: "Ada" } }],
     dropped: 0,
     root: 1,
   });
+  assert.deepEqual((await driver.requests({ method: "put" })).requests[0].body, "name=Ada");
+  assert.equal("body" in (await driver.requests({ method: "delete" })).requests[0], false);
   assert.deepEqual((await driver.requests({})).requests.map(({ method }) => method), ["GET"]);
   assert.deepEqual((await driver.requests({})).requests, []);
 
@@ -139,4 +167,216 @@ test("requests answers the API requests no earlier call returned, narrowed by me
   const { requests, dropped } = await driver.requests({});
   assert.deepEqual([requests.length, dropped, requests[0].url], [500, 2, "http://app.test/n/2"]);
   await assert.rejects(driver.requests({ root: 2 }), (error) => error.code === "invalid_params");
+});
+
+// The page's own DOM classes, enough for the functions the driver evaluates in the page.
+globalThis.HTMLInputElement ??= class {};
+globalThis.HTMLSelectElement ??= class {};
+globalThis.DataTransfer ??= class {
+  constructor() {
+    this.files = [];
+    this.items = { add: (file) => this.files.push(file) };
+  }
+};
+globalThis.DragEvent ??= class {
+  constructor(type, init) {
+    this.type = type;
+    this.dataTransfer = init.dataTransfer;
+  }
+};
+
+// A browser with tabs whose elements are fakes the driver's in-page functions run on: a file
+// input (id 1), a drop zone (2), a select (3), a button that opens a confirm dialog (4), and one
+// whose confirm opens an alert when it is accepted and finds the page gone when it is dismissed (5).
+function tabbedPlaywright() {
+  const calls = [];
+  const contextListeners = {};
+  const tabs = [];
+  const dialog = { type: () => "confirm", message: () => "Delete the draft?", accept: async () => calls.push(["accept"]), dismiss: async () => calls.push(["dismiss"]) };
+  const alert = { type: () => "alert", message: () => "Deleted", accept: async () => calls.push(["accept alert"]), dismiss: async () => calls.push(["dismiss alert"]) };
+  const chained = {
+    type: () => "confirm",
+    message: () => "Delete for good?",
+    accept: async () => {
+      tabs[0].listeners.dialog(alert);
+      calls.push(["accept chained"]);
+    },
+    dismiss: async () => {
+      throw new Error("Target page, context or browser has been closed");
+    },
+  };
+  const dropZone = { dispatched: [], dispatchEvent: (event) => dropZone.dispatched.push(event) };
+  const select = Object.assign(new HTMLSelectElement(), { options: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }] });
+  const handleOf = (dom, extra = {}) => ({ evaluate: async (inPage, argument) => inPage(dom, argument), ...extra });
+  const nodes = new Map([
+    [1, handleOf(Object.assign(new HTMLInputElement(), { type: "file" }), { setInputFiles: async (files) => calls.push(["setInputFiles", files.map((file) => [file.name, file.mimeType, file.buffer.toString()])]) })],
+    [2, handleOf(dropZone)],
+    [3, handleOf(select, { selectOption: async (values) => calls.push(["selectOption", values]) })],
+    [
+      4,
+      handleOf(
+        {},
+        {
+          click: async () => {
+            calls.push(["click"]);
+            tabs[0].listeners.dialog(dialog);
+            return new Promise(() => {});
+          },
+        },
+      ),
+    ],
+    [
+      5,
+      handleOf(
+        {},
+        {
+          click: async () => {
+            tabs[0].listeners.dialog(chained);
+            return new Promise(() => {});
+          },
+        },
+      ),
+    ],
+  ]);
+
+  function openTab(url) {
+    const listeners = {};
+    const tab = {
+      listeners,
+      address: url,
+      history: [],
+      on: (event, listener) => (listeners[event] = listener),
+      mainFrame: () => "main",
+      url: () => tab.address,
+      title: async () => `Title of ${tab.address}`,
+      goto: async (location) => {
+        // The blank page a tab opens on is replaced, not kept in its history.
+        if (tab.address !== "about:blank") tab.history.push(tab.address);
+        tab.address = location;
+        return { status: () => 200 };
+      },
+      goBack: async () => {
+        if (tab.history.length === 0) return null;
+        tab.address = tab.history.pop();
+        return { status: () => 200 };
+      },
+      evaluate: async () => true,
+      evaluateHandle: async (_inPage, id) => ({ asElement: () => nodes.get(id) ?? null }),
+      bringToFront: async () => calls.push(["bringToFront", tabs.indexOf(tab)]),
+      close: async () => tabs.splice(tabs.indexOf(tab), 1),
+    };
+    tabs.push(tab);
+    contextListeners.page?.(tab);
+    return tab;
+  }
+
+  const context = { setDefaultTimeout: () => {}, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
+  const browser = { newContext: async () => context, close: async () => {} };
+  return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {} }, chromium: { launch: async () => browser } };
+}
+
+async function startedTabbed() {
+  const playwright = tabbedPlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  return { playwright, driver };
+}
+
+const base64 = (text) => Buffer.from(text).toString("base64");
+
+test("upload gives the files to a file input, or drops them onto a drop zone", async () => {
+  const { playwright, driver } = await startedTabbed();
+
+  const files = [{ name: "rows.csv", content_base64: base64("a,b\n"), mime_type: "text/csv" }, { name: "notes.txt", content_base64: base64("hello") }];
+  assert.deepEqual(await driver.upload({ target: { handle: "0.1" }, files }), { uploaded: [{ name: "rows.csv", size: 4 }, { name: "notes.txt", size: 5 }] });
+  assert.deepEqual(playwright.calls.at(-1), ["setInputFiles", [["rows.csv", "text/csv", "a,b\n"], ["notes.txt", "application/octet-stream", "hello"]]]);
+
+  assert.deepEqual(await driver.upload({ target: { handle: "0.2" }, files: [files[1]] }), { uploaded: [{ name: "notes.txt", size: 5 }] });
+  assert.deepEqual(playwright.dropZone.dispatched.map((event) => event.type), ["dragenter", "dragover", "drop"]);
+  const [dropped] = playwright.dropZone.dispatched.at(-1).dataTransfer.files;
+  assert.equal(dropped.name, "notes.txt");
+  assert.equal(await dropped.text(), "hello");
+});
+
+test("upload refuses a point, a name that is not a file's and a file over 1 MB", async () => {
+  const { driver } = await startedTabbed();
+  const file = { name: "a.txt", content_base64: base64("a") };
+
+  await assert.rejects(driver.upload({ target: { point: { x: 1, y: 1 } }, files: [file] }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.upload({ target: { handle: "0.1" }, files: [{ ...file, name: "../a.txt" }] }), (error) => error.code === "invalid_params");
+  const large = Buffer.alloc(1024 * 1024 + 1).toString("base64");
+  await assert.rejects(driver.upload({ target: { handle: "0.1" }, files: [{ ...file, content_base64: large }] }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
+});
+
+test("select chooses options by value or label, answering their values; an option it lacks is not_found", async () => {
+  const { playwright, driver } = await startedTabbed();
+
+  assert.deepEqual(await driver.select({ target: { handle: "0.3" }, values: ["Large"] }), { selected: ["l"] });
+  assert.deepEqual(playwright.calls.at(-1), ["selectOption", ["l"]]);
+  assert.deepEqual(await driver.select({ target: { handle: "0.3" }, values: ["s"] }), { selected: ["s"] });
+  await assert.rejects(driver.select({ target: { handle: "0.3" }, values: ["Huge"] }), (error) => error.code === "not_found" && /Huge/.test(error.detail));
+  await assert.rejects(driver.select({ target: { handle: "0.1" }, values: ["s"] }), (error) => error.code === "not_found" && /not a select/.test(error.detail));
+});
+
+test("a click that opens a dialog answers at once; the page is refused until the dialog is answered", async () => {
+  const { playwright, driver } = await startedTabbed();
+  await assert.rejects(driver.dialog({}), (error) => error.code === "not_found");
+
+  assert.deepEqual(await driver.click({ target: { handle: "0.4" } }), {});
+  await assert.rejects(driver.read({ handle: "0.1" }), (error) => error.code === "invalid_params" && /confirm dialog is open/.test(error.detail));
+  assert.deepEqual(await driver.status(), { state: "running" });
+
+  assert.deepEqual(await driver.dialog({}), { type: "confirm", message: "Delete the draft?" });
+  assert.deepEqual(await driver.dialog({ accept: true }), { type: "confirm", message: "Delete the draft?", handled: "accepted" });
+  assert.deepEqual(playwright.calls.at(-1), ["accept"]);
+  await assert.rejects(driver.dialog({ accept: false }), (error) => error.code === "not_found");
+
+  await driver.click({ target: { handle: "0.4" } });
+  assert.deepEqual(await driver.dialog({ accept: false }), { type: "confirm", message: "Delete the draft?", handled: "dismissed" });
+  assert.deepEqual(playwright.calls.at(-1), ["dismiss"]);
+});
+
+test("a dialog the answer to another opens stays open to be answered; a page gone mid-answer leaves no dialog", async () => {
+  const { playwright, driver } = await startedTabbed();
+  await driver.click({ target: { handle: "0.5" } });
+  assert.deepEqual(await driver.dialog({ accept: true }), { type: "confirm", message: "Delete for good?", handled: "accepted" });
+  assert.deepEqual(await driver.dialog({}), { type: "alert", message: "Deleted" });
+  assert.deepEqual(await driver.dialog({ accept: true }), { type: "alert", message: "Deleted", handled: "accepted" });
+  assert.deepEqual(playwright.calls.slice(-2), [["accept chained"], ["accept alert"]]);
+
+  await driver.click({ target: { handle: "0.5" } });
+  await assert.rejects(driver.dialog({ accept: false }), /has been closed/);
+  await assert.rejects(driver.dialog({}), (error) => error.code === "not_found");
+});
+
+test("tabs lists the tab a link opened, selects it as a new view, and closes it back to the last", async () => {
+  const { playwright, driver } = await startedTabbed();
+  playwright.openTab("http://app.test/other");
+
+  const listed = await driver.tabs({});
+  assert.deepEqual(listed.tabs.map(({ index, url, current }) => [index, url, current]), [[0, "/", true], [1, "http://app.test/other", false]]);
+  assert.equal(listed.tabs[1].title, "Title of http://app.test/other");
+
+  const selected = await driver.tabs({ action: "select", index: 1 });
+  assert.deepEqual(selected.tabs.map(({ current }) => current), [false, true]);
+  assert.deepEqual(playwright.calls.at(-1), ["bringToFront", 1]);
+  await assert.rejects(driver.read({ handle: "0.1" }), (error) => error.code === "stale");
+
+  const closed = await driver.tabs({ action: "close" });
+  assert.deepEqual(closed.tabs.map(({ url, current }) => [url, current]), [["/", true]]);
+  await assert.rejects(driver.tabs({ action: "close" }), (error) => error.code === "invalid_params" && /last tab/.test(error.detail));
+  await assert.rejects(driver.tabs({ action: "select", index: 4 }), (error) => error.code === "not_found");
+
+  const opened = await driver.tabs({ action: "new", url: "/other" });
+  assert.deepEqual(opened.tabs.map(({ url, current }) => [url, current]), [["/", false], ["/other", true]]);
+  await assert.rejects(driver.tabs({ action: "new" }), (error) => error.code === "invalid_params");
+});
+
+test("open with back goes back in the tab's history; with no earlier page it is not_found", async () => {
+  const { playwright, driver } = await startedTabbed();
+  await assert.rejects(driver.open({ back: true }), (error) => error.code === "not_found" && /no earlier page/.test(error.detail));
+
+  await driver.open({ location: "/other" });
+  assert.deepEqual(await driver.open({ back: true }), {});
+  assert.equal(playwright.tabs[0].url(), "/");
 });

@@ -140,6 +140,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   and while it is open the view shows only the menu, as an Android app's does behind its modal
   menu.
 
+  Home also holds a file input Attach (`attach`) and a drop zone (`drop`), whose files a text
+  (`attached`) names with their sizes; a button Delete (`delete`) that opens a confirm dialog,
+  answered in a text (`answer`: Answer: confirmed or Answer: cancelled); a select (`size`) of Small
+  (`s`) and Large (`l`); and a link (`other-tab`) that opens `/other` in a new tab. An open of a
+  location is kept in the tab's history, which `open` with `back` goes back through.
+
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter) and `honour_gaps` (false makes unsupported tools work anyway).
@@ -151,7 +157,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   @hang_ms 2_500
   @requests [
     %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
-    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201}
+    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201, "body" => %{"name" => "Draft"}}
   ]
 
   @doc "The fixture, as a `conformance.json` fixture."
@@ -161,7 +167,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "views" => %{"home" => "/", "other" => "/other"},
       "build" => "main",
       "request" => %{"method" => "GET", "path" => "/api/items"},
+      "move" => %{"method" => "POST", "path" => "/api/saves", "body" => %{"name" => "Draft"}},
       "catalog_entry" => %{"component" => "Button", "state" => "default"},
+      "files" => %{"input" => "attach", "drop" => "drop", "shows" => "attached"},
+      "dialog" => %{"opens" => "delete", "shows" => "answer"},
+      "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
+      "tab_link" => "other-tab",
+      "motion" => "motion",
       "update" => %{
         "build" => "pair",
         "feed" => "feed",
@@ -192,7 +204,15 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       hung_until: nil,
       files: 0,
       requests: @requests,
-      updater: nil
+      updater: nil,
+      attached_text: "Attached: none",
+      answer_text: "Answer: none",
+      size: "Small",
+      motion_text: "Motion: full",
+      dialog_open: false,
+      tabs: ["/"],
+      tab: 0,
+      history: []
     }
 
     FakeAdapter.start(&handle/3, state)
@@ -246,9 +266,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("relaunch", %{"follow_update" => true}, state), do: {{:error, :timeout, "the app's updater asked for no relaunch"}, state}
   defp answer("relaunch", _params, state), do: {{:result, %{"state" => "running"}}, next_view(state, "home")}
 
-  defp answer("open", %{"location" => "/"}, state), do: {{:result, %{}}, next_view(state, "home")}
-  defp answer("open", %{"location" => "/other"}, state), do: {{:result, %{}}, next_view(state, "other")}
+  defp answer("open", %{"location" => location}, state) when location in ["/", "/other"] do
+    {{:result, %{}}, %{next_view(state, view_at(location)) | history: [state.view | state.history]}}
+  end
+
   defp answer("open", %{"location" => location}, state), do: {{:error, :not_found, "no page at #{location}"}, state}
+  defp answer("open", %{"back" => true}, %{history: []} = state), do: {{:error, :not_found, "there is no earlier page in this tab's history"}, state}
+  defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
   defp answer("open", %{"component" => component, "state" => entry}, state), do: {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
 
   defp answer("look", params, state) do
@@ -263,10 +287,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("find", params, state) do
     locator = Map.take(params, ~w(role name test_id text))
 
-    case Enum.filter(flatten(elements(state)), &matches?(&1, locator)) do
-      [] -> {{:error, :not_found, "nothing matches #{inspect(locator)}"}, state}
-      found -> {{:result, %{"elements" => found}}, state}
+    with {:ok, scope} <- subtree(params, state) do
+      case Enum.filter(flatten([scope]), &matches?(&1, locator)) do
+        [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
+        found -> {{:result, %{"elements" => found}}, state}
+      end
     end
+    |> reply(state)
   end
 
   defp answer("click", %{"target" => target}, state) do
@@ -275,6 +302,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
         "save" -> {{:result, %{}}, %{state | status_text: "Saved"}}
         "check-update" -> {{:result, %{}}, check_update(state)}
         "hang" -> {{:result, %{}}, %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}}
+        "delete" -> {{:result, %{}}, %{state | dialog_open: true}}
+        "other-tab" -> {{:result, %{}}, %{state | tabs: state.tabs ++ ["/other"]}}
         _other -> {{:result, %{}}, state}
       end
     end
@@ -341,6 +370,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("key", _params, state), do: {{:result, %{}}, state}
   defp answer("device", _params, state), do: {{:result, %{}}, state}
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
+
+  defp answer("appearance", %{"mode" => mode, "reduced_motion" => reduced}, state),
+    do: {{:result, %{"mode" => mode}}, %{state | motion_text: if(reduced, do: "Motion: reduced", else: "Motion: full")}}
+
   defp answer("appearance", %{"mode" => mode}, state), do: {{:result, %{"mode" => mode}}, state}
   defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
   defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
@@ -373,6 +406,74 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("install", %{"build" => build}, state), do: {{:result, %{"installed" => build}}, state}
   defp answer("menu_bar", _params, state), do: {{:result, %{"items" => [element(state, "status-item", "menuitem", "Fixture")]}}, state}
 
+  defp answer("put_file", %{"name" => name, "content_base64" => content}, state) do
+    {{:result, %{"path" => "Download/" <> name, "size" => byte_size(Base.decode64!(content))}}, state}
+  end
+
+  defp answer("upload", %{"target" => target, "files" => files}, state) do
+    case target_key(target, state) do
+      {:ok, key} when key in ["attach", "drop"] ->
+        uploaded = Enum.map(files, &%{"name" => &1["name"], "size" => byte_size(Base.decode64!(&1["content_base64"]))})
+        shown = Enum.map_join(uploaded, ", ", &"#{&1["name"]} (#{&1["size"]} bytes)")
+        {{:result, %{"uploaded" => uploaded}}, %{state | attached_text: "Attached: " <> shown}}
+
+      {:ok, key} ->
+        {{:error, :invalid_params, "#{key} is not a file input or a drop zone"}, state}
+
+      error ->
+        {error, state}
+    end
+  end
+
+  defp answer("dialog", _params, %{dialog_open: false} = state), do: {{:error, :not_found, "no dialog is open"}, state}
+
+  defp answer("dialog", params, %{dialog_open: :alert} = state) do
+    described = %{"type" => "alert", "message" => "Deleted"}
+
+    case params["accept"] do
+      nil -> {{:result, described}, state}
+      accept -> {{:result, Map.put(described, "handled", if(accept, do: "accepted", else: "dismissed"))}, %{state | dialog_open: false, answer_text: "Answer: confirmed"}}
+    end
+  end
+
+  # Confirming the delete opens an alert telling it is done, as the fixture page does.
+  defp answer("dialog", params, state) do
+    described = %{"type" => "confirm", "message" => "Delete the draft?"}
+
+    case params["accept"] do
+      nil -> {{:result, described}, state}
+      true -> {{:result, Map.put(described, "handled", "accepted")}, %{state | dialog_open: :alert}}
+      false -> {{:result, Map.put(described, "handled", "dismissed")}, %{state | dialog_open: false, answer_text: "Answer: cancelled"}}
+    end
+  end
+
+  defp answer("select", %{"target" => target, "values" => values}, state) do
+    options = %{"s" => "Small", "Small" => "Small", "l" => "Large", "Large" => "Large"}
+
+    with {:ok, "size"} <- target_key(target, state),
+         [] <- Enum.reject(values, &Map.has_key?(options, &1)) do
+      labels = Enum.map(values, &options[&1])
+      {{:result, %{"selected" => Enum.map(labels, &String.downcase(String.first(&1)))}}, %{state | size: List.last(labels)}}
+    else
+      {:ok, key} -> {{:error, :not_found, "#{key} is not a select"}, state}
+      [_ | _] = missing -> {{:error, :not_found, "size has no option #{Enum.join(missing, ", ")}"}, state}
+      error -> {error, state}
+    end
+  end
+
+  defp answer("tabs", %{"action" => "select", "index" => index}, state) when index < length(state.tabs) do
+    tabs_answer(%{next_view(state, view_at(Enum.at(state.tabs, index))) | tab: index})
+  end
+
+  defp answer("tabs", %{"action" => "close"} = params, %{tabs: [_one, _more | _rest]} = state) do
+    tabs = List.delete_at(state.tabs, Map.get(params, "index", state.tab))
+    tabs_answer(%{next_view(state, view_at(List.last(tabs))) | tabs: tabs, tab: length(tabs) - 1})
+  end
+
+  defp answer("tabs", %{"action" => "close"}, state), do: {{:error, :invalid_params, "the last tab is the app"}, state}
+  defp answer("tabs", %{"action" => "select", "index" => index}, state), do: {{:error, :not_found, "there is no tab #{index}"}, state}
+  defp answer("tabs", _params, state), do: tabs_answer(state)
+
   defp answer("sample", _params, state) do
     {report, state} = write_file(state, "sample", "txt")
     {{:result, %{"report" => report}}, state}
@@ -403,6 +504,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp reply({{_kind, _body}, _state} = answer, _previous), do: answer
   defp reply({:error, code, detail}, state), do: {{:error, code, detail}, state}
+
+  defp view_at("/"), do: "home"
+  defp view_at("/other"), do: "other"
+
+  defp tabs_answer(state) do
+    tabs = for {url, index} <- Enum.with_index(state.tabs), do: %{"index" => index, "url" => "http://fixture.test" <> url, "title" => "Fixture", "current" => index == state.tab}
+    {{:result, %{"tabs" => tabs}}, state}
+  end
 
   defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
 
@@ -456,7 +565,15 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "name", "textbox", "Name", value: state.name_value),
       element(state, "status", "text", nil, text: state.status_text),
       state |> element("items", "list", "Items") |> Map.put("children", items),
-      element(state, "hang", "button", "Hang")
+      element(state, "hang", "button", "Hang"),
+      element(state, "attach", "other", "Attach"),
+      element(state, "drop", "group", "Drop files"),
+      element(state, "attached", "text", nil, text: state.attached_text),
+      element(state, "delete", "button", "Delete"),
+      element(state, "answer", "text", nil, text: state.answer_text),
+      element(state, "size", "other", "Size", value: state.size),
+      element(state, "other-tab", "link", "Other in a new tab"),
+      element(state, "motion", "text", nil, text: state.motion_text)
     ] ++ updater_elements(state)
   end
 

@@ -17,7 +17,8 @@
         "ui_scroll", "ui_read", "ui_drag", "ui_hover", "ui_context_menu", "ui_resize", "ui_appearance", "ui_device",
         "ui_catalog_list", "ui_catalog_draw", "ui_requests", "ui_logs", "ui_relaunch", "ui_install", "ui_update_feed", "ui_menu_bar",
         "ui_sample", "ui_open.catalog", "ui_look.crop", "ui_look.app_report", "ui_scroll.edge", "ui_scroll.lines",
-        "ui_install.feed", "ui_relaunch.follow_update"
+        "ui_install.feed", "ui_relaunch.follow_update", "ui_put_file", "ui_upload", "ui_dialog", "ui_select", "ui_tabs",
+        "ui_open.back", "ui_appearance.reduced_motion"
       ],
       "properties": {
         "ui_start_app": { "$ref": "#/definitions/declaration" },
@@ -52,7 +53,14 @@
         "ui_scroll.edge": { "$ref": "#/definitions/declaration" },
         "ui_scroll.lines": { "$ref": "#/definitions/declaration" },
         "ui_install.feed": { "$ref": "#/definitions/declaration" },
-        "ui_relaunch.follow_update": { "$ref": "#/definitions/declaration" }
+        "ui_relaunch.follow_update": { "$ref": "#/definitions/declaration" },
+        "ui_put_file": { "$ref": "#/definitions/declaration" },
+        "ui_upload": { "$ref": "#/definitions/declaration" },
+        "ui_dialog": { "$ref": "#/definitions/declaration" },
+        "ui_select": { "$ref": "#/definitions/declaration" },
+        "ui_tabs": { "$ref": "#/definitions/declaration" },
+        "ui_open.back": { "$ref": "#/definitions/declaration" },
+        "ui_appearance.reduced_motion": { "$ref": "#/definitions/declaration" }
       }
     },
     "requires": {

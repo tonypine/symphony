@@ -3,7 +3,13 @@
     "main": {
       "target": { "base_url": "http://127.0.0.1:4173", "test_id_attribute": "data-cy" },
       "views": { "home": "/", "other": "/other" },
-      "request": { "method": "GET", "path": "/api/items" }
+      "request": { "method": "GET", "path": "/api/items" },
+      "move": { "method": "POST", "path": "/api/drafts", "body": { "name": "Draft" } },
+      "files": { "input": "attach", "drop": "drop", "shows": "attached" },
+      "dialog": { "opens": "delete", "shows": "answer" },
+      "select": { "target": "size", "option": "Large", "value": "l" },
+      "tab_link": "other-tab",
+      "motion": "motion"
     }
   }
 }

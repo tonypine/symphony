@@ -51,7 +51,9 @@ struct ClickPane: View {
 
 // A long page's fold: a button whose title flips on a click, after more lines than the
 // driver's window-wide change check reads, as a run's fold header sits on a 500-event
-// timeline (TP-1513). The lines are stacked on one point, so the window stays small.
+// timeline (TP-1513). The lines are stacked on one point, so the window stays small. They
+// come in sections, as a timeline's events hold their own lines: 1800 siblings in one
+// element are no page's shape, and XCTest's snapshot keeps only 1000 children of one.
 final class DeepState: ObservableObject {
     @Published var folded = false
 }
@@ -62,8 +64,13 @@ struct DeepPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                ForEach(0..<1800, id: \.self) { line in
-                    Text("Line \(line)").font(.system(size: 1)).frame(width: 1, height: 1)
+                ForEach(0..<60, id: \.self) { section in
+                    ZStack {
+                        ForEach(0..<30, id: \.self) { line in
+                            Text("Line \(section * 30 + line)").font(.system(size: 1)).frame(width: 1, height: 1)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
                 }
             }
             .frame(width: 2, height: 2)

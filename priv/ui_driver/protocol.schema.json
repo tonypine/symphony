@@ -31,7 +31,12 @@
     "install": { "tool": "ui_install", "group": "lifecycle", "description": "Install one of the product's builds (app.builds), and serve another build's update feed to the installed app's own updater (feed)." },
     "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
     "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
-    "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." }
+    "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." },
+    "put_file": { "tool": "ui_put_file", "group": "files", "description": "Put a file into the device's shared Downloads, where the system file picker lists it." },
+    "upload": { "tool": "ui_upload", "group": "files", "description": "Give files to a file input, or drop them onto an element that takes dropped files, as a person picking or dragging them in." },
+    "dialog": { "tool": "ui_dialog", "group": "dialogs", "description": "The dialog the page opened (alert, confirm, prompt, beforeunload), accepted or dismissed when asked." },
+    "select": { "tool": "ui_select", "group": "forms", "description": "Choose options in a select, by their value or label." },
+    "tabs": { "tool": "ui_tabs", "group": "tabs", "description": "The browser's tabs, and a tab selected, opened or closed when asked." }
   },
   "variants": {
     "ui_open.catalog": { "method": "open", "param": "component", "group": "catalog", "description": "open with component and state, on a product with a catalog." },
@@ -40,7 +45,9 @@
     "ui_scroll.edge": { "method": "scroll", "param": "to", "group": "scroll", "description": "scroll with to: scroll a scroll area to its top or bottom edge, past what it loads there, answering whether it reached it." },
     "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
     "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
-    "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." }
+    "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." },
+    "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." },
+    "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
   },
   "errors": {
     "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
@@ -214,6 +221,12 @@
           "required": ["component", "state"],
           "additionalProperties": false,
           "properties": { "component": { "type": "string", "minLength": 1 }, "state": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "required": ["back"],
+          "additionalProperties": false,
+          "properties": { "back": { "const": true } }
         }
       ]
     },
@@ -409,7 +422,7 @@
       "type": "object",
       "required": ["mode"],
       "additionalProperties": false,
-      "properties": { "mode": { "enum": ["light", "dark"] } }
+      "properties": { "mode": { "enum": ["light", "dark"] }, "reduced_motion": { "type": "boolean" } }
     },
     "appearance_result": {
       "type": "object",
@@ -617,6 +630,131 @@
       "required": ["report"],
       "additionalProperties": false,
       "properties": { "report": { "$ref": "#/definitions/relative_path" } }
+    },
+    "file_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "description": "A file's name: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit."
+    },
+    "file_content": {
+      "type": "string",
+      "maxLength": 1398104,
+      "contentEncoding": "base64",
+      "description": "A file's bytes in base64, at most 1 MB once decoded: the adapter may run on another host than the file."
+    },
+    "file_size": { "type": "integer", "minimum": 0, "maximum": 1048576, "description": "A file's size in bytes." },
+    "put_file_params": {
+      "type": "object",
+      "required": ["name", "content_base64"],
+      "additionalProperties": false,
+      "properties": { "name": { "$ref": "#/definitions/file_name" }, "content_base64": { "$ref": "#/definitions/file_content" } }
+    },
+    "put_file_result": {
+      "type": "object",
+      "required": ["path", "size"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^Download/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "description": "Where the file is on the device, under its shared storage." },
+        "size": { "$ref": "#/definitions/file_size" }
+      }
+    },
+    "upload_params": {
+      "type": "object",
+      "required": ["target", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": ["name", "content_base64"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "$ref": "#/definitions/file_name" },
+              "content_base64": { "$ref": "#/definitions/file_content" },
+              "mime_type": { "type": "string", "pattern": "^[a-z]+/[A-Za-z0-9.+-]+$" }
+            }
+          }
+        }
+      }
+    },
+    "upload_result": {
+      "type": "object",
+      "required": ["uploaded"],
+      "additionalProperties": false,
+      "properties": {
+        "uploaded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "size"],
+            "additionalProperties": false,
+            "properties": { "name": { "$ref": "#/definitions/file_name" }, "size": { "$ref": "#/definitions/file_size" } }
+          }
+        }
+      }
+    },
+    "dialog_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accept": { "type": "boolean", "description": "Accept (true) or dismiss (false) the dialog; without it the dialog is only read." },
+        "prompt_text": { "type": "string", "description": "The text a prompt dialog is accepted with." }
+      }
+    },
+    "dialog_result": {
+      "type": "object",
+      "required": ["type", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["alert", "confirm", "prompt", "beforeunload"] },
+        "message": { "type": "string" },
+        "default_value": { "type": "string" },
+        "handled": { "enum": ["accepted", "dismissed"] }
+      }
+    },
+    "select_params": {
+      "type": "object",
+      "required": ["target", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "values": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Each option's value or label." }
+      }
+    },
+    "select_result": {
+      "type": "object",
+      "required": ["selected"],
+      "additionalProperties": false,
+      "properties": { "selected": { "type": "array", "items": { "type": "string" }, "description": "The values of the options chosen." } }
+    },
+    "tabs_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": { "enum": ["list", "select", "new", "close"], "description": "list (the default), select or close the tab at index, or open a new tab on url." },
+        "index": { "type": "integer", "minimum": 0 },
+        "url": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tabs_result": {
+      "type": "object",
+      "required": ["tabs"],
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "url", "title", "current"],
+            "additionalProperties": false,
+            "properties": { "index": { "type": "integer", "minimum": 0 }, "url": { "type": "string" }, "title": { "type": "string" }, "current": { "type": "boolean" } }
+          }
+        }
+      }
     }
   }
 }

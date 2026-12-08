@@ -29,7 +29,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
   in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
-  picture or a report, by the path it answers. A tool that raises answers a failed call
+  picture or a report, by the path it answers. `ui_put_file` and `ui_upload` read the workspace files
+  they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
+  1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
+  their bytes and MIME type, as the adapter may run on another host. A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
@@ -53,14 +56,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
+  alias SymphonyElixir.WorkspaceFile
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample ui_keep_file)
+                 ui_device ui_sample ui_keep_file ui_put_file ui_upload ui_dialog ui_select ui_tabs)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
-                     ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed)
+                     ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
   @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
   @scoped_depth 4
@@ -72,6 +76,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   @install_timeout_ms 180_000
   # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
   @catalog_draw_timeout_ms 125_000
+  # A file ui_put_file and ui_upload hand the app: its most bytes, how many files one upload gives,
+  # and the name it takes on the device (protocol.schema.json, file_name).
+  @max_file_bytes 1_048_576
+  @max_upload_files 10
+  @file_name ~r/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
   @follow_wait_default_s 60
   @follow_slack_ms 30_000
   @wait_default_ms 10_000
@@ -330,7 +339,11 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, or a component and a state"}, state}
+  defp run("ui_open", %{"back" => true}, state) do
+    on_current(state, "ui_open", ["ui_open.back"], fn entry, state -> request(state, entry, "open", %{"back" => true}) end)
+  end
+
+  defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, a component and a state, or back"}, state}
 
   defp run("ui_look", arguments, state) do
     on_current(state, "ui_look", variants_of("look", arguments), fn entry, state ->
@@ -387,6 +400,25 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_measure", _arguments, state), do: {{:error, "invalid_params", "ui_measure takes handles: one or more element handles"}, state}
 
   defp run("ui_put_state", arguments, state), do: put_state(state, arguments)
+
+  defp run("ui_put_file", arguments, state) do
+    with {:ok, file} <- workspace_file(state, arguments["from"], "from"),
+         {:ok, name} <- device_file_name(arguments["name"] || file.name) do
+      on_current(state, "ui_put_file", [], &request(&2, &1, "put_file", %{"name" => name, "content_base64" => file.content_base64}))
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+    end
+  end
+
+  defp run("ui_upload", %{"target" => target, "from" => [_ | _] = paths}, state) when length(paths) <= @max_upload_files do
+    case Enum.reduce_while(paths, {:ok, []}, &add_upload_file(state, &1, &2)) do
+      {:ok, files} -> on_current(state, "ui_upload", [], &request(&2, &1, "upload", %{"target" => target, "files" => Enum.reverse(files)}))
+      {:error, code, detail} -> {{:error, code, detail}, state}
+    end
+  end
+
+  defp run("ui_upload", _arguments, state),
+    do: {{:error, "invalid_params", "ui_upload takes a target and from: 1 to #{@max_upload_files} files in the workspace"}, state}
 
   ## Sessions
 
@@ -1017,15 +1049,33 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp put_state_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
 
   defp put_state_contents(state, %{"from" => from}) do
-    with {:ok, source} <- workspace_path(from, "from") do
-      case File.read(Path.join(state.workspace, source)) do
-        {:ok, contents} -> {:ok, contents}
-        {:error, reason} -> {:error, "not_found", "#{source} cannot be read: #{:file.format_error(reason)}"}
-      end
-    end
+    with {:ok, %{bytes: bytes}} <- WorkspaceFile.read(state.workspace, from, @max_file_bytes, "from"), do: {:ok, bytes}
   end
 
   defp put_state_contents(_state, _arguments), do: {:error, "invalid_params", "ui_put_state takes content, or from: a file in the workspace"}
+
+  # A workspace file handed to the app (WorkspaceFile's checks), its bytes in base64, as the
+  # adapter may run on another host, and its MIME type from its extension.
+  defp workspace_file(state, path, field) do
+    with {:ok, %{name: name, bytes: bytes}} <- WorkspaceFile.read(state.workspace, path, @max_file_bytes, field) do
+      {:ok, %{name: name, content_base64: Base.encode64(bytes), mime_type: MIME.from_path(name)}}
+    end
+  end
+
+  defp device_file_name(name) do
+    if is_binary(name) and Regex.match?(@file_name, name),
+      do: {:ok, name},
+      else: {:error, "invalid_params", "#{inspect(name)} is not a file name: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit"}
+  end
+
+  defp add_upload_file(state, path, {:ok, files}) do
+    with {:ok, file} <- workspace_file(state, path, "from"),
+         {:ok, name} <- device_file_name(file.name) do
+      {:cont, {:ok, [%{"name" => name, "content_base64" => file.content_base64, "mime_type" => file.mime_type} | files]}}
+    else
+      error -> {:halt, error}
+    end
+  end
 
   defp workspace_path(path, field) when is_binary(path) and path != "" do
     if Path.type(path) == :relative and ".." not in Path.split(path),
@@ -1070,8 +1120,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_open",
-        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened).",
-        %{"route" => %{"type" => "string"}, "component" => %{"type" => "string"}, "state" => %{"type" => "string"}}
+        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+        %{"route" => %{"type" => "string"}, "component" => %{"type" => "string"}, "state" => %{"type" => "string"}, "back" => %{"type" => "boolean", "enum" => [true]}}
       )
 
   defp tool_spec("ui_look"),
@@ -1159,7 +1209,13 @@ defmodule SymphonyElixir.Runner.UiTools do
       )
 
   defp tool_spec("ui_appearance"),
-    do: spec("ui_appearance", "Light or dark, forced on the app whatever the system's appearance.", %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}}, ["mode"])
+    do:
+      spec(
+        "ui_appearance",
+        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
+        ["mode"]
+      )
 
   defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{})
 
@@ -1234,6 +1290,58 @@ defmodule SymphonyElixir.Runner.UiTools do
           "from" => %{"type" => "string"}
         },
         ["path"]
+      )
+
+  defp tool_spec("ui_put_file"),
+    do:
+      spec(
+        "ui_put_file",
+        "Put a file you wrote in the workspace (a CSV to import, a malformed file) into the device's shared Downloads, where the system file picker lists it, so an import step can pick it there. A regular file of at most 1 MB; it stays until the pass ends, across a reinstall.",
+        %{
+          "from" => %{"type" => "string", "description" => "The file, relative to the workspace, e.g. qa-evidence/import/rows.csv."},
+          "name" => %{"type" => "string", "description" => "Its name in Downloads: letters, digits, `.`, `_`, `-`. Defaults to the file's own name."}
+        },
+        ["from"]
+      )
+
+  defp tool_spec("ui_upload"),
+    do:
+      spec(
+        "ui_upload",
+        "Give files you wrote in the workspace to a file input, as a person picks them, or drop them onto an element that takes dropped files (a drop zone). Each a regular file of at most 1 MB; its type comes from its extension.",
+        %{
+          "target" => %{"type" => "object", "description" => "{handle}: the file input or the drop zone.", "properties" => %{"handle" => @handle}},
+          "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}
+        },
+        ["target", "from"]
+      )
+
+  defp tool_spec("ui_dialog"),
+    do:
+      spec(
+        "ui_dialog",
+        "The dialog the page opened (alert, confirm, prompt): read it, or accept it (accept: true, with prompt_text for a prompt) or dismiss it (accept: false). While it is open, every other tool on the page is refused.",
+        %{"accept" => %{"type" => "boolean"}, "prompt_text" => %{"type" => "string"}}
+      )
+
+  defp tool_spec("ui_select"),
+    do:
+      spec(
+        "ui_select",
+        "Choose options in a select, each by its value or its label.",
+        %{
+          "target" => %{"type" => "object", "description" => "{handle}: the select.", "properties" => %{"handle" => @handle}},
+          "values" => %{"type" => "array", "minItems" => 1, "items" => %{"type" => "string"}}
+        },
+        ["target", "values"]
+      )
+
+  defp tool_spec("ui_tabs"),
+    do:
+      spec(
+        "ui_tabs",
+        "The browser's tabs (action list, the default); select or close the tab at index (close without index closes the current one), or open a new tab on url. The other tools act on the current tab.",
+        %{"action" => %{"type" => "string", "enum" => ["list", "select", "new", "close"]}, "index" => %{"type" => "integer", "minimum" => 0}, "url" => %{"type" => "string"}}
       )
 
   defp tool_spec("ui_device"),
