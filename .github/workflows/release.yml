@@ -306,9 +306,14 @@ jobs:
 
   release:
     name: release
-    needs: [gate, run-image, adapter-trees, adapter-images]
-    # No adapter to publish skips adapter-images; a failed one stops the release.
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.run-image.result == 'success' && needs.adapter-trees.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.adapter-images.result) }}
+    needs: [gate, run-image, adapter-trees, adapter-macos, adapter-images]
+    # The adapter jobs are skipped only when no adapter tree is left to publish; otherwise each must
+    # pass, so no release names an adapter artifact that is not there.
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.run-image.result == 'success'
+      && needs.adapter-trees.result == 'success'
+      && ((needs.adapter-trees.outputs.adapters == '' && needs.adapter-macos.result == 'skipped' && needs.adapter-images.result == 'skipped')
+      || (needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')) }}
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.

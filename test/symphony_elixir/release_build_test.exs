@@ -307,6 +307,27 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())} \/ ui adapters$/m
     end
 
+    test "the release waits for every adapter job, skipped only when no adapter tree is left to publish" do
+      jobs = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]
+      release = jobs["release"]
+
+      assert Enum.all?(~w(gate run-image adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
+      assert "adapter-macos" in jobs["adapter-images"]["needs"]
+
+      for job <- ~w(adapter-macos adapter-images),
+          do: assert(jobs[job]["if"] =~ "needs.adapter-trees.outputs.adapters != ''")
+
+      condition = String.replace(release["if"], ~r/\s+/, " ")
+      # Nothing to publish: both adapter jobs skipped. Something to publish: both passed.
+      assert condition =~
+               "(needs.adapter-trees.outputs.adapters == '' && needs.adapter-macos.result == 'skipped' && needs.adapter-images.result == 'skipped')"
+
+      assert condition =~
+               "(needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')"
+
+      refute condition =~ "skipped\"]"
+    end
+
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do
       Process.put(:main_workflows_test, self())
       opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
