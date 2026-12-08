@@ -374,11 +374,6 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert result["moves"] >= @drag_steps, "the drag sent #{inspect(result["moves"])} moves, not the #{@drag_steps} steps asked"
   end
 
-  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
-  # or an emulator also takes synthetic ones.
-  defp drag_events(%{platform: "macos"}), do: ["hid"]
-  defp drag_events(_context), do: ["hid", "synthetic"]
-
   defp check("ui_catalog_draw", _status, result, context), do: Enum.each(result["pictures"], &assert_file(context, &1))
   defp check("ui_appearance", _status, result, _context), do: assert(result["mode"] == "dark")
   defp check("ui_catalog_list", _status, result, _context), do: assert(result["entries"] != [], "the fixture's catalog is empty")
@@ -389,6 +384,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
   defp check(tool, _status, result, _context) when tool in ~w(ui_context_menu ui_menu_bar), do: Enum.each(result["items"], &element!/1)
   defp check(_tool, _status, _result, _context), do: :ok
+
+  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
+  # or an emulator also takes synthetic ones.
+  defp drag_events(%{platform: "macos"}), do: ["hid"]
+  defp drag_events(_context), do: ["hid", "synthetic"]
 
   defp assert_file(context, path), do: assert(File.regular?(Path.join(context.evidence_directory, path)), "#{path} is not under UI_EVIDENCE_DIR")
 
