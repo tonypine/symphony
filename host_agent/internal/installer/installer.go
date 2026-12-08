@@ -2,8 +2,8 @@
 // every platform: it reads Symphony's agent channel address from its own file (Symphony's /join
 // page serves the installer with the address after the program: the address, its length in 4
 // bytes, big endian, and AddressMarker), and installs the agent with Script, run as administrator.
-// The script holds no secret: the machine pairs afterwards, with the code a person types on the
-// agent's setup page (SetupURL).
+// The script holds no secret: the machine pairs afterwards, with the code a person types in the
+// installer's window, which sends it through the agent's setup page (SetupURL).
 package installer
 
 import (
@@ -74,19 +74,32 @@ func checkAddress(address string) (string, error) {
 	return strings.TrimRight(address, "/"), nil
 }
 
-// Script is the PowerShell that installs the agent of the Symphony at agentURL: it enables Hyper-V
-// (the host VM's; a restart is then needed, and the agent starts by itself after it), installs
-// qemu-img (Ubuntu's cloud image becomes a disk Hyper-V reads), downloads the agent, writes the
-// address into C:\ProgramData\Symphony\agent (SYSTEM and administrators only), installs the agent as
-// the symphony-agent service (automatic start, restarted on failure), starts its tray icon at every
-// login, starts both and waits for the agent's page.
+// Script is the PowerShell that installs the agent of the Symphony at agentURL, run hidden as
+// administrator: it enables Hyper-V (the host VM's; a restart is then needed, and the agent starts
+// by itself after it), installs qemu-img (Ubuntu's cloud image becomes a disk Hyper-V reads),
+// downloads the agent, writes the address into C:\ProgramData\Symphony\agent (SYSTEM and
+// administrators only), installs the agent as the symphony-agent service (automatic start,
+// restarted on failure), starts its tray icon at every login, adds the Start menu's shortcut to
+// SetupProgram, starts the agent and waits for its page. It prints its progress as the window's
+// event lines ("::doing <what>", "::restart", "::failed <why>"; installui.Event) and asks nothing:
+// no one sees its window.
 func Script(agentURL string) (string, error) {
 	address, err := checkAddress(agentURL)
 	if err != nil {
 		return "", err
 	}
-	return strings.Replace(script, "{{ADDRESS}}", "'"+strings.ReplaceAll(address, "'", "''")+"'", 1), nil
+	text := strings.Replace(script, "{{ADDRESS}}", "'"+strings.ReplaceAll(address, "'", "''")+"'", 1)
+	text = strings.Replace(text, "{{SETUP}}", SetupProgram, 1)
+	return strings.Replace(text, "{{SHORTCUT}}", ShortcutName, 1), nil
 }
+
+// SetupProgram is the installer's own copy in the agent's folder, which the elevated install puts
+// there before it runs Script: the Start menu's shortcut opens it, and Add/Remove Programs runs it
+// to uninstall.
+const SetupProgram = "symphony-agent-setup.exe"
+
+// ShortcutName is the Start menu's shortcut to SetupProgram, in the Programs folder of all users.
+const ShortcutName = "Symphony agent.lnk"
 
 // EncodedCommand is script as powershell.exe -EncodedCommand takes it: UTF-16LE, base64.
 func EncodedCommand(script string) string {
@@ -99,7 +112,10 @@ func EncodedCommand(script string) string {
 }
 
 const script = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $AgentUrl = {{ADDRESS}}
+# The window reads these lines: what the install does now, a restart Hyper-V needs, why it failed.
+function Say([string]$Kind, [string]$Text) { [Console]::Out.WriteLine("::$Kind $Text"); [Console]::Out.Flush() }
 try {
   $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   if (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -108,43 +124,52 @@ try {
   $ProgramDir = Join-Path $env:ProgramFiles 'Symphony'
   $DataDir = Join-Path $env:ProgramData 'Symphony\agent'
   $Agent = Join-Path $ProgramDir 'symphony-agent.exe'
+  $Setup = Join-Path $ProgramDir '{{SETUP}}'
   New-Item -ItemType Directory -Force -Path $ProgramDir, $DataDir | Out-Null
   # The data folder holds the agent's credential once it pairs: SYSTEM and administrators only.
   icacls $DataDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 
-  Write-Host 'Hyper-V'
-  $RestartNeeded = $false
+  Say doing 'Turning on Hyper-V'
   if ((Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State -ne 'Enabled') {
     Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart | Out-Null
-    $RestartNeeded = $true
+    Say restart
   }
 
-  Write-Host 'qemu-img'
+  Say doing 'Installing qemu-img'
   if (-not (Test-Path 'C:\Program Files\qemu\qemu-img.exe')) {
-    winget install --source winget --id SoftwareFreedomConservancy.QEMU -e --silent --accept-source-agreements --accept-package-agreements
+    winget install --source winget --id SoftwareFreedomConservancy.QEMU -e --silent --accept-source-agreements --accept-package-agreements | Out-Null
+    if (-not (Test-Path 'C:\Program Files\qemu\qemu-img.exe')) { throw 'winget could not install qemu-img.' }
   }
 
-  Write-Host 'Symphony agent'
+  Say doing 'Downloading the agent'
   $Service = Get-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue
   if ($Service) { Stop-Service -Name 'symphony-agent' -Force }
   Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue | Stop-Process -Force
   Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Agent
   Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
+
+  Say doing 'Starting the agent'
   if (-not $Service) {
     New-Service -Name 'symphony-agent' -DisplayName 'Symphony agent' -BinaryPathName "` + "`" + `"$Agent` + "`" + `"" -StartupType Automatic | Out-Null
   }
   sc.exe failure symphony-agent reset= 86400 actions= restart/10000/restart/10000/restart/10000 | Out-Null
   Set-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Symphony agent' -Value "` + "`" + `"$Agent` + "`" + `" tray"
+  # The Start menu's "Symphony agent" opens the installer's window again: it shows where the agent is.
+  if (Test-Path $Setup) {
+    $Shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) '{{SHORTCUT}}'))
+    $Shortcut.TargetPath = $Setup
+    $Shortcut.Save()
+  }
 
   Start-Service -Name 'symphony-agent'
-  for ($i = 0; $i -lt 30; $i++) {
-    try { Invoke-WebRequest -UseBasicParsing -Uri 'http://` + status.Address + `/status.json' | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+  $Up = $false
+  for ($i = 0; $i -lt 30 -and -not $Up; $i++) {
+    try { Invoke-WebRequest -UseBasicParsing -Uri 'http://` + status.Address + `/status.json' | Out-Null; $Up = $true } catch { Start-Sleep -Seconds 1 }
   }
-  if ($RestartNeeded) { Write-Host 'Hyper-V is on once Windows restarts: the host VM is made then.' }
+  if (-not $Up) { throw 'The agent did not start: see C:\ProgramData\Symphony\logs\agent.log.' }
   exit 0
 } catch {
-  Write-Host $_ -ForegroundColor Red
-  Read-Host 'Press Enter to close'
+  Say failed $_.Exception.Message
   exit 1
 }
 `

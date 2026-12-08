@@ -71,12 +71,21 @@ func TestTheScriptInstallsTheAgentForThePairingAndHoldsNoSecret(t *testing.T) {
 		"restart/10000/restart/10000/restart/10000",
 		"`\"$Agent`\" tray",
 		"http://127.0.0.1:47100/status.json",
+		// No one sees the script's window: it tells the installer's window what it does, and never waits.
+		"$ProgressPreference = 'SilentlyContinue'",
+		`function Say([string]$Kind, [string]$Text) { [Console]::Out.WriteLine("::$Kind $Text")`,
+		"Say doing 'Turning on Hyper-V'",
+		"Say restart",
+		"Say failed $_.Exception.Message",
+		// The Start menu opens the installer's copy again.
+		"$Setup = Join-Path $ProgramDir 'symphony-agent-setup.exe'",
+		"[Environment]::GetFolderPath('CommonPrograms')) 'Symphony agent.lnk'",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("missing %q in\n%s", want, script)
 		}
 	}
-	for _, absent := range []string{"enrolment-token", "Token", "pairing", "{{ADDRESS}}"} {
+	for _, absent := range []string{"enrolment-token", "Token", "pairing", "{{ADDRESS}}", "{{SETUP}}", "{{SHORTCUT}}", "Read-Host", "Write-Host"} {
 		if strings.Contains(script, absent) {
 			t.Fatalf("%q in\n%s", absent, script)
 		}

@@ -1,0 +1,184 @@
+package installui
+
+import (
+	"fmt"
+
+	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/status"
+)
+
+// State is where a step is.
+type State int
+
+// The states of a step.
+const (
+	Pending State = iota
+	// Waiting: the step waits for the person (a code, a VM size).
+	Waiting
+	Running
+	Done
+	Failed
+)
+
+// Word is the state as the window says it beside the step.
+func (s State) Word() string {
+	return [...]string{"Pending", "Your move", "Working", "Done", "Failed"}[s]
+}
+
+// The steps of joining, in order.
+const (
+	StepAgent     = "agent"
+	StepEnrolled  = "enrolled"
+	StepSize      = "size"
+	StepImage     = "image"
+	StepCreated   = "created"
+	StepBooting   = "booting"
+	StepReporting = "reporting"
+)
+
+var stepTitles = []struct{ id, title string }{
+	{StepAgent, "Agent installed"},
+	{StepEnrolled, "Machine enrolled"},
+	{StepSize, "VM size chosen"},
+	{StepImage, "Host VM image"},
+	{StepCreated, "VM created"},
+	{StepBooting, "VM booting"},
+	{StepReporting, "Host agent reporting"},
+}
+
+// Step is one row of the window: its title, its state and one line beside it (a percentage, a
+// wait, an error).
+type Step struct {
+	ID     string
+	Title  string
+	State  State
+	Detail string
+}
+
+// Local is what the window itself knows: the elevated install it started and the code it sent.
+// Everything after the install is the agent's own state.
+type Local struct {
+	Installing   bool
+	InstallDoing string
+	InstallError string
+	Pairing      bool
+	PairError    string
+}
+
+// Texts the steps show while they wait for the person.
+const (
+	WaitingForCode = "Type the code from Symphony"
+	WaitingForSize = "Choose VM size in Symphony"
+)
+
+// Steps is every step of joining, from what the window did (local) and the agent's status page
+// (agent, nil while it does not answer). Each step after the install is read from the agent, which
+// does the work; a step is done only when the agent says so, and the last only once the host VM's
+// own agent has reported to Symphony.
+func Steps(local Local, agent *status.Snapshot) []Step {
+	steps := make([]Step, len(stepTitles))
+	for i, s := range stepTitles {
+		steps[i] = Step{ID: s.id, Title: s.title}
+	}
+	set := func(id string, state State, detail string) {
+		for i := range steps {
+			if steps[i].ID == id {
+				steps[i].State, steps[i].Detail = state, detail
+			}
+		}
+	}
+
+	switch {
+	case local.Installing:
+		set(StepAgent, Running, local.InstallDoing)
+		return steps
+	case agent == nil && local.InstallError != "":
+		set(StepAgent, Failed, local.InstallError)
+		return steps
+	case agent == nil:
+		return steps
+	}
+	set(StepAgent, Done, "")
+
+	switch {
+	case !agent.WaitingForPairing:
+		set(StepEnrolled, Done, "")
+	case local.Pairing:
+		set(StepEnrolled, Running, "")
+		return steps
+	case local.PairError != "":
+		set(StepEnrolled, Failed, local.PairError)
+		return steps
+	default:
+		set(StepEnrolled, Waiting, WaitingForCode)
+		return steps
+	}
+
+	stage := agent.VMStage
+	if !agent.VM.Exists && stage == nil && (agent.Settings == nil || agent.Settings.Current == nil) {
+		set(StepSize, Waiting, WaitingForSize)
+		return steps
+	}
+	set(StepSize, Done, "")
+
+	switch {
+	case stage != nil && stage.Name == hyperv.StageCreate:
+		set(StepImage, Done, "")
+		set(StepCreated, Running, "")
+	case stage != nil:
+		set(StepImage, Running, percent(stage))
+	case agent.VM.Exists:
+		set(StepImage, Done, "")
+		set(StepCreated, Done, "")
+		reporting := agent.HostVM != nil && agent.HostVM.LastReportedAt != ""
+		switch {
+		case reporting:
+			set(StepBooting, Done, "")
+			set(StepReporting, Done, "")
+		case agent.VM.GuestReachable:
+			set(StepBooting, Done, "")
+			set(StepReporting, Running, hostStatus(agent))
+		case agent.VM.State != "" && agent.VM.State != "Running":
+			set(StepBooting, Running, "VM "+agent.VM.State)
+		default:
+			set(StepBooting, Running, "")
+		}
+	}
+
+	// The agent tries again by itself; until then its error is on the step it stopped at.
+	if agent.VMError != "" {
+		for i := range steps {
+			if steps[i].State != Done {
+				steps[i].State, steps[i].Detail = Failed, agent.VMError
+				break
+			}
+		}
+	}
+	return steps
+}
+
+// percent is how much of the image has downloaded, when the agent knows its size.
+func percent(stage *status.VMStage) string {
+	if stage.Name != hyperv.StageImage || stage.Total <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d%%", stage.Done*100/stage.Total)
+}
+
+// hostStatus is what Symphony says of the host VM while it waits for its first report.
+func hostStatus(agent *status.Snapshot) string {
+	if agent.HostVM != nil {
+		return agent.HostVM.Status
+	}
+	return ""
+}
+
+// Joined is whether every step is done: the host VM's agent reports to Symphony.
+func Joined(steps []Step) bool {
+	for _, step := range steps {
+		if step.State != Done {
+			return false
+		}
+	}
+	return len(steps) > 0
+}
