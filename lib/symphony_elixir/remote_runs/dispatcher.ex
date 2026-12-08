@@ -40,7 +40,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
-  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RunSpec, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
 
@@ -190,11 +191,16 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     with {:ok, clone} <- clone(repo_key), do: read_base_commit(clone, Config.base_branch(repo_key))
   end
 
-  @doc "Stops run `run_id` on its host; its sandbox stays for the ticket's next run."
+  @doc """
+  Stops run `run_id` on its host; its sandbox stays for the ticket's next run. A host silent past
+  Placement's window cannot hear it, so the run is ended `stopped` at once
+  (`SymphonyElixir.RemoteRuns.RunnerLoss.stop_unheard/3`); the `run.stop` still waits for its agent.
+  """
   @spec stop(String.t()) :: :ok | {:error, :unknown_run}
   def stop(run_id) when is_binary(run_id) do
     with {:ok, host_id} <- host_of(run_id) do
       {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+      _ended_or_heard = RunnerLoss.stop_unheard(host_id, run_id)
       :ok
     end
   end

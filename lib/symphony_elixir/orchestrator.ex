@@ -581,6 +581,9 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_info_message(:run_poll_cycle, state) do
     now_ms = System.monotonic_time(:millisecond)
     state = refresh_runtime_config(state)
+    # A host silent too long ends its runs at the poll: its silence is the state, and the poll the
+    # trigger that reads it (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
+    :ok = RunnerLoss.start_silence_check()
 
     case start_repo_poll_task(state, now_ms) do
       {:ok, task, state} ->

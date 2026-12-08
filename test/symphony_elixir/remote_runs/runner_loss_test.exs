@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
-  alias SymphonyElixir.RemoteRuns.{Control, RunnerLoss, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, RunnerLoss, RunToken}
 
   @repo_key "web"
   @issue_id "issue-1"
@@ -138,6 +138,62 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     log = capture_log(fn -> RunnerLoss.after_host_report(host, [%{"run_id" => "run-1", "runner_gone" => true}], DateTime.utc_now()) end)
     assert log =~ "Lost run run-1 on host #{host_id} was not ended as lost"
+  end
+
+  defp silent_since!(host_id, at) do
+    stored = %{last_reported_at: DateTime.to_iso8601(at)}
+    {:ok, host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, stored, DateTime.utc_now()), do: {:ok, host, []} end)
+    host
+  end
+
+  test "a host silent past the window ends its runs lost; silence counts from Symphony's start at the earliest", %{host_id: host_id} do
+    run!("run-1", host_id)
+    reporting = host!()
+    {:ok, _report} = report(reporting, nil)
+    run!("run-reporting", reporting)
+    now = DateTime.utc_now()
+    silent_since!(host_id, DateTime.add(now, -11, :minute))
+
+    # Symphony started five minutes ago: the host could not report before.
+    assert RunnerLoss.after_silence(now, since: DateTime.add(now, -5, :minute)) == :ok
+    assert finished("run-1") == []
+
+    capture_log(fn -> assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour)) == :ok end)
+    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert error =~ "has not reported for 11 minutes"
+    assert finished("run-reporting") == []
+
+    # The poll's trigger, in a task.
+    run!("run-2", host_id)
+
+    capture_log(fn ->
+      assert RunnerLoss.start_silence_check(since: DateTime.add(now, -1, :hour)) == :ok
+      assert_eventually(fn -> finished("run-2") != [] end)
+    end)
+  end
+
+  test "a stop a silent host cannot hear ends its run stopped; a host that reports hears it", %{host_id: host_id} do
+    run!("run-1", host_id)
+    now = DateTime.utc_now()
+    assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :heard
+    assert RunnerLoss.stop_unheard("hst_unknown", "run-1", now: now) == :heard
+
+    silent_since!(host_id, DateTime.add(now, -4, :minute))
+    assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :ended
+    assert [%{payload: %{outcome: "stopped", error: error}}] = finished("run-1")
+    assert error =~ ~r/^Stopped while host host-\d+ was silent/
+    assert RunStore.get_run_spec("run-1") == nil
+
+    # Ended already: nothing more is recorded.
+    capture_log(fn -> assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :ended end)
+    assert length(finished("run-1")) == 1
+
+    # Dispatcher's stop asks: Symphony started a moment ago, so the host could not have reported yet.
+    run!("run-2", host_id)
+    silent_since!(host_id, DateTime.add(now, -1, :hour))
+    assert Dispatcher.stop("run-2") == :ok
+    assert finished("run-2") == []
+    assert CommandStream.pending?(host_id, "run-2", "run.stop")
   end
 
   test "startup ends the runs each host's last stored report says are gone, once, and ignores a host that never reported its runs", %{host_id: host_id} do

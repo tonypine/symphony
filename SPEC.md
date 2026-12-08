@@ -5256,6 +5256,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends
   none. A loss that could not be recorded is tried again at the host's next report. Symphony's
   startup runs the same check once, from each host's last stored report.
+- A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
+  ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. Silence counts
+  from Symphony's own start at the latest, since a host cannot report while Symphony is down. A stop
+  of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
+  back, its runner's revoked token stops it.
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.

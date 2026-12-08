@@ -27,6 +27,16 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   its run lost with the agent's reason, so its ticket goes on rather than wait on a start that never
   comes.
 
+  A host that stops reporting says nothing of its runs, so its silence is the state that ends them:
+  `after_silence/2`, at each of the orchestrator's polls, ends lost every run on a host silent
+  longer than `@silent_run_seconds` (ten minutes: past `SymphonyElixir.RemoteRuns.Placement`'s
+  three, and past a host VM's restart and boot, so a VM its machine restarts or recreates is
+  recovered, and its runs ended, by `SymphonyElixir.Infrastructure.HostVm` first). Silence is
+  measured from Symphony's own start at the latest: a host could not report while Symphony was
+  down. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
+  on a host silent past Placement's window) ends its run `stopped` at once. If the host comes back,
+  the runner's token is revoked: its next report is refused and it stops.
+
   A host whose agent says nothing of its runs (an agent before the report carried them, or a host
   with no sandbox driver) ends none. A loss that could not be recorded is tried again at the host's
   next report, as the run's spec still lives.
@@ -45,12 +55,14 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.Report
+  alias SymphonyElixir.RemoteRuns.{Placement, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
   # socket (RunnerStartGrace) is two minutes.
   @start_grace_seconds 120
+  # How long a host may be silent before its runs are lost (see the moduledoc).
+  @silent_run_seconds 600
   # The longest reason a run.finished keeps (its `error`), with room to spare.
   @reason_max 1_900
 
@@ -89,6 +101,89 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
       _other ->
         :ok
     end
+  end
+
+  @doc """
+  Ends lost every run on a host silent longer than `@silent_run_seconds` at `now` (see the
+  moduledoc). Options: `since`, the earliest time silence counts from (Symphony's start by default).
+  """
+  @spec after_silence(DateTime.t(), keyword()) :: :ok
+  def after_silence(%DateTime{} = now, opts \\ []) do
+    since = Keyword.get_lazy(opts, :since, &started_at/0)
+    hosts = Map.new(List.wrap(Infrastructure.list_hosts()), &{&1.id, &1})
+
+    for %{host_id: host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()),
+        is_binary(run_id),
+        %{} = host <- [hosts[host_id]],
+        seconds = silent_seconds(host, since, now),
+        seconds > @silent_run_seconds do
+      end_lost(run_id, host_id, "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach.")
+    end
+
+    :ok
+  end
+
+  @doc """
+  Runs `after_silence/2` now, with `opts`, in a task of `SymphonyElixir.TaskSupervisor`, so the poll
+  does not wait on it.
+  """
+  @spec start_silence_check(keyword()) :: :ok
+  def start_silence_check(opts \\ []) do
+    check = fn -> after_silence(DateTime.utc_now(), opts) end
+    {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, check)
+    :ok
+  end
+
+  @doc """
+  Ends run `run_id` on `host_id` `stopped` when the host has been silent past Placement's window, so
+  a stop it cannot hear still ends the run (see the moduledoc); `:heard` when the host reports, and
+  its runner's own `run.finished` ends the run. Options: `now` and `since`, as `after_silence/2`.
+  """
+  @spec stop_unheard(String.t(), String.t(), keyword()) :: :ended | :heard
+  def stop_unheard(host_id, run_id, opts \\ []) when is_binary(host_id) and is_binary(run_id) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    since = Keyword.get_lazy(opts, :since, &started_at/0)
+
+    case Enum.find(List.wrap(Infrastructure.list_hosts()), &(&1.id == host_id)) do
+      %{} = host ->
+        if silent_seconds(host, since, now) > Placement.silent_after_seconds() do
+          end_stopped(run_id, host)
+        else
+          :heard
+        end
+
+      nil ->
+        :heard
+    end
+  end
+
+  defp end_stopped(run_id, host) do
+    case Report.ended(run_id, "stopped", "Stopped while host #{host_name(host)} was silent: its runner could not be told.") do
+      {:ok, _applied} -> :ok
+      {:error, error} -> Logger.warning("Run #{run_id} on silent host #{host.id} was not ended as stopped: #{inspect(error)}")
+    end
+
+    :ended
+  end
+
+  # How long `host` has been silent at `now`, counted from `since` at the earliest.
+  defp silent_seconds(host, since, now) do
+    reported_at =
+      with iso when is_binary(iso) <- Map.get(host, :last_reported_at) || Map.get(host, :enrolled_at),
+           {:ok, at, _offset} <- DateTime.from_iso8601(iso) do
+        at
+      else
+        _never -> since
+      end
+
+    DateTime.diff(now, Enum.max([reported_at, since], DateTime))
+  end
+
+  # When this node started: no host could report before it.
+  defp started_at do
+    started_ms = System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
+    up_ms = System.monotonic_time(:millisecond) - started_ms
+    DateTime.add(DateTime.utc_now(), -up_ms, :millisecond)
   end
 
   @doc """
