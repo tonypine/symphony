@@ -8,6 +8,11 @@
 // A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
 // bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
 // (protocol.mjs), closes the browser under whatever call waits on it.
+//
+// Every tab of the browser's context is watched: one a link opens is listed by `tabs` and acted on
+// once selected. A dialog the page opens (alert, confirm, prompt) stays open until `dialog` answers
+// it, as it would for a person: the action that opened it answers at once, and every other call on
+// the page is refused, naming the dialog, until it is answered.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError } from "./errors.mjs";
@@ -24,6 +29,9 @@ const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta"
 const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
 const API_REQUESTS = new Set(["fetch", "xhr"]);
 const MAX_REQUESTS = 500;
+// A file upload gives: its name (protocol.schema.json, file_name) and its most bytes.
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_FILE_BYTES = 1024 * 1024;
 
 // A URL's path, without its query.
 export function pathOf(url) {
@@ -47,11 +55,35 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let requests = [];
   let logs = [];
   let pictures = 0;
+  // The dialog a tab opened and no call has answered yet, and the signal its opening gives the
+  // action waiting on it.
+  let openDialog = null;
+  let dialogOpened = signal();
+
+  function signal() {
+    let resolve;
+    const promise = new Promise((done) => (resolve = done));
+    return { promise, resolve };
+  }
 
   function running() {
     if (!page) throw new AdapterError("app_crashed", "the app is not started: call start first");
     if (crashed) throw new AdapterError("app_crashed", "the page crashed");
+    if (openDialog) throw new AdapterError("invalid_params", `a ${openDialog.type()} dialog is open ("${openDialog.message()}"): answer it with dialog first`);
     return page;
+  }
+
+  // An action that may open a dialog: it answers once it is done, or as soon as the dialog opens,
+  // since the page waits on the dialog and the action with it.
+  async function acting(action) {
+    const opened = dialogOpened.promise;
+    action.catch(() => {});
+    await Promise.race([action, opened]);
+  }
+
+  function makeCurrent(tab) {
+    page = tab;
+    generation += 1;
   }
 
   async function launch() {
@@ -69,20 +101,28 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     playwright.selectors.setTestIdAttribute(attribute);
     context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
-    page = await context.newPage();
     crashed = false;
     requests = [];
     logs = [];
-    watch(page);
+    openDialog = null;
+    dialogOpened = signal();
+    context.on("page", watch);
+    page = await context.newPage();
     await go("/");
     return { state: "running" };
   }
 
   function watch(watched) {
     watched.on("framenavigated", (frame) => {
-      if (frame === watched.mainFrame()) generation += 1;
+      if (watched === page && frame === watched.mainFrame()) generation += 1;
     });
-    watched.on("crash", () => (crashed = true));
+    watched.on("crash", () => {
+      if (watched === page) crashed = true;
+    });
+    watched.on("dialog", (dialog) => {
+      openDialog = dialog;
+      dialogOpened.resolve();
+    });
     watched.on("console", (message) => {
       logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: message.text(), source: "console" });
     });
@@ -189,6 +229,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function closeBrowser() {
     const closing = browser;
     browser = context = page = null;
+    openDialog = null;
     if (closing) await closing.close().catch(() => {});
   }
 
@@ -218,6 +259,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async status() {
       if (!page) return { state: "stopped" };
       if (crashed) return { state: "crashed", detail: "the page crashed" };
+      // A page waiting on its dialog answers nothing until the dialog is answered; it runs.
+      if (openDialog) return { state: "running" };
       const answered = await Promise.race([page.evaluate(() => true).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
       if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
       return answered ? { state: "running" } : { state: "crashed", detail: "the page is gone" };
@@ -229,10 +272,113 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return openApp();
     },
 
-    async open({ location }) {
-      running();
+    async open({ location, back }) {
+      const live = running();
+      if (back) {
+        const before = live.url();
+        const response = await live.goBack().catch((error) => {
+          throw new AdapterError("not_found", `the page did not go back: ${String(error?.message ?? error).trim()}`);
+        });
+        // A page the history API changed goes back with no response; one with no earlier page
+        // stays where it was.
+        if (response === null && live.url() === before) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
+        return {};
+      }
       await go(location);
       return {};
+    },
+
+    // Files given to a file input, as a person picks them, or dropped onto an element that takes
+    // dropped files (a drop zone), as a person drags them in from outside the page.
+    async upload({ target: uploadTarget, files }) {
+      if (!uploadTarget.handle) throw new AdapterError("invalid_params", "upload takes the handle of a file input or a drop zone, not a point");
+      const payloads = files.map(({ name, content_base64: content, mime_type: mimeType }) => {
+        if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+        const buffer = Buffer.from(content ?? "", "base64");
+        if (buffer.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${buffer.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+        return { name, mimeType: mimeType ?? "application/octet-stream", buffer };
+      });
+      const node = await element(uploadTarget.handle);
+      const fileInput = await answered(node.evaluate((input) => input instanceof HTMLInputElement && input.type === "file"));
+      if (fileInput) {
+        await acting(node.setInputFiles(payloads));
+      } else {
+        const dropped = payloads.map(({ name, mimeType, buffer }) => ({ name, mimeType, content: buffer.toString("base64") }));
+        await acting(
+          node.evaluate((zone, given) => {
+            const transfer = new DataTransfer();
+            for (const file of given) {
+              const bytes = Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0));
+              transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
+            }
+            for (const type of ["dragenter", "dragover", "drop"]) zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          }, dropped),
+        );
+      }
+      return { uploaded: payloads.map(({ name, buffer }) => ({ name, size: buffer.length })) };
+    },
+
+    // Options of a select, each by its value or its label; answers the values selected.
+    async select({ target: selectTarget, values }) {
+      if (!selectTarget.handle) throw new AdapterError("invalid_params", "select takes the handle of a select, not a point");
+      const node = await element(selectTarget.handle);
+      const chosen = await answered(
+        node.evaluate((select, wanted) => {
+          if (!(select instanceof HTMLSelectElement)) return { refused: "it is not a select" };
+          const options = Array.from(select.options);
+          const missing = wanted.filter((each) => !options.some((option) => option.value === each || option.label === each));
+          if (missing.length > 0) return { refused: `it has no option ${missing.join(", ")}` };
+          return { values: wanted.map((each) => (options.find((option) => option.value === each) ?? options.find((option) => option.label === each)).value) };
+        }, values),
+      );
+      if (chosen.refused) throw new AdapterError("not_found", `${selectTarget.handle} cannot be chosen from: ${chosen.refused}`);
+      await acting(node.selectOption(chosen.values));
+      return { selected: chosen.values };
+    },
+
+    // The dialog a tab opened: read, or accepted (with a prompt's text) or dismissed.
+    async dialog({ accept, prompt_text: promptText }) {
+      if (!page) throw new AdapterError("app_crashed", "the app is not started: call start first");
+      if (!openDialog) throw new AdapterError("not_found", "no dialog is open");
+      const dialog = openDialog;
+      const described = { type: dialog.type(), message: dialog.message() };
+      if (dialog.type() === "prompt") described.default_value = dialog.defaultValue();
+      if (accept === undefined) return described;
+      if (accept) await dialog.accept(promptText);
+      else await dialog.dismiss();
+      openDialog = null;
+      dialogOpened = signal();
+      return { ...described, handled: accept ? "accepted" : "dismissed" };
+    },
+
+    // The browser's tabs: listed, or one selected, opened on a URL or closed. The tab acted on is
+    // the current one; a change of tab is a new view.
+    async tabs({ action = "list", index, url }) {
+      running();
+      const tabs = context.pages();
+      const at = (wanted) => {
+        if (wanted === undefined || wanted >= tabs.length) throw new AdapterError("not_found", `there is no tab ${wanted}: the browser has ${tabs.length}`);
+        return tabs[wanted];
+      };
+      if (action === "select") {
+        const chosen = at(index);
+        await chosen.bringToFront();
+        makeCurrent(chosen);
+      } else if (action === "new") {
+        if (!url) throw new AdapterError("invalid_params", "a new tab takes the url it opens");
+        makeCurrent(await context.newPage());
+        await go(url);
+      } else if (action === "close") {
+        const closing = index === undefined ? page : at(index);
+        if (tabs.length === 1) throw new AdapterError("invalid_params", "the last tab is the app: stop it with ui_stop_app");
+        await closing.close();
+        if (closing === page) makeCurrent(context.pages().at(-1));
+      }
+      const listed = [];
+      for (const [position, tab] of context.pages().entries()) {
+        listed.push({ index: position, url: tab.url(), title: await answered(tab.title()), current: tab === page });
+      }
+      return { tabs: listed };
     },
 
     async look({ within, depth, crop }) {
@@ -266,8 +412,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     async click({ target: clickTarget, button = "left", count = 1 }) {
-      if (clickTarget.handle) await (await element(clickTarget.handle)).click({ button, clickCount: count });
-      else await running().mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count });
+      if (clickTarget.handle) {
+        const node = await element(clickTarget.handle);
+        await acting(node.click({ button, clickCount: count }));
+      } else {
+        await acting(running().mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count }));
+      }
       return {};
     },
 
@@ -281,12 +431,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
         if (replace) await keyboard.press("ControlOrMeta+A");
       }
-      await keyboard.type(text);
+      await acting(keyboard.type(text));
       return {};
     },
 
     async key({ key, modifiers = [] }) {
-      await running().keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+"));
+      await acting(running().keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+")));
       return {};
     },
 

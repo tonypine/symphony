@@ -28,7 +28,7 @@ The folder holds:
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
-| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), a `request` the app makes once started (`method`, `path`), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), and `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`). |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), a `request` the app makes once started (`method`, `path`), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog and the text that `shows` its answer), `select` (its `target`, an `option`'s label and that option's `value`) and `tab_link` (a link that opens the `other` view in a new tab). |
 
 Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
 to `registry.yml`.
@@ -92,7 +92,8 @@ adapter is done when the whole suite passes.
 Besides the groups, each tool an old QA driver's tool retired into (`priv/ui_driver/tool_mapping.json`)
 has its own case (`tool ui_install`, `tool ui_update_feed`, `tool ui_requests`, `tool ui_catalog_list`,
 `tool ui_catalog_draw`, `tool ui_open.catalog`, `tool ui_look.crop`, `tool ui_scroll.edge`,
-`tool ui_scroll.lines`, `tool ui_drag`) that checks what the tool does, not only its answer's shape;
+`tool ui_scroll.lines`, `tool ui_drag`, `tool ui_put_file`, `tool ui_upload`, `tool ui_dialog`,
+`tool ui_select`, `tool ui_tabs`, `tool ui_open.back`) that checks what the tool does, not only its answer's shape;
 `tool_cases` in `priv/ui_driver/window_test_mapping.json` names the old tools each one proves.
 `tool ui_update_feed` runs the whole update flow: install N with the feed of N+1, an up-to-date check
 (`none`), a refused one (`forbidden`, 403), then an update the app installs itself and the relaunch it

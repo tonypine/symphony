@@ -10,6 +10,7 @@
       #menu { position: absolute; border: 1px solid #999; background: #fff; padding: 4px 0; margin: 0; list-style: none; }
       #menu li { padding: 2px 12px; }
       #menu[hidden] { display: none; }
+      #drop { border: 1px dashed #999; padding: 8px; margin: 8px 0; }
       @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
     </style>
   </head>
@@ -25,6 +26,27 @@
     <!-- Not the suite's: the adapter's own tests (adapters/web-playwright/test/stuck_page.test.mjs)
          prove a page that never yields again still stops. -->
     <button type="button" data-cy="forever" id="forever">Forever</button>
+
+    <!-- The files group: Attach takes picked files, the drop zone files dragged in; Attached names
+         the last ones given, with their sizes. -->
+    <label for="attach">Attach</label>
+    <input id="attach" data-cy="attach" type="file" multiple />
+    <div id="drop" data-cy="drop" role="group" aria-label="Drop files">Drop files here</div>
+    <p data-cy="attached" id="attached">Attached: none</p>
+
+    <!-- The dialogs group: Delete asks to confirm; Answer tells what the dialog was answered. -->
+    <button type="button" data-cy="delete" id="delete">Delete</button>
+    <p data-cy="answer" id="answer">Answer: none</p>
+
+    <!-- The forms group: a select of sizes. -->
+    <label for="size">Size</label>
+    <select id="size" data-cy="size">
+      <option value="s">Small</option>
+      <option value="l">Large</option>
+    </select>
+
+    <!-- The tabs group: a link that opens the other view in a new tab. -->
+    <a href="/other" target="_blank" data-cy="other-tab" id="other-tab">Other in a new tab</a>
 
     <!-- The pointer group: Save's context menu is one the page draws itself. -->
     <ul id="menu" role="menu" hidden>
@@ -66,6 +88,22 @@
         menu.hidden = false;
       });
       document.addEventListener("click", () => (menu.hidden = true));
+
+      const attached = document.getElementById("attached");
+      const showAttached = (files) => {
+        attached.textContent = `Attached: ${Array.from(files, (file) => `${file.name} (${file.size} bytes)`).join(", ")}`;
+      };
+      document.getElementById("attach").addEventListener("change", (event) => showAttached(event.target.files));
+      const drop = document.getElementById("drop");
+      drop.addEventListener("dragover", (event) => event.preventDefault());
+      drop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        showAttached(event.dataTransfer.files);
+      });
+
+      document.getElementById("delete").addEventListener("click", () => {
+        document.getElementById("answer").textContent = confirm("Delete the draft?") ? "Answer: confirmed" : "Answer: cancelled";
+      });
 
       // The observe group: one request to the app's API and one console entry.
       fetch("/api/items").then(() => console.log("fixture ready"));

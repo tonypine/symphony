@@ -10,9 +10,9 @@
 // loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
@@ -332,6 +332,36 @@ export async function apksOf(artifact) {
 // A device setting: rotation, font scale, dark mode, through the emulator's shell.
 export async function deviceShell(emulator, args, adbTool = adb) {
   await adbTool(emulator, ["shell", ...args], { timeout: 10_000 });
+}
+
+// The emulator's shared Downloads, where the system file picker lists files: the only folder
+// put_file writes. A reinstall wipes app data, not Downloads.
+export const DOWNLOADS = "/sdcard/Download";
+
+// Puts a file into the emulator's Downloads: pushed from a private temporary folder, handed to the
+// media scanner so the picker lists it at once, and its size read back from the device. Answers
+// the size on the device.
+export async function pushDownload(emulator, name, bytes, adbTool = adb) {
+  const folder = await mkdtemp(join(tmpdir(), "symphony-download-"));
+  const local = join(folder, name);
+  const remote = `${DOWNLOADS}/${name}`;
+  try {
+    await writeFile(local, bytes);
+    await adbTool(emulator, ["push", local, remote], { timeout: 60_000 });
+  } catch (error) {
+    throw new AdapterError("adapter_fault", `adb did not push ${name} to ${DOWNLOADS}: ${String(error?.stderr || error?.message || error).trim()}`);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+  await adbTool(emulator, ["shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", `file://${remote}`], { timeout: 10_000 }).catch(() => {});
+  const size = Number(String(await adbTool(emulator, ["shell", "stat", "-c", "%s", remote], { timeout: 10_000 })).trim());
+  if (size !== bytes.length) throw new AdapterError("adapter_fault", `${remote} holds ${size} bytes on the device, not the ${bytes.length} pushed`);
+  return size;
+}
+
+// Removes the files a session put into Downloads.
+export async function removeDownloads(emulator, names, adbTool = adb) {
+  for (const name of names) await adbTool(emulator, ["shell", "rm", "-f", `${DOWNLOADS}/${name}`], { timeout: 10_000 }).catch(() => {});
 }
 
 // Starts the servers at once, so they are up by the first `start`. `get` gives them: the same

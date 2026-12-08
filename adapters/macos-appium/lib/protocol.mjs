@@ -36,6 +36,11 @@ export const TOOLS = {
   update_feed: "ui_update_feed",
   menu_bar: "ui_menu_bar",
   sample: "ui_sample",
+  put_file: "ui_put_file",
+  upload: "ui_upload",
+  dialog: "ui_dialog",
+  select: "ui_select",
+  tabs: "ui_tabs",
 };
 
 // The tools a request asks for: its method's, and each variant its params name.
@@ -44,6 +49,7 @@ export function toolsOf(method, params = {}) {
   if (method === "look" && "crop" in params) tools.push("ui_look.crop");
   if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
   if (method === "open" && "component" in params) tools.push("ui_open.catalog");
+  if (method === "open" && "back" in params) tools.push("ui_open.back");
   if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
   if (method === "scroll" && "lines" in params) tools.push("ui_scroll.lines");
   if (method === "install" && "feed" in params) tools.push("ui_install.feed");

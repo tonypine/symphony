@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
     assert section =~ "  - Gap: `ui_requests` limited: the requests a QA-mode app logs under its QA root"
     assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
-    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) == ~w(ui_device ui_logs ui_requests)
+    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) == ~w(ui_device ui_dialog ui_logs ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
   end
 
   test "a product with no adapter, a catalog of its own and a product with no app environment" do

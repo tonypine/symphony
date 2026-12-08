@@ -34,7 +34,13 @@
     "ui_scroll.edge": { "status": "supported" },
     "ui_scroll.lines": { "status": "supported" },
     "ui_install.feed": {"status": "supported"},
-    "ui_relaunch.follow_update": {"status": "supported"}
+    "ui_relaunch.follow_update": {"status": "supported"},
+    "ui_put_file": { "status": "unsupported", "reason": "a desktop app opens a file by its path: ui_put_state puts the file in the workspace" },
+    "ui_upload": { "status": "unsupported", "reason": "a desktop app has no file input; its open panel is driven with ui_click and ui_type" },
+    "ui_dialog": { "status": "unsupported", "reason": "a desktop app's alerts are its own windows: find their buttons with ui_find and press them with ui_click" },
+    "ui_select": { "status": "unsupported", "reason": "a pop-up button's menu is opened and chosen with ui_click" },
+    "ui_tabs": { "status": "unsupported", "reason": "a desktop app has no browser tabs" },
+    "ui_open.back": { "status": "unsupported", "reason": "a desktop app has no page history" }
   },
   "requires": { "xcode": true, "desktop": "symphony-desktop", "node": "22", "accessibility-grant": true, "screen-capture-grant": true, "automation-mode-grant": true }
 }

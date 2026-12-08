@@ -1988,7 +1988,8 @@ declares the product's `app` (how to build, start and check it), QA goes to a ho
 (`SymphonyElixir.RemoteRuns.QaPass`): `ui_start_app` starts that app environment in the pass's
 sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses the `ui_*` tools
 (`ui_open`, `ui_look`, `ui_find`, `ui_click`, `ui_type`, `ui_wait_for`, `ui_resize`,
-`ui_appearance`, `ui_logs`). The agent follows the ticket's `## User walkthrough` (or the changed
+`ui_appearance`, `ui_logs`, and for forms and pages that need them `ui_select`, `ui_upload`,
+`ui_dialog`, `ui_tabs` and `ui_open` with `back`). The agent follows the ticket's `## User walkthrough` (or the changed
 pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
 step. A console error from the changed page fails the step.
 

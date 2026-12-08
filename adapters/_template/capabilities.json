@@ -34,7 +34,13 @@
     "ui_scroll.lines": { "status": "unsupported", "reason": "not written yet" },
     "ui_install.feed": { "status": "unsupported", "reason": "not written yet" },
     "ui_relaunch.follow_update": { "status": "unsupported", "reason": "not written yet" },
-    "ui_look.app_report": { "status": "unsupported", "reason": "not written yet" }
+    "ui_look.app_report": { "status": "unsupported", "reason": "not written yet" },
+    "ui_put_file": { "status": "unsupported", "reason": "not written yet" },
+    "ui_upload": { "status": "unsupported", "reason": "not written yet" },
+    "ui_dialog": { "status": "unsupported", "reason": "not written yet" },
+    "ui_select": { "status": "unsupported", "reason": "not written yet" },
+    "ui_tabs": { "status": "unsupported", "reason": "not written yet" },
+    "ui_open.back": { "status": "unsupported", "reason": "not written yet" }
   },
   "requires": { "node": "22" }
 }

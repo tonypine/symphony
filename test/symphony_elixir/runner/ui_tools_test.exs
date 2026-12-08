@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample)
+                 ui_device ui_sample ui_put_file ui_upload ui_dialog ui_select ui_tabs)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
@@ -374,9 +374,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
     {%{"elements" => [save | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "save"})
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    {%{"elements" => [size]}, true, state} = call!(state, "ui_find", %{"test_id" => "size"})
     target = %{"handle" => save["handle"]}
 
     calls = [
+      {"ui_select", %{"target" => %{"handle" => size["handle"]}, "values" => ["Large"]}},
       {"ui_app_status", %{}},
       {"ui_find", %{"test_id" => "save"}},
       {"ui_look", %{}},
@@ -398,6 +400,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {"ui_device", %{"rotation" => "landscape"}},
       {"ui_sample", %{"seconds" => 1}},
       {"ui_open", %{"route" => "/"}},
+      {"ui_open", %{"back" => true}},
+      {"ui_tabs", %{}},
       {"ui_relaunch", %{}}
     ]
 
@@ -708,6 +712,52 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
+
+  test "ui_put_file and ui_upload send a workspace file's bytes; one outside the workspace, not a regular file or over 1 MB is refused", context do
+    {fake, state} = started(context)
+    File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
+    File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
+
+    {%{"path" => "Download/rows.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv"})
+    {%{"path" => "Download/renamed.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "renamed.csv"})
+    assert {"put_file", %{"name" => "rows.csv", "content_base64" => Base.encode64("a,b\n")}} in FakeAdapter.calls(fake)
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "../rows.csv"})
+
+    {%{"elements" => [attach]}, true, state} = call!(state, "ui_find", %{"test_id" => "attach"})
+    upload = fn state, from -> call!(state, "ui_upload", %{"target" => %{"handle" => attach["handle"]}, "from" => from}) end
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["qa-evidence/import/rows.csv"])
+    {%{"elements" => [attached]}, true, state} = call!(state, "ui_find", %{"test_id" => "attached"})
+    assert attached["text"] == "Attached: rows.csv (4 bytes)"
+
+    File.write!(Path.join(context.workspace, "large.bin"), :binary.copy("x", 1_048_577))
+    File.ln_s!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), Path.join(context.workspace, "link.csv"))
+
+    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["qa-evidence"], [], List.duplicate("qa-evidence/import/rows.csv", 11)] do
+      assert {%{"error" => %{"code" => "invalid_params"}}, false, _state} = upload.(state, from), "#{inspect(from)} was uploaded"
+    end
+
+    {%{"error" => %{"code" => "not_found"}}, false, state} = upload.(state, ["missing.csv"])
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_put_file", %{"from" => "large.bin"})
+    assert detail =~ "1048577 bytes"
+  end
+
+  test "ui_dialog reads and answers the dialog a click opened; ui_tabs and ui_open back reach the adapter", context do
+    {_fake, state} = started(context)
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_dialog")
+
+    {%{"elements" => [delete]}, true, state} = call!(state, "ui_find", %{"test_id" => "delete"})
+    {%{}, true, state} = call!(state, "ui_click", %{"target" => %{"handle" => delete["handle"]}})
+    {%{"type" => "confirm", "message" => "Delete the draft?"}, true, state} = call!(state, "ui_dialog")
+    {%{"handled" => "accepted"}, true, state} = call!(state, "ui_dialog", %{"accept" => true})
+
+    {%{"elements" => [link]}, true, state} = call!(state, "ui_find", %{"test_id" => "other-tab"})
+    {%{}, true, state} = call!(state, "ui_click", %{"target" => %{"handle" => link["handle"]}})
+    {%{"tabs" => [_home, %{"current" => true}]}, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 1})
+
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"back" => true})
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+    {%{}, true, _state} = call!(state, "ui_open", %{"back" => true})
+  end
 
   test "close stops every session and app" do
     root = Path.join(System.tmp_dir!(), "ui-tools-close-#{System.unique_integer([:positive])}")

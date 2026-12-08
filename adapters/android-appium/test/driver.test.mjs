@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { apksOf, installApks, packageOfLine, startedEarly } from "../lib/host.mjs";
+import { apksOf, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -49,7 +49,7 @@ function fakeSession(world) {
 
 async function fixture() {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
+  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -67,6 +67,11 @@ async function fixture() {
     uninstallPackages: async (_emulator, packages) => world.uninstalled.push(...packages),
     installedPackages: async () => new Set(world.preinstalled.map((name) => `package:/data/app/${name}/base.apk=${name}`)),
     packageOfLine,
+    pushDownload: async (_emulator, name, bytes) => {
+      world.downloads.push([name, bytes.toString()]);
+      return bytes.length;
+    },
+    removeDownloads: async (_emulator, names) => world.removedDownloads.push(...names),
   };
   const servers = startedEarly(async () => {
     world.serversStarted += 1;
@@ -419,4 +424,43 @@ test("a build that installs a package outside the product's app is refused and u
   await assert.rejects(installApks({}, "com.example", ["/a.apk"], adbTool), (error) => error.code === "invalid_params" && /com\.stranger/.test(error.detail));
   assert.ok(calls.includes("uninstall com.stranger"));
   assert.ok(!calls.includes("uninstall com.kept"));
+});
+
+test("put_file puts the file into the emulator's Downloads, and close removes it", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const content = Buffer.from("name,amount\nTea,3\n").toString("base64");
+
+  assert.deepEqual(await driver.put_file({ name: "rows.csv", content_base64: content }), { path: "Download/rows.csv", size: 18 });
+  assert.deepEqual(world.downloads, [["rows.csv", "name,amount\nTea,3\n"]]);
+
+  await driver.close();
+  assert.deepEqual(world.removedDownloads, ["rows.csv"]);
+});
+
+test("put_file refuses a name outside Downloads' own and a file over 1 MB", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+
+  await assert.rejects(driver.put_file({ name: "../rows.csv", content_base64: "" }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.put_file({ name: ".hidden", content_base64: "" }), (error) => error.code === "invalid_params");
+  const large = Buffer.alloc(1024 * 1024 + 1).toString("base64");
+  await assert.rejects(driver.put_file({ name: "large.bin", content_base64: large }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
+  assert.deepEqual(world.downloads, []);
+});
+
+test("pushing a download pushes it, scans it and checks its size on the device", async () => {
+  const calls = [];
+  const adbTool = async (_emulator, args) => {
+    calls.push(args[0] === "push" ? ["push", args[2]] : args.join(" "));
+    return args.includes("stat") ? "5\n" : "";
+  };
+
+  assert.equal(await pushDownload({}, "a.txt", Buffer.from("hello"), adbTool), 5);
+  assert.deepEqual(calls, [
+    ["push", "/sdcard/Download/a.txt"],
+    "shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/a.txt",
+    "shell stat -c %s /sdcard/Download/a.txt",
+  ]);
+  await assert.rejects(pushDownload({}, "a.txt", Buffer.from("hello!"), adbTool), (error) => error.code === "adapter_fault" && /holds 5 bytes/.test(error.detail));
 });
