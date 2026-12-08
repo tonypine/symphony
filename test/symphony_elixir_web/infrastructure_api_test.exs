@@ -384,6 +384,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   describe "the image pull credential" do
     test "the Mac app sets it through the control API and reads back only whether it is set" do
       assert read!("image_pull_credential") == %{"set" => false}
+      assert fixture("image_pull_credential") == read!("image_pull_credential")
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
@@ -412,7 +413,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   describe "the Mac app's fixtures" do
     test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
-      for name <- ["providers", "hosts", "environments"] do
+      for name <- ["providers", "hosts", "environments", "image_pull_credential"] do
         assert File.read!(Path.join(@director_app, name <> ".json")) == File.read!(Path.join(@gallery, name <> ".json")), name
       end
 

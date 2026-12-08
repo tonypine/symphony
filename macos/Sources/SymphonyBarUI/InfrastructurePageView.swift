@@ -20,12 +20,15 @@ public struct InfrastructurePageActions {
     public var recreateHost: (String) -> Void
     /// VM settings… on a machine, by the machine's id.
     public var vmSettings: (String) -> Void
+    /// Set… or Replace… beside the run image's pull credential.
+    public var setPullCredential: () -> Void
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
-        recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in }
+        recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in },
+        setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
         self.add = add
@@ -35,6 +38,7 @@ public struct InfrastructurePageActions {
         self.restartHost = restartHost
         self.recreateHost = recreateHost
         self.vmSettings = vmSettings
+        self.setPullCredential = setPullCredential
     }
 
     /// Actions that do nothing, for a still picture.
@@ -52,14 +56,17 @@ public struct InfrastructurePageView: View {
     /// The engine's refusal of the last Check again or Remove.
     let notice: InfrastructureNotice?
     let actions: InfrastructurePageActions
+    /// Whether the run image's pull credential is set; nil draws no Run image group (a Symphony older than it).
+    let pullCredentialSet: Bool?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredentialSet: Bool? = nil, scrolls: Bool = true
     ) {
         self.page = page
+        self.pullCredentialSet = pullCredentialSet
         self.selection = selection
         self.acting = acting
         self.notice = notice
@@ -105,6 +112,9 @@ public struct InfrastructurePageView: View {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
             list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
+            if let pullCredentialSet {
+                runImage(pullCredentialSet)
+            }
         }
         .onMoveCommand { direction in
             let step = direction == .up ? -1 : direction == .down ? 1 : 0
@@ -113,6 +123,26 @@ public struct InfrastructurePageView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(SettingsSection.infrastructure.title)
+    }
+
+    /// The run image's pull credential: set or not set, never its value, with Set… or Replace….
+    private func runImage(_ set: Bool) -> some View {
+        VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(InfrastructurePage.runImageTitle)
+            SettingsGroup {
+                SettingsRow(InfrastructurePage.pullCredentialLabel) {
+                    HStack(spacing: DesignTokens.Space.s3) {
+                        Text(InfrastructurePage.pullCredentialState(set))
+                            .textStyle(.body)
+                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        Button(set ? InfrastructurePage.replaceTitle : InfrastructurePage.setTitle, action: actions.setPullCredential)
+                            .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                            .fixedSize()
+                            .qaName("infrastructure-pull-credential-set")
+                    }
+                }
+            }
+        }
     }
 
     /// A list's title, its cards when it has any, and its Add….
@@ -649,6 +679,67 @@ public struct InfrastructureVMSettingsSheet: View {
 
     private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
         Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
+    }
+}
+
+/// The run image's pull credential sheet: a username and a token, sent once to Symphony's store and never shown again.
+public struct InfrastructurePullCredentialSheet: View {
+    let draft: InfrastructurePullCredentialDraft
+    let edit: ((inout InfrastructurePullCredentialDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructurePullCredentialDraft, edit: @escaping ((inout InfrastructurePullCredentialDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(InfrastructurePullCredentialDraft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructurePullCredentialDraft.usernameLabel) {
+                    DirectorTextField(nil, text: binding(\.username), size: .small)
+                        .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+                SettingsRow(InfrastructurePullCredentialDraft.tokenLabel, error: draft.refusal) {
+                    DirectorTextField(
+                        nil, text: binding(\.token), placeholder: "Pasted here, kept in Symphony’s store", size: .small, mono: true, secure: true
+                    )
+                    .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(
+                    draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
+                    action: submit
+                )
+                .keyboardShortcut(.defaultAction)
+                .directorButton(.primary, disabledReason: draft.waitReason)
+                .qaName("infrastructure-pull-credential-save")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-pull-credential-sheet")
+    }
+
+    private func binding(_ path: WritableKeyPath<InfrastructurePullCredentialDraft, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: path] }, set: { value in edit { $0[keyPath: path] = value } })
     }
 }
 

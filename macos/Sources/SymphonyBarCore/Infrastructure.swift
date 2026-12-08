@@ -444,6 +444,8 @@ public enum InfrastructureControl: Equatable {
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image; the sandboxes on it are lost.
     case recreateHost(hostID: String)
+    /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
+    case setImagePullCredential(username: String, token: String)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -458,6 +460,7 @@ public enum InfrastructureControl: Equatable {
         case .saveEnvironment: Self.prefix + "environments"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
+        case .setImagePullCredential: Self.prefix + "image_pull_credential"
         }
     }
 
@@ -479,6 +482,8 @@ public enum InfrastructureControl: Equatable {
             return save.draft.body(savedBy: save.savedBy)
         case .restartHost, .recreateHost:
             return [:]
+        case let .setImagePullCredential(username, token):
+            return ["username": username, "token": token]
         }
     }
 
@@ -500,6 +505,7 @@ public enum InfrastructureControl: Equatable {
         case .saveEnvironment: "Couldn't save the environment"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
+        case .setImagePullCredential: "Couldn't set the pull credential"
         }
     }
 }

@@ -38,6 +38,13 @@ public struct InfrastructurePage: Equatable {
     /// A stored credential is never read back: its field shows it is set.
     public static let storedCredential = "••••••••"
     public static let noHeartbeat = "No heartbeat"
+    public static let runImageTitle = "Run image"
+    public static let pullCredentialLabel = "Pull credential"
+    public static let setTitle = "Set…"
+    public static let replaceTitle = "Replace…"
+
+    /// The pull credential's one word: the app never holds the credential itself.
+    public static func pullCredentialState(_ set: Bool) -> String { set ? "Set" : "Not set" }
 
     /// One List card: the account's name, its one fact (its hosts, machines or zones) and its check.
     public struct Card: Equatable, Identifiable {
@@ -490,11 +497,52 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     }
 }
 
+/// The run image's pull credential being entered: a username and a token, sent once and never shown again.
+public struct InfrastructurePullCredentialDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    public var username = ""
+    public var token = ""
+    public var phase: Phase = .editing
+
+    public static let title = "Run image pull credential"
+    public static let usernameLabel = "Username"
+    public static let tokenLabel = "Token"
+    public static let saveTitle = "Save"
+    public static let savingTitle = "Saving…"
+
+    public init() {}
+
+    /// Why Save is off: a field left empty, or the credential on its way.
+    public var waitReason: String? {
+        if phase == .saving { return "Saving" }
+        if username.trimmingWhitespace().isEmpty || token.trimmingWhitespace().isEmpty { return "Enter a username and a token" }
+        return nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public var control: InfrastructureControl {
+        .setImagePullCredential(username: username.trimmingWhitespace(), token: token.trimmingWhitespace())
+    }
+
+    /// The engine's refusal, shown under the fields.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
 /// The sheet over the page.
 public enum InfrastructureSheet: Equatable {
     case add(InfrastructureAddDraft)
     case enrol(InfrastructureEnrolmentSheet)
     case vmSettings(InfrastructureVMSettingsDraft)
+    case pullCredential(InfrastructurePullCredentialDraft)
 }
 
 // MARK: - The page's reads and writes
@@ -513,6 +561,11 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var acting: String?
     /// The engine's refusal of the last Check again or Remove, on the account it was for.
     @Published public private(set) var notice: InfrastructureNotice?
+    /// Whether the run image's pull credential is set; nil from a Symphony older than it, which draws no row for it.
+    @Published public private(set) var pullCredentialSet: Bool?
+
+    /// The read of whether the pull credential is set: `{"set": bool}`, never the credential.
+    public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
 
     private let api: InfrastructureAPI
     private let clock: () -> Date
@@ -529,7 +582,9 @@ public final class InfrastructureSettings: ObservableObject {
     public func read() async {
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
-        let (providersRead, hostsRead) = await (providers, hosts)
+        async let pullCredential = api.read(Self.pullCredentialPath)
+        let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
+        pullCredentialSet = (try? pullCredentialRead.get()).flatMap(Self.credentialSet)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
             guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData) else {
@@ -710,13 +765,53 @@ public final class InfrastructureSettings: ObservableObject {
         switch shown {
         case let .add(draft) where draft.phase == .checking: return
         case let .vmSettings(draft) where draft.phase == .saving: return
+        case let .pullCredential(draft) where draft.phase == .saving: return
         default: break
         }
         sheet = nil
         await read()
     }
 
+    // MARK: The run image's pull credential
+
+    /// Set… beside the pull credential: the sheet with empty fields, since the stored credential is never read back.
+    public func openPullCredential() {
+        sheet = .pullCredential(InfrastructurePullCredentialDraft())
+    }
+
+    /// Changes the credential draft in place; nothing while it saves.
+    public func editPullCredential(_ change: (inout InfrastructurePullCredentialDraft) -> Void) {
+        guard case var .pullCredential(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .pullCredential(draft)
+    }
+
+    /// Save: Symphony stores the credential and the sheet closes; a refusal shows its reason and the sheet stays.
+    public func submitPullCredential() async {
+        guard case var .pullCredential(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .pullCredential(draft)
+        switch await api.send(draft.control) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .pullCredential(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .pullCredential(current)
+            }
+        }
+        await read()
+    }
+
     public var now: Date { clock() }
+
+    static func credentialSet(_ data: Data) -> Bool? {
+        struct Payload: Decodable {
+            let set: Bool
+        }
+        return (try? JSONDecoder().decode(Payload.self, from: data))?.set
+    }
 
     static func accountID(_ data: Data) -> String? {
         struct Payload: Decodable {

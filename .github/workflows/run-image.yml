@@ -1,0 +1,90 @@
+name: run-image
+
+# The run image (images/run/Dockerfile), base tools only: no runner and no Claude Code, which the
+# host agent fetches per run. Pushed for linux/amd64 and linux/arm64 as
+# ghcr.io/tonypine/symphony-run:<tree>, <tree> being images/run's own git tree
+# (`SymphonyElixir.BuildInfo.run_image/0`). One build per tree: a tree already published is not
+# built again, so most pushes build nothing.
+#
+# It runs on a push to any branch, so a branch's runs find the image of its own tree, and the
+# release (release.yml's `run-image` job) calls it so no released app names an image that is not
+# there. The package stays private: hosts pull it with the credential set in the Mac app (Settings ›
+# Infrastructure › Run image), which Symphony hands to a host only for the pull it needs. A push
+# keeps the package's visibility; it never sets it.
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  run-image:
+    name: run image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 90
+    # A branch push and the release of one commit never build its tree twice: the second waits, then
+    # finds the tag published.
+    concurrency:
+      group: run-image-${{ github.sha }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: image
+        run: |
+          tree="$(git rev-parse HEAD:images/run)"
+          echo "Run image tree $tree"
+          echo "name=ghcr.io/tonypine/symphony-run:$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      # Only an answer that the tag does not exist means "not published": any other failure (the
+      # registry down, a refused login) fails the job rather than build and push over a published tag.
+      - name: Look for the published image
+        id: published
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          if answer="$(docker manifest inspect "$IMAGE" 2>&1 > /dev/null)"; then
+            echo "$IMAGE is published already."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$answer" | grep -Eqi 'manifest unknown|no such manifest'; then
+            echo "$IMAGE is not published yet."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Couldn't tell whether $IMAGE is published: $answer"
+            exit 1
+          fi
+
+      # arm64 builds under QEMU on this x86_64 runner.
+      - name: Prepare the builders
+        if: steps.published.outputs.published != 'true'
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+          docker buildx create --name run-image --driver docker-container --use
+
+      - name: Build and push the run image
+        if: steps.published.outputs.published != 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push images/run
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io

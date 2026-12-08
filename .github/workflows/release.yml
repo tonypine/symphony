@@ -11,8 +11,8 @@ name: release
 # every host fetches from Symphony (`GET /agent/runner/<tree>/<platform>`): the release's
 # priv/runner/ carries its tarballs for linux-amd64, linux-arm64 (the `linux-runners` job) and
 # darwin-arm64 (scripts/build-runner.sh). The run image Linux hosts run it in holds base tools only:
-# the `run-image` job publishes ghcr.io/tonypine/symphony-run:<tree of images/run>
-# (`SymphonyElixir.BuildInfo.run_image/0`) when that tag is not published yet.
+# the `run-image` job (run-image.yml) publishes ghcr.io/tonypine/symphony-run:<tree of images/run>
+# (`SymphonyElixir.BuildInfo.run_image/0`) when that tag is not published yet; the package is private.
 # QA's UI adapters (adapters/) prove themselves in the gate (`ui adapters`, ui-adapters-ci.yml) and the
 # `adapter-images` job publishes each one's artifact, ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>
 # (`SymphonyElixir.BuildInfo.adapter_artifact/1`), for linux/amd64, linux/arm64 and darwin/arm64.
@@ -233,69 +233,18 @@ jobs:
         if: always()
         run: docker logout ghcr.io
 
-  # The run image (images/run/Dockerfile), base tools only, pushed for linux/amd64 and linux/arm64
-  # as ghcr.io/tonypine/symphony-run:<tree>, <tree> being images/run's own git tree, the image the
-  # released app's Linux runs name (`SymphonyElixir.BuildInfo.run_image/0`). One build per tree: a
-  # tree already published is not built again, so most releases build no image. The release waits
-  # for it, so no app names an image that is not there.
-  # Hosts pull it without a credential: the ghcr package symphony-run must be public (its package
-  # settings, Change visibility, once). A push keeps the package's visibility; it never sets it.
+  # The run image (images/run/Dockerfile), base tools only (run-image.yml): pushed for linux/amd64
+  # and linux/arm64 as ghcr.io/tonypine/symphony-run:<tree> when that tree is not published yet, the
+  # image the released app's Linux runs name (`SymphonyElixir.BuildInfo.run_image/0`). The release
+  # waits for it, so no app names an image that is not there. The package stays private: hosts pull
+  # it with the credential set in the Mac app.
   run-image:
     name: run image
     needs: gate
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/run-image.yml
     permissions:
       contents: read
       packages: write
-    timeout-minutes: 90
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-
-      - name: Name the image
-        id: image
-        run: |
-          tree="$(git rev-parse HEAD:images/run)"
-          echo "Run image tree $tree"
-          echo "name=ghcr.io/tonypine/symphony-run:$tree" >> "$GITHUB_OUTPUT"
-
-      - name: Log in to ghcr.io
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-
-      - name: Look for the published image
-        id: published
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-        run: |
-          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
-            echo "$IMAGE is published already."
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # arm64 builds under QEMU on this x86_64 runner.
-      - name: Prepare the builders
-        if: steps.published.outputs.published != 'true'
-        run: |
-          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
-          docker buildx create --name run-image --driver docker-container --use
-
-      - name: Build and push the run image
-        if: steps.published.outputs.published != 'true'
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-        run: docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push images/run
-
-      - name: Log out of ghcr.io
-        if: always()
-        run: docker logout ghcr.io
 
   # The runner release of this commit's tree for Linux hosts, x86_64 and arm64, built in Docker
   # (scripts/build-runner.sh; arm64 under QEMU on this x86_64 runner). The `release` job puts the

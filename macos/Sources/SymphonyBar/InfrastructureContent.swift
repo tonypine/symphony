@@ -4,7 +4,7 @@ import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
 // each time the section shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
-// The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…) open over the window.
+// The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…, the run image's pull credential) open over the window.
 
 /// The page, its sheets, or why there is no page.
 struct InfrastructureContent: View {
@@ -15,7 +15,7 @@ struct InfrastructureContent: View {
             if let page = settings.page {
                 InfrastructurePageView(
                     page: page, selection: settings.selection, acting: settings.acting, notice: settings.notice,
-                    actions: Self.actions(settings)
+                    actions: Self.actions(settings), pullCredentialSet: settings.pullCredentialSet
                 )
             } else if let error = settings.readError {
                 EmptyState(title: Self.title(error), symbol: error == .unsupported ? EndpointPlaceholder.updateSymbol : "exclamationmark.triangle")
@@ -40,6 +40,11 @@ struct InfrastructureContent: View {
                     InfrastructureVMSettingsSheet(
                         draft: draft, edit: { settings.editVMSettings($0) }, submit: { Task { await settings.submitVMSettings() } }, cancel: close
                     )
+                case let .pullCredential(draft)?:
+                    InfrastructurePullCredentialSheet(
+                        draft: draft, edit: { settings.editPullCredential($0) }, submit: { Task { await settings.submitPullCredential() } },
+                        cancel: close
+                    )
                 case nil:
                     EmptyView()
                 }
@@ -62,7 +67,8 @@ struct InfrastructureContent: View {
             addMachine: { [weak settings] in Task { await settings?.addMachine() } },
             restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
             recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } },
-            vmSettings: { [weak settings] id in settings?.openVMSettings(id) }
+            vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
+            setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
     }
 

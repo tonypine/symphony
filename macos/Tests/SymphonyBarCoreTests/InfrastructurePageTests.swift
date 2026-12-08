@@ -134,7 +134,7 @@ final class InfrastructurePageTests: XCTestCase {
                 "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/recreate",
             ]
         )
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 2 * 3)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 3)
         XCTAssertNil(settings.notice(for: "pac_owned"))
         XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
         XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h").failurePrefix, "Couldn't recreate the host")
@@ -481,7 +481,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(settings.sheet)
     }
 
-    func testThePageReadsOnlyItsTwoReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
+    func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()
         await settings.check("pac_01M8X6C", kind: .host)
@@ -491,7 +491,7 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.submitAdd()
         await settings.closeSheet()
 
-        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path].map { "GET /" + $0 })
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath].map { "GET /" + $0 })
         for request in requests {
             if request.hasPrefix("GET ") {
                 XCTAssertTrue(reads.contains(request), request)
@@ -499,9 +499,67 @@ final class InfrastructurePageTests: XCTestCase {
                 XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix) || request.hasPrefix("PUT /" + InfrastructureControl.prefix), request)
             }
         }
-        // Each action is followed by both reads: the first read, then one per check, remove, add and closed sheet.
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 2 * 5)
+        // Each action is followed by the three reads: the first read, then one per check, remove, add and closed sheet.
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 5)
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
+    }
+
+    func testThePullCredentialShowsOnlyWhetherItIsSetAndSaveSendsItOnceAndReadsAgain() async throws {
+        var set = false
+        var sent: [[String: String]] = []
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let ok = { (data: Data) in (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }
+                    if path.hasSuffix("providers") { return ok(try Self.data("infrastructure", "providers")) }
+                    if path.hasSuffix("hosts") { return ok(try Self.data("infrastructure", "hosts")) }
+                    if request.httpMethod == "POST" {
+                        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String])
+                        sent.append(body)
+                        if body["username"] == "refused" {
+                            let refusal = #"{"error":{"code":"invalid","message":"The token is empty."}}"#
+                            return (Data(refusal.utf8), HTTPURLResponse(url: request.url!, statusCode: 422, httpVersion: nil, headerFields: nil)!)
+                        }
+                        set = true
+                        return ok(Data(#"{"set":true}"#.utf8))
+                    }
+                    return ok(Data(#"{"set":\#(set)}"#.utf8))
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertEqual(settings.pullCredentialSet, false)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(false), "Not set")
+
+        settings.openPullCredential()
+        guard case let .pullCredential(empty)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(empty.waitReason, "Enter a username and a token")
+        await settings.submitPullCredential()
+        XCTAssertTrue(sent.isEmpty)
+
+        settings.editPullCredential { $0.username = "refused"; $0.token = "fake-token" }
+        await settings.submitPullCredential()
+        guard case let .pullCredential(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "The token is empty.")
+        settings.editPullCredential { $0.username = " fake-user " }
+        guard case let .pullCredential(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+
+        await settings.submitPullCredential()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(sent.last, ["username": "fake-user", "token": "fake-token"])
+        XCTAssertEqual(settings.pullCredentialSet, true)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(true), "Set")
+        XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").path, InfrastructureControl.prefix + "image_pull_credential")
+        XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").failurePrefix, "Couldn't set the pull credential")
+
+        // Cancel closes the sheet.
+        settings.openPullCredential()
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
     }
 
     func testAFailedReadDropsTheEarlierPageRatherThanShowItAgain() async throws {
@@ -510,8 +568,11 @@ final class InfrastructurePageTests: XCTestCase {
             api: InfrastructureAPI(
                 endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
                 transport: { request in
-                    answers += 1
                     let path = request.url?.path ?? ""
+                    if path.hasSuffix("image_pull_credential") {
+                        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+                    }
+                    answers += 1
                     let fixture = path.hasSuffix("providers") ? "providers" : "hosts"
                     let status = answers <= 2 ? 200 : 404
                     let data = try Self.data("infrastructure", fixture)
