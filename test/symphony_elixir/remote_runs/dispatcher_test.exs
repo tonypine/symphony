@@ -176,6 +176,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       _linux = host!("linux", 2, 0)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_host}
+      assert HostHold.describe(:no_host) == "no enrolled host takes its runs"
       assert Dispatcher.hold(@ticket) == {:no_host, :macos}
     end
 
@@ -326,6 +327,27 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == nil
     end
 
+    test "a checkout workspace.repo names that is not on this Mac holds the run, naming it, and loses none", %{root: root} do
+      _host_id = host!("linux", 2, 0)
+      absent = Path.join(root, "absent")
+      write_symphony!(root, "  - key: absent\n    route: {projects: [absent]}\n    workspace: {repo: #{absent}}\n")
+      :ok = put_ticket_record("issue-absent", "absent")
+      ticket = %{repo_key: "absent", issue_id: "issue-absent", identifier: "SY-3"}
+      missing = {:clone_missing, absent, "it is not a git checkout"}
+
+      assert Dispatcher.hold(ticket) == missing
+      assert Dispatcher.dispatch(ticket, :implementation, run_id: "run-absent") == {:held, missing}
+      assert Dispatcher.base_commit("absent") == {:error, missing}
+      assert RunStore.get_run_spec("run-absent") == nil
+
+      assert HostHold.reason(%Issue{id: "issue-absent", identifier: "SY-3", title: "Fix it", state: "Todo"}, "absent") ==
+               {"its repository's clone #{absent} is not on this Mac: it is not a git checkout", :clone_missing}
+
+      # The checkout is made: the run goes.
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), absent])
+      assert Dispatcher.hold(ticket) == nil
+    end
+
     test "a repository named by its own checkout (workspace.repo) is dispatched from it", %{root: root, base_commit: base_commit} do
       host_id = host!("linux", 2, 0)
       own = Path.join(root, "own")
@@ -343,7 +365,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "a host whose agent declined a start permanently takes no run: the ticket is held naming it, until its agent restarts" do
       host_id = host!("linux", 2, 0)
       [%{name: name}] = Infrastructure.list_hosts()
-      :ok = Infrastructure.refuse_run_starts(host_id, "this host has no runner cache")
+      :ok = Infrastructure.refuse_run_starts(host_id, "run-0", nil, "this host has no runner cache")
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:start_refused, name, "this host has no runner cache"}}
       assert Dispatcher.hold(@ticket) == {:start_refused, name, "this host has no runner cache"}

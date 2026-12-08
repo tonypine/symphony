@@ -126,7 +126,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   defp clone(repo_key) do
     case RepoClone.path(repo_key) do
       {:ok, clone} -> clone
-      {:error, :no_clone} -> nil
+      {:error, _missing} -> nil
     end
   end
 

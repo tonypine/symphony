@@ -36,6 +36,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   @typedoc "An answer as a run receives it."
   @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
 
+  @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
+  @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
+
   @ended "the run ended before its runner took it"
 
   @doc "Sends the answer to run `run_id`'s question `question_id` down `host_id`'s command stream."
@@ -140,15 +143,16 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
   declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/3`), and a declined
   `vm.reconfigure` records the machine's settings change failed with it. A `run.start` declined
-  `:permanent` (no start can succeed on the host until a person acts) first records that the host
-  refuses runs (`Infrastructure.refuse_run_starts/2`), so placement holds the runs it would take
-  rather than send them again; a `:transient` one may succeed when the run is sent again.
+  permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
+  acts, said by the agent started then) first records that the host refuses runs
+  (`Infrastructure.refuse_run_starts/4`), so placement holds the runs it would take rather than
+  send them again, and the run's ticket is held, not retried (`HostRun`); a `:transient` one may
+  succeed when the run is sent again.
   """
-  @spec decline(String.t(), integer(), String.t(), :permanent | :transient) ::
+  @spec decline(String.t(), integer(), String.t(), permanence()) ::
           {:ok, CommandStream.command()} | {:error, :not_found}
   def decline(host_id, command_id, why, permanence \\ :transient)
-      when is_binary(host_id) and is_integer(command_id) and is_binary(why) and
-             permanence in [:permanent, :transient] do
+      when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
     with {:ok, command} <- CommandStream.ack(host_id, command_id) do
       :ok = refuse_run_starts(host_id, command, why, permanence)
       :ok = record_declined(host_id, command, why)
@@ -156,7 +160,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     end
   end
 
-  defp refuse_run_starts(host_id, %{type: "run.start"}, why, :permanent), do: Infrastructure.refuse_run_starts(host_id, why)
+  defp refuse_run_starts(host_id, %{type: "run.start", run_id: run_id}, why, {:permanent, agent_started_at}),
+    do: Infrastructure.refuse_run_starts(host_id, run_id, agent_started_at, why)
 
   defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
 

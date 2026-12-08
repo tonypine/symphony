@@ -231,7 +231,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
       orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 2)
       dispatched!(@ticket, "run-0", windows)
-      :ok = Infrastructure.refuse_run_starts(windows, "this host has no runner cache")
+      :ok = Infrastructure.refuse_run_starts(windows, "run-0", nil, "this host has no runner cache")
 
       # The full OrbStack host is the nearer cause: a slot comes free there.
       assert Placement.pick_in_order(@ticket, order) == {:error, :no_free_slot}

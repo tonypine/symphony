@@ -344,9 +344,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert get(conn, "/api/v1/runs/run-4/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
-    test "a repository whose clone is missing is git's own not found", %{conn: conn, clone: clone} do
+    test "Symphony's own clone, removed, is made again; a person's checkout that is gone is not found", %{root: root, conn: conn, clone: clone} do
       File.rm_rf!(clone)
-      assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-upload-pack") |> response(404)
+      assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-upload-pack") |> response(200)
+      assert File.dir?(Path.join(clone, ".git"))
+
+      :ok = put_spec("run-3", "own")
+      {own, _digest} = RunToken.mint("run-3")
+      File.rm_rf!(Path.join(root, "own"))
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> own)
+      assert get(conn, "/api/v1/runs/run-3/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
     test "a body of another content type is refused", %{conn: conn} do

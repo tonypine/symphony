@@ -4,8 +4,9 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
   # Mac; its task ends as Symphony read the run's end.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.HostDispatchDouble
-  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, RunStore}
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.RemoteRuns.{Control, HostRun}
   alias SymphonyElixir.RunKind
 
   setup do
@@ -26,6 +27,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
         AgentRunner.run(on_ticket_record(issue), recipient, [run_id: run_id] ++ opts)
       catch
         :exit, reason -> {:exited, reason}
+        :error, error -> {:raised, error}
       end
     end)
   end
@@ -65,6 +67,47 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     :ok = HostRun.notify_end("run-ci", {:awaiting, "sha-head", "CI runs on the run's head"})
     assert Task.await(task, 5_000) == :ok
+  end
+
+  test "a run its host's agent declined to start for good is held, not failed: its ticket's gate names the host" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
+    HostDispatchDouble.place_on(host.id)
+    why = "run.start for run run-refused carries the runner for \"linux-amd64\", this host runs linux-arm64"
+
+    task = start_run(issue("TP-REFUSED", "In Progress"), "run-refused")
+    assert_receive {:host_dispatched, "run-refused", _ticket, :implementation, _spec}, 5_000
+    {:ok, command_id} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-refused"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host.id, command_id, why, {:permanent, "2026-12-08T10:00:00Z"})
+      assert Task.await(task, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
+    end)
+
+    assert RunStore.get_run_spec("run-refused") == nil
+  end
+
+  test "a run another run's transient decline lost, or a dispatch the gate holds, is as before" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
+    HostDispatchDouble.place_on(host.id)
+
+    task = start_run(issue("TP-TRANSIENT", "In Progress"), "run-transient")
+    assert_receive {:host_dispatched, "run-transient", _ticket, :implementation, _spec}, 5_000
+    {:ok, command_id} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-transient"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host.id, command_id, "secret DATABASE_URL: not found")
+      assert {:raised, %RuntimeError{message: message}} = Task.await(task, 5_000)
+      assert message =~ "host_run_ended"
+    end)
+
+    HostDispatchDouble.answer({:held, :no_free_slot})
+    task = start_run(issue("TP-FULL", "In Progress"), "run-full")
+
+    capture_log(fn ->
+      assert Task.await(task, 5_000) == {:exited, {:shutdown, {:host_held, :no_free_slot}}}
+    end)
   end
 
   test "a run's claim of a Todo ticket Linear rate-limits tells the orchestrator it waits, then goes to its host" do

@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   `cpu_cores`, `memory_gb`, `disk_gb`) and, while a change waits or is applied, `vm_settings_change`
   (`wanted`, `by`, `at`, `sent_at` once sent, `failed` with the reason when it failed). A host whose
   agent declined a run's start permanently keeps `start_refusal` (`reason`, the `runner_tree` and
-  `agent_started_at` it holds for, `at`; `SymphonyElixir.Infrastructure.run_start_refusal/1`). A host knows no repository: the repositories on a
+  `agent_started_at` it holds for, the `run_id` declined, `at`; `SymphonyElixir.Infrastructure.run_start_refusal/1`). A host knows no repository: the repositories on a
   host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`).
   """
 

@@ -700,13 +700,17 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  Records that `host_id`'s agent declined a run's start permanently, saying `why`
+  Records that `host_id`'s agent, started at `agent_started_at` (as it said with its decline),
+  declined the start of run `run_id` permanently, saying `why`
   (`SymphonyElixir.RemoteRuns.Control.decline/4`): a start that cannot succeed on the host until a
-  person acts. The refusal names this build's runner tree and the start of the agent that declined
-  (as its last report said), and holds while both stand (`run_start_refusal/1`).
+  person acts. The refusal names this build's runner tree, the start of the agent that declined and
+  the run it declined (`start_refused_run/1`), and holds while the runner tree and the agent's
+  start both stand (`run_start_refusal/1`).
   """
-  @spec refuse_run_starts(String.t(), String.t()) :: :ok | error()
-  def refuse_run_starts(host_id, why) when is_binary(host_id) and is_binary(why) do
+  @spec refuse_run_starts(String.t(), String.t(), String.t() | nil, String.t()) :: :ok | error()
+  def refuse_run_starts(host_id, run_id, agent_started_at, why)
+      when is_binary(host_id) and is_binary(run_id) and is_binary(why) and
+             (is_binary(agent_started_at) or is_nil(agent_started_at)) do
     now = now()
 
     Store.write(fn ->
@@ -714,11 +718,12 @@ defmodule SymphonyElixir.Infrastructure do
         nil ->
           {:error, {:unknown_host, host_id}}
 
-        host ->
+        _host ->
           refusal = %{
             "reason" => String.slice(why, 0, @start_refusal_max),
             "runner_tree" => BuildInfo.runner_tree(),
-            "agent_started_at" => get_in(host, [:last_report, "agent_started_at"]),
+            "agent_started_at" => agent_started_at,
+            "run_id" => run_id,
             "at" => DateTime.to_iso8601(now)
           }
 
@@ -735,17 +740,46 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Why `host` (a host record, as `list_hosts/0` lists it) refuses runs now, from the last start its
-  agent declined permanently (`refuse_run_starts/2`); nil when it takes them. A refusal ends once
-  the host reports from an agent started since (a person restarted or reinstalled it), or once
-  Symphony runs another build (another runner tree): either may mend what the agent declined.
+  agent declined permanently (`refuse_run_starts/4`); nil when it takes them. A refusal ends once
+  the host reports from an agent started after the one that declined (a person restarted or
+  reinstalled it), or once Symphony runs another build (another runner tree): either may mend what
+  the agent declined. A report from the declining agent, or one sent before it, leaves it standing.
   """
   @spec run_start_refusal(map()) :: String.t() | nil
   def run_start_refusal(%{start_refusal: %{"reason" => reason} = refusal} = host) do
-    agent_started_at = get_in(host, [:last_report, "agent_started_at"])
-    if refusal["runner_tree"] == BuildInfo.runner_tree() and refusal["agent_started_at"] == agent_started_at, do: reason
+    reported = get_in(host, [:last_report, "agent_started_at"])
+    if refusal["runner_tree"] == BuildInfo.runner_tree() and not restarted_since?(reported, refusal["agent_started_at"]), do: reason
   end
 
   def run_start_refusal(_host), do: nil
+
+  # An agent started after the one that declined. A report that names no start says nothing of a
+  # restart; a decline that named none, or a start that is not a time, is another agent when it differs.
+  defp restarted_since?(nil, _declined), do: false
+
+  defp restarted_since?(reported, declined) do
+    with {:ok, reported_at, _offset} <- DateTime.from_iso8601(reported),
+         {:ok, declined_at, _offset} <- DateTime.from_iso8601(declined || "") do
+      DateTime.after?(reported_at, declined_at)
+    else
+      _not_times -> reported != declined
+    end
+  end
+
+  @doc """
+  The host (its name) that refuses runs since its agent declined run `run_id`'s start permanently
+  (`refuse_run_starts/4`), and why; nil when no host refuses runs for it.
+  """
+  @spec start_refused_run(String.t()) :: {String.t(), String.t()} | nil
+  def start_refused_run(run_id) when is_binary(run_id) do
+    # Hosts that cannot be read refuse nothing known: the run's end is then a failure, as before.
+    hosts = with {:error, _reason} <- list_hosts(), do: []
+
+    Enum.find_value(hosts, fn
+      %{start_refusal: %{"run_id" => ^run_id}} = host -> if why = run_start_refusal(host), do: {host.name, why}
+      _host -> nil
+    end)
+  end
 
   @doc "What `host_id`'s agent last reported of its capacity (`report_host/2`), nil when nothing."
   @spec host_capacity(String.t()) :: map() | nil

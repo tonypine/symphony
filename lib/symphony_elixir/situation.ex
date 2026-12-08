@@ -813,11 +813,16 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # clone or no manifest, a kind no host takes, a capability no host has, every host of the kind full, a runner
-  # tarball of the build Symphony does not hold, a Claude Code its host does not hold yet or whose
-  # checksum does not match, a private run image the host cannot pull.
+  # clone, a clone not on this Mac or no manifest, a kind no host takes, a capability no host has,
+  # every host of the kind full, a runner tarball of the build Symphony does not hold, a Claude Code
+  # its host does not hold yet or whose checksum does not match, a private run image the host
+  # cannot pull.
   defp skipped(:no_clone, skip, _ctx) do
     base("paused_by_rule", "No clone", skip_cause(skip), "It starts once symphony.yml names its repository's clone (workspace.source or workspace.repo).", skip[:since])
+  end
+
+  defp skipped(:clone_missing, skip, _ctx) do
+    base("paused_by_rule", "Clone missing", skip_cause(skip), "It starts once its repository's clone is on this Mac.", skip[:since])
   end
 
   defp skipped(:no_manifest, skip, _ctx) do

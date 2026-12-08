@@ -9,7 +9,8 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     root = Path.join(System.tmp_dir!(), "symphony-repo-clone-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
     previous = Application.get_env(:symphony_elixir, :managed_clone_url_base)
-    Application.put_env(:symphony_elixir, :managed_clone_url_base, "https://example.test/")
+    remotes = Path.join(root, "remotes")
+    Application.put_env(:symphony_elixir, :managed_clone_url_base, remotes <> "/")
 
     on_exit(fn ->
       if previous,
@@ -24,14 +25,37 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     git!(root, ["init", "-q", "-b", "main", own])
     git!(own, ["remote", "add", "origin", "git@github.com:acme/own.git"])
     git!(root, ["init", "-q", "-b", "main", loose])
-    %{root: root, own: own, loose: loose}
+    File.mkdir_p!(Path.join(remotes, "acme"))
+    git!(root, ["init", "-q", "--bare", "-b", "main", Path.join(remotes, "acme/web.git")])
+    %{root: root, own: own, loose: loose, remotes: remotes}
   end
 
-  test "the managed clone of workspace.source, pushed to the GitHub repository it names", %{root: root} do
+  test "the managed clone of workspace.source, made when it is not there, pushed to the GitHub repository it names", %{root: root, remotes: remotes} do
     write!(root, "  - key: web\n    route: {projects: [web]}\n    workspace: {source: git@github.com:acme/web.git}\n")
+    clone = Path.join([root, "clones", "acme/web"])
+    refute File.exists?(clone)
 
-    assert RepoClone.path("web") == {:ok, Path.join([root, "clones", "acme/web"])}
-    assert RepoClone.origin_url("web") == {:ok, "https://example.test/acme/web.git"}
+    assert RepoClone.path("web") == {:ok, clone}
+    assert File.dir?(Path.join(clone, ".git"))
+    assert RepoClone.origin_url("web") == {:ok, Path.join(remotes, "acme/web.git")}
+  end
+
+  test "a managed clone that cannot be made is missing, saying why", %{root: root} do
+    write!(root, "  - key: gone\n    route: {projects: [gone]}\n    workspace: {source: git@github.com:acme/gone.git}\n")
+    clone = Path.join([root, "clones", "acme/gone"])
+
+    {path, _log} = with_log(fn -> RepoClone.path("gone") end)
+    assert {:error, {:clone_missing, ^clone, "git exited with status" <> _why}} = path
+    {origin_url, _log} = with_log(fn -> RepoClone.origin_url("gone") end)
+    assert {:error, {:clone_missing, ^clone, _why}} = origin_url
+  end
+
+  test "a checkout workspace.repo names that is not a git checkout is missing", %{root: root} do
+    absent = Path.join(root, "absent")
+    write!(root, "  - key: absent\n    route: {projects: [absent]}\n    workspace: {repo: #{absent}}\n")
+
+    assert RepoClone.path("absent") == {:error, {:clone_missing, absent, "it is not a git checkout"}}
+    assert RepoClone.origin_url("absent") == {:error, {:clone_missing, absent, "it is not a git checkout"}}
   end
 
   test "a checkout workspace.repo names, pushed to its own origin; one with no origin has none", %{root: root, own: own, loose: loose} do

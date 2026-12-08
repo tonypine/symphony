@@ -82,6 +82,7 @@ func start(t *testing.T, fake *symphony, handler func(Command) error) (*bytes.Bu
 	var logs bytes.Buffer
 	stream := New(server.URL+"/agent/", "agc_1.secret", log.New(&logs, "", 0))
 	stream.MinBackoff, stream.MaxBackoff = time.Millisecond, 4*time.Millisecond
+	stream.AgentStartedAt = "2026-12-08T10:00:00Z"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- stream.Run(ctx, handler) }()
@@ -207,7 +208,7 @@ func TestADeclinedCommandIsAnsweredWithItsReasonOnceEvenWhenTheAnswerFailsFirst(
 	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 2 })
 	cancel()
 	<-done
-	want := `6/decline {"reason":"no runner of the run on this host","permanent":false}`
+	want := `6/decline {"reason":"no runner of the run on this host","permanent":false,"agent_started_at":"2026-12-08T10:00:00Z"}`
 	if _, acks := fake.seen(); acks[0] != want || acks[1] != want {
 		t.Fatalf("answers %q", acks)
 	}
@@ -227,7 +228,7 @@ func TestAPermanentDeclineSaysSo(t *testing.T) {
 	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
 	cancel()
 	<-done
-	want := `7/decline {"reason":"this host has no runner cache","permanent":true}`
+	want := `7/decline {"reason":"this host has no runner cache","permanent":true,"agent_started_at":"2026-12-08T10:00:00Z"}`
 	if _, acks := fake.seen(); acks[0] != want {
 		t.Fatalf("answers %q", acks)
 	}

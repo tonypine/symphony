@@ -331,33 +331,41 @@ func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t 
 
 func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 	cases := map[string]commands.Command{
-		"no spec":        command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "run_token": "rt"}),
-		"no run token":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec)}),
-		"another run":    start(t, "run-9", runSpec),
-		"unsafe spec":    start(t, "run-1", strings.Replace(runSpec, `"formbricks"`, `"../x"`, 1)),
-		"missing secret": start(t, "run-1", strings.Replace(runSpec, `"DATABASE_URL"`, `"MISSING"`, 1)),
-		"another runner": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": strings.Repeat("b", 40)}}),
-		"no digest":      command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform}}),
-		"wrong digest":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform, "sha256": strings.Repeat("0", 64)}}),
-		"other platform": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": "linux-arm64", "sha256": runnerDigest(t)}}),
+		"no spec":                    command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "run_token": "rt"}),
+		"no run token":               command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec)}),
+		"another run":                start(t, "run-9", runSpec),
+		"unsafe spec":                start(t, "run-1", strings.Replace(runSpec, `"formbricks"`, `"../x"`, 1)),
+		"missing secret":             start(t, "run-1", strings.Replace(runSpec, `"DATABASE_URL"`, `"MISSING"`, 1)),
+		"another runner":             command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": strings.Repeat("b", 40)}}),
+		"no digest":                  command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform}}),
+		"wrong digest":               command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform, "sha256": strings.Repeat("0", 64)}}),
+		"other platform":             command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": "linux-arm64", "sha256": runnerDigest(t)}}),
+		"another Claude Code":        withClaudeCode(t, map[string]any{"version": "0.0.1", "platform": testPlatform, "sha256": claudeCodeDigest}),
+		"other Claude Code platform": withClaudeCode(t, map[string]any{"version": claudeCodeVersionOf(runSpec), "platform": "linux-arm64", "sha256": claudeCodeDigest}),
 	}
-	// A start that contradicts itself cannot succeed on this host until Symphony runs another
-	// build: declined permanently. A runner or a secret it could not fetch may come next time.
-	transient := map[string]bool{"missing secret": true, "no digest": true, "wrong digest": true, "other platform": true}
+	// Only a fault of the host is declined permanently: a runner for another platform than its
+	// sandboxes run. A fault in one run's spec fails that run only, and a runner or a secret it could
+	// not fetch may come next time.
+	permanentCases := map[string]bool{"other platform": true, "other Claude Code platform": true}
+	reasons := map[string]string{"other platform": "carries the runner for", "another Claude Code": "names Claude Code", "other Claude Code platform": "carries Claude Code for", "unsafe spec": "", "another run": "carries the spec of run"}
+	// What fails after the runner's fetch keeps the checked release cached.
+	runnerKept := map[string]bool{"missing secret": true, "another Claude Code": true, "other Claude Code platform": true}
 	for name, c := range cases {
 		runs, driver, _, _ := newRuns(t, t.TempDir())
 		err := runs.Handle(context.Background(), c)
 		if !declined(err) {
 			t.Errorf("%s: not declined: %v", name, err)
 		}
-		if declinedPermanently(err) == transient[name] {
+		if why, ok := reasons[name]; ok && (err == nil || !strings.Contains(err.Error(), why)) {
+			t.Errorf("%s: declined for another reason: %v", name, err)
+		}
+		if declinedPermanently(err) != permanentCases[name] {
 			t.Errorf("%s: permanent %v", name, declinedPermanently(err))
 		}
 		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
 		}
-		// A missing secret is found after the runner's fetch: the checked release stays cached.
-		if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err == nil && name != "missing secret" {
+		if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err == nil && !runnerKept[name] {
 			t.Errorf("%s: a runner was kept", name)
 		}
 	}
@@ -387,6 +395,21 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err == nil || declined(err) {
 		t.Fatalf("cut short: %v", err)
 	}
+}
+
+// withClaudeCode is run.start of runSpec for run-1 with the right runner and claudeCode.
+func withClaudeCode(t *testing.T, claudeCode map[string]any) commands.Command {
+	t.Helper()
+	runner := map[string]any{"tree": runnerTree, "platform": testPlatform, "sha256": runnerDigest(t)}
+	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": runner, "claude_code": claudeCode})
+}
+
+func claudeCodeVersionOf(spec string) string {
+	var named struct {
+		ClaudeCodeVersion string `json:"claude_code_version"`
+	}
+	_ = json.Unmarshal([]byte(spec), &named)
+	return named.ClaudeCodeVersion
 }
 
 func declined(err error) bool {

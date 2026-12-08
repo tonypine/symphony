@@ -439,6 +439,39 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
+  describe "a run on a host held, not failed" do
+    setup do
+      :ok = RunStore.clear()
+      run = %{repo_key: @repo_key, run_id: "run-held", issue_id: @issue_id, issue_identifier: @identifier, status: "running"}
+      :ok = RunStore.put_run(run)
+      :ok
+    end
+
+    test "a start its host refused for good schedules no retry, counts no attempt, and runs the next pass at once" do
+      pid = start_orchestrator(:HostRefused)
+      hold = {:start_refused, "linux-vm", "run.start for run run-held carries the runner for \"linux-amd64\", this host runs linux-arm64"}
+      before = System.monotonic_time(:millisecond)
+
+      log = send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, hold}})
+      state = :sys.get_state(pid)
+
+      assert log =~ "is held on its host: host linux-vm refuses its runs"
+      assert log =~ "no retry is scheduled"
+      refute log =~ "Retrying"
+      refute Map.has_key?(state.retry_attempts, @issue_id)
+      refute MapSet.member?(state.claimed, @issue_id)
+      assert RunStore.list_retries(@repo_key) == []
+      # The next pass reads the dispatch gate at once, not after a backoff.
+      assert state.next_poll_due_at_ms <= before + 1_000 or state.cycle_requested
+
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: host linux-vm refuses its runs: " <> _why, counted: false}}] =
+               ticket_events(@repo_key, @issue_id, "run.ended")
+
+      assert [%{status: "held", error: "host linux-vm refuses its runs: " <> _why}] =
+               Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-held"))
+    end
+  end
+
   describe "a run Grooming left to the ticket's next dispatch" do
     setup do
       :ok = RunStore.clear()

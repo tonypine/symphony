@@ -175,6 +175,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
+	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	downloadClaudeCode := a.DownloadClaudeCode
 	if downloadClaudeCode == nil {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)

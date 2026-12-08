@@ -573,14 +573,18 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert reported.last_report["agent_started_at"] == "2026-12-08T09:00:00Z"
       assert Infrastructure.run_start_refusal(reported) == nil
 
+      # An agent started after the last report declines before its own first report: the refusal is
+      # keyed on its start, so the report it then sends leaves it standing.
       events = event_types()
-      assert :ok = Infrastructure.refuse_run_starts(host.id, String.duplicate("x", 1_200))
+      assert :ok = Infrastructure.refuse_run_starts(host.id, "run-1", "2026-12-08T09:30:00Z", String.duplicate("x", 1_200))
       assert event_types() == events
       [refusing] = Infrastructure.list_hosts()
       assert Infrastructure.run_start_refusal(refusing) == String.duplicate("x", 1_000)
+      assert Infrastructure.start_refused_run("run-1") == {refusing.name, String.duplicate("x", 1_000)}
+      assert Infrastructure.start_refused_run("run-2") == nil
 
-      # The same agent reports again: it still refuses.
-      {:ok, again} = Infrastructure.report_host(host.id, report)
+      # The declining agent reports: it still refuses.
+      {:ok, again} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T09:30:00Z"})
       assert Infrastructure.run_start_refusal(again) == String.duplicate("x", 1_000)
 
       # Symphony runs another build: what the agent declined may be mended.
@@ -593,8 +597,16 @@ defmodule SymphonyElixir.InfrastructureTest do
       # Its agent restarted.
       {:ok, restarted} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T10:00:00Z"})
       assert Infrastructure.run_start_refusal(restarted) == nil
+      assert Infrastructure.start_refused_run("run-1") == nil
 
-      assert Infrastructure.refuse_run_starts("hst_none", "gone") == {:error, {:unknown_host, "hst_none"}}
+      # An agent that names no start: the refusal stands until one reports a start of its own.
+      :ok = Infrastructure.refuse_run_starts(host.id, "run-3", nil, "this host has no runner cache")
+      refusal = hd(Infrastructure.list_hosts()).start_refusal
+      assert Infrastructure.run_start_refusal(%{restarted | start_refusal: refusal}) == nil
+      {:ok, unnamed} = Infrastructure.report_host(host.id, Map.delete(report, :agent_started_at))
+      assert Infrastructure.run_start_refusal(unnamed) == "this host has no runner cache"
+
+      assert Infrastructure.refuse_run_starts("hst_none", "run-1", nil, "gone") == {:error, {:unknown_host, "hst_none"}}
     end
 
     test "the steps that need a driver or the agent wait for them" do

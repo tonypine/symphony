@@ -258,7 +258,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     test "a report from an agent started since it declined a start permanently ends the host's refusal of runs", %{host_id: host_id, credential: credential} do
       report = %{"status" => "live", "services" => %{}, "machine" => %{}, "agent_started_at" => "2026-12-08T09:00:00Z"}
       assert %{"host_id" => ^host_id} = post_json("/agent/report", report, credential) |> json_response(200)
-      :ok = Infrastructure.refuse_run_starts(host_id, "this host has no runner cache")
+      :ok = Infrastructure.refuse_run_starts(host_id, "run-1", "2026-12-08T09:00:00Z", "this host has no runner cache")
 
       assert %{"host_id" => ^host_id} = post_json("/agent/report", report, credential) |> json_response(200)
       assert Infrastructure.run_start_refusal(Store.read(fn -> Store.get(Host, host_id) end)) == "this host has no runner cache"

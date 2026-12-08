@@ -2,8 +2,9 @@
 // GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
 // host (run.start, run.stop, run.remove, run.steer, answer), POST /agent/commands/<id>/ack once a
 // command was accepted, and POST /agent/commands/<id>/decline with the reason once the handler
-// declined it (Decline: no runner on the host will take it), and whether the decline is permanent
-// (DeclinePermanently: the command cannot succeed on this host until a person acts).
+// declined it (Decline: no runner on the host will take it), whether the decline is permanent
+// (DeclinePermanently: the command cannot succeed on this host until a person acts), and when the
+// declining agent started (AgentStartedAt), on which Symphony keys a permanent decline.
 //
 // The stream is held open and reconnected with backoff when it drops, resuming with
 // Last-Event-ID after the last command handled. A command handled but whose ack or decline failed
@@ -46,6 +47,9 @@ type Stream struct {
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
 	Log        *log.Logger
+	// AgentStartedAt is when the agent started (RFC 3339), sent with every decline: a permanent
+	// one lasts until an agent that started at another time reports.
+	AgentStartedAt string
 
 	// lastEventID is the last command handled, or refused; acceptedID one handled whose answer
 	// failed, and outcome what the handler said of it (nil, or a *Declined).
@@ -76,8 +80,9 @@ const ackTimeout = 30 * time.Second
 
 // declineBody is what POST /agent/commands/<id>/decline carries.
 type declineBody struct {
-	Reason    string `json:"reason"`
-	Permanent bool   `json:"permanent"`
+	Reason         string `json:"reason"`
+	Permanent      bool   `json:"permanent"`
+	AgentStartedAt string `json:"agent_started_at,omitempty"`
 }
 
 // New is the command stream of the channel at baseURL, reconnecting after 1 s, then up to 30 s.
@@ -202,7 +207,7 @@ func (s *Stream) answer(ctx context.Context, id int64, outcome error) error {
 	var declined *Declined
 	if errors.As(outcome, &declined) {
 		path = "/commands/" + strconv.FormatInt(id, 10) + "/decline"
-		reason, err := json.Marshal(declineBody{Reason: declined.Reason, Permanent: declined.Permanent})
+		reason, err := json.Marshal(declineBody{Reason: declined.Reason, Permanent: declined.Permanent, AgentStartedAt: s.AgentStartedAt})
 		if err != nil {
 			return err
 		}

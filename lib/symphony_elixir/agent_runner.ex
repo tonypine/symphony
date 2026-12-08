@@ -150,6 +150,12 @@ defmodule SymphonyElixir.AgentRunner do
       :ok ->
         :ok
 
+      # A run on a host the dispatch holds, or whose host refused its start for good, did not fail:
+      # the orchestrator holds its ticket (`SymphonyElixir.RemoteRuns.HostRun`).
+      {:error, {:host_held, hold} = reason} ->
+        Logger.info("Agent run held for #{issue_context(issue)}: #{inspect(hold)}")
+        exit({:shutdown, reason})
+
       {:error, reason} ->
         Logger.error("Agent run failed for #{issue_context(issue)}: #{inspect(reason)}")
 

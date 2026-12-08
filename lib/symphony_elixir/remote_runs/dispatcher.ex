@@ -19,7 +19,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Anthropic (`claude_code`: the pinned version, the platform and its binary's SHA-256) down the
   host's command stream. When the event or the command fails, the spec and the
   token are taken back, so a run no host knows holds no slot and reads no secret. A repository
-  whose settings name no clone (`:no_clone`), a repository without a manifest, a kind no host takes,
+  whose settings name no clone (`:no_clone`) or whose clone is not on this Mac
+  (`{:clone_missing, folder, why}`), a repository without a manifest, a kind no host takes,
   a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
   are all full, a host whose agent declined a start permanently and no other with room
   (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
@@ -72,6 +73,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @type claude_code_status :: %{required(String.t()) => String.t()} | nil
   @type hold ::
           :no_clone
+          | {:clone_missing, Path.t(), String.t()}
           | :no_manifest
           | {:no_host, Placement.host_kind()}
           | {:missing, [String.t()]}
@@ -84,6 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :pull_credential_refused
   @type held ::
           :no_clone
+          | {:clone_missing, Path.t(), String.t()}
           | :no_manifest
           | :no_host
           | {:missing, [String.t()]}
@@ -151,7 +154,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_clone` (its
-  repository's settings name no clone, `SymphonyElixir.RemoteRuns.RepoClone`), `:no_manifest`,
+  repository's settings name no clone, `SymphonyElixir.RemoteRuns.RepoClone`),
+  `{:clone_missing, folder, why}` (the clone they name is not on this Mac), `:no_manifest`,
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
   `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platforms}` (the
   placed host's platform, whose runner tarball of this build Symphony does not hold),
@@ -429,11 +433,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp pull_credential(:refused), do: {:held, :pull_credential_refused}
   defp pull_credential(:not_set), do: {:held, :no_pull_credential}
 
-  # A repository whose settings name no clone holds its runs until they name one.
+  # A repository whose clone is not named, or not on this Mac, holds its runs until it is.
   defp clone(repo_key) do
     case RepoClone.path(repo_key) do
       {:ok, clone} -> {:ok, clone}
-      {:error, :no_clone} -> {:held, :no_clone}
+      {:error, missing} -> {:held, missing}
     end
   end
 

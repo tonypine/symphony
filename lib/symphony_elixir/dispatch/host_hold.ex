@@ -3,7 +3,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   The dispatch gate of a run that goes to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`):
   a ticket whose next run is of a kind Symphony sends to a host (`SymphonyElixir.RunKind.host_kinds/0`)
   is held while its repository's settings name no clone for Symphony to serve it from (`:no_clone`,
-  `SymphonyElixir.RemoteRuns.RepoClone`), while it has no manifest (`:no_manifest`), while no enrolled host takes the
+  `SymphonyElixir.RemoteRuns.RepoClone`) or the clone they name is not on this Mac
+  (`:clone_missing`), while it has no manifest (`:no_manifest`), while no enrolled host takes the
   manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
   full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
@@ -15,7 +16,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
   (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
-  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "No manifest",
+  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
@@ -25,10 +26,11 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{Config, RunKind, Situation}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{HostRun, Placement}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
 
   @type gate ::
           :no_clone
+          | :clone_missing
           | :no_manifest
           | :no_linux_host
           | :no_macos_host
@@ -64,8 +66,15 @@ defmodule SymphonyElixir.Dispatch.HostHold do
     end
   end
 
+  @doc "What `hold` (a `SymphonyElixir.RemoteRuns.Dispatcher.hold/2` answer) holds a ticket's run for, as the reason line says it."
+  @spec describe(Dispatcher.hold() | Dispatcher.held()) :: String.t()
+  def describe(:no_host), do: "no enrolled host takes its runs"
+  def describe(hold), do: hold |> line() |> elem(0)
+
   defp line(:no_clone),
     do: {"its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", :no_clone}
+
+  defp line({:clone_missing, folder, why}), do: {"its repository's clone #{folder} is not on this Mac: #{why}", :clone_missing}
 
   defp line(:no_manifest), do: {"its repository has no .symphony/manifest.yml", :no_manifest}
   defp line({:no_host, :linux}), do: {"no enrolled host takes linux runs", :no_linux_host}

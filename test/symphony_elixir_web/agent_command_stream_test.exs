@@ -99,9 +99,12 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     assert Infrastructure.run_start_refusal(host) == nil
 
     {:ok, permanent} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-2", spec: %{"protocol" => 1}})
-    assert %{"id" => ^permanent} = decline(permanent, credential, %{"reason" => "this host has no runner cache", "permanent" => true}) |> json_response(200)
+    body = %{"reason" => "this host has no runner cache", "permanent" => true, "agent_started_at" => "2026-12-08T10:00:00Z"}
+    assert %{"id" => ^permanent} = decline(permanent, credential, body) |> json_response(200)
     assert [host] = Infrastructure.list_hosts()
     assert Infrastructure.run_start_refusal(host) == "this host has no runner cache"
+    # The refusal is keyed on the declining agent's start, the run it declined with it.
+    assert %{"agent_started_at" => "2026-12-08T10:00:00Z", "run_id" => "run-2"} = host.start_refusal
   end
 
   test "a command sent while the agent is disconnected comes on connect, and once acked never again", %{port: port, host_id: host_id, credential: credential} do

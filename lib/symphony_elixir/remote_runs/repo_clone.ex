@@ -13,30 +13,55 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
       whose origin is its `origin` remote.
 
   A repository that names none has no clone (`:no_clone`), and its runs on hosts wait
-  (`SymphonyElixir.Dispatch.HostHold`) until its settings name one.
+  (`SymphonyElixir.Dispatch.HostHold`) until its settings name one. A clone named but not on this
+  Mac is made when it is Symphony's own (`ManagedClone.sync/4`, as a run on this Mac makes it); a
+  person's checkout that is not a git checkout, or a clone that could not be made, is missing
+  (`{:clone_missing, folder, why}`), and its runs wait until it is there.
   """
 
   alias SymphonyElixir.{Config, ManagedClone, Workspace}
   alias SymphonyElixir.Config.SystemSchema
 
-  @doc "The folder of `repo_key`'s clone (see the moduledoc); `:no_clone` when its settings name none."
-  @spec path(String.t()) :: {:ok, Path.t()} | {:error, :no_clone}
+  @typedoc "Why `repo_key` has no clone to read: none named, or one named that is not there."
+  @type missing :: :no_clone | {:clone_missing, Path.t(), String.t()}
+
+  @doc """
+  The folder of `repo_key`'s clone (see the moduledoc): `:no_clone` when its settings name none,
+  `{:clone_missing, folder, why}` when the one they name is not a git checkout on this Mac.
+  """
+  @spec path(String.t()) :: {:ok, Path.t()} | {:error, missing()}
   def path(repo_key) when is_binary(repo_key) do
     with {:ok, system} <- Config.system(),
          {:ok, repo} <- Config.repo(repo_key),
          clone when is_binary(clone) <- checkout(repo, system) do
-      {:ok, Path.expand(clone)}
+      present(repo_key, repo, Path.expand(clone))
     else
       _none -> {:error, :no_clone}
     end
   end
 
+  # Symphony's own clone is made if it is missing; a person's checkout is theirs to make.
+  defp present(repo_key, %SystemSchema.Repo{workspace: %{github: github}}, clone) when is_binary(github) do
+    case ManagedClone.sync(repo_key, github, clone, fetch: false) do
+      :ok ->
+        {:ok, clone}
+
+      {:error, {:managed_clone_failed, _repo_key, {_step, reason}}} ->
+        {:error, {:clone_missing, clone, ManagedClone.describe_reason(reason)}}
+    end
+  end
+
+  defp present(_repo_key, _repo, clone) do
+    if File.exists?(Path.join(clone, ".git")), do: {:ok, clone}, else: {:error, {:clone_missing, clone, "it is not a git checkout"}}
+  end
+
   @doc """
   The URL a push from `repo_key`'s clone goes to: the GitHub repository `workspace.source` names, as
   Symphony cloned it (`ManagedClone.clone_url/1`), else the clone's own `origin` remote.
-  `:no_clone` when the repository has no clone, `{:no_origin, output}` when its clone has no `origin`.
+  `path/1`'s error when the repository has no clone, `{:no_origin, output}` when its clone has no
+  `origin`.
   """
-  @spec origin_url(String.t()) :: {:ok, String.t()} | {:error, :no_clone | {:no_origin, String.t()}}
+  @spec origin_url(String.t()) :: {:ok, String.t()} | {:error, missing() | {:no_origin, String.t()}}
   def origin_url(repo_key) when is_binary(repo_key) do
     with {:ok, clone} <- path(repo_key) do
       case Config.repo(repo_key) do

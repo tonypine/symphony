@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
       GET  /agent/commands            (Last-Event-ID: <id>?)  -> text/event-stream
       POST /agent/commands/:id/ack                           -> {"id"}
-      POST /agent/commands/:id/decline  {"reason", "permanent"?} -> {"id"}
+      POST /agent/commands/:id/decline  {"reason", "permanent"?, "agent_started_at"?} -> {"id"}
 
   The agent holds the stream open. Each command is one message, its `id:` the command's id and its
   `data:` the command as JSON (`id`, `type`, `run_id` and the fields of its type). On connect come
@@ -17,7 +17,8 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
   The agent acks a command once its driver accepted it, and declines one no runner on the host will
   take, saying why (`reason`: a steer for a run the host no longer runs), and whether no start can
-  succeed on the host until a person acts (`permanent: true`; anything else is transient); either
+  succeed on the host until a person acts (`permanent: true`, with when the declining agent started,
+  `agent_started_at`, which the refusal lasts as long as; anything else is transient); either
   way the command is not sent again (`SymphonyElixir.RemoteRuns.Control.decline/4`). All need the agent's credential
   (`SymphonyElixirWeb.Plugs.AgentCredential`), and the router keeps Phoenix from logging them
   (`log: false`). A refusal is `{"error": {"code", "message"}}`: `404` for a command the host has not
@@ -70,8 +71,11 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
     end
   end
 
-  defp permanence(%{"permanent" => true}), do: :permanent
+  defp permanence(%{"permanent" => true} = params), do: {:permanent, agent_started_at(params)}
   defp permanence(_params), do: :transient
+
+  defp agent_started_at(%{"agent_started_at" => started_at}) when is_binary(started_at), do: started_at
+  defp agent_started_at(_params), do: nil
 
   @doc "How often an open stream sends its keep-alive comment, in milliseconds: 15 seconds unless configured (tests)."
   @spec keep_alive_ms() :: pos_integer()

@@ -1018,6 +1018,9 @@ defmodule SymphonyElixir.Orchestrator do
             :groom_again ->
               state |> handle_held_agent_exit(issue_id, running_entry, session_id) |> request_cycle()
 
+            {:host_held, hold} ->
+              state |> handle_host_held_agent_exit(issue_id, running_entry, session_id, hold) |> request_cycle()
+
             _ ->
               handle_abnormal_agent_exit(state, issue_id, running_entry, session_id, reason)
           end
@@ -1166,6 +1169,12 @@ defmodule SymphonyElixir.Orchestrator do
   # (`conduct_before_run/4`): its claim is released as a held run's is, and it is dispatched again
   # at once (`handle_agent_down/4`).
   defp held_exit({:shutdown, :groom_again}, _running_entry), do: :groom_again
+
+  # A run on a host held by its dispatch, or whose host refused its start for good
+  # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried, and a
+  # dispatch cycle runs at once, so the ticket shows the gate that holds it
+  # (`SymphonyElixir.Dispatch.HostHold`) or goes to another host.
+  defp held_exit({:shutdown, {:host_held, _hold} = held}, _running_entry), do: held
   defp held_exit(reason, _running_entry), do: reason
 
   # The ticket is dispatched again as any held ticket is: by the poll that finds its hold lifted, or
@@ -1173,6 +1182,15 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_held_agent_exit(%State{} = state, issue_id, running_entry, session_id) do
     persist_run_completion(running_entry, "success", nil)
     Logger.info("Agent task completed for issue_id=#{issue_id} session_id=#{session_id}; its ticket is held, so no continuation is scheduled")
+
+    state
+    |> complete_issue(issue_id, running_entry)
+    |> release_issue_claim(issue_id)
+  end
+
+  defp handle_host_held_agent_exit(%State{} = state, issue_id, running_entry, session_id, hold) do
+    persist_run_completion(running_entry, "held", HostHold.describe(hold))
+    Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} is held on its host: #{HostHold.describe(hold)}; no retry is scheduled")
 
     state
     |> complete_issue(issue_id, running_entry)
@@ -6457,6 +6475,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp run_exit({:stopped, state_name}, _repo_key, _issue_id, _head), do: "stopped: its ticket moved to #{state_name}"
   defp run_exit(:held, _repo_key, _issue_id, _head), do: "stopped: its ticket waits on a hold"
+  defp run_exit({:host_held, hold}, _repo_key, _issue_id, _head), do: "held: #{HostHold.describe(hold)}"
   defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head), do: "usage limit"
   defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head), do: "model API unreachable"
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head), do: "waiting for CI"
@@ -6470,7 +6489,7 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
+  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :host_held], do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
 
