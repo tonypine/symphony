@@ -127,6 +127,53 @@ defmodule SymphonyElixir.RunnerTest do
     capture_log(fn -> assert Runner.run(argv(context), runner_options) == {:ended, {:walked, {:done, :handed_off}}} end)
   end
 
+  for {line, waits} <- [{~s({"type":"stop"}), [stop_wait_ms: 50]}, {~s({"type":"cancel"}), []}] do
+    test "a walk whose last reports Symphony keeps refusing still ends at the host agent's #{line}", context do
+      test = self()
+
+      refusing = fn conn ->
+        send(test, :refused)
+        conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{"error" => %{"code" => "unavailable"}})
+      end
+
+      walk = fn spec ->
+        ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+        {:done, :handed_off}
+      end
+
+      # No delivery_wait_ms: the delivery wait has no bound of its own.
+      runner_options = options(context, refusing) |> Keyword.merge(walk: walk) |> Keyword.merge(unquote(waits))
+
+      capture_log(fn ->
+        task = Task.async(fn -> Runner.run(argv(context), runner_options) end)
+        assert_receive :refused, 2_000
+        send_line(context.socket, unquote(line))
+        assert Task.await(task, 2_000) == {:ended, {:walked, {:done, :handed_off}}}
+      end)
+    end
+  end
+
+  test "a walk whose report client dies while its last reports wait ends the run", context do
+    test = self()
+
+    refusing = fn conn ->
+      send(test, :refused)
+      conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{"error" => %{"code" => "unavailable"}})
+    end
+
+    walk = fn spec ->
+      ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+      {:done, :handed_off}
+    end
+
+    capture_log(fn ->
+      task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options(context, refusing), :walk, walk)) end)
+      assert_receive :refused, 2_000
+      Process.exit(Process.whereis(RunApiClient), :kill)
+      assert Task.await(task, 2_000) == {:ended, {:walked, {:done, :handed_off}}}
+    end)
+  end
+
   test "a walk that failed exits 1 and names its step; a walk that crashed ends the run as crashed", context do
     test = self()
     halt = fn status -> send(test, {:halt, status}) end

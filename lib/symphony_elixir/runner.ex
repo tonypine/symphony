@@ -20,8 +20,9 @@ defmodule SymphonyElixir.Runner do
   in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
   the workspace, then the step list) until the run ends: the walk ends (`{:walked, result}`, once
   Symphony has its reports, `run.finished` among them, or refused them for good: a runner whose
-  Symphony is down, for an update or longer, waits for it to come back, as long as its sandbox
-  lets it run, so a run that ended meanwhile is recorded with its own end and never as lost), the host agent stops
+  Symphony is down, for an update or longer, waits for it to come back, so a run that ended
+  meanwhile is recorded with its own end and never as lost; a stop from the host agent bounds that
+  wait, a cancel ends it), the host agent stops
   it (the walk stops at its step and keeps the workspace) or cancels it on the control socket,
   Symphony refuses its reports, or the runner's own processes fail beyond their supervisor's
   restarts. A stopped run reports `run.finished` as `stopped` before it exits, so Symphony frees
@@ -36,8 +37,8 @@ defmodule SymphonyElixir.Runner do
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @stop_wait_ms 30_000
-  # An ended run's reports are awaited until Symphony takes or refuses them: the run's sandbox, which
-  # the host agent stops or removes, bounds the wait, never a timer.
+  # An ended run's reports are awaited until Symphony takes or refuses them, never a timer: a stop
+  # from the host agent bounds the wait to @stop_wait_ms, a cancel ends it.
   @delivery_wait_ms :infinity
 
   @typedoc "How a run ends."
@@ -62,9 +63,10 @@ defmodule SymphonyElixir.Runner do
   (reads an environment variable), `req_options` for the Run API client, `walk` (walks the spec
   in the calling process, `Walk.run/2` by default), `walk_options` (more options for `Walk.run/2`),
   `stop_wait_ms`, how long a stopped walk may
-  take to end before it is killed (30 seconds by default), and `delivery_wait_ms`, how long an
-  ended walk's last reports may take to reach Symphony before the run ends without them (until
-  Symphony takes or refuses them by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
+  take to end before it is killed, and how long its last reports may then take to reach Symphony
+  (30 seconds by default each), and `delivery_wait_ms`, how long an ended walk's last reports may
+  take to reach Symphony before the run ends without them (until Symphony takes or refuses them by
+  default; a stop meanwhile bounds the wait to `stop_wait_ms`, a cancel ends it). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
   """
   @spec run([String.t()], keyword()) :: result()
@@ -122,7 +124,7 @@ defmodule SymphonyElixir.Runner do
     outcome =
       receive do
         {^reference, {:walked, _result} = walked} ->
-          await_delivered(waits.delivery_ms)
+          await_delivered(reference, waits.delivery_ms, waits)
           walked
 
         {^reference, :stopped} ->
@@ -158,7 +160,7 @@ defmodule SymphonyElixir.Runner do
         report_stopped(run_id)
     end
 
-    await_delivered(waits.delivery_ms)
+    await_delivered(reference, min(waits.delivery_ms, waits.stop_ms), waits)
     :stopped
   end
 
@@ -177,11 +179,38 @@ defmodule SymphonyElixir.Runner do
     end
   end
 
-  # The walk's last reports, `run.finished` among them, reach Symphony before the runner exits.
-  defp await_delivered(delivery_wait_ms) do
-    RunApiClient.await_delivered(RunApiClient, delivery_wait_ms)
+  # The walk's last reports, `run.finished` among them, reach Symphony before the runner exits, for
+  # up to `wait_ms`. The host agent is heard meanwhile: a stop leaves them `stop_ms` more at most,
+  # a cancel ends the wait, so a run whose reports Symphony does not take still ends when told to.
+  defp await_delivered(reference, wait_ms, waits) do
+    delivery = Task.async(&delivered/0)
+    await_delivery(reference, delivery, wait_ms, waits)
+  end
+
+  # A client that is gone delivers nothing more: the wait is over.
+  defp delivered do
+    RunApiClient.await_delivered(RunApiClient, :infinity)
   catch
-    :exit, _timeout -> :ok
+    :exit, _gone -> :gone
+  end
+
+  defp await_delivery(reference, %Task{ref: delivery_ref} = delivery, wait_ms, waits) do
+    receive do
+      {^delivery_ref, _delivered_or_refused} ->
+        Process.demonitor(delivery_ref, [:flush])
+        :ok
+
+      {^reference, :stopped} ->
+        await_delivery(reference, delivery, min(wait_ms, waits.stop_ms), waits)
+
+      {^reference, :cancelled} ->
+        Task.shutdown(delivery, :brutal_kill)
+        :ok
+    after
+      wait_ms ->
+        Task.shutdown(delivery, :brutal_kill)
+        :ok
+    end
   end
 
   defp flush_exits do
