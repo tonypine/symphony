@@ -43,7 +43,8 @@ function findByXPathAll(world, xpath, from = null) {
   const fields = world.compact ? [] : world.sessions.at(-1).capabilities["appium:settings[elementResponseAttributes]"].split(",");
   return evaluateXPath(xpath, root, start).map((node) => {
     world.keys.set(`id:${node.path}`, node.key);
-    const carried = fields.map((field) => [field, field === "rect" ? frameOf(node) : attributeOf(node, field.slice("attribute/".length))]);
+    // org.json drops a key put with null, as the UiAutomator2 server builds its answer.
+    const carried = fields.map((field) => [field, field === "rect" ? frameOf(node) : attributeOf(node, field.slice("attribute/".length))]).filter(([, value]) => value !== null);
     return { [ELEMENT_KEY]: `id:${node.path}`, ...Object.fromEntries(carried) };
   });
 }

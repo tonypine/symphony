@@ -6,7 +6,9 @@
 // A find is WebDriverAgentMac's own: an NSPredicate (source_model.mjs predicateOf) matched from the
 // app, or from the `within` element, and each of the first FIND_LIMIT elements found is read
 // through its own attributes. WebDriverAgentMac has no call that reads several attributes or
-// elements at once, so the reads are sent together and the limit bounds them.
+// elements at once, and answers one request at a time: a find reads only the attributes the
+// element's description needs (source_model.mjs remainingAttributes), a few reads in flight at
+// once, and the stage log has each find's calls and time.
 // Handles are "<generation>.<id>": the id stands for the element's WebDriver element id, which
 // every later call acts on. A handle of a look stands for the look's node until its first use, when
 // WebDriverAgentMac's XPath finds it (boundQueryOf) and its element id is kept. The generation
@@ -40,7 +42,7 @@ import { FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { NATIVE_ATTRIBUTES, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
+import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, remainingAttributes, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -50,6 +52,8 @@ const SESSION_END_MS = 5_000;
 const INSTANCES_END_MS = 3_000;
 const SETTLE_MS = 300;
 const REVEAL_TRIES = 20;
+// The element reads a find has in flight at once (elementReads).
+const READS_AT_ONCE = 4;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const PREDICATE = "-ios predicate string";
 const MENU_TYPES = ["MenuItem"];
@@ -105,6 +109,22 @@ export function reportElements(report, generation) {
   });
 }
 
+// A queue that runs at most `size` tasks at once, each when it is its turn.
+export function pool(size) {
+  let running = 0;
+  const waiting = [];
+  return async (task) => {
+    if (running >= size) await new Promise((resolve) => waiting.push(resolve));
+    running += 1;
+    try {
+      return await task();
+    } finally {
+      running -= 1;
+      waiting.shift()?.();
+    }
+  };
+}
+
 export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
@@ -130,6 +150,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let feed = null;
   let relaunchStandIn = null;
   let screenScale = null;
+
+  // WebDriverAgentMac answers one request at a time: reads sent past a few only wait in its queue,
+  // where their own timers would run out.
+  const elementReads = pool(READS_AT_ONCE);
+  let readsSent = 0;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -234,11 +259,23 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return (Array.isArray(found) ? found : []).map(idOfFound).filter(Boolean);
   }
 
-  // One element as the protocol's, from its own attributes and rect.
+  // One read of an element through WebDriverAgentMac, queued in elementReads; its timer starts
+  // when it is sent.
+  function readOf(elementId, name) {
+    return elementReads(() => {
+      readsSent += 1;
+      const session = running();
+      return bounded(name === "rect" ? session.getElementRect(elementId) : session.getElementAttribute(elementId, name));
+    });
+  }
+
+  // One element as the protocol's, from its own attributes and rect: the ones every element needs,
+  // then the ones its role and those leave open (remainingAttributes).
   async function nativeElement(elementId) {
-    const session = running();
-    const [rect, ...values] = await Promise.all([bounded(session.getElementRect(elementId)), ...NATIVE_ATTRIBUTES.map((name) => bounded(session.getElementAttribute(elementId, name)))]);
-    return describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name, index) => [name, values[index]])), rect);
+    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name)])));
+    const { rect, ...first } = await read(["rect", ...FIRST_ATTRIBUTES]);
+    const rest = await read(remainingAttributes(first));
+    return describeNative({ ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...rest }, rect);
   }
 
   async function rectOf(elementId) {
@@ -247,10 +284,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // The first `limit` elements a predicate finds, each with a handle on its element id, and how
-  // many it found.
+  // many it found. The stage log gets each find's calls and time, as WebDriverAgentMac spends them.
   async function findElements(predicate, { withinId = null, limit = FIND_LIMIT } = {}) {
+    const startedAt = Date.now();
+    const readsBefore = readsSent;
     const found = await elementsMatching(predicate, withinId);
     const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId)), handle: handleFor({ elementId }) })));
+    stage(`find: ${found.length} matched, ${elements.length} described with 1 + ${readsSent - readsBefore} calls in ${Date.now() - startedAt} ms`);
     return { elements, matched: found.length };
   }
 

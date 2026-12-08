@@ -217,6 +217,26 @@ export function describe(node) {
 // The attributes describeNative reads of one element through WebDriverAgentMac, besides its rect.
 export const NATIVE_ATTRIBUTES = ["elementType", "identifier", "label", "title", "value", "placeholderValue", "enabled", "selected", "hittable", "focused"];
 
+// The attributes every element's description needs, read first: its type, test id, label, and
+// what its states need of every element.
+export const FIRST_ATTRIBUTES = ["elementType", "identifier", "label", "enabled", "hittable"];
+// The roles an element can be selected or focused in; a text, an image or a group never is.
+const STATEFUL_ROLES = new Set(["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "other"]);
+
+// The attributes the description of an element still needs once FIRST_ATTRIBUTES are read: its
+// value where its role has a text or value, its title and placeholder where it has no label, and
+// the states its role can be in. The rest are left unread (null), as describeNative reads them.
+export function remainingAttributes(first) {
+  const role = ROLES[typeNameOf(first.elementType)] ?? "other";
+  const labelled = first.label !== null && first.label !== undefined && first.label !== "";
+  const remaining = [];
+  if (TEXT_ROLES.has(role) || VALUE_ROLES.has(role)) remaining.push("value");
+  if (!labelled) remaining.push("title");
+  if (!labelled && role === "textbox") remaining.push("placeholderValue");
+  if (STATEFUL_ROLES.has(role)) remaining.push("selected", "focused");
+  return remaining;
+}
+
 // The protocol's element of one element's own attributes (NATIVE_ATTRIBUTES, by name) and rect, as
 // WebDriverAgentMac answers them: it shows when XCTest can hit it.
 export function describeNative(attributes, rect) {

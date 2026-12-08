@@ -7,7 +7,8 @@
 // A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device,
 // from the app's root or from the `within` element. Its answer carries each element's attributes
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
-// with no further call; were they missing, each element's are read, all at once. Handles are
+// with no further call; were they missing, each element's are read, all at once. A gap kept: a
+// reveal still reads the whole page source once, to name the element's scroll area. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
@@ -189,11 +190,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   }
 
   // One element a find answered, as the protocol's: from the attributes the answer carries, else
-  // read from the element.
+  // read from the element. UiAutomator2 leaves an attribute that is null out of the answer (org.json
+  // drops a null value), so the answer carries attributes when it has the rect and the class, which
+  // every element has, and an attribute it lacks is null.
   async function describeFound(found) {
     const elementId = idOfFound(found);
-    const carried = RESPONSE_ATTRIBUTES.every((field) => field in found);
-    const element = carried ? describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`]])), found.rect) : await nativeElement(elementId);
+    const carried = "rect" in found && "attribute/class" in found;
+    const element = carried ? describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`] ?? null])), found.rect) : await nativeElement(elementId);
     return { ...element, handle: handleFor({ elementId }) };
   }
 

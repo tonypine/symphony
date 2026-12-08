@@ -7,7 +7,7 @@ import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
-import { NATIVE_ATTRIBUTES, flatten, frameOf, isVisible, nodeAt, parseSource, typeCodesOf } from "../lib/source_model.mjs";
+import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, describeNative, flatten, frameOf, isVisible, nodeAt, parseSource, remainingAttributes, typeCodesOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -166,24 +166,32 @@ function fakeSession(world) {
     findElement: async (using, query) => (using === "class name" ? { [ELEMENT_KEY]: `id:${parseSource(world.source).path}` } : findByXPath(world, query)),
     findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "-ios predicate string" ? findByPredicate(world, using, value) : []),
     findElementsFromElement: async (elementId, using, value) => findByPredicate(world, using, value, elementNode(world, elementId)),
-    getElementAttribute: async (elementId, name) => {
-      world.elementReads += 1;
-      return attributeOf(elementNode(world, elementId), name);
-    },
-    getElementRect: async (elementId) => {
-      world.elementReads += 1;
-      return frameOf(elementNode(world, elementId));
-    },
+    getElementAttribute: (elementId, name) => elementRead(world, () => attributeOf(elementNode(world, elementId), name)),
+    getElementRect: (elementId) => elementRead(world, () => frameOf(elementNode(world, elementId))),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
+}
+
+// One element read, as WebDriverAgentMac answers it a moment later; the world counts the reads and
+// the most it had in flight at once.
+async function elementRead(world, answer) {
+  world.elementReads += 1;
+  world.readsInFlight += 1;
+  world.mostReadsInFlight = Math.max(world.mostReadsInFlight, world.readsInFlight);
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    return answer();
+  } finally {
+    world.readsInFlight -= 1;
+  }
 }
 
 async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, elementReads: 0, readsInFlight: 0, mostReadsInFlight: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
@@ -214,8 +222,9 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     world.alive = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, clickAnswerWaitMs, previousAppearanceFile, crashReports });
-  return { driver, world, evidenceDirectory, crashReports, previousAppearanceFile };
+  const stages = [];
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, previousAppearanceFile, crashReports });
+  return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
 const target = { bundle_id: "com.tonypine.symphony.qa-fixture", launch_arguments: ["-QaFixturePad", "conformance"] };
@@ -295,7 +304,7 @@ test("an element found is clicked by its id; after a view change its handle is s
 });
 
 test("a find reads the first FIND_LIMIT elements it matched, and says more matched", async () => {
-  const { driver, world } = await fixture();
+  const { driver, world, stages } = await fixture();
   const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
   world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
   await driver.start({ target });
@@ -306,8 +315,19 @@ test("a find reads the first FIND_LIMIT elements it matched, and says more match
   assert.equal(found.elements.length, FIND_LIMIT);
   assert.equal(found.more, true);
   assert.equal(found.elements[0].name, "Item 1");
-  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * (NATIVE_ATTRIBUTES.length + 1), "each element described costs its attributes and rect");
+  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * (FIRST_ATTRIBUTES.length + 2), "a labelled text costs its first attributes, its rect and its value");
+  assert.ok(world.mostReadsInFlight <= 4, `at most 4 reads in flight at once, not ${world.mostReadsInFlight}`);
+  assert.match(stages.at(-1), /^find: 42 matched, 20 described with 1 \+ 140 calls in \d+ ms$/);
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
+});
+
+test("the attributes a description reads describe every element as all its attributes do", () => {
+  for (const node of flatten(parseSource(SOURCE))) {
+    const all = Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, attributeOf(node, name)]));
+    const first = Object.fromEntries(FIRST_ATTRIBUTES.map((name) => [name, all[name]]));
+    const read = { ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...Object.fromEntries(remainingAttributes(first).map((name) => [name, all[name]])) };
+    assert.deepEqual(describeNative(read, frameOf(node)), describeNative(all, frameOf(node)), node.type);
+  }
 });
 
 test("a find is WebDriverAgentMac's predicate, from the app or from the element within, and reads no page source", async () => {
