@@ -25,11 +25,13 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       run ended, and its ticket is not dispatched again while it waits
       (`SymphonyElixir.Dispatch.HostRunHold`); the decision, once made, dispatches its next run;
     * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`;
-    * a run held: one the dispatch holds (`{:held, reason}`), or one lost while its host refuses
-      runs because its agent declined a start permanently
-      (`SymphonyElixir.Infrastructure.run_start_refusal_of/1`) →
+    * a run held: one the dispatch holds (`{:held, reason}`), or one lost because its host's agent
+      declined its start for good (`{:start_refused, error}`, `convert_run_finished_to_run_end/1`)
+      while the host still refuses runs (`SymphonyElixir.Infrastructure.get_host_run_start_refusal/1`) →
       `{:error, {:host_held, reason}}`, which the orchestrator holds rather than retries: the
-      ticket's next pass reads the dispatch gate (`SymphonyElixir.Dispatch.HostHold`) at once;
+      ticket's next pass reads the dispatch gate (`SymphonyElixir.Dispatch.HostHold`) at once. A run
+      lost any other way, a transient decline or a runner gone mid-run, ends with its own error,
+      whatever its host refuses;
     * a QA run a provider's usage limit ended (`SymphonyElixir.RemoteRuns.QaPass`) → `{:error,
       {:usage_limited, info}}`, which the orchestrator holds until the limit resets, as it holds
       the same pass on the Mac;
@@ -56,6 +58,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:awaiting, head :: String.t() | nil, reason :: String.t()}
           | {:failed, error :: String.t() | nil}
           | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
+          | {:start_refused, error :: String.t() | nil}
           | {:held, {:usage_limited, map()}}
           | {:pass, map()}
 
@@ -111,6 +114,20 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, run_id, run_end})
     :ok
   end
+
+  @doc """
+  What the `run.finished` `payload` of a run that did not pass tells its waiting task
+  (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
+  start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), else `{:ended, outcome, error}`.
+  """
+  @spec convert_run_finished_to_run_end(map()) :: run_end()
+  def convert_run_finished_to_run_end(payload) when is_map(payload) do
+    if field(payload, :start_refused) == true,
+      do: {:start_refused, field(payload, :error)},
+      else: {:ended, field(payload, :outcome), field(payload, :error)}
+  end
+
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   @doc """
   Whether a task waits on run `run_id`: none does once Symphony restarted while the run was on its
@@ -211,14 +228,14 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp result(_host_id, {:awaiting, _head, _reason}), do: :ok
   defp result(_host_id, {:failed, error}), do: {:error, {:host_run_undecided, error}}
 
-  # A run lost while its host refuses runs did not fail: its host's agent declined a start for good
-  # (this run's, or another's on the same host just before it), so its ticket is held as a dispatch
-  # the gate holds is, not retried. It is read from the host, not from the run, so declines that
-  # follow each other on one host hold every run they lost.
-  defp result(host_id, {:ended, "lost", error}) when is_binary(host_id) do
-    case Infrastructure.run_start_refusal_of(host_id) do
+  # A run whose start its host's agent declined for good did not fail: its ticket is held as a
+  # dispatch the gate holds is, not retried, while the host refuses runs. The refusal is read from
+  # the host, not matched to the run, so declines that follow each other on one host hold every run
+  # they ended. A refusal lifted since (the agent restarted) leaves the run lost, and its ticket goes on.
+  defp result(host_id, {:start_refused, error}) do
+    case is_binary(host_id) && Infrastructure.get_host_run_start_refusal(host_id) do
       {host, why} -> {:error, {:host_held, {:start_refused, host, why}}}
-      nil -> {:error, {:host_run_ended, "lost", error}}
+      _taken -> {:error, {:host_run_ended, "lost", error}}
     end
   end
 

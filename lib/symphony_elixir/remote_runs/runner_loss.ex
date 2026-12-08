@@ -22,10 +22,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
       after its state was lost, or after Symphony's restart lost a `run.start` the agent never
       took.
 
-  A `run.start` the host's agent declines (`start_declined/3`: a spec it cannot read, a secret it
+  A `run.start` the host's agent declines (`start_declined/4`: a spec it cannot read, a secret it
   could not fetch, an image it could not pull, another runner still up in the ticket's sandbox) ends
   its run lost with the agent's reason, so its ticket goes on rather than wait on a start that never
-  comes.
+  comes. A start declined for good is marked so (`start_refused`): its ticket is held while the host
+  refuses runs, not retried (`SymphonyElixir.RemoteRuns.HostRun`).
 
   A host that stops reporting says nothing of its runs, so its silence is the state that ends them:
   `after_silence/2`, at each of the orchestrator's polls, ends lost every run on a host silent
@@ -59,7 +60,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.{Placement, RefusedReports, Report}
+  alias SymphonyElixir.RemoteRuns.{Control, Placement, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
@@ -92,15 +93,17 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   @doc """
   Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
-  (`SymphonyElixir.RemoteRuns.Control.decline/4`). A run that is not on that host, or ended
-  already, is left alone.
+  (`SymphonyElixir.RemoteRuns.Control.decline/4`). `permanence` is the decline's: one declined for
+  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`. A run that is not on
+  that host, or ended already, is left alone.
   """
-  @spec start_declined(String.t(), String.t(), String.t()) :: :ok
-  def start_declined(host_id, run_id, why) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
+  @spec start_declined(String.t(), String.t(), String.t(), Control.permanence()) :: :ok
+  def start_declined(host_id, run_id, why, permanence) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
     case RunStore.get_run_spec(run_id) do
       %{host_id: ^host_id} ->
         name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
-        end_lost(run_id, host_id, String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max))
+        reason = String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max)
+        end_lost(run_id, host_id, reason, start_refused: match?({:permanent, _agent_started_at}, permanence))
 
       _other ->
         :ok
@@ -283,10 +286,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   defp dispatched_before?(_spec, _bound), do: false
 
-  defp end_lost(run_id, host_id, reason) do
+  defp end_lost(run_id, host_id, reason, opts \\ []) do
     Logger.warning("Run #{run_id} on host #{host_id} is lost: #{reason}")
 
-    case Report.lost(run_id, reason) do
+    case Report.lost(run_id, reason, opts) do
       {:ok, _applied} -> :ok
       {:error, error} -> Logger.warning("Lost run #{run_id} on host #{host_id} was not ended as lost; the host's next report tries again: #{inspect(error)}")
     end

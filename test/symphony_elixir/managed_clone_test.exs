@@ -267,6 +267,29 @@ defmodule SymphonyElixir.ManagedCloneTest do
       assert File.dir?(Path.join(clone, ".git"))
     end
 
+    test "a bounded wait for a lock another clone holds fails, and makes nothing", %{clone: clone} do
+      # Another process's clone of it holds the lock.
+      {resource, _requester} = ManagedClone.lock_id(clone)
+      parent = self()
+
+      holder =
+        spawn(fn ->
+          true = :global.set_lock({resource, self()}, [node()])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+
+      assert_receive :locked
+      on_exit(fn -> send(holder, :release) end)
+
+      {sync, log} = with_log(fn -> ManagedClone.sync("web", "acme/web", clone, lock_retries: 0) end)
+
+      assert sync == {:error, {:managed_clone_failed, "web", {:lock, :lock_busy}}}
+      assert log =~ "Managed clone lock is busy repo=web"
+      refute File.exists?(clone)
+      assert ManagedClone.describe_reason(:lock_busy) == "another clone or fetch of it is still under way"
+    end
+
     test "concurrent syncs make one clone", %{clone: clone} do
       results =
         1..4

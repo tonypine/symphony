@@ -767,11 +767,11 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  The name of host `host_id` and why it refuses runs now (`run_start_refusal/1`); nil when it takes
-  them, or when the host cannot be read.
+  Reads host `host_id` and gives its name and why it refuses runs now (`run_start_refusal/1`); nil
+  when it takes them, or when the host cannot be read.
   """
-  @spec run_start_refusal_of(String.t()) :: {name :: String.t(), why :: String.t()} | nil
-  def run_start_refusal_of(host_id) when is_binary(host_id) do
+  @spec get_host_run_start_refusal(String.t()) :: {name :: String.t(), why :: String.t()} | nil
+  def get_host_run_start_refusal(host_id) when is_binary(host_id) do
     with %{} = host <- Store.read(fn -> Store.get(Host, host_id) end),
          why when is_binary(why) <- run_start_refusal(host) do
       {host.name, why}

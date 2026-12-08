@@ -29,7 +29,7 @@ defmodule SymphonyElixir.ManagedClone do
   # letters, digits, `.`, `_` and `-`.
   @github_pattern ~r/\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}\z/
 
-  @type failure :: {:managed_clone_failed, String.t(), {:clone | :fetch, term()}}
+  @type failure :: {:managed_clone_failed, String.t(), {:clone | :fetch | :lock, term()}}
 
   @doc """
   The folder clones are kept under when `workspaces.clones_root` is unset.
@@ -82,14 +82,24 @@ defmodule SymphonyElixir.ManagedClone do
   `origin` into an existing clone. A fresh clone is not fetched again.
 
   Returns `{:error, {:managed_clone_failed, repo_key, {step, reason}}}` when the
-  clone or the fetch fails.
+  clone or the fetch fails. Option `lock_retries`: how many times to try again for
+  the clone's lock while another clone or fetch of it holds it (`:global.trans/4`,
+  which waits up to a few seconds between tries); `:infinity` (the default) waits
+  for it, and a bound that runs out fails with `{:lock, :lock_busy}`.
   """
   @spec sync(String.t(), String.t(), Path.t(), keyword()) :: :ok | {:error, failure()}
   def sync(repo_key, github, clone_path, opts \\ []) when is_binary(repo_key) and is_binary(github) and is_binary(clone_path) do
     clone_path = Path.expand(clone_path)
     fetch? = Keyword.get(opts, :fetch, true)
 
-    :global.trans(lock_id(clone_path), fn -> sync_locked(repo_key, github, clone_path, fetch?) end, [node()], :infinity)
+    case :global.trans(lock_id(clone_path), fn -> sync_locked(repo_key, github, clone_path, fetch?) end, [node()], Keyword.get(opts, :lock_retries, :infinity)) do
+      :aborted ->
+        Logger.warning("Managed clone lock is busy repo=#{repo_key} path=#{clone_path}: another clone or fetch of it is under way")
+        {:error, {:managed_clone_failed, repo_key, {:lock, :lock_busy}}}
+
+      synced ->
+        synced
+    end
   end
 
   @doc false
@@ -111,6 +121,7 @@ defmodule SymphonyElixir.ManagedClone do
   def describe_reason({:git_failed, status, output}), do: "git exited with status #{status}: #{output}"
   def describe_reason({:mkdir_failed, dir, reason}), do: "cannot create #{dir}: #{:file.format_error(reason)}"
   def describe_reason({:rename_failed, path, reason}), do: "cannot move the new clone to #{path}: #{:file.format_error(reason)}"
+  def describe_reason(:lock_busy), do: "another clone or fetch of it is still under way"
 
   defp sync_locked(repo_key, github, clone_path, fetch?) do
     cond do

@@ -198,8 +198,10 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert run_on_host([fetch_origin: fetch_origin] ++ nothing) == unreachable
     end
 
-    test "ask the dispatcher whether the pass goes to a host; a ticket with no repository stays here" do
+    test "ask the dispatcher whether the pass goes to a host, making the clone first; a ticket with no repository stays here" do
       refute QaPass.on_host?(issue(), [])
+      # The pass's own task may wait on git: a clone not made yet is made before it is read.
+      assert_received {:qa_on_host_asked, [clone_if_missing: true]}
       HostDispatchDouble.qa_on_host(true)
       assert QaPass.on_host?(issue(), [])
       refute QaPass.on_host?(issue("QA", %{repo_key: nil}), [])

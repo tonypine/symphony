@@ -109,11 +109,25 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
       assert {:ok, _command} = Control.decline(host_id, other_command_id, "not mine")
     end)
 
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error} = payload}] = finished("run-1")
     assert error =~ ~r/^Host host-\d+ did not start run run-1: sandbox formbricks-SY-1: docker: pull access denied/
+    # A transient decline is a loss like any other.
+    refute Map.has_key?(payload, :start_refused)
     refute CommandStream.pending?(host_id, "run-1", "run.start")
     assert finished("run-other") == []
     assert %{run_id: "run-other"} = RunStore.get_run_spec("run-other")
+  end
+
+  test "a run.start declined for good ends its run lost, marked as a start its host refused", %{host_id: host_id} do
+    run!("run-1", host_id)
+    {:ok, command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host_id, command_id, "this host has no runner cache", {:permanent, "2026-12-08T10:00:00Z"})
+    end)
+
+    assert [%{payload: %{outcome: "lost", start_refused: true, error: error}}] = finished("run-1")
+    assert error =~ "did not start run run-1: this host has no runner cache"
   end
 
   test "a host that says nothing of its runs, a run of another host and a run whose dispatch is not recorded end nothing", %{host_id: host_id, host: host} do

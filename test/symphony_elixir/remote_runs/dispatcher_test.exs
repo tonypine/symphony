@@ -372,6 +372,48 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert File.dir?(Path.join(clone, ".git"))
     end
 
+    test "a QA pass's own task makes the clone before it reads where the pass goes; the gate does not", %{clone: clone} do
+      File.rm_rf!(clone)
+
+      refute Dispatcher.qa_on_host?(@ticket)
+      refute File.exists?(clone)
+
+      Dispatcher.qa_on_host?(@ticket, clone_if_missing: true)
+      assert File.dir?(Path.join(clone, ".git"))
+    end
+
+    test "the poll reads every repository's base commit at once, and a clone stuck on its lock delays none of the others",
+         %{root: root, base_commit: base_commit} do
+      remotes = Path.join(root, "remotes")
+      git!(root, ["clone", "-q", "--bare", Path.join(remotes, "acme/web.git"), Path.join(remotes, "acme/api.git")])
+      write_symphony!(root, "  - key: api\n    route: {projects: [api]}\n    workspace: {source: git@github.com:acme/api.git}\n")
+      api_clone = Path.join([root, "clones", "acme/api"])
+
+      # Another clone of api holds its lock.
+      {resource, _requester} = ManagedClone.lock_id(api_clone)
+      parent = self()
+
+      holder =
+        spawn(fn ->
+          true = :global.set_lock({resource, self()}, [node()])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+
+      assert_receive :locked
+      on_exit(fn -> send(holder, :release) end)
+
+      {micros, base_commits} = :timer.tc(fn -> Dispatcher.read_base_commits(["web", "api", "nope"], wait_ms: 500) end)
+
+      assert base_commits == %{"web" => base_commit, "api" => nil, "nope" => nil}
+      assert micros < 2_000_000
+      assert Dispatcher.hold(%{@ticket | repo_key: "api"}) == {:clone_missing, api_clone, "Symphony is cloning it"}
+
+      # The clone goes on in its own task once the lock is free.
+      send(holder, :release)
+      assert SymphonyElixir.TestSupport.eventually(fn -> File.dir?(Path.join(api_clone, ".git")) end, 15_000)
+    end
+
     test "a repository named by its own checkout (workspace.repo) is dispatched from it", %{root: root, base_commit: base_commit} do
       host_id = host!("linux", 2, 0)
       own = Path.join(root, "own")

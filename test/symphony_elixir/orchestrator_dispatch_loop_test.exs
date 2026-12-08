@@ -471,7 +471,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
                Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-held"))
     end
 
-    test "a dispatch held in a race with the gate waits for the next poll and counts towards the dispatch-loop guard" do
+    test "a dispatch that lost the race for a host's slot waits for the next poll and counts towards no dispatch loop" do
       pid = start_orchestrator(:HostRaceHeld)
       next_poll_at = System.monotonic_time(:millisecond) + 60_000
       :sys.replace_state(pid, &%{&1 | next_poll_due_at_ms: next_poll_at, cycle_requested: false})
@@ -483,11 +483,54 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       refute log =~ "Retrying"
       refute Map.has_key?(state.retry_attempts, @issue_id)
       refute MapSet.member?(state.claimed, @issue_id)
-      # No cycle reads the same gate before the next poll reads the base commit again.
+      # No cycle reads the same gate before the next poll, or a run's end, frees a slot.
       refute state.cycle_requested
       assert state.next_poll_due_at_ms > System.monotonic_time(:millisecond) + 30_000
 
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
+    test "a dispatch held where the gate let it through, on its clone, manifest or base, counts towards the dispatch-loop guard" do
+      pid = start_orchestrator(:HostDisagreementHeld)
+      :sys.replace_state(pid, &%{&1 | cycle_requested: false})
+
+      send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_manifest}})
+
+      refute :sys.get_state(pid).cycle_requested
       assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: true}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
+    test "on a busy pool, tickets that each lose the race for a slot more times than the guard allows are dispatched again, never paused" do
+      tickets = [{@issue_id, @identifier}, {"issue-busy-2", "MT-967"}, {"issue-busy-3", "MT-968"}]
+      issues = for {id, identifier} <- tickets, do: %Issue{id: id, identifier: identifier, title: "Busy", state: "In Progress"}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+      file_tickets!(issues, @repo_key)
+      pid = start_orchestrator(:BusyPool)
+
+      # Every waiting ticket passes the gate for the one free slot, and every dispatch but one loses
+      # it: each ticket loses six races in a row, past the four the guard allows in ten minutes.
+      for round <- 1..6, {issue_id, _identifier} = ticket <- tickets do
+        run_id = "run-#{issue_id}-#{round}"
+        :ok = put_dispatch(@repo_key, issue_id, %{kind: :implementation, run_id: run_id, state: "In Progress"})
+        send_down(pid, run_id, "In Progress", {:shutdown, {:host_held, :no_free_slot}}, ticket: ticket)
+      end
+
+      log =
+        capture_log(fn ->
+          for ticket <- tickets, do: send_retry(pid, ticket)
+          # Each ticket's next run starts: its seventh.
+          wait_for_state(pid, fn _state -> Enum.all?(tickets, fn {issue_id, _identifier} -> length(ticket_events(@repo_key, issue_id, "run.started")) == 7 end) end)
+        end)
+
+      refute log =~ "dispatch_loop"
+
+      for {issue_id, _identifier} <- tickets do
+        assert Questions.open({:ticket, @repo_key, issue_id}) == []
+        refute Pauses.paused?({:ticket, @repo_key, issue_id})
+        ended = ticket_events(@repo_key, issue_id, "run.ended")
+        assert length(ended) == 6
+        assert Enum.all?(ended, fn {"run.ended", payload} -> payload.counted == false end)
+      end
     end
 
     test "a pull request's run held on its host ends as a failed one does, saying it was held" do
@@ -818,7 +861,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
   end
 
   # A continuation retry of the ticket, delivered to a running orchestrator as its timer would.
-  defp send_retry(pid) do
+  defp send_retry(pid, {issue_id, identifier} \\ {@issue_id, @identifier}) do
     retry_token = make_ref()
 
     retry = %{
@@ -826,13 +869,13 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       timer_ref: nil,
       retry_token: retry_token,
       due_at_ms: System.monotonic_time(:millisecond),
-      identifier: @identifier,
+      identifier: identifier,
       repo_key: @repo_key,
       delay_type: :continuation
     }
 
-    :sys.replace_state(pid, fn state -> %{state | claimed: MapSet.put(state.claimed, @issue_id), retry_attempts: %{@issue_id => retry}} end)
-    send(pid, {:retry_issue, @issue_id, retry_token})
+    :sys.replace_state(pid, fn state -> %{state | claimed: MapSet.put(state.claimed, issue_id), retry_attempts: Map.put(state.retry_attempts, issue_id, retry)} end)
+    send(pid, {:retry_issue, issue_id, retry_token})
   end
 
   defp down(name, reason), do: name |> start_orchestrator() |> send_down("run-1", "In Progress", reason)
@@ -843,8 +886,10 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     pid
   end
 
+  # `entry` overrides the running entry's fields; `ticket: {issue_id, identifier}` names another ticket.
   defp send_down(pid, run_id, issue_state, reason, entry \\ []) do
     ref = make_ref()
+    {{issue_id, identifier}, entry} = Keyword.pop(entry, :ticket, {@issue_id, @identifier})
 
     running_entry =
       Map.merge(
@@ -853,8 +898,8 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
           ref: ref,
           run_id: run_id,
           repo_key: @repo_key,
-          identifier: @identifier,
-          issue: %Issue{id: @issue_id, identifier: @identifier, state: issue_state, repo_key: @repo_key},
+          identifier: identifier,
+          issue: %Issue{id: issue_id, identifier: identifier, state: issue_state, repo_key: @repo_key},
           started_at: DateTime.utc_now(),
           # The periodic snapshot can land between the state swap and the DOWN below, and it
           # reads these fields of every running entry.
@@ -865,11 +910,11 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
         Map.new(entry)
       )
 
-    :sys.replace_state(pid, fn state -> %{state | running: %{@issue_id => running_entry}, claimed: MapSet.new([@issue_id])} end)
+    :sys.replace_state(pid, fn state -> %{state | running: %{issue_id => running_entry}, claimed: MapSet.new([issue_id])} end)
 
     capture_log(fn ->
       send(pid, {:DOWN, ref, :process, self(), reason})
-      wait_for_state(pid, &(not Map.has_key?(&1.running, @issue_id)))
+      wait_for_state(pid, &(not Map.has_key?(&1.running, issue_id)))
     end)
   end
 

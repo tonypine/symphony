@@ -118,11 +118,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
         # One decision per ticket at a time: the lock's resource is the ticket, its requester this process.
         :global.trans({{__MODULE__, finished.issue_id}, self()}, fn -> decide_passed(finished, opts) end)
 
-      outcome ->
+      _not_passed ->
         # No task waits on a run Symphony restarted under: the orchestrator is told, so the
         # ticket's next run goes at once.
         unless HostRun.awaited?(finished.run_id), do: Orchestrator.request_refresh(finished.repo_key, due: :now)
-        :ok = HostRun.notify_end(finished.run_id, {:ended, outcome, field(payload, :error)})
+        :ok = HostRun.notify_end(finished.run_id, HostRun.convert_run_finished_to_run_end(payload))
         :skipped
     end
   end

@@ -45,8 +45,15 @@ defmodule SymphonyElixir.HostDispatchDouble do
   @doc "Sends the QA passes of the next tickets to a host (`true`) or keeps them on the Mac."
   def qa_on_host(on_host?), do: update(:qa_on_host, on_host?)
 
-  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`: false unless `qa_on_host/1` said otherwise."
-  def qa_on_host?(_ticket, _opts), do: Map.get(Application.fetch_env!(:symphony_elixir, @key), :qa_on_host, false)
+  @doc """
+  As `SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`: false unless `qa_on_host/1` said
+  otherwise, the options sent to the test as `{:qa_on_host_asked, opts}`.
+  """
+  def qa_on_host?(_ticket, opts) do
+    config = Application.fetch_env!(:symphony_elixir, @key)
+    send(config.recipient, {:qa_on_host_asked, opts})
+    Map.get(config, :qa_on_host, false)
+  end
 
   @doc """
   Answers the next QA heads (`qa_head/2`) with `answer`: `{:ok, %{clone: path, head: sha}}` or

@@ -119,7 +119,15 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
     assert RunToken.verify(@run_id, token) == :error
     assert RunStore.get_run_spec(@run_id) == nil
-    assert [%{payload: %{outcome: "lost", error: "Host h1 was recreated."}, run_id: @run_id}] = events(["run.finished"])
+    assert [%{payload: %{outcome: "lost", error: "Host h1 was recreated."} = lost, run_id: @run_id}] = events(["run.finished"])
+    refute Map.has_key?(lost, :start_refused)
+
+    # A start its host's agent declined for good is marked so.
+    :ok = RunStore.put_run_spec("run-refused", %{run_id: "run-refused", host_id: "hst_1", ticket: ticket})
+    assert Report.lost("run-refused", "Host h1 did not start run run-refused: no cache", start_refused: true) == {:ok, 1}
+
+    assert [%{payload: %{outcome: "lost", start_refused: true}}] =
+             Enum.filter(events(["run.finished"]), &(&1.run_id == "run-refused"))
 
     :ok = RunStore.put_run_spec("run-unknown", %{run_id: "run-unknown", host_id: "hst_1"})
     assert Report.lost("run-unknown", "Host h1 was recreated.") == {:error, :unknown_run}

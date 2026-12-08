@@ -580,8 +580,8 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert event_types() == events
       [refusing] = Infrastructure.list_hosts()
       assert Infrastructure.run_start_refusal(refusing) == String.duplicate("x", 1_000)
-      assert Infrastructure.run_start_refusal_of(host.id) == {refusing.name, String.duplicate("x", 1_000)}
-      assert Infrastructure.run_start_refusal_of("hst_none") == nil
+      assert Infrastructure.get_host_run_start_refusal(host.id) == {refusing.name, String.duplicate("x", 1_000)}
+      assert Infrastructure.get_host_run_start_refusal("hst_none") == nil
 
       # The declining agent reports: it still refuses.
       {:ok, again} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T09:30:00Z"})
@@ -597,7 +597,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       # Its agent restarted.
       {:ok, restarted} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T10:00:00Z"})
       assert Infrastructure.run_start_refusal(restarted) == nil
-      assert Infrastructure.run_start_refusal_of(host.id) == nil
+      assert Infrastructure.get_host_run_start_refusal(host.id) == nil
 
       # An agent that names no start: the refusal stands until one reports a start of its own.
       :ok = Infrastructure.refuse_run_starts(host.id, "run-3", nil, "this host has no runner cache")

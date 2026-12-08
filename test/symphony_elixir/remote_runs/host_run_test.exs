@@ -123,7 +123,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         {{:awaiting, nil, "The run's head could not be read from its clone"}, :ok},
         {{:failed, "{:linear, :down}"}, {:error, {:host_run_undecided, "{:linear, :down}"}}},
         {{:ended, "failed", "step tests failed"}, {:error, {:host_run_ended, "failed", "step tests failed"}}},
-        {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}}
+        {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}},
+        # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
+        {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}}
       ]
 
       for {{run_end, result}, index} <- Enum.with_index(ends) do
@@ -132,6 +134,14 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         :ok = HostRun.notify_end(run_id, run_end)
         assert Task.await(task) == result
       end
+    end
+
+    test "reads a run.finished that did not pass as what its waiting task is told" do
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "failed", error: "step tests failed"}) == {:ended, "failed", "step tests failed"}
+      assert HostRun.convert_run_finished_to_run_end(%{"outcome" => "lost", "error" => "gone"}) == {:ended, "lost", "gone"}
+
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 did not start run: no cache", start_refused: true}) ==
+               {:start_refused, "Host h1 did not start run: no cache"}
     end
 
     test "is not told the end of another run" do

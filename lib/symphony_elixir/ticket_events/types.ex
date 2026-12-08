@@ -629,7 +629,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     # A remote run's end, as its runner reports it; `lost` is Symphony's own, for a run whose
-    # sandbox went with its host (`SymphonyElixir.RemoteRuns.Report.lost/2`). `usage_limit` is the
+    # sandbox went with its host (`SymphonyElixir.RemoteRuns.Report.lost/3`), and `start_refused`
+    # marks a run lost because its host's agent declined its start for good. `usage_limit` is the
     # provider's limit (or the model API out of reach) a turn ended on
     # (`SymphonyElixir.UsageLimit.to_report/1`).
     "run.finished" => %{
@@ -637,8 +638,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled lost)}],
       optional:
-        [head: :string, error: {:string, 2_000}, workspace: @run_workspace, qa: @run_qa, usage_limit: :map] ++
-          @signal,
+        [
+          head: :string,
+          error: {:string, 2_000},
+          workspace: @run_workspace,
+          qa: @run_qa,
+          usage_limit: :map,
+          start_refused: :boolean
+        ] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # A remote run's push through Symphony's git endpoint (`SymphonyElixir.RemoteRuns.GitEndpoint`):

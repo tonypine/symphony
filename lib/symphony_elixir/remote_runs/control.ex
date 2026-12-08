@@ -141,7 +141,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   @doc """
   Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
   take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
-  declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/3`), and a declined
+  declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/4`), and a declined
   `vm.reconfigure` records the machine's settings change failed with it. A `run.start` declined
   permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
   acts, said by the agent started then) first records that the host refuses runs
@@ -155,7 +155,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
       when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
     with {:ok, command} <- CommandStream.ack(host_id, command_id) do
       :ok = refuse_run_starts(host_id, command, why, permanence)
-      :ok = record_declined(host_id, command, why)
+      :ok = record_declined(host_id, command, why, permanence)
       {:ok, command}
     end
   end
@@ -176,18 +176,19 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp record_delivered(_command), do: :ok
 
-  defp record_declined(machine_id, %{type: "vm.reconfigure"}, why), do: HostVm.settings_declined(machine_id, why)
+  defp record_declined(machine_id, %{type: "vm.reconfigure"}, why, _permanence), do: HostVm.settings_declined(machine_id, why)
 
-  defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why) do
+  defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why, _permanence) do
     case take_pending_steer(run_id, steer_id) do
       %{steer: steer} -> Steer.record_undelivered(steer, run_id, why)
       nil -> :ok
     end
   end
 
-  defp record_declined(host_id, %{type: "run.start", run_id: run_id}, why), do: RunnerLoss.start_declined(host_id, run_id, why)
+  defp record_declined(host_id, %{type: "run.start", run_id: run_id}, why, permanence),
+    do: RunnerLoss.start_declined(host_id, run_id, why, permanence)
 
-  defp record_declined(_host_id, command, why) do
+  defp record_declined(_host_id, command, why, _permanence) do
     Logger.warning("The host declined command #{command.id} (#{command.type}): #{why}")
   end
 

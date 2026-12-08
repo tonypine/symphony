@@ -62,13 +62,15 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @doc """
   Whether the QA pass of `issue` goes to a host: `opts[:qa_on_host]` when given, else whether its
   repository's manifest has a product with an app environment
-  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`, through `HostRun.dispatcher/0`). A ticket with no repository stays here.
+  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`, through `HostRun.dispatcher/0`), read in
+  Symphony's clone, made first when it is missing (`clone_if_missing`): this runs in the pass's own
+  task, which may wait on git. A ticket with no repository stays here.
   """
   @spec on_host?(Issue.t(), keyword()) :: boolean()
   def on_host?(%Issue{} = issue, opts) do
     case {Keyword.fetch(opts, :qa_on_host), Keyword.get(opts, :repo_key) || issue.repo_key} do
       {{:ok, on_host?}, _repo_key} -> on_host? == true
-      {:error, repo_key} when is_binary(repo_key) -> HostRun.dispatcher().qa_on_host?(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [])
+      {:error, repo_key} when is_binary(repo_key) -> HostRun.dispatcher().qa_on_host?(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, clone_if_missing: true)
       {:error, _none} -> false
     end
   end
@@ -237,7 +239,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     case {field(payload, :outcome), usage_limit(payload)} do
       {outcome, _limit} when outcome in @unapplied_outcomes ->
         unless HostRun.awaited?(run_id), do: Orchestrator.request_refresh(repo_key, due: :now)
-        :ok = HostRun.notify_end(run_id, {:ended, outcome, field(payload, :error)})
+        :ok = HostRun.notify_end(run_id, HostRun.convert_run_finished_to_run_end(payload))
         :skipped
 
       {_ended, %{} = info} ->

@@ -46,7 +46,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedPullRequestRun do
       Logger.warning("The sandbox of run #{run_id} was not removed reason=#{inspect(reason)}")
     end
 
-    HostRun.notify_end(run_id, if(outcome == "passed", do: :decided, else: {:ended, outcome, error}))
+    HostRun.notify_end(run_id, if(outcome == "passed", do: :decided, else: HostRun.convert_run_finished_to_run_end(payload)))
   end
 
   defp github_opts, do: [gh_runner: Application.get_env(:symphony_elixir, :pull_request_run_gh_runner)]

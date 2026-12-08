@@ -6,7 +6,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
   alias SymphonyElixir.{HostDispatchDouble, Infrastructure, RunStore}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.{Control, HostRun}
+  alias SymphonyElixir.RemoteRuns.{Control, HostRun, Report}
   alias SymphonyElixir.RunKind
 
   setup do
@@ -87,7 +87,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     assert RunStore.get_run_spec("run-refused") == nil
   end
 
-  test "every run a host loses while it refuses runs is held, whichever run's decline came last" do
+  test "every run whose start its host declined for good is held, whichever decline came last; any other loss keeps its own cause" do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
     HostDispatchDouble.place_on(host.id)
@@ -108,14 +108,42 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
       assert Task.await(second, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
     end)
 
-    # A run lost on the host for another cause while it refuses runs is held as well: the gate holds it.
+    # While the host refuses runs, a run lost to a transient decline, or whose runner is gone
+    # mid-run, ends with its own cause: its ticket's gate holds it, not its run's end.
     third = start_run(issue("TP-THIRD", "In Progress"), "run-third")
     assert_receive {:host_dispatched, "run-third", _ticket, :implementation, _spec}, 5_000
     {:ok, third_command} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-third"})
 
     capture_log(fn ->
       assert {:ok, _command} = Control.decline(host.id, third_command, "secret DATABASE_URL: not found")
-      assert Task.await(third, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
+      assert {:raised, %RuntimeError{message: message}} = Task.await(third, 5_000)
+      assert message =~ "host_run_ended"
+      assert message =~ "secret DATABASE_URL: not found"
+    end)
+
+    fourth = start_run(issue("TP-FOURTH", "In Progress"), "run-fourth")
+    assert_receive {:host_dispatched, "run-fourth", _ticket, :implementation, _spec}, 5_000
+
+    capture_log(fn ->
+      assert {:ok, _applied} = Report.lost("run-fourth", "The runner of run run-fourth on host linux-vm is gone.")
+      assert {:raised, %RuntimeError{message: message}} = Task.await(fourth, 5_000)
+      assert message =~ "The runner of run run-fourth on host linux-vm is gone."
+    end)
+  end
+
+  test "a run whose start was declined for good, on a host that takes runs again since, ends lost" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
+    HostDispatchDouble.place_on(host.id)
+
+    task = start_run(issue("TP-LIFTED", "In Progress"), "run-lifted")
+    assert_receive {:host_dispatched, "run-lifted", _ticket, :implementation, _spec}, 5_000
+
+    capture_log(fn ->
+      assert {:ok, _applied} = Report.lost("run-lifted", "Host linux-vm did not start run run-lifted: no runner cache", start_refused: true)
+      assert {:raised, %RuntimeError{message: message}} = Task.await(task, 5_000)
+      assert message =~ "host_run_ended"
+      assert message =~ "no runner cache"
     end)
   end
 

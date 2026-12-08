@@ -67,6 +67,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @default_limits %{cpus: 2, memory_mb: 4096}
   # The largest ticket context a spec carries (`TicketContext.cap/2`).
   @context_max_bytes 4 * 1024 * 1024
+  # How long the poll waits for the repositories' base commits (`read_base_commits/2`).
+  @base_commits_wait_ms 10_000
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
   @typedoc "How the placed host reported it stands with the pinned Claude Code; nil when it reported nothing of it."
@@ -185,10 +187,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Whether `ticket`'s QA pass goes to a host: its repository's manifest, at the base commit, has a
   product with an app environment (`app`) for the QA tools to start and drive. A repository with no
   manifest, or one that cannot be read, keeps QA on the Mac. Option `base_commit`, as `hold/2`'s.
+  Option `clone_if_missing` (`RepoClone.path/2`): the pass's own task makes Symphony's clone first
+  when it is missing (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`), so the pass does not stay on
+  the Mac only because the clone is not made yet; the gate (`hold/2`) only reads it.
   """
   @spec qa_on_host?(ticket(), keyword()) :: boolean()
   def qa_on_host?(%{repo_key: repo_key}, opts \\ []) do
-    with {:ok, clone} <- RepoClone.path(repo_key),
+    with {:ok, clone} <- RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])),
          {:ok, base_commit} <- given_base_commit(opts, clone, Config.base_branch(repo_key)),
          {:ok, %RepoManifest{products: products}} <- manifest(clone, base_commit) do
       Enum.any?(products, &match?(%Product{app: %Product.App{}}, &1))
@@ -241,6 +246,36 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @spec base_commit(String.t()) :: {:ok, String.t()} | {:error, term()}
   def base_commit(repo_key) when is_binary(repo_key) do
     with {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true), do: read_base_commit(clone, Config.base_branch(repo_key))
+  end
+
+  @doc """
+  The base commit of each of `repo_keys` (`base_commit/1`), nil for one that could not be read, as
+  the orchestrator's poll task reads them. Each is read in a task of its own
+  (`SymphonyElixir.TaskSupervisor`), at the same time, and the read waits `wait_ms` at most
+  (`@base_commits_wait_ms` by default): a repository whose clone Symphony is still making then has
+  none this poll, and its clone goes on in its task, so one slow or stuck clone never holds up the
+  poll of the others.
+  """
+  @spec read_base_commits([String.t()], keyword()) :: %{String.t() => String.t() | nil}
+  def read_base_commits(repo_keys, opts \\ []) when is_list(repo_keys) do
+    tasks = Enum.map(repo_keys, &Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> base_commit(&1) end))
+    replies = Task.yield_many(tasks, Keyword.get(opts, :wait_ms, @base_commits_wait_ms))
+
+    repo_keys
+    |> Enum.zip(replies)
+    |> Map.new(fn {repo_key, {task, reply}} ->
+      case reply do
+        {:ok, {:ok, base_commit}} ->
+          {repo_key, base_commit}
+
+        nil ->
+          Task.ignore(task)
+          {repo_key, nil}
+
+        _unread ->
+          {repo_key, nil}
+      end
+    end)
   end
 
   @doc """

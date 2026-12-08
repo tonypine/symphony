@@ -126,7 +126,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     answer
   end
 
-  # One run's reports are applied one batch at a time, Symphony's own ends (`ended/3`) included.
+  # One run's reports are applied one batch at a time, Symphony's own ends (`ended/4`) included.
   defp in_run_lock(run_id, fun), do: :global.trans({{__MODULE__, run_id}, self()}, fun)
 
   defp apply_in_lock(run_id, reports) do
@@ -139,10 +139,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   @doc """
   Ends run `run_id`, whose sandbox is gone with its host (a recreated host VM, a runner gone), as
-  its runner's own end would: `ended/3` with outcome `lost`.
+  its runner's own end would: `ended/4` with outcome `lost`. Option `start_refused: true` marks a
+  run lost because its host's agent declined its start for good
+  (`SymphonyElixir.RemoteRuns.RunnerLoss.start_declined/4`): its ticket is held, not retried
+  (`SymphonyElixir.RemoteRuns.HostRun`).
   """
-  @spec lost(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def lost(run_id, error) when is_binary(run_id) and is_binary(error), do: ended(run_id, "lost", error)
+  @spec lost(String.t(), String.t(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def lost(run_id, error, opts \\ []) when is_binary(run_id) and is_binary(error), do: ended(run_id, "lost", error, opts)
 
   @doc """
   Ends run `run_id`, whose runner cannot report its own end, as that end would: a `run.finished`
@@ -151,27 +154,29 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   forgotten and its ticket's waiting task told. The `seq` it takes is read under the run's lock, so
   a runner's report applied at the same time never takes its place. A run whose spec is gone ended
   already (`{:error, :unknown_run}`, nothing recorded); a run with a spec that Symphony has no
-  record of only has its spec forgotten.
+  record of only has its spec forgotten. Option `start_refused`, as `lost/3`'s.
   """
-  @spec ended(String.t(), String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def ended(run_id, outcome, error) when is_binary(run_id) and outcome in ~w(lost stopped) and is_binary(error) do
+  @spec ended(String.t(), String.t(), String.t(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def ended(run_id, outcome, error, opts \\ []) when is_binary(run_id) and outcome in ~w(lost stopped) and is_binary(error) do
+    payload = if Keyword.get(opts, :start_refused) == true, do: %{"start_refused" => true}, else: %{}
+
     in_run_lock(run_id, fn ->
       case RunStore.get_run_spec(run_id) do
-        %{} -> end_in_lock(run_id, outcome, error)
+        %{} -> end_in_lock(run_id, Map.merge(payload, %{"outcome" => outcome, "error" => error}))
         nil -> {:error, :unknown_run}
         {:error, _reason} = unreadable -> unreadable
       end
     end)
   end
 
-  defp end_in_lock(run_id, outcome, error) do
+  defp end_in_lock(run_id, payload) do
     seq =
       case RunStore.get_run_reports(run_id) do
         %{applied_through: applied} -> applied + 1
         _none -> 1
       end
 
-    report = %{"seq" => seq, "type" => "run.finished", "payload" => %{"outcome" => outcome, "error" => error}}
+    report = %{"seq" => seq, "type" => "run.finished", "payload" => payload}
 
     case apply_in_lock(run_id, [report]) do
       {:error, :unknown_run} ->

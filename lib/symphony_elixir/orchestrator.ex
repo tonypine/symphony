@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
+  alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -1195,10 +1195,11 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A host that refused the run's start holds the ticket at its gate, read from the host's record, so
   # a cycle runs at once and the ticket shows "Host refuses runs" (or goes to another host). A
-  # dispatch that held in a race with the gate (which read the poll's base commit) waits for the
-  # next poll instead, which reads the base again: a cycle now would read the same gate and dispatch
-  # the ticket into the same hold, and that exit counts towards the dispatch-loop guard
-  # (`uncounted_exit?/1`).
+  # dispatch that held in a race with the gate waits for the next poll, or for a run's end that
+  # frees a slot, instead: a cycle now would read the same gate and dispatch the ticket into the
+  # same hold. A race for a host's last slot is routine (the gate does not count the dispatches on
+  # their way), so it counts towards no dispatch loop; a race where the gate and the dispatch read
+  # the clone, the manifest or the base differently does (`uncounted_exit?/1`).
   defp cycle_after_host_hold(%State{} = state, {:start_refused, _host, _why}), do: request_cycle(state)
   defp cycle_after_host_hold(%State{} = state, _hold), do: state
 
@@ -1849,16 +1850,13 @@ defmodule SymphonyElixir.Orchestrator do
     }
   end
 
-  # Runs in the poll task: each repository's base commit, read once for the poll's dispatch gates.
+  # Runs in the poll task: each repository's base commit, read once for the poll's dispatch gates,
+  # every repository at once and for a bounded time (`Dispatcher.read_base_commits/2`). The poll
+  # reads the settings' repositories, so the clone failures of those that left them go with it.
   defp read_base_commits(repos) do
-    Map.new(repos, fn repo ->
-      repo_key = repo_name(repo)
-
-      case Dispatcher.base_commit(repo_key) do
-        {:ok, base_commit} -> {repo_key, base_commit}
-        {:error, _reason} -> {repo_key, nil}
-      end
-    end)
+    repo_keys = Enum.map(repos, &repo_name/1)
+    :ok = CloneFailures.erase_unlisted(repo_keys)
+    Dispatcher.read_base_commits(repo_keys)
   end
 
   # The tick reads its running, watched and operator-stopped tickets from their records, with the
@@ -6509,6 +6507,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
+  defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
 
