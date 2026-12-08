@@ -126,7 +126,7 @@ public struct NumberField: View {
             for: longest, fontSize: size.fontSize, padding: size.padding * DesignTokens.Field.paddingScale)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {

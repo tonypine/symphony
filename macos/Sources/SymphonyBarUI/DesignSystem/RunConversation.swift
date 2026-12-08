@@ -21,7 +21,7 @@ public struct RunConversationView: View {
         _folds = folds
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: Self.entrySpacing) {
@@ -98,7 +98,7 @@ public struct ConversationNote: View {
         markup = RunNote.markup(text)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         ConductorMarkupText(markup: markup, style: .readingCompact)
@@ -130,7 +130,7 @@ public struct ConversationFoldLine: View {
         self.toggle = toggle
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         if gist.count == 0 {
@@ -209,7 +209,7 @@ public struct ConversationFileChip: View {
         self.detail = detail
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         HStack(spacing: 3) {
@@ -247,7 +247,7 @@ public struct ConversationWorkingMark: View {
 
     public init() {}
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {
@@ -280,7 +280,7 @@ public struct ConversationFailureRow: View {
         self.repeats = repeats
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
@@ -355,7 +355,7 @@ public struct ConversationMinuteLine: View {
         self.minute = minute
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         Text(minute)
@@ -390,17 +390,13 @@ struct ConversationActionRows: View {
 /// answer, evidence with its counts, measured values and named pictures, a test-result line, the checks a test proves,
 /// the files and commits a run changed. Drawn from the fact's typed values alone.
 public struct ConversationFact: View {
-    public var componentName = "conversation-fact"
-
     let fact: RunFact
 
     public init(fact: RunFact) {
         self.fact = fact
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         switch fact.kind {
         case let .verdict(verdict):
             ConversationVerdict(verdict: verdict)
@@ -421,8 +417,6 @@ public struct ConversationFact: View {
     }
 }
 
-extension ConversationFact: NamedComponent {}
-
 /// A small capsule in a status's tint: its glyph, a title and, quieter, what it counts or says ("Step 6 evidence 4").
 public struct ConversationFactChip: View {
     public var componentName = "conversation-fact-chip"
@@ -439,7 +433,7 @@ public struct ConversationFactChip: View {
         self.detail = detail
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {
@@ -483,7 +477,7 @@ public struct ConversationVerdict: View {
         self.verdict = verdict
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
@@ -518,7 +512,7 @@ public struct ConversationAnswerMarks: View {
         self.marks = marks
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
@@ -542,7 +536,7 @@ public struct ConversationMeasures: View {
         self.measures = measures
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -589,7 +583,7 @@ public struct ConversationEvidence: View {
         self.pictures = pictures
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
@@ -618,7 +612,7 @@ public struct ConversationPictures: View {
         self.pictures = pictures
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         ThumbnailSet(shots: pictures.map(\.screenshot), size: FindingShot.size, showsLabels: true)
@@ -642,7 +636,7 @@ public struct ConversationTestResultLine: View {
         self.result = result
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let status: DesignTokens.Status = result.isRed ? .problem : .done
@@ -679,7 +673,7 @@ public struct ConversationProvedChecks: View {
         self.checkIDs = checkIDs
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
@@ -717,7 +711,7 @@ public struct ConversationChanges: View {
         self.changes = changes
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {

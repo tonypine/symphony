@@ -52,7 +52,7 @@ public struct SaveBar<Leading: View>: View {
     /// Whether Revert shows: something changed and no save is under way.
     var showsRevert: Bool { changes > 0 && state != .saving }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.SaveBar.self

@@ -133,7 +133,7 @@ public struct ScreenshotRow: View {
         self.width = width
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         ThumbnailSet(shots: shots, size: Self.size, width: width)

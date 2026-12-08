@@ -67,7 +67,7 @@ public struct RunPath: View {
         reading = ConductorPathReading(path)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
@@ -162,7 +162,7 @@ public struct AttemptsList: View {
         self.attempts = attempts
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2 - 2) {
@@ -257,7 +257,7 @@ public struct ExpectedAndActual: View {
         TicketScreenshot(id: artifactID, label: label, path: "api/v1/artifacts/\(artifactID)", available: true)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         EqualPanes(minimum: Self.paneMinimum, gap: DesignTokens.Space.s3 - 2) {
@@ -353,7 +353,7 @@ public struct FindingsLedger: View {
     public static let fixedWord = "Fixed"
     public static let openWord = "Still open"
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2 - 2) {

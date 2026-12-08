@@ -39,8 +39,6 @@ struct ReorderGrip: Shape {
 /// A line's handle: the grip in the tertiary colour; under the pointer secondary on the pressed surface, with the
 /// focus secondary in the focus ring, and in the accent while its line is up.
 public struct ReorderHandleFace: View {
-    public var componentName = "reorder-handle-face"
-
     let lifted: Bool
     let hovered: Bool
     let focused: Bool
@@ -51,9 +49,7 @@ public struct ReorderHandleFace: View {
         self.focused = focused
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let list = DesignTokens.ReorderableList.self
         let shape = RoundedRectangle(cornerRadius: list.handleRadius, style: .continuous)
         ReorderGrip()
@@ -70,8 +66,6 @@ public struct ReorderHandleFace: View {
         return (hovered || focused ? DesignTokens.TextColor.secondary : DesignTokens.TextColor.tertiary).color
     }
 }
-
-extension ReorderHandleFace: NamedComponent {}
 
 /// A line's place: the number in a 20 pt disc on the pressed surface.
 struct ReorderNumber: View {
@@ -192,7 +186,7 @@ public struct ReorderableList<Item: Identifiable, Line: View>: View {
 
     private var pitch: Double { DesignTokens.ReorderableList.pitch(lineHeight) }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let list = DesignTokens.ReorderableList.self
@@ -434,7 +428,7 @@ public struct ReorderLineNote: View {
         self.status = status
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let list = DesignTokens.ReorderableList.self

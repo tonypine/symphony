@@ -29,6 +29,13 @@ test("every method of the protocol is declared, and each unsupported tool gives 
   await assert.rejects(answer({ identity, driver }, { method: "look", params: { crop: { x: 0, y: 0, width: 1, height: 1 } } }), (error) => error.code === "gap");
 });
 
-test("the adapter needs Xcode, the desktop user, Node 22 and both grants on its host", () => {
-  assert.deepEqual(capabilities.requires, { xcode: true, desktop: "symphony-desktop", node: "22", "accessibility-grant": true, "automation-mode-grant": true });
+test("the adapter needs Xcode, the desktop user, Node 22 and its three grants on its host", () => {
+  assert.deepEqual(capabilities.requires, {
+    xcode: true,
+    desktop: "symphony-desktop",
+    node: "22",
+    "accessibility-grant": true,
+    "screen-capture-grant": true,
+    "automation-mode-grant": true,
+  });
 });

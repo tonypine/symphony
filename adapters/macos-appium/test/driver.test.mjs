@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { startedEarly } from "../lib/host.mjs";
+import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -36,7 +36,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = [{ isMain: true }] } = {}) {
+async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true } } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0 };
@@ -50,6 +50,8 @@ async function fixture({ windows = [{ isMain: true }] } = {}) {
       world.alive = false;
     },
     run: async (file, args) => world.ran.push([file, ...args]),
+    grants: async () => recordedGrants,
+    checkScreenCapture,
   };
   const servers = startedEarly(async () => {
     world.serversStarted += 1;
@@ -91,9 +93,18 @@ test("a target without a bundle id is invalid", async () => {
 test("without Accessibility the start is an environment_fault naming the grant", async () => {
   const { driver } = await fixture({ windows: [{ isMain: null }] });
   await assert.rejects(driver.start({ target }), (error) => {
-    assert.deepEqual([error.code, error.grant], ["environment_fault", "accessibility"]);
+    assert.deepEqual([error.code, error.grant], ["environment_fault", "accessibility-grant"]);
     return true;
   });
+});
+
+test("without Screen Recording the start is an environment_fault naming the grant, before any session", async () => {
+  const { driver, world } = await fixture({ recordedGrants: { "screen-capture": { unknown: "authorization denied" } } });
+  await assert.rejects(driver.start({ target }), (error) => {
+    assert.deepEqual([error.code, error.grant], ["environment_fault", "screen-capture-grant"]);
+    return true;
+  });
+  assert.deepEqual(world.sessions, [], "no session, so no blank picture");
 });
 
 test("an element found is clicked by its id; after a view change its handle is stale", async () => {

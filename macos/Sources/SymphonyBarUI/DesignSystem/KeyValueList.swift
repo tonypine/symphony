@@ -53,7 +53,7 @@ public struct KeyValueList<Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.KeyValue.groupHeadingGap) {
@@ -94,7 +94,7 @@ public struct KeyValueGroups<Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.KeyValue.groupGap) { content }
@@ -121,7 +121,7 @@ public struct KeyValueRow<Value: View>: View {
         self.value = value()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         if !leftOut { row }
@@ -184,7 +184,7 @@ public struct KeyValueText: View {
         self.text = text
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         Text(text).textSelection(.enabled)
@@ -215,7 +215,7 @@ public struct KeyValuePath: View {
         _copied = State(initialValue: copied)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.KeyValue.valueGap) {

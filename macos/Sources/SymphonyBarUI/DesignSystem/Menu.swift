@@ -289,7 +289,7 @@ public struct MenuList: View {
 
     private var showsChecks: Bool { items.contains { $0.checked != nil } }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let menu = DesignTokens.Menu.self

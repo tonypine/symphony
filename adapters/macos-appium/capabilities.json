@@ -30,5 +30,5 @@
     "ui_look.crop": { "status": "unsupported", "reason": "the picture is the whole screen; crop it from the tree's frames" },
     "ui_look.app_report": { "status": "supported" }
   },
-  "requires": { "xcode": true, "desktop": "symphony-desktop", "node": "22", "accessibility-grant": true, "automation-mode-grant": true }
+  "requires": { "xcode": true, "desktop": "symphony-desktop", "node": "22", "accessibility-grant": true, "screen-capture-grant": true, "automation-mode-grant": true }
 }

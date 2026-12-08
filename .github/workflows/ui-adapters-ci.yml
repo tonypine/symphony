@@ -124,9 +124,10 @@ jobs:
 
   # The macOS adapter drives a real app on a desktop: it runs on the self-hosted ci-macos VM, whose
   # runners share one login session, so the suite holds the desktop lock (scripts/ci/desktop-lock.sh).
-  # WebDriverAgentMac, Automation Mode and the Accessibility grant are the VM's provisioning
-  # (scripts/qa-vm/provision.sh --appium-mac2), never this job's: a missing one fails the preflight
-  # at once, naming it, before the lock is taken. No other job needs them.
+  # WebDriverAgentMac, Automation Mode and the Accessibility and Screen Recording grants are the VM's
+  # provisioning (scripts/qa-vm/provision.sh --appium-mac2), never this job's: a missing one, or one
+  # provisioning could not read, fails the preflight at once, naming it, before the lock is taken.
+  # No other job needs them.
   macos-appium:
     name: "ui adapters (macos: appium)"
     needs: changes
@@ -168,10 +169,17 @@ jobs:
             echo "::error::WebDriverAgentMac $version is not built at /opt/symphony/wda-mac/$version: $provision"
             exit 1
           fi
-          if ! automationmodetool | grep -Eq 'does not require|is enabled'; then
+          if ! automationmodetool 2>&1 | sh ../../scripts/qa-vm/provision.sh --automation-mode-free; then
             echo "::error::grant automation-mode: Automation Mode needs a password on this VM: $provision"
             exit 1
           fi
+          for grant in accessibility screen-capture; do
+            state=$(node -p "JSON.stringify(require('/var/db/symphony-agent/grants.json')['$grant'] ?? false)" 2>&1 || true)
+            if [ "$state" != true ]; then
+              echo "::error::grant $grant is $state in /var/db/symphony-agent/grants.json: $provision, or give it by hand and run provision.sh --record-grant $grant"
+              exit 1
+            fi
+          done
 
       - name: Install the adapter
         working-directory: adapters/macos-appium

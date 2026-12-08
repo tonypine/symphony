@@ -100,7 +100,7 @@ public struct WindowBar<Switch: View, Results: View>: View {
         self.findResults = findResults()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.WindowBar.self
@@ -174,8 +174,6 @@ extension WindowBar: NamedComponent {}
 /// and the status line under it (TP-1498). Solid under Reduce Transparency and offscreen, which draws no material.
 /// `dragsWindow` makes its empty room a title bar.
 public struct BarGlass: View {
-    public var componentName = "bar-glass"
-
     let glass: DesignTokens.Glass
     let dragsWindow: Bool
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
@@ -186,9 +184,7 @@ public struct BarGlass: View {
         self.dragsWindow = dragsWindow
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         if offscreenSnapshot || reduceTransparency {
             Rectangle().fill(glass.solid.color)
         } else {
@@ -200,8 +196,6 @@ public struct BarGlass: View {
         }
     }
 }
-
-extension BarGlass: NamedComponent {}
 
 extension WindowBar where Switch == EmptyView {
     /// A bar without Work's switch.

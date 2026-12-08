@@ -35,4 +35,46 @@ defmodule SymphonyElixir.QaVmProvisionTest do
     assert File.read!(Path.join(adapter, "lib/host.mjs")) =~ ~s(WDA_ROOT = "/opt/symphony/wda-mac/#{version}")
     assert {_usage, 2} = System.cmd("sh", [@script, "--appium-mac2"], stderr_to_stdout: true)
   end
+
+  # automationmodetool prints its state in capitals on some releases, in lowercase on others.
+  test "Automation Mode needs no password when the tool says so, in either case" do
+    free = [
+      "Automation Mode is disabled.\nThis device DOES NOT REQUIRE user authentication to enable Automation Mode.\n",
+      "Automation Mode is disabled.\nThis device does not require user authentication to enable Automation Mode.\n",
+      "Automation Mode is ENABLED.\n"
+    ]
+
+    for answer <- free do
+      assert {_out, 0} = automation_mode_free(answer)
+    end
+
+    assert {_out, 1} = automation_mode_free("Automation Mode is disabled.\nThis device REQUIRES user authentication to enable Automation Mode.\n")
+  end
+
+  test "a grant given by hand is recorded only under a grant's name, on a host" do
+    assert {_usage, 2} = System.cmd("sh", [@script, "--record-grant", "accessibility"], stderr_to_stdout: true)
+    assert {error, 2} = System.cmd("sh", [@script, "--record-grant", "camera", "admin@vm"], stderr_to_stdout: true)
+    assert error =~ "--record-grant takes accessibility, screen-capture or automation-mode"
+  end
+
+  test "the adapter's grants are recorded as known or unknown, never overwritten whole" do
+    script = File.read!(@script)
+
+    assert script =~ "for grant in accessibility screen-capture; do"
+    assert script =~ "kTCCServiceScreenCapture"
+    assert script =~ ~s(grants[grant] = state === "unknown" ? { unknown: reason } : state === "true";)
+    tcc_grant = script |> String.split("\ntcc_grant() {") |> Enum.at(1) |> String.split("\n}\n") |> hd()
+    refute tcc_grant =~ "2>/dev/null", "a TCC database that can't be read is told apart from a missing grant"
+  end
+
+  defp automation_mode_free(answer) do
+    file = Path.join(System.tmp_dir!(), "automation-mode-#{System.unique_integer([:positive])}.txt")
+    File.write!(file, answer)
+
+    try do
+      System.cmd("sh", ["-c", ~s(sh "$0" --automation-mode-free < "$1"), @script, file])
+    after
+      File.rm(file)
+    end
+  end
 end

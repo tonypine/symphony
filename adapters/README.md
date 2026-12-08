@@ -79,7 +79,8 @@ adapter is done when the whole suite passes.
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`), built and registered with Launch Services on a Mac
 provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
-`/opt/symphony/wda-mac/<version>`, Automation Mode without a password, the Accessibility grant), on
+`/opt/symphony/wda-mac/<version>` signed with the host's own certificate, Automation Mode without a
+password, the Accessibility and Screen Recording grants), on
 the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
 
 ## A desktop adapter on a host
@@ -89,8 +90,11 @@ An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as th
 anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
 pass's sessions) until its last session closes, crashes or the run stops. What it writes under
 `UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
-(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as a
-capability (`accessibility-grant`), so placement sends the run only where its adapter's grants are.
+(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as given in
+`/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
+run only where its adapter's grants are. A grant provisioning could not read (the TCC database
+behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
+recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`.
 
 ## Ship it
 

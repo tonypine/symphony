@@ -130,7 +130,7 @@ public struct ImageViewerView: View {
         self.close = close
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         ImageViewerBody(model: $session.model, images: session.images, close: close)
@@ -154,7 +154,7 @@ public struct ImageViewerPage: View {
         self.size = size
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         ImageViewerBody(model: .constant(model), images: images, canvasSize: ImageViewerBody.canvasSize(in: size, isSet: model.isSet), close: {})

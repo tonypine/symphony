@@ -206,7 +206,7 @@ func TestAMacHostOffersItsXcodeDesktopUserNodeAndRecordedGrants(t *testing.T) {
 		_ = os.MkdirAll(bin, 0o755)
 		_ = os.WriteFile(filepath.Join(bin, "node"), nil, 0o755)
 	}
-	_ = os.WriteFile(f.driver.GrantsFile, []byte(`{"accessibility":true,"automation-mode":true,"screen-recording":false,"Bad Name":true}`), 0o644)
+	_ = os.WriteFile(f.driver.GrantsFile, []byte(`{"accessibility":true,"automation-mode":true,"screen-capture":{"unknown":"the system TCC database can't be read here"},"camera":false,"Bad Name":true}`), 0o644)
 
 	want := map[string]string{
 		"xcode": "26.1", "desktop": "symphony-desktop", "node": "22",

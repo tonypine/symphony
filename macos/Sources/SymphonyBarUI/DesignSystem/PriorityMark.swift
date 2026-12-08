@@ -16,7 +16,7 @@ public struct PriorityMark: View {
     /// What VoiceOver reads.
     public var accessibilityText: String { "Priority: \(word)" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {

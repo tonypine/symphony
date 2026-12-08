@@ -1,11 +1,12 @@
 // What the adapter starts on the Mac besides the app: WebDriverAgentMac (the XCTest runner that
-// drives the app, prebuilt once at a pinned path so its code signature, and the Accessibility
-// grant given to it, never change) and the Appium server with the Mac2 driver, which talks to it.
+// drives the app, prebuilt once at a pinned path and signed with the host's own certificate, so the
+// Accessibility and Screen Recording grants pinned to its signature hold) and the Appium server
+// with the Mac2 driver, which talks to it.
 // Both bind the loopback, on ports free at start, and live in this process's group, so they end
 // with the adapter. The grants they need are checked first: one missing is an environment_fault
 // naming it, never a hang.
 import { execFile, spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { AdapterError } from "./errors.mjs";
@@ -16,6 +17,9 @@ export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
 const STARTUP_TIMEOUT_MS = 90_000;
 const POLL_MS = 500;
 const PROVISION = "provision it with scripts/qa-vm/provision.sh";
+// The grants the host's provisioning recorded (scripts/qa-vm/provision.sh): each true, false, or
+// {"unknown": <why>} when it could not read the system TCC database.
+export const GRANTS_FILE = "/var/db/symphony-agent/grants.json";
 
 export function freePort() {
   return new Promise((resolve, reject) => {
@@ -52,7 +56,32 @@ export async function checkAutomationMode(runTool = run) {
     "environment_fault",
     `Automation Mode needs a password on this Mac (automationmodetool: ${answer.trim() || "no answer"}); ` +
       `run automationmodetool enable-automationmode-without-authentication, or ${PROVISION}`,
-    "automation-mode",
+    "automation-mode-grant",
+  );
+}
+
+export async function grants(file = GRANTS_FILE) {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+// Without Screen Recording, WebDriverAgentMac's screenshots come back with no error but show only
+// the desktop: the app's windows are not drawn. Nothing in the picture says so, so the grant is
+// read from what the host's provisioning recorded, and a session never starts without it.
+export function checkScreenCapture(recorded) {
+  const state = recorded?.["screen-capture"];
+  if (state === true) return;
+  const why =
+    state?.unknown !== undefined
+      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run provision.sh --record-grant screen-capture`
+      : PROVISION;
+  throw new AdapterError(
+    "environment_fault",
+    `WebDriverAgentMac has no Screen Recording grant on this Mac, so its pictures would show only the desktop: ${why}`,
+    "screen-capture-grant",
   );
 }
 

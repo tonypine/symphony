@@ -47,7 +47,7 @@ public struct TokenLine: View {
         (shown.map { "\($0.name) \($0.value)" } + [totalText]).joined(separator: ", ")
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self

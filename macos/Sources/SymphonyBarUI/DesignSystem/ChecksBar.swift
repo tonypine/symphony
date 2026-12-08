@@ -18,7 +18,7 @@ public struct ChecksBar: View {
     /// "5 of 9 checks proved".
     public var text: String { DesignTokens.HomeQueue.checks(proved: proved, total: total) }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self

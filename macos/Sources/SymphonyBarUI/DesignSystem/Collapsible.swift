@@ -77,7 +77,7 @@ public struct CollapsibleHead<Title: View>: View {
         drawnAs ?? DesignTokens.Interaction(hovered: hovered && enabled, pressed: pressed && enabled, focused: focused)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         face
@@ -178,8 +178,6 @@ extension CollapsibleHead: NamedComponent {}
 /// A fold's body: there while `expanded`, gone while folded. Open it inside `withAnimation(Collapsible.opening)` and
 /// its height grows on `motion.standard`; give its rows `.foldRow(_:)` and they fade down into place one after another.
 public struct FoldBody<Content: View>: View {
-    public var componentName = "fold-body"
-
     let expanded: Bool
     let content: Content
 
@@ -188,9 +186,7 @@ public struct FoldBody<Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         if expanded {
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,8 +194,6 @@ public struct FoldBody<Content: View>: View {
         }
     }
 }
-
-extension FoldBody: NamedComponent {}
 
 /// The fold's animations, for whoever toggles a fold.
 public enum FoldMotion {
@@ -265,7 +259,7 @@ public struct CollapsibleCard<Title: View, Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: 0) {

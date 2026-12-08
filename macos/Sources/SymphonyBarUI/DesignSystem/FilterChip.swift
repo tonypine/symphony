@@ -37,7 +37,7 @@ public struct FilterChip: View {
     /// What the chip reads: "Epic is Phase 3b".
     public var words: String { "\(field) \(value)" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let field = field

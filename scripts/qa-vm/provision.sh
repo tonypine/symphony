@@ -36,14 +36,19 @@
 #     symphony-desktop: QA passes run their app and driver in its desktop session.
 #   * The macOS UI adapter's host (adapters/macos-appium, Appium's Mac2 driver): Node 22 in mise's
 #     shared installs (/usr/local/share/mise, where the host agent finds the adapter's Node);
-#     WebDriverAgentMac built once, from the Mac2 driver the adapter pins, at
-#     /opt/symphony/wda-mac/<version> (never rebuilt, so its code signature, and the grant that
-#     names it, never change); the Accessibility grant in the system TCC database for its runner
+#     Automation Mode without authentication; WebDriverAgentMac built once, from the Mac2 driver the
+#     adapter pins, at /opt/symphony/wda-mac/<version>, and signed with the VM's own code-signing
+#     certificate ("Symphony WebDriverAgent signing", self-signed, made once in the System keychain),
+#     so its designated requirement names that certificate, not one build, and survives a rebuild;
+#     the Accessibility and Screen Recording grants in the system TCC database for its runner
 #     (WebDriverAgentRunner-Runner.app) and for Xcode Helper, each pinned to the binary's own
-#     designated requirement; and /var/db/symphony-agent/grants.json, the grants the host agent
-#     offers as capabilities (`accessibility-grant`, `automation-mode-grant`), so placement sends
-#     macOS UI sessions only to a host that has them. `--appium-mac2` runs this part alone, on a
-#     Mac that only runs the adapter (the CI VM ci-macos).
+#     designated requirement (without Screen Recording its screenshots show only the desktop); and
+#     /var/db/symphony-agent/grants.json, the grants the host agent offers as capabilities
+#     (`accessibility-grant`, `screen-capture-grant`, `automation-mode-grant`), so placement sends
+#     macOS UI sessions only to a host that has them. Each grant is recorded as true, false, or
+#     {"unknown": <why>} when the TCC database can't be read here (SIP): a grant then given by hand
+#     in System Settings is recorded with `--record-grant <grant>`. `--appium-mac2` runs this part
+#     alone, on a Mac that only runs the adapter (the CI VM ci-macos).
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
 # so a non-login SSH shell (the one the QA build and the QA host check run in) finds it. Running it
@@ -57,13 +62,15 @@
 # Usage:
 #   scripts/qa-vm/provision.sh [--go-version 1.26] admin@<host>
 #   scripts/qa-vm/provision.sh --appium-mac2 admin@<host>
+#   scripts/qa-vm/provision.sh --record-grant <accessibility|screen-capture|automation-mode> admin@<host>
 #   scripts/qa-vm/provision.sh --desktop-pf-rules
+#   automationmodetool | scripts/qa-vm/provision.sh --automation-mode-free
 #
 # Exit status: 0 provisioned, 1 a step failed, 2 a bad argument, 3 the VM holds push credentials.
 set -eu
 
 usage() {
-  echo "usage: $0 [--go-version <major.minor[.patch]> | --appium-mac2] <user@host> | --desktop-pf-rules" >&2
+  echo "usage: $0 [--go-version <major.minor[.patch]> | --appium-mac2 | --record-grant <grant>] <user@host> | --desktop-pf-rules | --automation-mode-free" >&2
   exit 2
 }
 
@@ -78,6 +85,18 @@ desktop_pf_rules() {
 pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
 block return out quick proto { tcp udp } from any to any user symphony-desktop
 RULES
+}
+
+# Whether automationmodetool's answer (on stdin) says Automation Mode needs no password: it is on,
+# or it needs no authentication to turn on. The tool prints the state in capitals on some releases
+# ("DOES NOT REQUIRE user authentication"), so the match ignores case.
+automation_mode_free() {
+  grep -Eqi 'automation mode is enabled|does not require user authentication'
+}
+
+# The grants a host can record (grants.json's keys).
+valid_grant() {
+  case "$1" in accessibility | screen-capture | automation-mode) return 0 ;; *) return 1 ;; esac
 }
 
 # -- On the VM ---------------------------------------------------------------------------------
@@ -134,12 +153,7 @@ desktop_user() {
     sudo -n DevToolsSecurity -enable >/dev/null
     note_installed "developer mode"
   fi
-  if automationmodetool 2>/dev/null | grep -q 'does not require'; then
-    note_skipped "UI automation without authentication" "on"
-  else
-    sudo -n automationmodetool enable-automationmode-without-authentication >/dev/null 2>&1 || true
-    note_installed "UI automation without authentication"
-  fi
+  automation_mode
 
   # The runner is signed ad hoc, so its code changes with every build: the grant names its bundle
   # identifier, which is the window tests' own.
@@ -162,16 +176,31 @@ desktop_user() {
   desktop_qa_folder "$user"
 }
 
-# The macOS UI adapter's host (adapters/macos-appium): Node, WebDriverAgentMac built once at a pinned
-# path, the Accessibility grants its runner and Xcode Helper need, and the grants file the host
-# agent offers as capabilities. Each step is skipped when it is already done.
+# Automation Mode without authentication, which XCTest runners (the window tests', WebDriverAgentMac)
+# need to drive the desktop with no one there to type a password.
+automation_mode() {
+  if automationmodetool 2>&1 | automation_mode_free; then
+    note_skipped "UI automation without authentication" "on"
+  else
+    sudo -n automationmodetool enable-automationmode-without-authentication >/dev/null 2>&1 || true
+    if automationmodetool 2>&1 | automation_mode_free; then
+      note_installed "UI automation without authentication"
+    else
+      echo "note: automationmodetool still asks for authentication: $(automationmodetool 2>&1 | tr '\n' ' ')"
+    fi
+  fi
+}
+
+# The macOS UI adapter's host (adapters/macos-appium): Node, Automation Mode, WebDriverAgentMac built
+# once at a pinned path and signed with the VM's own certificate, the grants its runner and Xcode
+# Helper need, and the grants file the host agent offers as capabilities. Each step is skipped when
+# it is already done.
 appium_mac2() {
   # adapters/macos-appium/package.json pins appium-mac2-driver at this version, and its
   # lib/host.mjs reads WebDriverAgentMac from this path.
   mac2_version=5.3.0
   wda=/opt/symphony/wda-mac/$mac2_version
   node_major=22
-  mise_shared=/usr/local/share/mise
 
   if ls -d "$mise_shared/installs/node/$node_major".* >/dev/null 2>&1; then
     note_skipped "Node $node_major (mise shared)" "present"
@@ -183,6 +212,8 @@ appium_mac2() {
   fi
   node_bin=$(ls -d "$mise_shared/installs/node/$node_major".*/bin | sort -V | tail -1)
 
+  automation_mode
+
   runner_app="$wda/Build/Products/Debug/WebDriverAgentRunner-Runner.app"
   if [ -d "$runner_app" ] && ls "$wda"/Build/Products/*.xctestrun >/dev/null 2>&1; then
     note_skipped "WebDriverAgentMac $mac2_version" "built at $wda"
@@ -192,7 +223,7 @@ appium_mac2() {
     tar -xzf "$work/appium-mac2-driver-$mac2_version.tgz" -C "$work"
     sudo -n mkdir -p "$wda"
     sudo -n chown "$(id -un)" "$wda"
-    # Signed ad hoc, once: the grant below names this build's designated requirement.
+    # Built ad hoc, then signed below with the VM's certificate.
     xcodebuild build-for-testing -quiet \
       -project "$work/package/WebDriverAgentMac/WebDriverAgentMac.xcodeproj" -scheme WebDriverAgentRunner \
       -destination platform=macOS -derivedDataPath "$wda" \
@@ -202,30 +233,90 @@ appium_mac2() {
     sudo -n chmod -R go+rX "$wda"
     note_installed "WebDriverAgentMac $mac2_version at $wda"
   fi
+  wda_signed "$runner_app"
 
   helper="$(xcode-select -p)/../Applications/Xcode Helper.app"
-  granted=true
-  for app in "$runner_app" "$helper"; do
-    tcc_grant kTCCServiceAccessibility "$app" || granted=false
+  for grant in accessibility screen-capture; do
+    case "$grant" in
+      accessibility) service=kTCCServiceAccessibility ;;
+      screen-capture) service=kTCCServiceScreenCapture ;;
+    esac
+    state=true
+    reason=""
+    for app in "$runner_app" "$helper"; do
+      tcc_grant "$service" "$app"
+      case "$tcc_state" in
+        unknown) state=unknown reason=$tcc_reason ;;
+        false) [ "$state" = unknown ] || state=false ;;
+      esac
+    done
+    write_grant "$grant" "$state" "$reason"
   done
 
-  automation=false
-  if automationmodetool 2>/dev/null | grep -q 'does not require'; then automation=true; fi
-
-  grants="{\"accessibility\":$granted,\"automation-mode\":$automation}"
-  if [ "$(sudo -n cat /var/db/symphony-agent/grants.json 2>/dev/null)" = "$grants" ]; then
-    note_skipped "grants file" "$grants"
+  if automationmodetool 2>&1 | automation_mode_free; then
+    write_grant automation-mode true
   else
-    sudo -n mkdir -p /var/db/symphony-agent
-    printf '%s' "$grants" | sudo -n tee /var/db/symphony-agent/grants.json >/dev/null
-    sudo -n chmod 644 /var/db/symphony-agent/grants.json
-    note_installed "grants file $grants"
+    write_grant automation-mode false
   fi
 }
 
+# The name of the VM's own code-signing certificate, which WebDriverAgentMac is signed with.
+wda_signing_name="Symphony WebDriverAgent signing"
+system_keychain=/Library/Keychains/System.keychain
+
+# Signs the app at <path> with the VM's own certificate (made once, self-signed, in the System
+# keychain), so its designated requirement names the certificate's leaf, which a rebuild keeps, and
+# the grants pinned to it hold across rebuilds. Skipped when it is already signed with it.
+wda_signed() {
+  app=$1
+  if codesign -dvv "$app" 2>&1 | grep -qF "Authority=$wda_signing_name"; then
+    note_skipped "WebDriverAgentMac signature" "$wda_signing_name"
+    return
+  fi
+  identity=$(signing_identity)
+  if [ -z "$identity" ]; then
+    work=$(mktemp -d)
+    cat > "$work/certificate.cnf" <<CONFIG
+[req]
+distinguished_name = name
+prompt = no
+x509_extensions = extensions
+[name]
+CN = $wda_signing_name
+[extensions]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+CONFIG
+    # A password made here for the import only, never printed.
+    password=$(openssl rand -hex 24)
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$work/certificate.cnf" \
+      -keyout "$work/key.pem" -out "$work/certificate.pem" >/dev/null 2>&1
+    /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/certificate.pem" -out "$work/identity.p12" \
+      -passout "pass:$password" >/dev/null 2>&1
+    sudo -n security import "$work/identity.p12" -k "$system_keychain" -P "$password" -T /usr/bin/codesign >/dev/null
+    unset password
+    rm -rf "$work"
+    identity=$(signing_identity)
+    [ -n "$identity" ] || { echo "error: the code-signing certificate \"$wda_signing_name\" was not imported" >&2; exit 1; }
+    note_installed "code-signing certificate \"$wda_signing_name\" in the System keychain"
+  fi
+  # Signed by its certificate's hash: a self-signed certificate is not trusted, which signing allows.
+  sudo -n codesign --force --deep --sign "$identity" --keychain "$system_keychain" \
+    --preserve-metadata=identifier,entitlements "$app" >/dev/null 2>&1
+  note_installed "WebDriverAgentMac signed with \"$wda_signing_name\""
+}
+
+# The SHA-1 of the VM's own code-signing identity, empty when there is none.
+signing_identity() {
+  sudo -n security find-identity -p codesigning "$system_keychain" 2>/dev/null |
+    awk -v name="\"$wda_signing_name\"" 'index($0, name) { print $2; exit }'
+}
+
 # Grants <service> to the app at <path> in the system TCC database, pinned to the app's own
-# designated requirement (`codesign -d -r-`), so the grant holds only for that build. Fails (status
-# 1) when the database can't be written here.
+# designated requirement (`codesign -d -r-`). Sets tcc_state: true when it is granted (or was just
+# granted), false when the database reads but refuses the write, unknown (tcc_reason, why) when the
+# database can't be read here, so a grant given by hand can't be seen.
 tcc_grant() {
   service=$1
   app=$2
@@ -236,13 +327,80 @@ tcc_grant() {
   printf '%s\n' "$requirement" | csreq -r- -b "$csreq_file"
   csreq=$(xxd -p "$csreq_file" | tr -d '\n')
   rm -f "$csreq_file"
-  if sudo -n sqlite3 "$tcc" "SELECT 1 FROM access WHERE service = '$service' AND client = '$client' AND auth_value = 2 AND hex(csreq) = upper('$csreq')" 2>/dev/null | grep -q 1; then
+  tcc_reason=""
+  if ! granted=$(sudo -n sqlite3 "$tcc" "SELECT 1 FROM access WHERE service = '$service' AND client = '$client' AND auth_value = 2 AND hex(csreq) = upper('$csreq')" 2>&1); then
+    tcc_state=unknown
+    tcc_reason="the system TCC database can't be read here: $(printf '%s' "$granted" | head -1)"
+    echo "note: $tcc_reason. Grant $service to $app by hand in System Settings, then record it: provision.sh --record-grant <grant> <host>"
+  elif [ "$granted" = 1 ]; then
+    tcc_state=true
     note_skipped "$service for $client" "granted"
-  elif sudo -n sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$client', 0, 2, 4, 1, X'$csreq', 0, CAST(strftime('%s', 'now') AS INTEGER))" 2>/dev/null; then
+  elif refused=$(sudo -n sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$client', 0, 2, 4, 1, X'$csreq', 0, CAST(strftime('%s', 'now') AS INTEGER))" 2>&1); then
+    tcc_state=true
     note_installed "$service for $client"
   else
-    echo "note: the system TCC database can't be written here (SIP); grant $service to $app by hand in System Settings"
-    return 1
+    tcc_state=false
+    echo "note: the system TCC database refused the grant ($(printf '%s' "$refused" | head -1)); grant $service to $app by hand in System Settings, then record it: provision.sh --record-grant <grant> <host>"
+  fi
+}
+
+# Records <grant> in grants.json as <state> (true, false, or unknown with <reason>), keeping the
+# file's other grants.
+write_grant() {
+  grants_file=/var/db/symphony-agent/grants.json
+  current=$(sudo -n cat "$grants_file" 2>/dev/null || true)
+  # shellcheck disable=SC2016
+  next=$(printf '%s' "$current" | "$node_bin/node" -e '
+    let text = "";
+    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
+      let grants = {};
+      try { grants = JSON.parse(text); } catch {}
+      const [grant, state, reason] = process.argv.slice(1);
+      grants[grant] = state === "unknown" ? { unknown: reason } : state === "true";
+      process.stdout.write(JSON.stringify(grants));
+    });' "$1" "$2" "${3:-}")
+  if [ "$next" = "$current" ]; then
+    note_skipped "grant $1" "$2"
+  else
+    sudo -n mkdir -p "$(dirname "$grants_file")"
+    printf '%s' "$next" | sudo -n tee "$grants_file" >/dev/null
+    sudo -n chmod 644 "$grants_file"
+    note_installed "grant $1: $2${3:+ ($3)}"
+  fi
+}
+
+# Records a grant given by hand in System Settings, once checked where it can be: Automation Mode by
+# automationmodetool, a TCC grant in the system TCC database when it can be read here. When it
+# can't (SIP), the operator's word is recorded: the adapter checks Accessibility itself at each
+# start, and a session's screenshots show what Screen Recording gives.
+record_grant() {
+  grant=$1
+  node_bin=$(ls -d "$mise_shared"/installs/node/*/bin 2>/dev/null | sort -V | tail -1)
+  [ -n "$node_bin" ] || { echo "error: no Node in $mise_shared; run provision.sh --appium-mac2 first" >&2; exit 1; }
+  case "$grant" in
+    automation-mode)
+      if automationmodetool 2>&1 | automation_mode_free; then
+        write_grant automation-mode true
+      else
+        echo "error: automationmodetool still asks for authentication; run automationmodetool enable-automationmode-without-authentication" >&2
+        exit 1
+      fi
+      return
+      ;;
+    accessibility) service=kTCCServiceAccessibility ;;
+    screen-capture) service=kTCCServiceScreenCapture ;;
+  esac
+  tcc="/Library/Application Support/com.apple.TCC/TCC.db"
+  if rows=$(sudo -n sqlite3 "$tcc" "SELECT client FROM access WHERE service = '$service' AND auth_value = 2" 2>&1); then
+    if printf '%s\n' "$rows" | grep -qx 'io.appium.WebDriverAgentRunner.xctrunner'; then
+      write_grant "$grant" true
+    else
+      echo "error: the system TCC database has no $service grant for WebDriverAgentRunner; give it in System Settings first" >&2
+      exit 1
+    fi
+  else
+    echo "note: the system TCC database can't be read here ($(printf '%s' "$rows" | head -1)); recording the grant given by hand"
+    write_grant "$grant" true
   fi
 }
 
@@ -302,7 +460,8 @@ desktop_qa_folder() {
 
 remote() {
   go_version=$1
-  only_appium_mac2=$2
+  mode=$2
+  grant=$3
   installed=""
   skipped=""
   note_installed() { installed="$installed $1"; echo "installed: $1"; }
@@ -333,13 +492,16 @@ remote() {
   export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
   export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
   sudo -n mkdir -p /usr/local/bin
+  mise_shared=/usr/local/share/mise
 
-  if [ "$only_appium_mac2" = true ]; then
-    appium_mac2
-    echo "installed:${installed:- nothing}"
-    echo "skipped:${skipped:- nothing}"
-    return
-  fi
+  case "$mode" in
+    appium-mac2 | record-grant)
+      if [ "$mode" = appium-mac2 ]; then appium_mac2; else record_grant "$grant"; fi
+      echo "installed:${installed:- nothing}"
+      echo "skipped:${skipped:- nothing}"
+      return
+      ;;
+  esac
 
   # Links /usr/local/bin/<name> to <target> unless it already points there.
   link() {
@@ -443,19 +605,27 @@ if [ "${1:-}" = "--desktop-pf-rules" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "--automation-mode-free" ]; then
+  [ $# -eq 1 ] || usage
+  automation_mode_free
+  exit $?
+fi
+
 if [ "${1:-}" = "--remote" ]; then
-  [ $# -eq 3 ] || usage
+  [ $# -eq 4 ] || usage
   # The rest of this script is still on stdin, so nothing it runs may read stdin.
-  remote "$2" "$3" < /dev/null
+  remote "$2" "$3" "$4" < /dev/null
   exit 0
 fi
 
 go_version=1.26
-only_appium_mac2=false
+mode=full
+grant=""
 while [ $# -gt 1 ]; do
   case "$1" in
     --go-version) [ $# -ge 3 ] || usage; go_version=$2; shift 2 ;;
-    --appium-mac2) only_appium_mac2=true; shift ;;
+    --appium-mac2) mode=appium-mac2; shift ;;
+    --record-grant) [ $# -ge 3 ] || usage; mode=record-grant; grant=$2; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -463,12 +633,16 @@ done
 host=$1
 case "$host" in -* | "") usage ;; esac
 valid_go_version "$go_version" || { echo "error: --go-version takes a Go release such as 1.26 or 1.26.1" >&2; exit 2; }
+if [ "$mode" = record-grant ] && ! valid_grant "$grant"; then
+  echo "error: --record-grant takes accessibility, screen-capture or automation-mode" >&2
+  exit 2
+fi
 
 ssh_opts="-o ForwardAgent=no -o ClearAllForwardings=yes"
 # shellcheck disable=SC2086
-ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$only_appium_mac2" < "$0"
+ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$mode" "$grant" < "$0"
 
-if [ "$only_appium_mac2" = true ]; then
+if [ "$mode" != full ]; then
   # shellcheck disable=SC2086
   ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-agent/grants.json; echo'
   exit 0

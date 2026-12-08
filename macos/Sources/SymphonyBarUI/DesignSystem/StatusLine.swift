@@ -24,7 +24,7 @@ public struct StatusLine<Dispatch: View>: View {
         self.dispatch = dispatch()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.StatusLine.self
@@ -114,7 +114,7 @@ public struct DispatchStatusControl: View {
         self.action = action
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         Button(action: action) {

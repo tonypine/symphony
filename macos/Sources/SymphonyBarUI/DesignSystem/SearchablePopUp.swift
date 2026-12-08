@@ -71,7 +71,7 @@ public struct SearchablePopUp<Value: Hashable>: View {
 
     private var shown: String { choices.first { $0.value == selection }?.title ?? "" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let control = DesignTokens.SearchableList.control

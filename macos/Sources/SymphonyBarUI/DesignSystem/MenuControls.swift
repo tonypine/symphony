@@ -20,8 +20,6 @@ public enum MenuControlContent: Equatable {
 /// value may be an identifier, in the mono face (`monoValue`), or come from a default, in the tertiary colour at the
 /// regular weight (`inheritedValue`), as the Searchable pop-up draws them.
 public struct MenuControlFace: View {
-    public var componentName = "menu-control-face"
-
     let content: MenuControlContent
     var size: DesignTokens.Control
     var quiet: Bool
@@ -48,9 +46,7 @@ public struct MenuControlFace: View {
     private var isOpen: Bool { open && !state.disabled }
     private var isPopUp: Bool { if case .popUp = content { true } else { false } }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
         // The glyph, the dot and the chevron are centred on the label's capitals, and the capitals between the edges.
         HStack(alignment: .capCenter, spacing: DesignTokens.Space.s2) {
@@ -151,8 +147,6 @@ public struct MenuControlFace: View {
         }
     }
 }
-
-extension MenuControlFace: NamedComponent {}
 
 /// A raised face's depth: the first elevation at rest and the second under the pointer, with the edge highlight; none
 /// while open or off. The face keeps one view tree in every state (only the shadows and the highlight change), so
@@ -386,7 +380,7 @@ public struct MenuButton: View {
         self.items = items
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
@@ -481,7 +475,7 @@ public struct PopUp<Value: Hashable>: View {
     private var shown: String { value ?? choices.first { $0.value == selection }?.title ?? "" }
     private var spoken: String { accessibilityText ?? label ?? "" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(

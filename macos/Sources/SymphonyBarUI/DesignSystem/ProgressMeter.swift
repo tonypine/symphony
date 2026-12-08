@@ -81,7 +81,7 @@ public struct ProgressMeter: View {
         }
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         Group {

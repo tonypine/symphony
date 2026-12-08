@@ -62,7 +62,7 @@ public struct ConductorBlocksView: View {
         self.blocks = blocks
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {

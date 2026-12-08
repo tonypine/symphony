@@ -7,8 +7,6 @@ import SymphonyBarCore
 /// segments sharing the width equally on a sunken capsule track, the selected one under a raised capsule thumb that
 /// slides to it, hover and pressed on the others, the focus ring on the selected one, and a disabled form.
 public struct SegmentedFace: View {
-    public var componentName = "segmented-face"
-
     let titles: [String]
     /// The selected segment; none draws no thumb (a value the segments don't hold, such as a custom range).
     let selected: Int?
@@ -33,9 +31,7 @@ public struct SegmentedFace: View {
         self.reduceMotion = reduceMotion
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let inset = DesignTokens.Segmented.inset
         EqualSegments {
             ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
@@ -96,8 +92,6 @@ public struct SegmentedFace: View {
         }
     }
 }
-
-extension SegmentedFace: NamedComponent {}
 
 /// The thumb's depth: the first elevation and the edge highlight, as a raised control's.
 private struct ThumbDepth: ViewModifier {
@@ -177,7 +171,7 @@ public struct SegmentedControl<Value: Hashable>: View {
     private var selectedIndex: Int? { segments.firstIndex { $0.value == selection } }
     private var disabled: Bool { disabledReason != nil }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         SegmentedFace(

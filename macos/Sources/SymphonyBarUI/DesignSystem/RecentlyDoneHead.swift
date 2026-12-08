@@ -37,7 +37,7 @@ public struct RecentlyDoneHead: View {
 
     public static let rangeLabel = "Range"
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self

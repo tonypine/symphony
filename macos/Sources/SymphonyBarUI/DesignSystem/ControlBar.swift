@@ -26,7 +26,7 @@ public struct ControlBar<Narrow: View, Act: View>: View {
         self.act = act()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.ControlBar.self

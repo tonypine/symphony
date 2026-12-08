@@ -130,7 +130,7 @@ public struct DataTableText: View {
         self.number = number
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         Text(text)
@@ -215,7 +215,7 @@ public struct DataTable<Item: Identifiable>: View {
         self.rowMenu = rowMenu
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let laid = cache.layout(rows: rows, columns: columns, sort: presorted ? nil : sort)

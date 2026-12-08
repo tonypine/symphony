@@ -68,7 +68,7 @@ public struct TimeField: View {
     private var keyboardPart: Part? { still ? drawnPart : focus }
     private var name: String { label ?? rowLabel ?? "" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {

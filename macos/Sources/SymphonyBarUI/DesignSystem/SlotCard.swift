@@ -130,8 +130,6 @@ public struct SlotCardModel: Equatable {
 
 /// The card of slot `slot` (from 1): its ticket, or an outline reading "Slot N" when it holds none.
 public struct SlotCard: View {
-    public var componentName = "slot-card"
-
     /// The columns' labels, left to right.
     public static let columns = ["Status", "Plan", "Pull request"]
 
@@ -167,9 +165,7 @@ public struct SlotCard: View {
     /// "Slot 3".
     public static func emptyLabel(_ slot: Int) -> String { "Slot \(slot)" }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         if let ticket {
             card(ticket)
         } else {
@@ -345,8 +341,6 @@ public struct SlotCard: View {
     }
 }
 
-extension SlotCard: NamedComponent {}
-
 /// An empty slot: an outline in the separator colour, reading "Slot N" in the label style, tertiary.
 struct EmptySlot: View {
     let slot: Int
@@ -385,7 +379,7 @@ public struct SlotStatusPill: View {
         self.sentence = sentence
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
@@ -510,8 +504,6 @@ struct SlotColumnsLayout: Layout {
 /// identifier, the title, the state and the time in the slot, on the queue's columns (`numberWidth` is the queue's
 /// number cell, so the identifier stands over the queue's). An empty slot reads "Slot N" inside an outline.
 public struct SlotStripLine: View {
-    public var componentName = "slot-strip-line"
-
     let slot: Int
     let ticket: SlotCardModel?
     let numberWidth: CGFloat
@@ -545,9 +537,7 @@ public struct SlotStripLine: View {
         return SlotDropTarget.accessibilityLabel("\(ticket.identifier), \(ticket.title)\(epic), \(ticket.word), \(ticket.since)", on: dropTarget)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let queue = DesignTokens.HomeQueue.self
         if let ticket {
             let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
@@ -622,5 +612,3 @@ public struct SlotStripLine: View {
         }
     }
 }
-
-extension SlotStripLine: NamedComponent {}

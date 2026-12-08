@@ -3,23 +3,24 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appPid, checkAutomationMode, freePort, processName, startedEarly, xctestrun } from "../lib/host.mjs";
+import { appPid, checkAutomationMode, checkScreenCapture, freePort, grants, processName, startedEarly, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
   throw Object.assign(new Error("status 1"), { stdout, stderr: "" });
 };
 
-test("Automation Mode passes when it is on or needs no password", async () => {
+test("Automation Mode passes when it is on or needs no password, in either case", async () => {
   await checkAutomationMode(answering("Automation Mode is enabled.\n"));
   await checkAutomationMode(answering("Automation Mode is disabled.\nThis device does not require user authentication to enable Automation Mode.\n"));
+  await checkAutomationMode(answering("Automation Mode is disabled.\nThis device DOES NOT REQUIRE user authentication to enable Automation Mode.\n"));
 });
 
 test("Automation Mode that needs a password is an environment_fault naming the grant, at once", async () => {
   const answer = "Automation Mode is disabled.\nThis device requires user authentication to enable Automation Mode.\n";
   for (const tool of [answering(answer), failing(answer)]) {
     await assert.rejects(checkAutomationMode(tool), (error) => {
-      assert.deepEqual([error.code, error.grant], ["environment_fault", "automation-mode"]);
+      assert.deepEqual([error.code, error.grant], ["environment_fault", "automation-mode-grant"]);
       assert.match(error.detail, /enable-automationmode-without-authentication/);
       return true;
     });
@@ -63,4 +64,30 @@ test("the servers start at once, once, again only after a start that failed, and
   await servers.stop();
   await servers.stop();
   assert.equal(stops, 1);
+});
+
+test("the grants the host recorded are read, and a missing or unreadable file is none", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "grants-"));
+  const file = join(folder, "grants.json");
+  assert.deepEqual(await grants(file), {});
+  await writeFile(file, '{"screen-capture":true,"accessibility":{"unknown":"authorization denied"}}');
+  assert.deepEqual(await grants(file), { "screen-capture": true, accessibility: { unknown: "authorization denied" } });
+  await writeFile(file, "not json");
+  assert.deepEqual(await grants(file), {});
+});
+
+test("Screen Recording not granted, or not known, is an environment_fault naming the grant", () => {
+  checkScreenCapture({ "screen-capture": true });
+  for (const [recorded, hint] of [
+    [{}, /provision\.sh/],
+    [{ "screen-capture": false }, /provision\.sh/],
+    [{ "screen-capture": { unknown: "authorization denied" } }, /authorization denied.*--record-grant screen-capture/],
+  ]) {
+    assert.throws(() => checkScreenCapture(recorded), (error) => {
+      assert.deepEqual([error.code, error.grant], ["environment_fault", "screen-capture-grant"]);
+      assert.match(error.detail, /only the desktop/);
+      assert.match(error.detail, hint);
+      return true;
+    });
+  }
 });

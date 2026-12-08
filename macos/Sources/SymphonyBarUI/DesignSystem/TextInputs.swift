@@ -99,7 +99,7 @@ public struct FieldFootnote: View {
         self.footnote = footnote
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         switch footnote {
@@ -353,7 +353,7 @@ public struct DirectorTextField: View {
     }
     private var still: Bool { drawnAs != nil || offscreenSnapshot }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
@@ -480,7 +480,7 @@ public struct SearchField: View {
         return DesignTokens.Field.noMatch(text, searched: searched)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
@@ -598,8 +598,6 @@ extension SearchField: NamedComponent {}
 /// rest, as under a picked own-words card. While `still` (a sheet covers the window, an offscreen snapshot) its text is
 /// drawn as a `Text`, which dims with the window as the system's text view doesn't.
 public struct TextArea: View {
-    public var componentName = "text-area"
-
     let label: String
     @Binding var text: String
     var placeholder: String
@@ -657,9 +655,7 @@ public struct TextArea: View {
         drawnAs ?? (focusBinding.wrappedValue ? .focused : hovering ? .hover : .rest)
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Field.areaRadius, style: .continuous)
         // A hidden copy of the text sizes the area: at least `minLines`, at most `maxLines`.
         Text(text.isEmpty || text.hasSuffix("\n") ? text + " " : text)
@@ -741,5 +737,3 @@ public struct TextArea: View {
         }
     }
 }
-
-extension TextArea: NamedComponent {}

@@ -204,19 +204,21 @@ func (d *Driver) Capabilities() map[string]string {
 	return offered
 }
 
-// grants are the OS grants provisioning recorded in GrantsFile: {"accessibility": true, ...}.
+// grants are the OS grants provisioning recorded as given in GrantsFile: {"accessibility": true,
+// "screen-capture": {"unknown": "<why>"}, ...}. A grant recorded false, or unknown because
+// provisioning could not read the TCC database, is not offered.
 func (d *Driver) grants() []string {
 	data, err := os.ReadFile(d.GrantsFile)
 	if err != nil {
 		return nil
 	}
-	var recorded map[string]bool
+	var recorded map[string]json.RawMessage
 	if json.Unmarshal(data, &recorded) != nil {
 		return nil
 	}
 	var granted []string
-	for grant, given := range recorded {
-		if given && validGrant(grant) {
+	for grant, state := range recorded {
+		if string(state) == "true" && validGrant(grant) {
 			granted = append(granted, grant)
 		}
 	}

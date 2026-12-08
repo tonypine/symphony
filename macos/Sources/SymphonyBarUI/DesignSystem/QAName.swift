@@ -294,9 +294,11 @@ final class QAProbeView: NSView {
     }
 }
 
-/// A design-system component that takes its name: its kind by default (`director-switch`), another by `named(_:)`.
-/// The component sets it as its accessibility identifier (`componentIdentifier`), so a UI adapter finds it by its test
-/// id in the accessibility tree.
+/// A design-system component that takes its name: its kind by default (`director-switch`), or, for a component whose
+/// element QA already names per instance (`queue-row-TP-1`), that name; another by `named(_:)`. The component sets it as
+/// its accessibility identifier without changing its accessibility structure: a component that is already one element
+/// (a control, a combined row) takes it on that element (`componentElement(named:)` or its `qaName`), and only a layout
+/// of several elements is grouped for it (`componentGroup(named:)`).
 public protocol NamedComponent {
     var componentName: String { get set }
 }
@@ -311,9 +313,16 @@ extension NamedComponent {
 }
 
 extension View {
-    /// A component's name as its accessibility identifier, on an accessibility group that keeps its children, as
-    /// `qaSection` does, so the name never lands on the elements inside.
-    public func componentIdentifier(_ name: String) -> some View {
+    /// A component made of several elements, named `name`: an accessibility group that keeps its children, as
+    /// `qaSection` does, so the name never lands on the elements inside. Never on a view that is already an element:
+    /// that element would become the group.
+    public func componentGroup(named name: String) -> some View {
         accessibilityElement(children: .contain).accessibilityIdentifier(name)
+    }
+
+    /// A component that is already one accessibility element (a control, a combined or ignored element), named `name`
+    /// on that element, which keeps its children, traits and actions.
+    public func componentElement(named name: String) -> some View {
+        accessibilityIdentifier(name)
     }
 }

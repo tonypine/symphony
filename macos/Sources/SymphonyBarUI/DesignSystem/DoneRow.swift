@@ -32,7 +32,7 @@ public struct DoneRowModel: Equatable, Identifiable {
 }
 
 public struct DoneRow: View {
-    public var componentName = "done-row"
+    public var componentName: String
 
     /// The cells after the title, chosen by the place that draws the row.
     public struct Cells: OptionSet, Hashable {
@@ -95,6 +95,7 @@ public struct DoneRow: View {
         titleHovered: Bool? = nil, onOpen: ((String) -> Void)? = nil
     ) {
         self.row = row
+        self.componentName = Self.accessibilityIdentifier(row.identifier)
         self.cells = cells
         self.hovered = hovered
         self.nesting = nesting
@@ -114,9 +115,7 @@ public struct DoneRow: View {
         return parts
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
         HStack(spacing: queue.rowPartGap) {
@@ -163,7 +162,7 @@ public struct DoneRow: View {
         .onHover { pointer = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityLabel(row, cells: cells))
-        .qaName(Self.accessibilityIdentifier(row.identifier))
+        .qaName(componentName)
     }
 
     /// The row as VoiceOver reads it: done, the identifier and title, then the cells the place shows.

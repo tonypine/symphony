@@ -82,7 +82,7 @@ public struct Sidebar<ID: Hashable>: View {
         self.select = select
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.Sidebar.self

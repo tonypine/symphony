@@ -48,7 +48,7 @@ public struct StoryRow<Under: View, Trail: View>: View {
 
     var shown: DesignTokens.Interaction { state ?? DesignTokens.Interaction(hovered: hovered, focused: focused) }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let state = shown
@@ -179,7 +179,7 @@ public struct StoryFold: View {
         self.toggle = toggle
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Control.small.radius, style: .continuous)

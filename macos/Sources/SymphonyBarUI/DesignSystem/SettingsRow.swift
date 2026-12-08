@@ -25,7 +25,7 @@ extension View {
 /// and the reason as its help), else the error in the problem colour (the control's edge turns red too), else the
 /// help; never two. VoiceOver reads the row's label for its control, and the line as its hint.
 public struct SettingsRow<Trailing: View>: View {
-    public var componentName = "settings-row"
+    public var componentName: String
 
     let label: String
     var help: String?
@@ -43,6 +43,7 @@ public struct SettingsRow<Trailing: View>: View {
         @ViewBuilder control: () -> Trailing
     ) {
         self.label = label
+        self.componentName = QAElementNames.settingsRow(label)
         self.help = help
         self.error = error
         self.disabledReason = disabledReason
@@ -57,9 +58,7 @@ public struct SettingsRow<Trailing: View>: View {
     private var disabled: Bool { if case .reason? = footnote { true } else { false } }
     private var invalid: Bool { if case .error? = footnote { true } else { false } }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let tokens = DesignTokens.SettingsRow.self
         HStack(alignment: .center, spacing: tokens.columnGap) {
             VStack(alignment: .leading, spacing: tokens.lineGap) {
@@ -92,7 +91,7 @@ public struct SettingsRow<Trailing: View>: View {
         .padding(.horizontal, tokens.horizontalPadding)
         .animation(.motion(.standard, reduceMotion: reduceMotion), value: footnote)
         .accessibilityElement(children: .contain)
-        .qaName(QAElementNames.settingsRow(label))
+        .qaName(componentName)
     }
 
     /// What VoiceOver reads after the control: the line under the label.
@@ -110,7 +109,7 @@ extension SettingsRow: NamedComponent {}
 /// capitals and over its footer, the line that says what the group is for. A title or footer that is nil or blank is
 /// not drawn.
 public struct SettingsGroup<Content: View>: View {
-    public var componentName = "settings-group"
+    public var componentName: String
 
     let title: String?
     let footer: String?
@@ -118,13 +117,12 @@ public struct SettingsGroup<Content: View>: View {
 
     public init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.componentName = Self.shown(title).map(QAElementNames.settingsGroup) ?? "settings-group"
         self.footer = footer
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let tokens = DesignTokens.SettingsRow.self
         let shape = RoundedRectangle(cornerRadius: tokens.radius, style: .continuous)
         VStack(alignment: .leading, spacing: tokens.groupGap) {
@@ -158,7 +156,7 @@ public struct SettingsGroup<Content: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.shown(title) ?? "")
-        .qaName(ifGiven: Self.shown(title).map(QAElementNames.settingsGroup))
+        .qaName(componentName)
     }
 
     /// A title or footer that has words.
@@ -174,17 +172,13 @@ extension SettingsGroup: NamedComponent {}
 /// error that names where its reason shows, or a row of fields such as a variable's name and value. It is padded as a
 /// row, so the group draws its hairlines around it as around a row.
 public struct SettingsLine<Content: View>: View {
-    public var componentName = "settings-line"
-
     let content: Content
 
     public init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let tokens = DesignTokens.SettingsRow.self
         content
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,8 +186,6 @@ public struct SettingsLine<Content: View>: View {
             .padding(.horizontal, tokens.horizontalPadding)
     }
 }
-
-extension SettingsLine: NamedComponent {}
 
 extension SettingsLine where Content == FieldFootnote {
     /// The words of a line: the help in the secondary colour, or an error in the problem colour.

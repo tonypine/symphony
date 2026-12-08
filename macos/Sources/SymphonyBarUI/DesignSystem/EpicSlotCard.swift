@@ -60,7 +60,7 @@ public struct EpicSlotCardModel: Equatable {
 }
 
 public struct EpicSlotCard: View {
-    public var componentName = "epic-slot-card"
+    public var componentName: String
 
     let slot: Int
     let epic: EpicSlotCardModel
@@ -96,6 +96,7 @@ public struct EpicSlotCard: View {
         onMove: @escaping (Int, Int) -> Void = { _, _ in }, onOpen: ((String) -> Void)? = nil
     ) {
         self.slot = slot
+        self.componentName = Self.identifier(slot)
         self.epic = epic
         self.ticket = ticket
         self.showsUpcoming = showsUpcoming
@@ -164,9 +165,7 @@ public struct EpicSlotCard: View {
     public static func upcomingIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotUpcoming(slot) }
     public static func doneListIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotDone(slot) }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
-
-    @ViewBuilder private var componentBody: some View {
+    public var body: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: queue.epicFrameRadius, style: .continuous)
         let numberWidth = QueueRow.numberWidth(widest: epic.widestNumber)
@@ -189,7 +188,7 @@ public struct EpicSlotCard: View {
         .overlay(shape.strokeBorder(DesignTokens.Surface.separator.color, lineWidth: queue.epicFrameStroke).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.accessibilityLabel(slot, epic: epic, ticket: ticket.identifier))
-        .qaName(Self.identifier(slot))
+        .qaName(componentName)
     }
 
     // MARK: - The band

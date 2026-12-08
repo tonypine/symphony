@@ -200,7 +200,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   async function checkAccessibility() {
     const windows = await execute("macos: listWindows");
     if (Array.isArray(windows) && windows.some((window) => window.isMain === null)) {
-      throw new AdapterError("environment_fault", "WebDriverAgentMac has no Accessibility grant on this Mac: provision it with scripts/qa-vm/provision.sh", "accessibility");
+      throw new AdapterError("environment_fault", "WebDriverAgentMac has no Accessibility grant on this Mac: provision it with scripts/qa-vm/provision.sh", "accessibility-grant");
     }
   }
 
@@ -275,6 +275,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   return {
     async start({ target: appTarget }) {
       if (!appTarget.bundle_id) throw new AdapterError("invalid_params", "a macOS target names its app's bundle_id");
+      host.checkScreenCapture(await host.grants());
       const stopsBefore = stops;
       endApp();
       await endSession();

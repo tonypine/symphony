@@ -42,7 +42,7 @@ public struct DependencyMarker: View {
         self.marker = marker
     }
 
-    public var body: some View { componentBody.componentIdentifier(componentName) }
+    public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
