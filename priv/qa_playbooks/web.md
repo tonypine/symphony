@@ -18,7 +18,8 @@ and dark (step 5); (c) the console check (step 6).
    quote what `ui_look` or `ui_logs` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
    page the change touches (from the acceptance criteria and the changed files) and use the
-   controls it adds or changes. Find elements with `ui_find` and act with `ui_click`, `ui_type` and
+   controls it adds or changes. Find elements with `ui_find` (the first 20, with `more` when others
+   match: narrow it with `within`, `test_id` or `name`) and act with `ui_click`, `ui_type` and
    `ui_key`. Choose in a select with `ui_select`; give a file input or a drop zone files you wrote
    in the workspace with `ui_upload`; answer a dialog the page opens (alert, confirm, prompt) with
    `ui_dialog`, as every other tool is refused while it is open; reach a tab a link opened with

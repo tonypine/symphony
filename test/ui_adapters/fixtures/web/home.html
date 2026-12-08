@@ -10,6 +10,9 @@
       #menu { position: absolute; border: 1px solid #999; background: #fff; padding: 4px 0; margin: 0; list-style: none; }
       #menu li { padding: 2px 12px; }
       #menu[hidden] { display: none; }
+      #crowd { position: relative; height: 24px; margin: 8px 0; }
+      #crowd p { position: absolute; top: 0; left: 0; margin: 0; visibility: hidden; }
+      #crowd button { position: relative; }
       #drop { border: 1px dashed #999; padding: 8px; margin: 8px 0; }
       @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
     </style>
@@ -23,6 +26,10 @@
     <p data-cy="status" id="status">Ready</p>
     <ul data-cy="items" id="items" aria-label="Items"></ul>
     <button type="button" data-cy="hang" id="hang">Hang</button>
+    <!-- The crowd: one container (`crowd`) of 1,800 lines, stacked on one point and hidden, then a
+         button Collapse crowd that reads Expand crowd once clicked, so a find within the container
+         reaches an element after more than 1,000 siblings. -->
+    <div id="crowd" data-cy="crowd" role="group" aria-label="Crowd"></div>
     <!-- Not the suite's: the adapter's own tests (adapters/web-playwright/test/stuck_page.test.mjs)
          prove a page that never yields again still stops. -->
     <button type="button" data-cy="forever" id="forever">Forever</button>
@@ -65,6 +72,18 @@
         item.draggable = true;
         items.append(item);
       }
+
+      const crowd = document.getElementById("crowd");
+      for (let index = 1; index <= 1800; index++) {
+        const line = document.createElement("p");
+        line.textContent = `Line ${index}`;
+        crowd.append(line);
+      }
+      const crowdButton = document.createElement("button");
+      crowdButton.type = "button";
+      crowdButton.textContent = "Collapse crowd";
+      crowdButton.addEventListener("click", () => (crowdButton.textContent = crowdButton.textContent === "Collapse crowd" ? "Expand crowd" : "Collapse crowd"));
+      crowd.append(crowdButton);
 
       document.getElementById("save").addEventListener("click", () => {
         document.getElementById("status").textContent = "Saved";

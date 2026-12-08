@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { answer, TOOLS } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, answer, TOOLS } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "macos-appium", version: "1.0.0", capabilities };
@@ -15,6 +15,7 @@ test("a WebDriver error's text reaches the result only as the detail", () => {
 test("WebDriver's errors map onto the protocol's codes", () => {
   assert.equal(fromWebDriver(Object.assign(new Error("waited"), { name: "TimeoutError" })).code, "timeout");
   assert.equal(fromWebDriver(new Error("no such element: An element could not be located")).code, "not_found");
+  assert.equal(fromWebDriver(Object.assign(new Error("The element identified by \"5\" is not present on the current view"), { name: "stale element reference" })).code, "stale");
   assert.equal(fromWebDriver(new Error("The application under test with bundle id 'x' is not running")).code, "app_crashed");
 });
 
@@ -38,4 +39,10 @@ test("the adapter needs Xcode, the desktop user, Node 22 and its three grants on
     "screen-capture-grant": true,
     "automation-mode-grant": true,
   });
+});
+
+test("the protocol version and the find limit are the schema's", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
+  assert.equal(PROTOCOL, schema.protocol);
+  assert.equal(FIND_LIMIT, schema.definitions.find_result.properties.elements.allOf[1].maxItems);
 });

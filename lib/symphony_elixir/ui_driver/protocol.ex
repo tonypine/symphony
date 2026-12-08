@@ -5,7 +5,7 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
   JSON-RPC 2.0, one object per line over a byte stream (the adapter process's stdin and stdout,
   relayed by the host agent). The first call is `hello {protocol}`; an adapter answering with a
-  protocol outside `version/0` or the one before it is refused. Each method is the adapter side
+  protocol outside `oldest_version/0` to `version/0` is refused. Each method is the adapter side
   of one `ui_*` tool and belongs to a group: `core`, which every adapter supports, or a group an
   adapter declares in its capabilities. Errors carry one of a closed list of codes
   (`error_codes/0`); an adapter's own message rides in `data.detail` as plain text, so no vendor
@@ -18,11 +18,14 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @document @schema_path |> File.read!() |> Jason.decode!()
 
   @version @document["protocol"]
+  @oldest_version @document["oldest_protocol"]
   @handshake @document["handshake"]
   @methods @document["methods"]
   @variants @document["variants"]
   @error_numbers Map.new(@document["errors"], fn {name, %{"number" => number}} -> {String.to_atom(name), number} end)
   @codes_by_number Map.new(@error_numbers, fn {code, number} -> {number, code} end)
+
+  @find_limit @document["definitions"]["find_result"]["properties"]["elements"]["allOf"] |> List.last() |> Map.fetch!("maxItems")
 
   @key {__MODULE__, :resolved}
 
@@ -38,9 +41,17 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @spec version() :: pos_integer()
   def version, do: @version
 
-  @doc "Whether an adapter speaking `protocol` is accepted: this version or the one before it."
+  @doc "The most elements a find describes; `more` says whether others matched too."
+  @spec find_limit() :: pos_integer()
+  def find_limit, do: @find_limit
+
+  @doc "The oldest protocol version an adapter may speak."
+  @spec oldest_version() :: pos_integer()
+  def oldest_version, do: @oldest_version
+
+  @doc "Whether an adapter speaking `protocol` is accepted: `oldest_version/0` to `version/0`."
   @spec accepts?(term()) :: boolean()
-  def accepts?(protocol), do: protocol in [@version, @version - 1]
+  def accepts?(protocol), do: is_integer(protocol) and protocol in @oldest_version..@version
 
   @doc "The first call of every session."
   @spec handshake() :: method()

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describe, flatten, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, scrollAreaOf, signatureOf } from "../lib/source_model.mjs";
+import { boundQueryOf, describe, describeNative, flatten, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, queryOf, scrollAreaOf } from "../lib/source_model.mjs";
 
 export const SOURCE = `<?xml version="1.0" encoding="UTF-8"?>
 <XCUIElementTypeApplication elementType="2" identifier="" label="Fixture" title="" enabled="true" selected="false" x="0" y="0" width="1440" height="900">
@@ -56,28 +56,41 @@ test("an XPath names the path below the app, since WebDriverAgentMac reads it fr
   assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]");
 });
 
-test("a signature finds its element wherever it now is, by identifier, else by name", () => {
-  const [, , save, , , , , , last] = flatten(parseSource(SOURCE));
-  const moved = parseSource(
-    SOURCE.replace("<XCUIElementTypeButton ", '<XCUIElementTypeButton identifier="cancel" title="Cancel" x="1" y="1" width="9" height="9"/>\n    <XCUIElementTypeButton ').replace(
-      '<XCUIElementTypeStaticText identifier="" label="Item 1"',
-      '<XCUIElementTypeStaticText identifier="" label="Item 0" value="Item 0" x="120" y="200" width="200" height="20"/>\n      <XCUIElementTypeStaticText identifier="" label="Item 1"',
-    ),
+test("a find's fields are one NSPredicate, every comparison exact, a literal's quotes escaped", () => {
+  assert.equal(predicateOf({ test_id: "save" }), 'identifier == "save"');
+  assert.equal(predicateOf({ role: "button" }), "elementType IN {9, 17, 16, 14, 13}");
+  assert.equal(predicateOf({ role: "heading" }), "FALSEPREDICATE");
+  assert.match(predicateOf({ role: "other" }), /^NOT \(elementType IN \{9, /);
+  assert.equal(
+    predicateOf({ role: "button", name: 'Say "hi" \\ bye' }),
+    'elementType IN {9, 17, 16, 14, 13} AND (label == "Say \\"hi\\" \\\\ bye" OR title == "Say \\"hi\\" \\\\ bye" OR (elementType IN {49, 50, 45, 52, 15} AND placeholderValue == "Say \\"hi\\" \\\\ bye"))',
   );
-  assert.equal(nodeWithSignature(moved, signatureOf(save)).path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]");
-  assert.equal(nodeWithSignature(moved, signatureOf(last)).attributes.label, "Item 30 & more");
-  assert.equal(nodeWithSignature(parseSource(SOURCE.replace('identifier="save"', 'identifier="cancel"')), signatureOf(save)), null);
+  assert.match(predicateOf({ text: "Ready" }), /^\(elementType IN \{.*48.*\} AND \(value == "Ready" OR label == "Ready" OR title == "Ready"\)\)$/);
+  assert.equal(predicateOf({}), "TRUEPREDICATE");
 });
 
-test("among elements alike, a signature finds the one at its path, else the one at its frame", () => {
-  const twins = (first, second) =>
-    parseSource(`<XCUIElementTypeApplication><XCUIElementTypeWindow>
-      <XCUIElementTypeButton identifier="row" title="Open" x="${first}" y="0" width="10" height="10"/>
-      <XCUIElementTypeButton identifier="row" title="Open" x="${second}" y="0" width="10" height="10"/>
-    </XCUIElementTypeWindow></XCUIElementTypeApplication>`);
-  const second = flatten(twins(0, 50))[3];
-  assert.equal(nodeWithSignature(twins(0, 50), signatureOf(second)).attributes.x, "50");
-  const signature = { ...signatureOf(second), path: "/elsewhere" };
-  assert.equal(nodeWithSignature(twins(50, 0), signature).path, second.path.replace("Button[2]", "Button[1]"));
-  assert.equal(nodeWithSignature(twins(1, 2), signature), null);
+test("an element's own attributes read as the page source's node does; it shows when XCTest can hit it", () => {
+  const save = flatten(parseSource(SOURCE))[2];
+  const attributes = { elementType: "9", identifier: "save", label: "", title: "Save", value: null, placeholderValue: null, enabled: "true", selected: "false", hittable: "true", focused: "false" };
+  assert.deepEqual(describeNative(attributes, { x: 120, y: 120, width: 80, height: 30 }), describe(save));
+  const hidden = describeNative({ ...attributes, hittable: "false", focused: "true" }, { x: 0, y: 0, width: 80, height: 30 });
+  assert.deepEqual(hidden.states, ["enabled", "focused"]);
+  assert.equal(describeNative({ elementType: "48", value: "Ready" }, null).text, "Ready");
+});
+
+test("a look's node is found again by its XPath narrowed by its identifier, else its label", () => {
+  const all = flatten(parseSource(SOURCE));
+  assert.equal(boundQueryOf(all[0]), ".");
+  assert.equal(boundQueryOf(all[2]), '/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1][@identifier="save"]');
+  assert.equal(boundQueryOf(all.at(-1)), '/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2][@label="Item 30 & more"]');
+  const quoted = parseSource(`<XCUIElementTypeApplication><XCUIElementTypeStaticText label="say &quot;hi&quot;"/><XCUIElementTypeStaticText label="it's &quot;x&quot;"/></XCUIElementTypeApplication>`);
+  assert.equal(boundQueryOf(flatten(quoted)[1]), `/XCUIElementTypeStaticText[1][@label='say "hi"']`);
+  assert.equal(boundQueryOf(flatten(quoted)[2]), "/XCUIElementTypeStaticText[2]");
+});
+
+test("a found element's node in a page source is the one of its role, test id and name at its frame", () => {
+  const root = parseSource(SOURCE);
+  const items = flatten(root)[6];
+  assert.equal(nodeMatching(root, describe(items)), items);
+  assert.equal(nodeMatching(root, { ...describe(items), frame: { x: 0, y: 0, width: 1, height: 1 } }), null);
 });

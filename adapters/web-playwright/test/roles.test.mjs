@@ -1,0 +1,126 @@
+// find by role agrees with look, on a real page in Chromium: every element look gives a role (and
+// a name) is found by that role (and name), hidden ones included, and every element a find by a
+// role answers is one look gives that role. Chromium is the one installed in the adapter's folder,
+// as bin/adapter runs it (PLAYWRIGHT_BROWSERS_PATH=0), unless CHROMIUM_EXECUTABLE names another.
+import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createDriver } from "../lib/driver.mjs";
+
+process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
+const { chromium, selectors } = await import("playwright");
+
+const PAGE = `<!doctype html><html><head><title>Roles</title></head><body>
+<button data-cy="button">Go</button>
+<button data-cy="upper" style="text-transform: uppercase">Save upper</button>
+<a href="/x" data-cy="link">Link</a>
+<a data-cy="anchor-without-href">Anchor</a>
+<input data-cy="text-input" aria-label="Text">
+<input type="number" data-cy="number-input" aria-label="Quantity">
+<input type="search" data-cy="search-input" aria-label="Search">
+<input type="password" data-cy="password-input" aria-label="Password">
+<input type="date" data-cy="date-input" aria-label="Date">
+<input type="file" data-cy="file-input" aria-label="File">
+<input type="range" data-cy="range-input" aria-label="Range">
+<input type="radio" data-cy="radio-input" aria-label="Radio">
+<input type="checkbox" data-cy="checkbox-input" aria-label="Check">
+<input type="color" data-cy="color-input" aria-label="Colour">
+<input type="submit" data-cy="submit-input" value="Send">
+<label for="labelled">Labelled</label><input id="labelled" data-cy="labelled-input">
+<textarea data-cy="textarea" aria-label="Notes"></textarea>
+<div contenteditable="true" data-cy="editor" aria-label="Editor"><p>inner</p></div>
+<select data-cy="select" aria-label="Size"><option>S</option></select>
+<select multiple data-cy="select-multiple" aria-label="Many"><option>A</option></select>
+<img src="data:," alt="Picture" data-cy="image">
+<h2 data-cy="heading">Head</h2>
+<ul data-cy="list"><li data-cy="item">One</li></ul>
+<table data-cy="table"><tr data-cy="row"><th data-cy="header-cell">H</th><td data-cy="cell">C</td></tr></table>
+<section data-cy="section-unnamed"><span>s</span></section>
+<section aria-label="Named" data-cy="section-named"><span>s</span></section>
+<form data-cy="form-unnamed"><span>f</span></form>
+<form aria-label="Form" data-cy="form-named"><span>f</span></form>
+<fieldset data-cy="fieldset"><span>fs</span></fieldset>
+<nav data-cy="nav"><span>n</span></nav>
+<main data-cy="main"><header data-cy="header-in-main"><span>h</span></header></main>
+<header data-cy="header"><span>h</span></header>
+<footer data-cy="footer"><span>f</span></footer>
+<aside data-cy="aside"><span>a</span></aside>
+<article data-cy="article"><header data-cy="header-in-article"><span>h</span></header></article>
+<p data-cy="paragraph">Para</p>
+<span data-cy="span" title="Spanned">Spanned text</span>
+<div data-cy="div-text">Divided</div>
+<div data-cy="div-without-text" aria-label="Box"><button>Inner</button></div>
+<div role="status" data-cy="status">St</div>
+<dialog open data-cy="dialog">Dialog</dialog>
+<details data-cy="details"><summary data-cy="summary">Summary</summary>body</details>
+<ul role="menu" hidden data-cy="menu"><li role="menuitem" data-cy="menuitem">Delete</li></ul>
+<div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
+<div role="spinbutton" aria-label="Spin" data-cy="spin">1</div>
+<div role="combobox" aria-label="Combo" data-cy="combo"></div>
+</body></html>`;
+
+const flatten = (element) => [element, ...(element.children ?? []).flatMap(flatten)];
+
+// A driver started on a page served from this process, in the test's headless Chromium.
+async function startedOn(t, page) {
+  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(page));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
+  const driver = createDriver({ playwright: { chromium, selectors }, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-roles-")), launchOptions });
+  t.after(() => driver.stop());
+  await driver.start({ target: { base_url: `http://127.0.0.1:${server.address().port}`, test_id_attribute: "data-cy" } });
+  return driver;
+}
+
+test("find by role, and by role and name, agrees with look on every element of a page", async (t) => {
+  const driver = await startedOn(t, PAGE);
+
+  const looked = flatten((await driver.look({})).tree).filter((element) => element.test_id !== null);
+  assert.ok(looked.length >= 45, `look gave ${looked.length} elements a role`);
+  const missed = [];
+  for (const element of looked) {
+    const byRole = await driver.find({ role: element.role, test_id: element.test_id }).catch(() => ({ elements: [] }));
+    if (!byRole.elements.some((each) => each.handle === element.handle)) missed.push(`${element.test_id} as ${element.role}`);
+    if (element.name === null) continue;
+    const byName = await driver.find({ role: element.role, name: element.name, test_id: element.test_id }).catch(() => ({ elements: [] }));
+    if (!byName.elements.some((each) => each.handle === element.handle)) missed.push(`${element.test_id} as ${element.role} named ${element.name}`);
+  }
+  assert.deepEqual(missed, [], "find by look's role misses these");
+
+  const roleOf = new Map(looked.map((element) => [element.test_id, element.role]));
+  const strays = [];
+  for (const role of new Set(roleOf.values())) {
+    const found = await driver.find({ role });
+    assert.ok(!found.more, `the page has more ${role} elements than a find describes, so strays past them go unseen`);
+    for (const element of found.elements) {
+      if (element.role !== role) strays.push(`${element.test_id ?? element.text ?? element.name} found as ${role}, looks ${element.role}`);
+    }
+  }
+  assert.deepEqual(strays, [], "find by role answers elements look gives another role");
+  assert.equal(roleOf.get("hidden-button"), "button");
+  assert.equal(looked.find((element) => element.test_id === "upper").name, "Save upper", "a name is the text as written, not as CSS transforms it");
+  assert.equal(looked.find((element) => element.test_id === "row").name, "H C", "a row's cells are apart in its name");
+  assert.equal(roleOf.get("header-in-main"), "group", "a header inside main is no banner, a group by its test id");
+});
+
+test("a name leaves out aria-hidden children in look and in find, and a hidden element is found by its name", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body>
+<button data-cy="icon-button"><span aria-hidden="true">delete</span>Delete</button>
+<button data-cy="starred">Save <span aria-hidden="true">*</span></button>
+<div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
+</body></html>`,
+  );
+  const nameOf = new Map(flatten((await driver.look({})).tree).map((element) => [element.test_id, element.name]));
+  assert.equal(nameOf.get("icon-button"), "Delete", "an aria-hidden icon is not in the name");
+  assert.equal(nameOf.get("starred"), "Save", "an aria-hidden mark is not in the name");
+  for (const [testId, name] of [["icon-button", "Delete"], ["starred", "Save"], ["hidden-button", "Hidden"]]) {
+    const found = await driver.find({ role: "button", name }).catch(() => ({ elements: [] }));
+    assert.deepEqual(found.elements.map((each) => each.test_id), [testId], `a button named ${name}`);
+  }
+});

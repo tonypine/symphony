@@ -1,9 +1,14 @@
 // The protocol's methods on Chromium, through the Playwright library. One driver drives one app:
 // `start` launches a headless Chromium on the target's base URL, `stop` closes it.
 //
-// Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs) and the view's
-// generation, which every navigation of the page's main frame moves on. A handle of an earlier
-// generation is stale, never looked up again.
+// A find is Playwright's own query (locators.mjs): getByRole, getByText and getByTestId, from the
+// page or chained from the element it is found within. Only look reads the whole page, since
+// reporting the whole page is its job.
+//
+// Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs), which the
+// page keeps mapped to the element itself, and the view's generation, which every navigation of
+// the page's main frame moves on. A handle of an earlier generation is stale, never looked up
+// again; one whose element left the page is not_found.
 //
 // A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
 // bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
@@ -16,7 +21,9 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError } from "./errors.mjs";
+import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
 
 const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
 const VIEWPORT = { width: 1280, height: 800 };
@@ -40,6 +47,15 @@ export function pathOf(url) {
   } catch {
     return url.split("?")[0];
   }
+}
+
+// The Playwright libraries the element selector engine is registered with: once a process.
+const registriesWithElementEngine = new WeakSet();
+
+async function registerElementEngine(playwright) {
+  if (registriesWithElementEngine.has(playwright.selectors)) return;
+  registriesWithElementEngine.add(playwright.selectors);
+  await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
 }
 
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
@@ -99,6 +115,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // opens reading another.
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
+    await registerElementEngine(playwright);
     context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
@@ -221,6 +238,22 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   async function describe(node) {
     return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
+  }
+
+  // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
+  // in one call, and how many it found.
+  async function describeElements(query, limit = FIND_LIMIT) {
+    if (!query) return { elements: [], matched: 0 };
+    const { elements, matched } = await answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
+    return { elements: elements.map(toWire), matched };
+  }
+
+  // Where a find starts: the page, or the element of the handle it is found within.
+  async function scopeOf(within) {
+    if (within === undefined) return running();
+    const scope = elementLocator(running(), idOf(within));
+    if ((await answered(scope.count())) === 0) throw new AdapterError("not_found", `${within} is no longer in the view`);
+    return scope;
   }
 
   async function center(targetParams) {
@@ -410,20 +443,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     async find({ role, name, test_id: testId, text, within }) {
-      let found;
-      if (testId !== undefined && within === undefined) {
-        // The target's test id attribute, through Playwright's own test id lookup.
-        const nodes = await running().getByTestId(testId).elementHandles();
-        found = await Promise.all(nodes.map(describe));
-      } else {
-        const all = await pageModel({ mode: "flat", within: within ? idOf(within) : null });
-        if (!all) throw new AdapterError("not_found", `${within} is no longer in the view`);
-        found = all.map(toWire);
-      }
       const wanted = { role, name, test_id: testId, text };
-      const elements = found.filter((each) => Object.entries(wanted).every(([field, value]) => value === undefined || each[field] === value));
+      const { elements, matched } = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      return { elements };
+      return findResult(elements, matched);
     },
 
     async read({ handle }) {
@@ -495,8 +518,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const point = await center(menuTarget);
       await running().mouse.click(point.x, point.y, { button: "right" });
       await pause(100);
-      const items = await pageModel({ mode: "flat", roles: ["menuitem"] });
-      return { items: items.filter((item) => item.states.includes("visible")).map(toWire) };
+      const { elements } = await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null);
+      return { items: elements.filter((item) => item.states.includes("visible")) };
     },
 
     async resize({ width, height }) {

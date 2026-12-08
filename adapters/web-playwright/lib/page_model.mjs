@@ -1,17 +1,21 @@
-// The page's elements as the protocol's element model, built inside the page. `inPage` is sent to
-// the page whole (Playwright serializes its source), so it uses nothing from outside itself.
+// The page's elements as the protocol's element model, built inside the page: look's tree of the
+// page, the description of one element, and of the first `limit` of the elements a find's locator
+// matched, in one call (Locator.evaluateAll hands them all over at once). Finding is Playwright's own query
+// (locators.mjs), never a filter over this model. `inPage` is sent to the page whole (Playwright
+// serializes its source), so it uses nothing from outside itself.
 //
-// Roles come from ARIA: an explicit role first, else the element's implicit one, mapped onto the
-// protocol's closed list. Elements with no role of their own (a plain div or span) are left out
+// Roles come from ARIA: an explicit role first, else the element's implicit one as Playwright
+// computes it (so find's getByRole agrees with look, locators.mjs), mapped onto the protocol's
+// closed list. Elements with no role of their own (a plain div or span) are left out
 // and their children lifted, unless they carry the target's test id attribute or text of their
 // own. Each element gets an id the page keeps until it navigates; the adapter turns it into a
 // handle with the view's generation.
-export function inPage(element, { mode, attribute, within = null, depth = null, roles = null }) {
+export function inPage(element, { mode, attribute, within = null, depth = null, limit = null }) {
   const state = (window.__symphonyElements ??= { ids: new WeakMap(), elements: new Map(), next: 1 });
 
   const explicitRoles = {
     button: "button", link: "link", textbox: "textbox", searchbox: "textbox", combobox: "other",
-    checkbox: "checkbox", radio: "other", switch: "switch", menu: "menu", menubar: "menu",
+    checkbox: "checkbox", radio: "other", spinbutton: "textbox", switch: "switch", menu: "menu", menubar: "menu",
     menuitem: "menuitem", menuitemcheckbox: "menuitem", menuitemradio: "menuitem",
     list: "list", listbox: "list", listitem: "listitem", option: "listitem", row: "row",
     cell: "cell", gridcell: "cell", columnheader: "cell", rowheader: "cell", tab: "tab",
@@ -24,7 +28,6 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   const transparentRoles = new Set(["generic", "none", "presentation"]);
   const namedFromContent = new Set(["button", "link", "listitem", "menuitem", "tab", "heading", "cell", "checkbox", "switch", "row"]);
   const withText = new Set(["text", "heading", "listitem", "cell", "button", "link", "menuitem", "tab"]);
-  const textInputs = new Set(["", "text", "email", "search", "password", "tel", "url", "number"]);
 
   const squeeze = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 
@@ -45,21 +48,26 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     if (tag === "input") {
       const type = (node.getAttribute("type") ?? "").toLowerCase();
       if (type === "checkbox") return "checkbox";
-      if (["button", "submit", "reset", "image"].includes(type)) return "button";
+      if (["button", "submit", "reset", "image", "file"].includes(type)) return "button";
       if (type === "hidden") return null;
-      return textInputs.has(type) ? "textbox" : "other";
+      return ["radio", "range"].includes(type) ? "other" : "textbox";
     }
     if (tag === "textarea") return "textbox";
-    if (tag === "select") return "other";
+    if (tag === "select") return node.multiple || node.size > 1 ? "list" : "other";
+    if (tag === "details") return "group";
     if (tag === "img") return "image";
     if (/^h[1-6]$/.test(tag)) return "heading";
     if (tag === "ul" || tag === "ol") return "list";
-    if (tag === "li") return "listitem";
+    if (tag === "li" || tag === "option") return "listitem";
     if (tag === "tr") return "row";
     if (tag === "td" || tag === "th") return "cell";
     if (tag === "dialog") return "dialog";
     if (tag === "p") return "text";
-    if (["nav", "main", "section", "form", "fieldset", "article", "aside", "header", "footer", "table"].includes(tag)) return "group";
+    if (["nav", "main", "fieldset", "article", "aside", "table"].includes(tag)) return "group";
+    // A section or form is a landmark only when it is named; a header or footer only outside a
+    // sectioning element.
+    if (["section", "form"].includes(tag)) return squeeze(node.getAttribute("aria-label")) || squeeze(node.getAttribute("aria-labelledby")) ? "group" : null;
+    if (["header", "footer"].includes(tag)) return node.parentElement?.closest("article, aside, main, nav, section") ? null : "group";
     if (node.isContentEditable && node.parentElement && !node.parentElement.isContentEditable) return "textbox";
     return null;
   }
@@ -80,6 +88,26 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return ownText(node) ? "text" : null;
   }
 
+  function isRendered(node) {
+    const style = getComputedStyle(node);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }
+
+  // A name from content as Playwright's getByRole computes it (accname): the text as written, so
+  // CSS text-transform never shows; an element not displayed inline set apart by spaces, as a cell
+  // or a block is; a child's own label or alt in place of its content; hidden children left out,
+  // unless the element itself is hidden.
+  function contentName(node, rendered) {
+    return Array.from(node.childNodes, (child) => {
+      if (child.nodeType === Node.TEXT_NODE) return child.textContent;
+      if (child.nodeType !== Node.ELEMENT_NODE) return "";
+      if (child.getAttribute("aria-hidden") === "true" || (rendered && !isRendered(child))) return "";
+      const label = child.getAttribute("aria-label")?.trim() || (child.tagName === "IMG" ? child.getAttribute("alt") : null) || contentName(child, rendered);
+      const inline = child.tagName !== "BR" && (getComputedStyle(child).display || "inline") === "inline";
+      return inline ? label : ` ${label} `;
+    }).join("");
+  }
+
   function nameOf(node, role) {
     const label = node.getAttribute("aria-label");
     if (label) return squeeze(label);
@@ -90,7 +118,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     }
     if (node.labels?.length) return squeeze(Array.from(node.labels, (each) => each.textContent).join(" "));
     if (role === "image") return node.getAttribute("alt") || null;
-    if (namedFromContent.has(role)) return squeeze(node.textContent).slice(0, 200) || null;
+    if (namedFromContent.has(role)) return squeeze(contentName(node, isRendered(node))).slice(0, 200) || null;
     return node.getAttribute("title") || null;
   }
 
@@ -165,10 +193,6 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return described;
   }
 
-  function flatten(described) {
-    return [described, ...(described.children ?? []).flatMap(flatten)];
-  }
-
   const resolve = (id) => {
     const node = state.elements.get(id);
     return node?.isConnected ? node : null;
@@ -177,6 +201,8 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   switch (mode) {
     case "describe":
       return describe(element);
+    case "describe_all":
+      return { elements: (limit === null ? element : element.slice(0, limit)).map((node) => describe(node)), matched: element.length };
     case "tree": {
       const root = within === null ? null : resolve(within);
       if (within !== null && root === null) return null;
@@ -185,12 +211,6 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       window_.frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
       if (depth === null || depth > 1) window_.children = childrenOf(document.body, depth === null ? null : depth - 1);
       return window_;
-    }
-    case "flat": {
-      const root = within === null ? document.body : resolve(within);
-      if (root === null) return null;
-      const all = within === null ? childrenOf(root, null).flatMap(flatten) : flatten(tree(root, roleOf(root) ?? "group", null));
-      return all.filter((each) => roles === null || roles.includes(each.role)).map(({ children, ...each }) => each);
     }
     default:
       throw new Error(`unknown page model mode ${mode}`);

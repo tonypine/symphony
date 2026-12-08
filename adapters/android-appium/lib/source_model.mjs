@@ -8,12 +8,13 @@
 // dialog it opened over it. A context menu therefore never hides the app's view from find, as on
 // macOS and the web.
 //
-// Each node has a path, its XPath from the root by position among siblings of its class, which is
-// how an action finds it on the device, and a key, the same path with its window named by package
-// and bounds instead of position: a window that opens over the app moves the app's window down the
-// list, so its paths change, never its keys. The driver turns a key into a handle of the view's
-// generation (driver.mjs). A resource-id is the test id without its package: com.example:id/save is
-// save.
+// The page source is read for look only (and the gaps driver.mjs names). A find is UiAutomator2's
+// own: one XPath (xpathOf) it evaluates on the device, each element found read from the attributes
+// its answer carries (describeNative). Each node of a look has a path, its XPath from the root by position
+// among siblings of its class, narrowed by its resource-id or text (boundQueryOf), which
+// UiAutomator2's XPath finds the element by the first time the look's handle is used, and a key, the
+// same path with its window named by package and bounds instead of position. A resource-id is the
+// test id without its package: com.example:id/save is save.
 
 // View classes onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -172,6 +173,136 @@ export function describe(node) {
   if ((role === "checkbox" || role === "switch") && value === true) states.push("checked");
   if (isVisible(node)) states.push("visible");
   return { role, name, test_id: testIdOf(resourceId), text: elementText, value, states, frame: frameOf(node) };
+}
+
+// The attributes describeNative reads of one element through UiAutomator2, besides its rect.
+export const NATIVE_ATTRIBUTES = ["class", "resource-id", "content-desc", "text", "hint", "checked", "enabled", "selected", "focused", "displayed", "scrollable"];
+
+// The protocol's element of one element's own attributes (NATIVE_ATTRIBUTES, by name) and rect, as
+// UiAutomator2 answers them.
+export function describeNative(attributes, rect) {
+  const strings = Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => [key, String(value)]));
+  const right = (Number(rect?.x) || 0) + Math.max(0, Number(rect?.width) || 0);
+  const bottom = (Number(rect?.y) || 0) + Math.max(0, Number(rect?.height) || 0);
+  strings.bounds = `[${Number(rect?.x) || 0},${Number(rect?.y) || 0}][${right},${bottom}]`;
+  return describe({ type: strings.class ?? "", attributes: strings, children: [] });
+}
+
+// A string as a Java string literal, as UiAutomator2's UiSelector parser reads it.
+const javaString = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+// A string as an XPath 1.0 literal: quoted by the kind of quote it does not hold, or joined with
+// concat() when it holds both.
+export function xpathString(text) {
+  const value = String(text);
+  if (!value.includes('"')) return `"${value}"`;
+  if (!value.includes("'")) return `'${value}'`;
+  return `concat(${value.split('"').map((part) => `"${part}"`).join(`, '"', `)})`;
+}
+
+const classesWithRole = (wanted) => Object.keys(ROLES).filter((type) => ROLES[type] === wanted && type.includes("."));
+const anyClassOf = (classes) => classes.map((type) => `@class=${xpathString(type)}`).join(" or ");
+const both = (...conditions) => conditions.map((condition) => `(${condition})`).join(" and ");
+const either = (...conditions) => conditions.map((condition) => `(${condition})`).join(" or ");
+const MENU_ITEM = `@resource-id=${xpathString(MENU_ITEM_ID)}`;
+const isBlank = (attribute) => `not(@${attribute}) or @${attribute}=""`;
+
+// The XPath condition of the nodes roleOf gives role, or null for a role it gives no node.
+function roleCondition(role) {
+  if (role === "menuitem") return MENU_ITEM;
+  if (!["list", "group", "other"].includes(role) && classesWithRole(role).length === 0) return null;
+  const groups = anyClassOf(classesWithRole("group"));
+  const scrollable = '@scrollable="true"';
+  const classes = {
+    list: either(anyClassOf(classesWithRole("list")), both(groups, scrollable)),
+    group: both(groups, `not(${scrollable})`),
+    other: `not(${anyClassOf(Object.keys(ROLES).filter((type) => type.includes(".")))})`,
+  }[role] ?? anyClassOf(classesWithRole(role));
+  return both(`not(${MENU_ITEM})`, classes);
+}
+
+const TEXTBOX = roleCondition("textbox");
+const WITH_TEXT = either(...[...TEXT_ROLES].map(roleCondition).filter(Boolean));
+
+// A find's fields as one XPath UiAutomator2 evaluates on the device over the app's hierarchy, from
+// the root or from the `within` element: each field as describe reads it, so a find agrees with
+// look. A role is the view classes mapped onto it (a scrollable group is a list, a menu's title a
+// menuitem); a test id is the resource-id after its package's ":id/"; a name is the content
+// description, else a text box's hint or another element's text (a text box's text is what was
+// typed into it, its value); a text is the text, else the content description, of the roles with
+// a text. Every node is the app's package's: the system bars and the keyboard are not the app's.
+// Every comparison is exact and case-sensitive. With a limit, the XPath keeps the first `limit`
+// nodes in document order, so the device sends no more. A role no node has finds nothing: null.
+export function xpathOf({ role, name, test_id: testId, text }, appPackage, { within = false, limit = null } = {}) {
+  const conditions = [`@package=${xpathString(appPackage)}`];
+  if (role !== undefined) {
+    const ofRole = roleCondition(role);
+    if (ofRole === null) return null;
+    conditions.push(ofRole);
+  }
+  // A resource id has no space, so the id followed by one ends it.
+  if (testId !== undefined) conditions.push(either(`@resource-id=${xpathString(testId)} and not(contains(@resource-id, ":id/"))`, `contains(concat(@resource-id, " "), ${xpathString(`:id/${testId} `)})`));
+  if (name !== undefined) {
+    const named = either(both(TEXTBOX, `@hint=${xpathString(name)}`), both(`not(${TEXTBOX})`, `@text=${xpathString(name)}`));
+    conditions.push(either(`@content-desc=${xpathString(name)}`, both(isBlank("content-desc"), named)));
+  }
+  if (text !== undefined) conditions.push(both(WITH_TEXT, either(`@text=${xpathString(text)}`, both(isBlank("text"), `@content-desc=${xpathString(text)}`))));
+  const all = `${within ? "." : ""}//*[${both(...conditions)}]`;
+  return limit === null ? all : `(${all})[position() <= ${limit}]`;
+}
+
+// The UiSelector of one element described natively: its class, resource-id and its text or
+// content description, as UiScrollable scrolls until it finds it.
+export function selectorOfElement(attributes, appPackage) {
+  let selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(attributes.class ?? "")})`;
+  if (attributes["resource-id"]) selector += `.resourceId(${javaString(attributes["resource-id"])})`;
+  if (attributes.text) selector += `.text(${javaString(attributes.text)})`;
+  else if (attributes["content-desc"]) selector += `.description(${javaString(attributes["content-desc"])})`;
+  return selector;
+}
+
+// The UiSelector of a scroll area of the page source: its class and resource-id, else its class
+// and its place among the app's scrollable nodes of that class, as UiSelector counts instances.
+export function selectorOfScrollArea(root, area, appPackage) {
+  const { class: type = area.type, "resource-id": resourceId } = area.attributes;
+  let selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(type)}).scrollable(true)`;
+  if (resourceId) return `${selector}.resourceId(${javaString(resourceId)})`;
+  const alike = flatten(root).filter((node) => (node.attributes.class ?? node.type) === type && node.attributes.scrollable === "true" && packageOf(node) === appPackage);
+  return `${selector}.instance(${alike.indexOf(area)})`;
+}
+
+// The package of a node's window.
+function packageOf(node) {
+  for (let each = node; each; each = each.parent) if (each.attributes.package) return each.attributes.package;
+  return null;
+}
+
+// An XPath string literal, or null for a text holding both kinds of quote.
+function xpathLiteral(text) {
+  if (!text.includes('"')) return `"${text}"`;
+  return text.includes("'") ? null : `'${text}'`;
+}
+
+// The XPath of a look's node, narrowed by its resource-id, else its text: a view that changed since
+// the look finds nothing there rather than another element at the same place.
+export function boundQueryOf(node) {
+  const resourceId = blank(node.attributes["resource-id"]);
+  const shown = blank(node.attributes.text);
+  const [attribute, value] = resourceId !== null ? ["resource-id", resourceId] : ["text", shown];
+  const quoted = value === null ? null : xpathLiteral(value);
+  return quoted === null ? node.path : `${node.path}[@${attribute}=${quoted}]`;
+}
+
+const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => Math.round(one[key]) === Math.round(other[key]));
+
+// The node of a page source that stands for an element described natively: of its role, test id
+// and name, at its frame. A page source names no element's id, so this is how look within a found
+// element finds it in the source.
+export function nodeMatching(root, element) {
+  return flatten(root).find((node) => {
+    const described = describe(node);
+    return described.role === element.role && described.test_id === element.test_id && described.name === element.name && sameFrame(described.frame, element.frame);
+  }) ?? null;
 }
 
 // Every node under (and with) node, depth first.

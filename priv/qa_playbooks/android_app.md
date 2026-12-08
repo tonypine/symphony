@@ -33,8 +33,9 @@ build's own outputs (gitignored files) are fine.
 **On a host.** A pass that runs in a sandbox on a host drives the emulator through the `ui_*`
 tools of the `android-appium` adapter instead, and the steps below map one to one:
 `ui_install` installs the build and `ui_start_app` / `ui_stop_app` start and stop the app;
-`ui_look` takes a picture with the screen's element tree, which `ui_find` searches and
-`ui_click`, `ui_type` and `ui_key` act on; `ui_device` rotates, switches dark mode and scales
+`ui_look` takes a picture with the screen's element tree; `ui_find` asks the app itself for
+elements by role, name, test id or text (the first 20, with `more` when others match); `ui_click`,
+`ui_type` and `ui_key` act on either's elements; `ui_device` rotates, switches dark mode and scales
 fonts; `ui_put_file` puts a file you wrote into the emulator's `Download/` folder. Evidence is what
 those tools keep: name the paths they answer (each `ui_look` picture, a file kept with
 `ui_keep_file`) in a step's `evidence`, never a `qa-evidence/` path or a Linear URL. A tool that

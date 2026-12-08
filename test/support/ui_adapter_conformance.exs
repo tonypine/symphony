@@ -34,6 +34,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
   `Motion: full` otherwise.
 
+  Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, flat or
+  in a group of their own (macOS: XCTest keeps 1,000 children of one element), and a button
+  Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
+  crowd is on one of its `window_pads` rather than its home view.
+
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
 
@@ -43,6 +48,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
+  @find_bound_ms div(@call_timeout_ms, 6)
   @settle_ms 5_000
   @follow_timeout_ms 90_000
   @drag_steps 10
@@ -82,6 +88,80 @@ defmodule SymphonyElixir.UiAdapterConformance do
     }
   end
 
+  @doc """
+  A find within one container reaches the element after more than 1,000 siblings, through the
+  platform's own query, and a click on it lands: the crowd's button is found by role and name
+  within the crowd, clicked, and then found reading Expand crowd. It guards a platform whose
+  query sees a bounded number of one element's children: Android, and the fake with
+  `crowd_limit`. The web's query has no such bound, and macOS's lines sit in a group of their
+  own, under XCTest's 1,000 children (adapters/macos-appium/README.md).
+  """
+  def crowd(context) do
+    in_crowd_app(context, fn session ->
+      crowd = settle_value!(fn -> found_one(session, %{"test_id" => "crowd"}) end, "the fixture shows no crowd")
+      button = find!(session, %{"role" => "button", "name" => "Collapse crowd", "within" => crowd.handle})
+      call!(session, "click", %{"target" => %{"handle" => button.handle}})
+
+      settle!(
+        fn -> found_one(session, %{"role" => "button", "name" => "Expand crowd", "within" => crowd.handle}) != nil end,
+        "the crowd's button still reads Collapse crowd"
+      )
+    end)
+  end
+
+  @doc """
+  A broad find is bounded: every text in the crowd matches, and the find describes the first
+  `Protocol.find_limit/0` of them, says `more`, and answers within a sixth of a call's bound, so
+  `ui_wait_for` polls a broad locator many times before its deadline. The time is the one find
+  call alone, printed for the run's log; the adapter's stage log has its calls (macOS).
+  """
+  def find_limit(context) do
+    in_crowd_app(context, fn session ->
+      crowd = settle_value!(fn -> found_one(session, %{"test_id" => "crowd"}) end, "the fixture shows no crowd")
+      started = System.monotonic_time(:millisecond)
+      result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, @call_timeout_ms)
+      elapsed = System.monotonic_time(:millisecond) - started
+      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms (bound #{@find_bound_ms} ms)")
+      assert match?({:ok, %{"elements" => _elements}}, result), "a find of the crowd's lines failed: #{inspect(result)}"
+      {:ok, %{"elements" => elements} = found} = result
+      assert length(elements) == Protocol.find_limit(), "a find of the crowd's lines described #{length(elements)} of them"
+      assert found["more"] == true, "a find of the crowd's lines did not say more matched"
+      assert elapsed < @find_bound_ms, "a find of the crowd's lines took #{elapsed} ms"
+    end)
+  end
+
+  defp in_crowd_app(%{fixture: %{"crowd_pad" => pad}} = context, fun) do
+    session = open!(context)
+
+    try do
+      start!(session, context, context.fixture["window_pads"][pad])
+      fun.(session)
+      :ok
+    after
+      Session.call(session, "stop", %{}, @call_timeout_ms)
+      Session.close(session)
+    end
+  end
+
+  defp in_crowd_app(context, fun), do: with_app(context, fun)
+
+  @doc """
+  A find matches exactly, as the platform's own query does with every adapter's options: the
+  whole name, text or test id, case-sensitive. Save is found by its name and status by its text,
+  and neither by a part of it or another case.
+  """
+  def exact_match(context) do
+    with_app(context, fn session ->
+      assert find!(session, %{"role" => "button", "name" => "Save"}).test_id == "save"
+      assert find!(session, %{"text" => "Ready"}).test_id == "status"
+
+      for locator <- [%{"name" => "save"}, %{"name" => "Sav"}, %{"role" => "button", "name" => "SAVE"}, %{"test_id" => "sav"}, %{"text" => "Read"}, %{"text" => "ready"}] do
+        assert match?({:error, %{code: :not_found}}, Session.call(session, "find", locator, @call_timeout_ms)),
+               "find #{inspect(locator)} matched: a find matches the whole value, case-sensitive"
+      end
+    end)
+  end
+
   @doc "The groups after core, in the order the suite runs them."
   def groups, do: Protocol.groups() -- ["core"]
 
@@ -113,9 +193,14 @@ defmodule SymphonyElixir.UiAdapterConformance do
       name = find!(session, %{"test_id" => "name"})
       call!(session, "type", %{"target" => %{"handle" => name.handle}, "text" => "Ada", "replace" => true})
       settle!(fn -> read!(session, name).value == "Ada" end, "Name never held the typed text")
+      assert found_one(session, %{"role" => "textbox", "name" => "Name"}), "Name was not found by its name once typed into"
+      assert found_one(session, %{"role" => "textbox", "name" => "Ada"}) == nil, "Name was found by its typed text as its name"
       call!(session, "key", %{"key" => "Tab"})
 
       items = find!(session, %{"test_id" => "items"})
+      # Gone is no visible match (ui_wait_for absent): a row in the tree, scrolled out of the list's
+      # view, is found and not visible.
+      refute :visible in find!(session, %{"name" => "Item 30"}).states, "Item 30, below the list's view, was found visible"
       call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})
@@ -619,6 +704,14 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp find!(session, locator) do
     %{"elements" => [first | _rest]} = call!(session, "find", locator)
     element!(first)
+  end
+
+  defp found_one(session, locator) do
+    case Session.call(session, "find", locator, @call_timeout_ms) do
+      {:ok, %{"elements" => [first | _rest]}} -> element!(first)
+      {:error, %{code: :not_found}} -> nil
+      {:error, error} -> flunk("find #{inspect(locator)} failed: #{inspect(error)}")
+    end
   end
 
   defp read!(session, %Element{handle: handle}), do: element!(call!(session, "read", %{"handle" => handle})["element"])

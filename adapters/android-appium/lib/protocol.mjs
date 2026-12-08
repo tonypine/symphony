@@ -6,7 +6,16 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
+
+// The most elements a find describes (protocol.schema.json, find_result): the first ones the
+// platform's query matched.
+export const FIND_LIMIT = 20;
+
+// A find's answer: the elements described, and more when the query matched others too.
+export function findResult(elements, matched) {
+  return matched > elements.length ? { elements, more: true } : { elements };
+}
 
 // Each method's QA tool (protocol.schema.json, methods).
 export const TOOLS = {

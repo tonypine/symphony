@@ -11,6 +11,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -19,6 +20,10 @@ import android.widget.TextView;
  * The conformance suite's home view: Save sets the status to Saved, Name takes typing, Items
  * scrolls past the view, Hang blocks the main thread for 8 seconds (well past the suite's 2 second
  * bound), and a long press on Save opens its context menu, Copy.
+ *
+ * <p>The crowd is one container of 1,800 lines stacked on one point, then a button Collapse crowd
+ * that reads Expand crowd once clicked: a find within the container reaches an element after more
+ * than 1,000 siblings.
  *
  * <p>The view has no action bar and keeps clear of the system bars: targeting API 35 makes the window
  * edge to edge, so without the bars' insets as padding the top of the page (Save) lies under the
@@ -29,6 +34,7 @@ public final class HomeActivity extends Activity {
   private static final int ITEM_HEIGHT_DP = 48;
   private static final int ITEMS_HEIGHT_DP = 240;
   private static final long HANG_MS = 8_000;
+  private static final int CROWD_LINES = 1_800;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -52,8 +58,8 @@ public final class HomeActivity extends Activity {
 
     EditText name = new EditText(this);
     name.setId(R.id.name);
+    // Named by its hint alone, as most apps' fields are: a find by name must reach it after typing.
     name.setHint("Name");
-    name.setContentDescription("Name");
     name.setSingleLine(true);
 
     ScrollView items = new ScrollView(this);
@@ -79,7 +85,25 @@ public final class HomeActivity extends Activity {
     page.addView(status);
     page.addView(items, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEMS_HEIGHT_DP)));
     page.addView(hang);
+    page.addView(crowd());
     setContentView(page);
+  }
+
+  /** The crowd: its lines lie under its button, which is drawn last and so takes the taps. */
+  private FrameLayout crowd() {
+    FrameLayout crowd = new FrameLayout(this);
+    crowd.setId(R.id.crowd);
+    crowd.setContentDescription("Crowd");
+    for (int index = 1; index <= CROWD_LINES; index++) {
+      TextView line = new TextView(this);
+      line.setText("Line " + index);
+      crowd.addView(line);
+    }
+    Button toggle = new Button(this);
+    toggle.setText("Collapse crowd");
+    toggle.setOnClickListener(view -> toggle.setText(toggle.getText().toString().equals("Collapse crowd") ? "Expand crowd" : "Collapse crowd"));
+    crowd.addView(toggle);
+    return crowd;
   }
 
   @Override

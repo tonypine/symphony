@@ -25,12 +25,14 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  test "speaks version 1 and accepts it and the version before it" do
-    assert Protocol.version() == 1
-    assert Protocol.accepts?(1)
-    assert Protocol.accepts?(0)
+  # Version 2 caps a find's elements at the find limit, with `more`; version 1 did not.
+  test "speaks version 2 and accepts it alone" do
+    assert Protocol.version() == 2
+    assert Protocol.oldest_version() == 2
+    assert Protocol.accepts?(2)
+    refute Protocol.accepts?(1)
     refute Protocol.accepts?(3)
-    refute Protocol.accepts?("1")
+    refute Protocol.accepts?("2")
   end
 
   test "names the methods, their tools and groups, and the variants" do
@@ -114,6 +116,13 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       look = %{"width" => 10, "height" => 10, "tree" => @element}
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "/tmp/1.png"))
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "../1.png"))
+    end
+
+    test "bounds a find's elements, and says with more that others matched" do
+      assert Protocol.find_limit() == 20
+      limited = List.duplicate(@element, Protocol.find_limit())
+      assert :ok = Protocol.validate_result("find", %{"elements" => limited, "more" => true})
+      assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [@element | limited]})
     end
 
     test "refuses a find with no locator and a method the protocol lacks" do

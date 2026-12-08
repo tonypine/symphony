@@ -15,6 +15,9 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
 
   test("core verbs", %{context: context}, do: Cases.core_verbs(context))
   test("test ids are read from the target's test id attribute", %{context: context}, do: Cases.test_id_attribute(context))
+  test("a find reaches an element after more than 1,000 siblings", %{context: context}, do: Cases.crowd(context))
+  test("a find matches the whole value, case-sensitive", %{context: context}, do: Cases.exact_match(context))
+  test("a broad find describes the find limit's first elements, quickly", %{context: context}, do: Cases.find_limit(context))
 
   for group <- Cases.groups() do
     test("group #{group}", %{context: context}, do: Cases.group(context, unquote(group)))

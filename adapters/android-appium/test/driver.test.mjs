@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { apksOf, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
+import { FIND_LIMIT } from "../lib/protocol.mjs";
+import { NATIVE_ATTRIBUTES, flatten, frameOf, parseSource, xpathOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
+import { evaluateXPath } from "./xpath.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const LAYOUT = "/hierarchy[1]/android.widget.FrameLayout[1]/android.widget.LinearLayout[1]";
@@ -22,6 +25,41 @@ function png(width, height) {
   return bytes;
 }
 
+// The node an element id stands for, as UiAutomator2 resolves a cached element (its node, wherever
+// its window now is in the list): gone, it is stale.
+function elementNode(world, elementId) {
+  const key = world.keys.get(elementId);
+  const node = flatten(parseSource(world.source)).find((each) => (key ? each.key === key : each.path === elementId.replace(/^id:/, "")));
+  if (!node) throw Object.assign(new Error(`The element '${elementId}' does not exist in DOM anymore`), { name: "stale element reference" });
+  return node;
+}
+
+// The elements an XPath matches, as UiAutomator2 answers a find: with the attributes and rect the
+// session's elementResponseAttributes names, unless world.compact.
+function findByXPathAll(world, xpath, from = null) {
+  world.finds.push([xpath, from?.path ?? null]);
+  const root = parseSource(world.source);
+  const start = from ? flatten(root).find((node) => node.path === from.path) : root;
+  const fields = world.compact ? [] : world.sessions.at(-1).capabilities["appium:settings[elementResponseAttributes]"].split(",");
+  return evaluateXPath(xpath, root, start).map((node) => {
+    world.keys.set(`id:${node.path}`, node.key);
+    // org.json drops a key put with null, as the UiAutomator2 server builds its answer.
+    const carried = fields.map((field) => [field, field === "rect" ? frameOf(node) : attributeOf(node, field.slice("attribute/".length))]).filter(([, value]) => value !== null);
+    return { [ELEMENT_KEY]: `id:${node.path}`, ...Object.fromEntries(carried) };
+  });
+}
+
+function attributeOf(node, name) {
+  return name === "class" ? node.type : (node.attributes[name] ?? null);
+}
+
+// An XPath found as UiAutomator2 finds it: the path, narrowed by one attribute.
+function findByXPath(world, xpath) {
+  const [, path, attribute, quoted] = /^(.*?)(?:\[@([\w-]+)=("[^"]*"|'[^']*')\])?$/.exec(xpath);
+  const node = flatten(parseSource(world.source)).find((each) => each.path === path);
+  return node && (attribute === undefined || node.attributes[attribute] === quoted.slice(1, -1)) ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element" };
+}
+
 // A WebdriverIO session stand-in, recording the UiAutomator2 methods the driver calls.
 function fakeSession(world) {
   const record = (name) => async (...args) => {
@@ -30,14 +68,27 @@ function fakeSession(world) {
     return null;
   };
   return {
-    getPageSource: async () => (world.hang ? new Promise(() => {}) : (world.sources?.shift() ?? world.source)),
+    getPageSource: async () => (world.sourceReads++, world.hang ? new Promise(() => {}) : (world.sources?.shift() ?? world.source)),
     execute: async (method, args) => {
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
-    findElements: async () => (world.hang ? new Promise(() => {}) : []),
+    findElement: async (using, value) => {
+      if (using === "xpath") return findByXPath(world, value);
+      world.finds.push([value, null]);
+      return world.answers.scrollIntoView?.(value) ?? { error: "no such element" };
+    },
+    findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "xpath" ? findByXPathAll(world, value) : []),
+    findElementsFromElement: async (elementId, using, value) => (using === "xpath" ? findByXPathAll(world, value, elementNode(world, elementId)) : []),
+    getElementAttribute: async (elementId, name) => {
+      world.elementReads += 1;
+      return attributeOf(elementNode(world, elementId), name);
+    },
+    getElementRect: async (elementId) => {
+      world.elementReads += 1;
+      return frameOf(elementNode(world, elementId));
+    },
     takeScreenshot: async () => png(1080, 2400).toString("base64"),
     elementClear: record("elementClear"),
     elementSendKeys: record("elementSendKeys"),
@@ -49,7 +100,7 @@ function fakeSession(world) {
 
 async function fixture() {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -119,7 +170,7 @@ test("an element found is clicked by its id; after a view change its handle is s
 
   const [save] = (await driver.find({ test_id: "save" })).elements;
   assert.deepEqual([save.role, save.name, save.test_id], ["button", "Save", "save"]);
-  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, save.handle);
+  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].name, "Save");
   assert.equal((await driver.read({ handle: save.handle })).element.text, "Save");
   await driver.click({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
@@ -158,12 +209,53 @@ test("a view change waits until the app's windows stop changing, so what is foun
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
 });
 
-test("a handle whose path now holds another element is not_found", async () => {
+test("a find is one UiAutomator2 XPath, from the root or from the element within, and reads no page source", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.finds = [];
+  const readsBefore = world.sourceReads;
+
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const [first] = (await driver.find({ name: "Item 1", within: items.handle })).elements;
+  assert.deepEqual([first.role, first.name, first.text], ["text", "Item 1", "Item 1"]);
+  assert.deepEqual(world.finds, [
+    [xpathOf({ test_id: "items" }, target.app_package, { limit: FIND_LIMIT + 1 }), null],
+    [xpathOf({ name: "Item 1" }, target.app_package, { within: true, limit: FIND_LIMIT + 1 }), ITEMS],
+  ]);
+  await assert.rejects(driver.find({ name: "Save", within: items.handle }), (error) => error.code === "not_found");
+  await assert.rejects(driver.find({ role: "heading" }), (error) => error.code === "not_found");
+  assert.equal(world.sourceReads, readsBefore, "a find reads no page source");
+  assert.equal(world.elementReads, 0, "a find's answer carries the elements' attributes");
+});
+
+test("a find describes the first FIND_LIMIT elements it matched and says more matched; without carried attributes it reads them", async () => {
+  const { driver, world } = await fixture();
+  const lines = Array.from({ length: 40 }, (_, index) => `<android.widget.TextView index="${index + 1}" class="android.widget.TextView" text="Line ${index + 1}" resource-id="" bounds="[42,400][1038,526]" displayed="true" enabled="true"/>`);
+  world.source = SOURCE.replace("</android.widget.LinearLayout>\n      </android.widget.ScrollView>", `${lines.join("\n")}</android.widget.LinearLayout>\n      </android.widget.ScrollView>`);
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+
+  const found = await driver.find({ role: "text", within: items.handle });
+  assert.deepEqual([found.elements.length, found.more, found.elements[2].text], [FIND_LIMIT, true, "Line 1"]);
+  assert.equal(world.elementReads, 0);
+
+  world.compact = true;
+  const read = await driver.find({ role: "text", within: items.handle });
+  assert.deepEqual(read.elements.map((each) => each.text), found.elements.map((each) => each.text));
+  assert.equal(world.elementReads, FIND_LIMIT * (NATIVE_ATTRIBUTES.length + 1));
+  assert.equal((await driver.find({ test_id: "items" })).more, undefined);
+});
+
+test("an element UiAutomator2 no longer finds is stale, as it reports it; a look's handle is found by its XPath", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  world.source = world.source.replace(":id/save", ":id/cancel");
-  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "not_found");
+  const look = await driver.look({});
+  const status = look.tree.children[0].children[0].children[2];
+  assert.equal(status.test_id, "status");
+  world.source = world.source.replace(/<android\.widget\.Button [^>]*\/>/, "").replace(":id/status", ":id/state");
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+  await assert.rejects(driver.read({ handle: status.handle }), (error) => error.code === "not_found");
 });
 
 test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
@@ -207,15 +299,45 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));
-  let scrolls = 0;
-  world.answers["mobile: scrollGesture"] = () => {
-    scrolls += 1;
-    if (scrolls === 2) world.source = world.source.replace('bounds="[0,0][0,0]" displayed="false"', 'bounds="[42,900][1038,1026]" displayed="true"');
-    return scrolls < 2;
+  world.finds = [];
+  world.answers.scrollIntoView = (selector) => {
+    world.source = world.source.replace('bounds="[0,0][0,0]" displayed="false"', 'bounds="[42,900][1038,1026]" displayed="true"');
+    return { [ELEMENT_KEY]: "id:found" };
   };
   await driver.scroll({ reveal: last.handle });
-  assert.equal(scrolls, 2);
+  assert.deepEqual(world.finds, [
+    [
+      'new UiScrollable(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.ScrollView").scrollable(true).resourceId("com.tonypine.symphony.qafixture:id/items")).setMaxSearchSwipes(20).scrollIntoView(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.TextView").text("Item 30 & more"))',
+      null,
+    ],
+  ]);
   assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
+  world.finds = [];
+  await driver.scroll({ reveal: last.handle });
+  assert.deepEqual(world.finds, [], "an element that shows is not scrolled to");
+});
+
+test("a reveal whose scroll leaves the handle's own element hidden is not_found", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.answers.scrollIntoView = () => ({ [ELEMENT_KEY]: "id:another" });
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found");
+});
+
+test("an element in no scroll area that does not show cannot be revealed", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace('content-desc="" bounds="[42,42][300,168]" displayed="true"', 'content-desc="" bounds="[0,0][0,0]" displayed="false"');
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await assert.rejects(driver.scroll({ reveal: save.handle }), (error) => error.code === "not_found" && /not in a scroll area/.test(error.message));
+});
+
+test("an element UiScrollable never finds cannot be revealed: not_found, not a wait", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found");
 });
 
 test("an element outside any scroll area that does not show cannot be revealed", async () => {
@@ -265,7 +387,7 @@ test("while a menu is open over the app, the app's elements are found, and earli
   assert.equal((await driver.find({ test_id: "status" })).elements.length, 1, "the status bar's own status is not the app's");
   assert.equal((await driver.read({ handle: save.handle })).element.test_id, "save");
   await driver.click({ target: { handle: save.handle } });
-  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:/hierarchy[1]/android.widget.FrameLayout[2]/android.widget.LinearLayout[1]/android.widget.Button[1]` }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }], "the element's id stays its own");
 });
 
 test("device rotates, scales the font and turns dark mode on the emulator, and replaces the view", async () => {

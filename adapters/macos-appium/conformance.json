@@ -43,6 +43,7 @@
         "other": "qa-fixture://other"
       },
       "build": "main",
+      "crowd_pad": "key",
       "request": {
         "method": "GET",
         "path": "/api/items"

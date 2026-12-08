@@ -30,14 +30,16 @@ export function errorObject(error) {
 }
 
 // A WebDriver (WebdriverIO, Appium, UiAutomator2) error as one of the protocol's: a wait that
-// ran out is a timeout, an element no longer there is not_found, an app that went away is
-// app_crashed, anything else the adapter's own fault. The text is kept whole, as the detail.
+// ran out is a timeout, an element reference the platform calls stale is stale, an element it does
+// not find is not_found, an app that went away is app_crashed, anything else the adapter's own
+// fault. The text is kept whole, as the detail.
 export function fromWebDriver(error) {
   const detail = String(error?.message ?? error).trim() || "the adapter failed without a message";
   const name = String(error?.name ?? "");
 
   if (/timeout/i.test(name) || /timed? ?out/i.test(detail)) return new AdapterError("timeout", detail);
-  if (/no such element|stale element|could not be located/i.test(`${name} ${detail}`)) return new AdapterError("not_found", detail);
+  if (/stale element/i.test(`${name} ${detail}`)) return new AdapterError("stale", detail);
+  if (/no such element|could not be located/i.test(`${name} ${detail}`)) return new AdapterError("not_found", detail);
   if (/is not running|has terminated|application .* (crashed|quit)/i.test(detail)) return new AdapterError("app_crashed", detail);
   return new AdapterError("adapter_fault", detail);
 }

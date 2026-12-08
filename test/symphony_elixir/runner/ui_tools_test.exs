@@ -139,6 +139,41 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
   end
 
+  test "ui_wait_for counts a match still in the tree but hidden as gone", context do
+    {_fake, state} = started(context)
+
+    # Item 20 is in the tree but not visible; Item 1 is visible.
+    {%{}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "absent" => true})
+    {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "item-1", "absent" => true, "timeout_ms" => 100})
+  end
+
+  test "ui_wait_for asks for a more specific query when a find matches more than it describes and none it describes is in the state", context do
+    {_fake, state} = started(context)
+    started_at = System.monotonic_time(:millisecond)
+
+    # The crowd's 1,800 lines are found; none of the first 20 is selected.
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_wait_for", %{"role" => "text", "state" => "selected"})
+    assert detail =~ "the query must be more specific"
+    assert System.monotonic_time(:millisecond) - started_at < 2_000, "it answers at once, not at the bound"
+
+    # A state one of the first 20 is in is answered as ever.
+    {%{"element" => %{"role" => "text"}}, true, _state} = call!(state, "ui_wait_for", %{"role" => "text"})
+
+    hidden = Map.update!(element("1:hidden"), "states", &List.delete(&1, "visible"))
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"find", {:result, %{"elements" => List.duplicate(hidden, Protocol.find_limit()), "more" => true}}}
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", %{"role" => "button", "absent" => true})
+    assert detail =~ "none of those is visible: the query must be more specific"
+  end
+
   test "ui_wait_for keeps waiting through the adapter's own timeouts, within its bound", context do
     fake =
       FakeAdapter.start(
