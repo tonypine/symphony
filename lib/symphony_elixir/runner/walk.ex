@@ -111,7 +111,8 @@ defmodule SymphonyElixir.Runner.Walk do
         {:stopped, step_id}
 
       {^ref, result} ->
-        Process.demonitor(ref, [:flush])
+        # The reply is in: its monitor and the exit after it go (`Task.ignore/1`).
+        _exited = Task.ignore(task)
         finish(result, context)
     end
   end

@@ -1224,9 +1224,10 @@ defmodule SymphonyElixir.PhaseSteps do
   to the agent step it returns to on failure (`:words`). The failed-check step's Question
   (`FailedCheck.question/3`) takes the same three. The Window tests step's "could not run"
   Question (`WindowTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
-  (`Findings.question/2`) goes to that agent step (`:words`).
+  (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
+  options, so the runner, which holds no Question, passes those alone.
   """
-  @spec machine_resume(Questions.question()) :: :go_on | :again | :words
+  @spec machine_resume(Questions.question() | map()) :: :go_on | :again | :words
   def machine_resume(%{answer: %{option: number}, options: options}) when is_integer(number) do
     case Enum.at(options, number - 1) do
       %{label: @go_on} -> :go_on
