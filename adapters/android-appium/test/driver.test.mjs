@@ -334,6 +334,16 @@ test("start installs the target's app_path once, and close uninstalls it", async
   assert.deepEqual(world.uninstalled, [target.app_package]);
 });
 
+test("a start after close installs the app_path again: close forgets what it installed", async () => {
+  const { driver, world } = await fixture();
+  const build = await mkdtemp(join(tmpdir(), "android-appium-again-"));
+  await writeFile(join(build, "app.apk"), "");
+  await driver.start({ target: { ...target, app_path: build } });
+  await driver.close();
+  await driver.start({ target: { ...target, app_path: build } });
+  assert.equal(world.installed.length, 2, "the app close uninstalled is installed again");
+});
+
 test("a build's APKs: the .apk, or a folder's; anything else is refused", async () => {
   const root = await mkdtemp(join(tmpdir(), "android-appium-apks-"));
   await writeFile(join(root, "app.apk"), "");

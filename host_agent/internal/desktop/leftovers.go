@@ -4,8 +4,10 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,8 +21,12 @@ type Process struct {
 }
 
 // systemFolders hold the executables of the desktop user's login session (Finder, the Dock, the
-// system's agents), which a pass never starts and never ends.
+// system's agents), which a pass never starts and never ends. /usr/local/ is not one: a user can
+// write there (Homebrew), so a binary there, a Homebrew daemon of the desktop user included, is
+// swept like any other.
 var systemFolders = []string{"/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"}
+
+const userFolderUnderSystem = "/usr/local/"
 
 // leftoverStopGrace is how long a leftover process has between TERM and KILL, unless
 // Sessions.LeftoverGrace says otherwise.
@@ -70,6 +76,20 @@ func processesOf(pids []int, own int, pathOf func(pid int) (string, error)) []Pr
 	return processes
 }
 
+// resolvedExecPath is the kernel's exec path as the sweep judges it: an absolute path with its
+// symlinks resolved, or only cleaned when they cannot be (a binary deleted since its exec), so a
+// path such as /System/../tmp/x names /tmp/x. A relative path, resolved against no known folder,
+// is refused and its process left alone.
+func resolvedExecPath(path string, resolve func(string) (string, error)) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("exec path %q is not absolute", path)
+	}
+	if resolved, err := resolve(path); err == nil {
+		return resolved, nil
+	}
+	return filepath.Clean(path), nil
+}
+
 // leftovers are the processes outside the login session: every one whose executable is not the
 // system's. An app the adapter started through Launch Services is not in the adapter's process
 // group, so the group's kill misses it; it is one of these.
@@ -84,6 +104,9 @@ func leftovers(processes []Process) []Process {
 }
 
 func systemExecutable(path string) bool {
+	if strings.HasPrefix(path, userFolderUnderSystem) {
+		return false
+	}
 	for _, folder := range systemFolders {
 		if strings.HasPrefix(path, folder) {
 			return true

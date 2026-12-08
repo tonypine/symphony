@@ -39,6 +39,26 @@ func TestEachListedPidBecomesAProcessAtTheKernelsExecPathLeavingOutTheAgentAndTh
 	}
 }
 
+func TestAnExecPathIsJudgedCleanedAndAbsolute(t *testing.T) {
+	gone := func(string) (string, error) { return "", errors.New("no such file") }
+	path, err := resolvedExecPath("/System/../tmp/x", gone)
+	if err != nil || path != "/tmp/x" {
+		t.Fatalf("a deleted /System/../tmp/x resolved to %q, %v", path, err)
+	}
+	if systemExecutable(path) {
+		t.Fatal("/System/../tmp/x passed as a system executable")
+	}
+	linked := func(string) (string, error) { return "/Users/sym-1/app", nil }
+	if path, err := resolvedExecPath("/usr/bin/link", linked); err != nil || path != "/Users/sym-1/app" {
+		t.Fatalf("a link resolved to %q, %v", path, err)
+	}
+	for _, relative := range []string{"tmp/x", "./x", "../System/x"} {
+		if path, err := resolvedExecPath(relative, linked); err == nil {
+			t.Fatalf("relative %q resolved to %q", relative, path)
+		}
+	}
+}
+
 func TestTheLoginSessionsProcessesAreNotLeftovers(t *testing.T) {
 	processes := []Process{
 		{PID: 1, Path: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"},
@@ -46,6 +66,7 @@ func TestTheLoginSessionsProcessesAreNotLeftovers(t *testing.T) {
 		{PID: 3, Path: "/Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtect"},
 		{PID: 4, Path: "/Users/sym-1/build/Symphony.app/Contents/MacOS/Symphony"},
 		{PID: 5, Path: "/opt/symphony/wda-mac/1.0/WebDriverAgentRunner-Runner.app/Contents/MacOS/WebDriverAgentRunner-Runner"},
+		{PID: 6, Path: "/usr/local/bin/redis-server"},
 	}
 	if got := leftovers(processes); !reflect.DeepEqual(got, processes[3:]) {
 		t.Fatalf("leftovers %v", got)

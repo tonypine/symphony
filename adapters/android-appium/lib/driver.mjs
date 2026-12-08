@@ -423,6 +423,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       await endSession();
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       installed.clear();
+      installedFrom = null;
       await servers.stop();
     },
   };

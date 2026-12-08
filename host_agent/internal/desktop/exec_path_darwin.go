@@ -12,7 +12,8 @@ import (
 
 // execPath reads pid's executable path from the kernel: KERN_PROCARGS2 holds argc, then the path
 // the process was executed from, then its arguments. That path is the one given to exec, so its
-// symlinks are resolved: a link under a system folder to an app elsewhere names the app.
+// symlinks are resolved (resolvedExecPath): a link under a system folder to an app elsewhere names
+// the app.
 func execPath(pid int) (string, error) {
 	args, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
@@ -22,10 +23,7 @@ func execPath(pid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved, nil
-	}
-	return path, nil
+	return resolvedExecPath(path, filepath.EvalSymlinks)
 }
 
 // execPathOfProcargs takes the exec path out of a KERN_PROCARGS2 buffer: past the 4-byte argc, up

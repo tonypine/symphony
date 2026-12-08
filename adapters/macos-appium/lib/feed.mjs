@@ -108,7 +108,12 @@ export async function startFeed(folder, { mode = "publish" } = {}) {
     }
     for (const release of [published, ownRelease].filter(Boolean)) {
       if (!route.startsWith(release.prefix)) continue;
-      const name = decodeURIComponent(route.slice(release.prefix.length));
+      let name;
+      try {
+        name = decodeURIComponent(route.slice(release.prefix.length));
+      } catch {
+        return respond(request, response, 400, { message: "Bad Request: the path is not valid percent-encoding" });
+      }
       if (name === "release") return respond(request, response, 200, `<html><body>Release ${release.tag}</body></html>\n`, "text/html");
       if (Object.hasOwn(release.generated, name)) return respond(request, response, 200, release.generated[name]);
       if (Object.hasOwn(release.files, name)) {
