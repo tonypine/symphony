@@ -14,6 +14,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -39,7 +40,8 @@ type RunSecretSource func(ctx context.Context, runID, name string) (string, erro
 
 // Runs carries out the commands of the host's command stream on the host's sandboxes: run.start
 // makes the run's sandbox (its ticket's, or one of its own for a pull request's run:
-// sandbox.Spec.SandboxKey) and starts the run's runner in it, run.stop stops the runner and
+// sandbox.Spec.SandboxKey) and starts the run's runner in it, the release of the spec's runner tree
+// fetched from Symphony into the host's runner cache first (Runners), run.stop stops the runner and
 // keeps the sandbox, run.remove deletes the sandbox, and an answer and a run.steer (the Conductor's
 // guidance) each go to the runner's control socket once.
 //
@@ -48,12 +50,19 @@ type RunSecretSource func(ctx context.Context, runID, name string) (string, erro
 // tickets/<key> the sandbox's latest run, specs/<key> that run's spec (which holds no secret). The
 // folder keeps its first name, "tickets", so an agent updated in place reads what it knew. A
 // sandbox in tickets/ holds a slot. A sandbox runs one runner at a time.
+//
+// Once a runner starts, the host keeps only what its sandboxes' latest runs use: the runner cache
+// drops every other tree, and a driver that pulls images (sandbox.ImagePruner) every other run image.
 type Runs struct {
 	// Sandboxes is the driver of the host's kind; nil refuses every command.
 	Sandboxes sandbox.Driver
-	Secret    RunSecretSource
-	Dir       string
-	Log       *log.Logger
+	// Runners is the host's runner cache, which its driver starts runners from; DownloadRunner
+	// fetches a release from Symphony into it.
+	Runners        *runnerrelease.Cache
+	DownloadRunner runnerrelease.Download
+	Secret         RunSecretSource
+	Dir            string
+	Log            *log.Logger
 
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
@@ -71,11 +80,16 @@ type Runs struct {
 	starting map[string]bool
 }
 
-// startCommand is what run.start carries beside its type: the run spec as Symphony built it and
-// the run's token.
+// startCommand is what run.start carries beside its type: the run spec as Symphony built it, the
+// run's token, and the runner: its tree and the SHA-256 of its tarball for each platform of the
+// host's kind.
 type startCommand struct {
 	Spec     json.RawMessage `json:"spec"`
 	RunToken string          `json:"run_token"`
+	Runner   struct {
+		Tree   string            `json:"tree"`
+		SHA256 map[string]string `json:"sha256"`
+	} `json:"runner"`
 }
 
 // answerCommand is what an answer carries.
@@ -114,7 +128,8 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 }
 
 // declineFailedStart declines a run.start the agent could not carry out, saying why (a spec it
-// cannot read, a secret it could not fetch, an image it could not pull, another runner still up in
+// cannot read, a runner it could not fetch or verify, a secret it could not fetch, an image it could
+// not pull, another runner still up in
 // the ticket's sandbox): Symphony ends the run with the reason rather than wait on it. One the
 // agent's own stop cut short (ctx ended) is refused, and comes again at its next start.
 func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) error {
@@ -159,6 +174,15 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 			}
 		}
 	}
+	if fields.Runner.Tree != spec.RunnerTree {
+		return fmt.Errorf("run.start for run %s names runner %q, its spec %q", spec.RunID, fields.Runner.Tree, spec.RunnerTree)
+	}
+	if r.Runners == nil {
+		return errors.New("this host has no runner cache")
+	}
+	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, fields.Runner.SHA256, r.DownloadRunner); err != nil {
+		return err
+	}
 	env := map[string]string{runTokenVariable: fields.RunToken}
 	for _, name := range spec.SecretNames() {
 		value, err := r.Secret(ctx, spec.RunID, name)
@@ -174,14 +198,45 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
 		return err
 	}
-	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env}); err != nil {
+	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree}); err != nil {
 		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
 	}
 	if err := r.markStarted(spec.RunID); err != nil {
 		return err
 	}
 	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
+	r.prune(ctx)
 	return nil
+}
+
+// prune drops the runner trees and the run images no sandbox's latest run names: the one just
+// started is the latest of its sandbox, so it stays. What it could not remove is logged and tried
+// again at the next start.
+func (r *Runs) prune(ctx context.Context) {
+	var trees, images []string
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", key.Name()))
+		if err != nil {
+			continue
+		}
+		spec, err := sandbox.ParseSpec(data)
+		if err != nil {
+			continue
+		}
+		trees = append(trees, spec.RunnerTree)
+		if spec.Image != "" {
+			images = append(images, spec.Image)
+		}
+	}
+	if err := r.Runners.Prune(trees); err != nil {
+		r.Log.Printf("pruning the runner cache: %v", err)
+	}
+	if pruner, ok := r.Sandboxes.(sandbox.ImagePruner); ok {
+		if err := pruner.PruneImages(ctx, images); err != nil {
+			r.Log.Printf("pruning the run images: %v", err)
+		}
+	}
 }
 
 // onLatestRun does action on the sandbox of command's run when it is its sandbox's latest run. A run

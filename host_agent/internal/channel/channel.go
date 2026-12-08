@@ -1,6 +1,7 @@
 // Package channel is the agent's side of Symphony's agent channel (/agent/*): enrolment with the
 // cloud-init token, or a machine's pairing with the code a person typed on its setup page, then the
-// manifest, the secrets and the reports, each with the agent's credential as a bearer token.
+// manifest, the secrets, the reports and the runner release, each with the agent's credential as a
+// bearer token.
 package channel
 
 import (
@@ -175,6 +176,30 @@ func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, err
 	query := url.Values{"name": {name}, "run_id": {runID}}
 	err := c.do(ctx, http.MethodGet, "/secrets?"+query.Encode(), nil, true, &answer)
 	return answer.Value, err
+}
+
+// Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
+// darwin-arm64) into into, as Symphony serves it (GET /agent/runner/<tree>/<platform>). The
+// download is bounded by ctx alone: a release is tens of megabytes, past the client's timeout.
+func (c *Client) Runner(ctx context.Context, tree, platform string, into io.Writer) error {
+	path := "/runner/" + url.PathEscape(tree) + "/" + url.PathEscape(platform)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.Credential)
+	client := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode/100 != 2 {
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		return refusal(http.MethodGet, path, response.StatusCode, data)
+	}
+	_, err = io.Copy(into, response.Body)
+	return err
 }
 
 // ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its

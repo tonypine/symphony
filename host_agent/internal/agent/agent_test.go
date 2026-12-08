@@ -18,6 +18,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 )
 
@@ -379,7 +380,8 @@ func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 	}
 }
 
-var twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\",\"run_token\":\"rt\",\"spec\":" + runSpec + "}\n\n" +
+var twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\",\"run_token\":\"rt\",\"spec\":" + runSpec +
+	",\"runner\":{\"tree\":\"" + runnerTree + "\",\"sha256\":{\"" + testPlatform + "\":\"" + strings.Repeat("0", 64) + "\"}}}\n\n" +
 	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\",\"answer\":{\"text\":\"yes\"}}\n\n"
 
 func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCapacity(t *testing.T) {
@@ -387,6 +389,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 	a, logs := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
 	d := &sandboxes{}
 	a.Sandboxes = d
+	a.Runners = cachedRunner(t)
 	a.MaxSlots = 4
 	a.HostKind = "linux"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -439,6 +442,20 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 	if strings.Join(runSecrets, ",") != "run-1 CLAUDE_CODE_OAUTH_TOKEN,run-1 DATABASE_URL" {
 		t.Fatalf("secrets %v", fake.secrets)
 	}
+}
+
+// cachedRunner is a runner cache that holds the release of runnerTree already: no download.
+func cachedRunner(t *testing.T) *runnerrelease.Cache {
+	t.Helper()
+	cache := &runnerrelease.Cache{Root: filepath.Join(t.TempDir(), "runners"), Platform: testPlatform}
+	executable := filepath.Join(cache.Folder(runnerTree), runnerrelease.Executable)
+	if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return cache
 }
 
 func TestWithoutSandboxesEveryCommandIsRefusedAndNotAcked(t *testing.T) {

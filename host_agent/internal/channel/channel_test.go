@@ -183,3 +183,28 @@ func TestChangeVMSettingsPutsThemWithTheCredential(t *testing.T) {
 		t.Fatalf("view = %+v, %v", view, err)
 	}
 }
+
+func TestRunnerStreamsTheTarballWithTheCredentialAndARefusalNamesItsCode(t *testing.T) {
+	tree := strings.Repeat("e", 40)
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer agc_1.secret" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/agent/runner/" + tree + "/linux-amd64":
+			_, _ = w.Write([]byte("tarball"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_built","message":"Not built."}}`))
+		}
+	})
+	var into strings.Builder
+	if err := client.Runner(context.Background(), tree, "linux-amd64", &into); err != nil || into.String() != "tarball" {
+		t.Fatalf("runner = %q, %v", into.String(), err)
+	}
+	err := client.Runner(context.Background(), tree, "linux-arm64", &into)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Code != "not_built" || refused.Status != http.StatusNotFound {
+		t.Fatalf("err = %v", err)
+	}
+}

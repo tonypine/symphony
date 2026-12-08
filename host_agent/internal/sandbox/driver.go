@@ -41,11 +41,19 @@ type Sandbox struct {
 	Key string
 }
 
-// RunStart is what a run's runner starts with: the run spec as Symphony sent it, and its
-// environment (the run token and the credentials the spec names).
+// RunStart is what a run's runner starts with: the run spec as Symphony sent it, its environment
+// (the run token and the credentials the spec names), and the runner tree whose release the host
+// fetched into its runner cache (runnerrelease), which the driver starts.
 type RunStart struct {
-	Spec []byte
-	Env  map[string]string
+	Spec       []byte
+	Env        map[string]string
+	RunnerTree string
+}
+
+// ImagePruner is a driver whose sandboxes run from images it pulls (Docker): PruneImages removes
+// the run images no sandbox uses, keeping keep, the images of the sandboxes' latest runs.
+type ImagePruner interface {
+	PruneImages(ctx context.Context, keep []string) error
 }
 
 // The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
@@ -82,10 +90,12 @@ const (
 
 // Spec is what a driver reads of a run spec (SymphonyElixir.RemoteRuns.RunSpec).
 type Spec struct {
-	RunID       string   `json:"run_id"`
-	Subject     Subject  `json:"subject"`
-	Ticket      Ticket   `json:"ticket"`
-	Image       string   `json:"image"`
+	RunID   string  `json:"run_id"`
+	Subject Subject `json:"subject"`
+	Ticket  Ticket  `json:"ticket"`
+	Image   string  `json:"image"`
+	// RunnerTree names the runner release the run's runner is (runnerrelease).
+	RunnerTree  string   `json:"runner_tree"`
 	Limits      Limits   `json:"limits"`
 	Egress      []string `json:"egress"`
 	Credentials []string `json:"credentials"`

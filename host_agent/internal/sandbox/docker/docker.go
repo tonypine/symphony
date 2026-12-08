@@ -7,9 +7,13 @@
 // host folders, one per lockfile hash, mounted at /cache/<hash>; the runner's control socket is in
 // a host folder per ticket, mounted at /run/symphony.
 //
-// The container's own process only keeps it up; each run's runner is started in it with
-// `docker exec -d -e NAME …`, the values in the docker client's environment, so a credential is
-// never in the container's config, on a command line or on disk.
+// The run image holds base tools only (images/run/Dockerfile), never the runner: the agent's runner
+// cache (runnerrelease), a release per tree fetched from Symphony, is mounted read-only at
+// /opt/symphony/runners, so a container made for one run starts the runner of the next run's tree
+// too. The container's own process only keeps it up; each run's runner is started in it with
+// `docker exec -d -e NAME …`, its tree's bin/ first on the PATH, the values in the docker client's
+// environment, so a credential is never in the container's config, on a command line or on disk.
+// PruneImages removes the run images no container uses.
 package docker
 
 import (
@@ -30,6 +34,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
@@ -43,8 +48,9 @@ type Driver struct {
 	CacheRoot string
 	// ProxyPort is the egress proxy's port on each sandbox network's gateway.
 	ProxyPort int
-	// Runner is the runner's command in the run image.
-	Runner string
+	// RunnerRoot is the agent's runner cache (runnerrelease.Cache), mounted read-only at
+	// /opt/symphony/runners in every sandbox.
+	RunnerRoot string
 	// Firewall is the host's iptables, which fences each sandbox network in.
 	Firewall string
 	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
@@ -70,8 +76,13 @@ const (
 	controlDir     = "/run/symphony"
 	controlSocket  = "control.sock"
 	cacheDir       = "/cache"
+	runnersDir     = "/opt/symphony/runners"
 	controlTimeout = 10 * time.Second
 )
+
+// RunImageRepository is the repository of the run image (SymphonyElixir.BuildInfo.run_image/0),
+// whose images PruneImages removes once no container uses them.
+const RunImageRepository = "ghcr.io/tonypine/symphony-run"
 
 // New is the driver with the host's folders: /run/symphony, /var/cache/symphony, the proxy on 3128.
 func New(proxy *egress.Proxy) *Driver {
@@ -80,14 +91,17 @@ func New(proxy *egress.Proxy) *Driver {
 		ControlRoot: "/run/symphony",
 		CacheRoot:   "/var/cache/symphony",
 		ProxyPort:   3128,
-		Runner:      "symphony_runner",
+		RunnerRoot:  "/var/cache/symphony-runners",
 		Firewall:    "iptables",
 		AdapterRoot: "/var/cache/symphony-adapters",
 		KVMDevice:   "/dev/kvm",
 	}
 }
 
-var _ sandbox.Driver = (*Driver)(nil)
+var (
+	_ sandbox.Driver      = (*Driver)(nil)
+	_ sandbox.ImagePruner = (*Driver)(nil)
+)
 
 func containerName(ticket string) string { return "symphony-sbx-" + ticket }
 func networkName(ticket string) string   { return containerName(ticket) + "-net" }
@@ -277,6 +291,10 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		return err
 	}
 	args = append(args, "--mount", "type=bind,src="+d.AdapterRoot+",dst="+adaptersDir+",readonly")
+	if err := os.MkdirAll(d.RunnerRoot, 0o755); err != nil {
+		return err
+	}
+	args = append(args, "--mount", "type=bind,src="+d.RunnerRoot+",dst="+runnersDir+",readonly")
 	args = append(args, d.kvmArgs()...)
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
@@ -309,9 +327,12 @@ func sharedDir(root, dir string) error {
 }
 
 // StartRunner writes the spec into the container, readable only by the runner's user, and starts
-// the runner on it in the background with start.Env.
+// the runner of start.RunnerTree on it in the background with start.Env, from the mounted cache.
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
 	if err := sandbox.CheckName(box.Key); err != nil {
+		return err
+	}
+	if err := runnerrelease.CheckTree(start.RunnerTree); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(start.Env))
@@ -337,11 +358,43 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		args = append(args, "-e", name)
 		env = append(env, name+"="+start.Env[name])
 	}
-	args = append(args, container, d.Runner, "start", "--spec", specPath, "--control", controlDir+"/"+controlSocket)
+	args = append(args, container, "sh", "-c", runnerScript, "runner", runnersDir+"/"+start.RunnerTree,
+		"start", "--spec", specPath, "--control", controlDir+"/"+controlSocket)
 	if _, err := run(ctx, env, nil, args...); err != nil {
 		return fmt.Errorf("starting the runner: %w", err)
 	}
 	return nil
+}
+
+// runnerScript puts the release's bin/ ($1) first on the image's PATH, so symphony_runner is on it
+// for the runner and what it starts, and runs the runner with the rest of the arguments.
+const runnerScript = `release="$1"; shift; PATH="$release/bin:$PATH"; export PATH; exec symphony_runner "$@"`
+
+// PruneImages removes the run images (RunImageRepository) no container uses and keep does not name:
+// a host keeps only the images its sandboxes run.
+func (d *Driver) PruneImages(ctx context.Context, keep []string) error {
+	listed, err := run(ctx, nil, nil, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", RunImageRepository)
+	if err != nil {
+		return err
+	}
+	used, err := run(ctx, nil, nil, "ps", "-a", "--format", "{{.Image}}")
+	if err != nil {
+		return err
+	}
+	kept := map[string]bool{}
+	for _, image := range append(append([]string(nil), keep...), strings.Fields(string(used))...) {
+		kept[image] = true
+	}
+	var removed []error
+	for _, image := range strings.Fields(string(listed)) {
+		if kept[image] || strings.HasSuffix(image, ":<none>") {
+			continue
+		}
+		if _, err := run(ctx, nil, nil, "image", "rm", image); err != nil && !isMissing(err) {
+			removed = append(removed, err)
+		}
+	}
+	return errors.Join(removed...)
 }
 
 // clientEnv is the agent's environment for the docker client, without the variables passed to

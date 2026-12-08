@@ -120,7 +120,7 @@ func newFixture(t *testing.T) *fixture {
 		HomeRoot:    filepath.Join(root, "Users"),
 		ControlRoot: filepath.Join(root, "run"),
 		StateRoot:   filepath.Join(root, "db"),
-		RunnerRoot:  "/opt/symphony/runner",
+		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  filepath.Join(root, "mise"),
 		// The registry is no one's: a test that fetches serves its own.
 		AdapterRoot:     filepath.Join(root, "adapters"),
@@ -367,7 +367,8 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 		t.Fatal(err)
 	}
 	f.resetArgv()
-	start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "oauth-value"}}
+	tree := strings.Repeat("a", 40)
+	start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "oauth-value"}, RunnerTree: tree}
 	if err := f.driver.StartRunner(context.Background(), box, start); err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +382,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	}
 	want := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.Taskpolicy + " -c utility " +
 		f.driver.Tools.SandboxExec + " -f " + filepath.Join(f.driver.ControlRoot, ticket+".sb") +
-		" /opt/symphony/runner/bin/symphony_runner start --spec " + matches[0] + " --control " + filepath.Join(f.driver.ControlRoot, ticket, "control.sock")
+		" /opt/symphony/runners/" + tree + "/bin/symphony_runner start --spec " + matches[0] + " --control " + filepath.Join(f.driver.ControlRoot, ticket, "control.sock")
 	if launch != want {
 		t.Fatalf("launch\n%s\nwant\n%s", launch, want)
 	}
@@ -401,11 +402,17 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("no %s in\n%s", want, env)
 		}
 	}
+	if !strings.Contains(env, "\nPATH=/opt/symphony/runners/"+tree+"/bin:") {
+		t.Fatalf("the release's bin/ is not first on the PATH:\n%s", env)
+	}
 	if !strings.Contains(env, "HTTPS_PROXY=http://127.0.0.1:") || strings.Contains(env, "AGENT_ONLY_SECRET") {
 		t.Fatalf("env\n%s", env)
 	}
-	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Env: map[string]string{"A=B": "x"}}); err == nil {
+	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Env: map[string]string{"A=B": "x"}, RunnerTree: tree}); err == nil {
 		t.Fatal("a bad variable name was passed")
+	}
+	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{RunnerTree: "../runner"}); err == nil {
+		t.Fatal("a runner tree that is not one was started")
 	}
 }
 

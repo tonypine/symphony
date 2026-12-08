@@ -23,6 +23,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
@@ -43,6 +44,8 @@ type Agent struct {
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
 	Sandboxes sandbox.Driver
+	// Runners is the runner cache the driver starts runners from, filled from Symphony.
+	Runners *runnerrelease.Cache
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
 	MaxSlots int
 	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
@@ -155,7 +158,10 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
-	a.runs = &Runs{Sandboxes: a.Sandboxes, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log}
+	a.runs = &Runs{
+		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner,
+		Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
+	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil

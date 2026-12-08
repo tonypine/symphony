@@ -74,6 +74,7 @@ func main() {
 		logger := log.New(os.Stderr, "", 0)
 		proxy := egress.New(logger)
 		defer proxy.Close()
+		driver, runners := sandboxes(proxy, logger)
 		a := &agent.Agent{
 			ConfigDir:       *configDir,
 			StateDir:        *stateDir,
@@ -82,7 +83,8 @@ func main() {
 			Hostname:        os.Hostname,
 			Docker:          apply.Docker,
 			Machine:         machine.New(),
-			Sandboxes:       sandboxes(proxy, logger),
+			Sandboxes:       driver,
+			Runners:         runners,
 			MaxSlots:        *maxSlots,
 			HostKind:        capacity.HostKind(runtime.GOOS),
 			EnvironmentsOff: runtime.GOOS == "darwin",

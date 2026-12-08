@@ -17,6 +17,9 @@
 // session is asked for on the same socket and runs the same way, as a long-lived desktop session
 // (uisessions.go).
 //
+// The runner is the release of the run's runner tree in the agent's runner cache (runnerrelease,
+// RunnerRoot), fetched from Symphony, which every sandbox reads and none writes.
+//
 // A credential reaches the runner only in its environment: the agent starts `launchctl asuser`
 // with exactly the run's variables, which pass from process to process (the agent's own `as-user`,
 // taskpolicy, sandbox-exec) to the runner. None is on a command line or on disk.
@@ -47,6 +50,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -97,7 +101,8 @@ type Driver struct {
 	ControlRoot string
 	// StateRoot holds a folder per ticket, root's alone: the proxy's port and the runner's log.
 	StateRoot string
-	// RunnerRoot is the runner's release, bin/symphony_runner in it.
+	// RunnerRoot is the agent's runner cache (runnerrelease.Cache): a release per tree,
+	// <tree>/bin/symphony_runner in each.
 	RunnerRoot string
 	// MiseShared is mise's shared installs, which the host's image fills.
 	MiseShared string
@@ -139,7 +144,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		HomeRoot:    "/Users",
 		ControlRoot: "/var/run/symphony",
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
-		RunnerRoot:  "/opt/symphony/runner",
+		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  "/usr/local/share/mise",
 		// The adapter cache and the evidence are root's, outside every sandbox's reach.
 		AdapterRoot:      "/opt/symphony/adapters",
@@ -713,13 +718,18 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	}
 }
 
-// StartRunner writes the spec into the home, the user's alone, and starts the runner on it as the
-// user under the profile, in the background, with start.Env and the sandbox's own variables only.
+// StartRunner writes the spec into the home, the user's alone, and starts the runner of
+// start.RunnerTree on it as the user under the profile, in the background, with start.Env and the
+// sandbox's own variables only, its release's bin/ first on the PATH.
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
 		return err
 	}
+	if err := runnerrelease.CheckTree(start.RunnerTree); err != nil {
+		return err
+	}
+	runnerBin := filepath.Join(d.RunnerRoot, start.RunnerTree, "bin")
 	names := make([]string, 0, len(start.Env))
 	for name := range start.Env {
 		if !sandbox.IsVariableName(name) {
@@ -748,10 +758,10 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	argv = append(argv, user.uid, user.gid, "--",
 		d.Tools.Taskpolicy, "-c", "utility",
 		d.Tools.SandboxExec, "-f", d.profile(ticket, ""),
-		filepath.Join(d.RunnerRoot, "bin", "symphony_runner"), "start", "--spec", specPath,
+		filepath.Join(runnerBin, "symphony_runner"), "start", "--spec", specPath,
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{
-		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + searchPath,
+		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + searchPath,
 		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
 	}, proxyEnv(d.proxyPort(ticket))...)
 	for _, name := range names {

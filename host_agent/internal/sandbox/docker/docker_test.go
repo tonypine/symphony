@@ -31,6 +31,8 @@ import (
 // probe fails as docker does for a restarting sandbox once $FAKE_DOCKER_STATE/probe-restarting
 // exists, and `update` is only recorded. An image is held once pulled; the
 // pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
+// `image ls` lists $FAKE_DOCKER_STATE/images, `ps -a` the images in used-images, and `image rm`
+// is only recorded.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -46,6 +48,9 @@ case "$1 $2" in
 "image inspect")
   [ -f "$state/image-$last" ] || { echo "Error: No such image: $last" >&2; exit 1; }
   exit 0 ;;
+"image ls") [ -f "$state/images" ] && cat "$state/images"; exit 0 ;;
+"image rm") exit 0 ;;
+"ps -a") [ -f "$state/used-images" ] && cat "$state/used-images"; exit 0 ;;
 "network inspect")
   [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }
   echo '[{"IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"127.0.0.1"}]}}]'
@@ -163,6 +168,7 @@ func setup(t *testing.T) fixture {
 	driver.ControlRoot = control
 	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
 	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
+	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")
@@ -242,6 +248,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
 		"--mount type=bind,src=" + filepath.Join(f.driver.CacheRoot, "abc123") + ",dst=/cache/abc123 ",
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
+		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
 	} {
@@ -377,8 +384,9 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 		t.Fatal(err)
 	}
 	start := sandbox.RunStart{
-		Spec: []byte(specJSON),
-		Env:  map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
+		Spec:       []byte(specJSON),
+		Env:        map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
+		RunnerTree: runnerTree,
 	}
 	if err := f.driver.StartRunner(ctx, box, start); err != nil {
 		t.Fatal(err)
@@ -397,7 +405,8 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 	if len(runs) != 1 {
 		t.Fatalf("exec -d %v", runs)
 	}
-	want := "exec -d -e CLAUDE_CODE_OAUTH_TOKEN -e DATABASE_URL -e SYMPHONY_RUN_TOKEN symphony-sbx-formbricks-SY-1 symphony_runner start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
+	want := "exec -d -e CLAUDE_CODE_OAUTH_TOKEN -e DATABASE_URL -e SYMPHONY_RUN_TOKEN symphony-sbx-formbricks-SY-1 sh -c " +
+		runnerScript + " runner /opt/symphony/runners/" + runnerTree + " start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
 	if runs[0] != want {
 		t.Fatalf("exec -d\n got %s\nwant %s", runs[0], want)
 	}
@@ -415,11 +424,47 @@ func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironme
 func TestStartRunnerRefusesAVariableNameThatIsNotOne(t *testing.T) {
 	f := setup(t)
 	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
-	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}})
+	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}, RunnerTree: runnerTree})
 	if err == nil || len(f.linesStarting(t, "exec -d ")) != 0 {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestStartRunnerRefusesARunnerTreeThatIsNotOne(t *testing.T) {
+	f := setup(t)
+	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
+	for _, tree := range []string{"", "../etc", strings.Repeat("g", 40)} {
+		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: tree})
+		if err == nil {
+			t.Errorf("tree %q started", tree)
+		}
+	}
+	if runs := f.linesStarting(t, "exec "); len(runs) != 0 {
+		t.Fatalf("exec %v", runs)
+	}
+}
+
+func TestPruneImagesRemovesOnlyTheRunImagesNoContainerUsesAndKeepDoesNotName(t *testing.T) {
+	f := setup(t)
+	write := func(name string, lines ...string) {
+		if err := os.WriteFile(filepath.Join(f.state, name), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("images", RunImageRepository+":kept", RunImageRepository+":used", RunImageRepository+":old", RunImageRepository+":<none>")
+	write("used-images", RunImageRepository+":used", "postgres:16")
+
+	if err := f.driver.PruneImages(context.Background(), []string{RunImageRepository + ":kept"}); err != nil {
+		t.Fatal(err)
+	}
+	removed := f.linesStarting(t, "image rm ")
+	if len(removed) != 1 || removed[0] != "image rm "+RunImageRepository+":old" {
+		t.Fatalf("removed %v", removed)
+	}
+}
+
+// runnerTree is the tree of the runner release a test run starts.
+var runnerTree = strings.Repeat("a", 40)
 
 // listen is the runner's control socket in the ticket's folder: it answers the lines it reads.
 func listen(t *testing.T, f fixture, ticket string) <-chan string {

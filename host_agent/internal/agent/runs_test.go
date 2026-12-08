@@ -1,10 +1,15 @@
 package agent
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,6 +22,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -34,6 +40,15 @@ type sandboxes struct {
 	// creating, when set, is told each Create, which then waits for release.
 	creating chan string
 	release  chan struct{}
+	// keptImages is what each PruneImages was asked to keep.
+	keptImages [][]string
+}
+
+func (s *sandboxes) PruneImages(_ context.Context, keep []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keptImages = append(s.keptImages, keep)
+	return nil
 }
 
 func (s *sandboxes) record(call string) error {
@@ -101,7 +116,10 @@ func (s *secrets) fetch(_ context.Context, runID, name string) (string, error) {
 	return name + "-value", nil
 }
 
-const runSpec = `{"run_id":"run-1","ticket":{"repo_key":"formbricks","issue_id":"SY-1"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096},"credentials":["CLAUDE_CODE_OAUTH_TOKEN"],"api_url":"https://symphony.tail.ts.net/api/v1/runs/run-1","manifest":{"toolchain":{"secrets":["DATABASE_URL"]}}}`
+// runnerTree is the runner tree of the specs; runnerTarball is its release, as Symphony serves it.
+var runnerTree = strings.Repeat("a", 40)
+
+const runSpec = `{"run_id":"run-1","ticket":{"repo_key":"formbricks","issue_id":"SY-1"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limits":{"cpus":2,"memory_mb":4096},"credentials":["CLAUDE_CODE_OAUTH_TOKEN"],"api_url":"https://symphony.tail.ts.net/api/v1/runs/run-1","manifest":{"toolchain":{"secrets":["DATABASE_URL"]}}}`
 
 func command(t *testing.T, fields map[string]any) commands.Command {
 	t.Helper()
@@ -115,8 +133,54 @@ func command(t *testing.T, fields map[string]any) commands.Command {
 	return c
 }
 
+// start is run.start of spec, naming the spec's runner tree with its tarball's digest for the
+// host's platform.
 func start(t *testing.T, runID, spec string) commands.Command {
-	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value"})
+	t.Helper()
+	var named struct {
+		RunnerTree string `json:"runner_tree"`
+	}
+	_ = json.Unmarshal([]byte(spec), &named)
+	runner := map[string]any{"tree": named.RunnerTree, "sha256": map[string]string{testPlatform: runnerDigest(t)}}
+	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value", "runner": runner})
+}
+
+// testPlatform is the platform the tests' runner cache is for.
+const testPlatform = "linux-amd64"
+
+// runnerTarball is a runner release's tarball: bin/symphony_runner and nothing else.
+func runnerTarball(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	zipped := gzip.NewWriter(&data)
+	archive := tar.NewWriter(zipped)
+	script := []byte("#!/bin/sh\n")
+	_ = archive.WriteHeader(&tar.Header{Name: "./bin/symphony_runner", Mode: 0o755, Size: int64(len(script)), Typeflag: tar.TypeReg})
+	_, _ = archive.Write(script)
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipped.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func runnerDigest(t *testing.T) string {
+	sum := sha256.Sum256(runnerTarball(t))
+	return hex.EncodeToString(sum[:])
+}
+
+// downloads is a fake GET /agent/runner: it serves runnerTarball and keeps what it was asked.
+type downloads struct {
+	t     *testing.T
+	asked []string
+}
+
+func (d *downloads) download(_ context.Context, tree, platform string, into io.Writer) error {
+	d.asked = append(d.asked, tree+" "+platform)
+	_, err := into.Write(runnerTarball(d.t))
+	return err
 }
 
 func answer(t *testing.T, runID, questionID string) commands.Command {
@@ -127,7 +191,12 @@ func newRuns(t *testing.T, dir string) (*Runs, *sandboxes, *secrets, *bytes.Buff
 	t.Helper()
 	driver, source := &sandboxes{}, &secrets{}
 	var logs bytes.Buffer
-	return &Runs{Sandboxes: driver, Secret: source.fetch, Dir: dir, Log: log.New(&logs, "", 0)}, driver, source, &logs
+	runners := &runnerrelease.Cache{Root: filepath.Join(dir, "runners"), Platform: testPlatform}
+	fetch := &downloads{t: t}
+	return &Runs{
+		Sandboxes: driver, Runners: runners, DownloadRunner: fetch.download,
+		Secret: source.fetch, Dir: dir, Log: log.New(&logs, "", 0),
+	}, driver, source, &logs
 }
 
 func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(t *testing.T) {
@@ -144,8 +213,11 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 		t.Fatalf("secrets asked %v", source.asked)
 	}
 	started := driver.started[0]
-	if string(started.Spec) != runSpec {
-		t.Fatalf("spec %s", started.Spec)
+	if string(started.Spec) != runSpec || started.RunnerTree != runnerTree {
+		t.Fatalf("spec %s, runner %q", started.Spec, started.RunnerTree)
+	}
+	if _, err := os.Stat(filepath.Join(runs.Runners.Folder(runnerTree), runnerrelease.Executable)); err != nil {
+		t.Fatalf("the runner was not fetched: %v", err)
 	}
 	want := map[string]string{
 		"SYMPHONY_RUN_TOKEN":      "rt-value",
@@ -176,7 +248,7 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t *testing.T) {
 	runs, driver, _, _ := newRuns(t, t.TempDir())
 	ctx := context.Background()
-	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096}}`
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","runner_tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limits":{"cpus":2,"memory_mb":4096}}`
 
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
@@ -207,6 +279,9 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		"another run":    start(t, "run-9", runSpec),
 		"unsafe spec":    start(t, "run-1", strings.Replace(runSpec, `"formbricks"`, `"../x"`, 1)),
 		"missing secret": start(t, "run-1", strings.Replace(runSpec, `"DATABASE_URL"`, `"MISSING"`, 1)),
+		"another runner": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": strings.Repeat("b", 40)}}),
+		"no digest":      command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "sha256": map[string]string{"linux-arm64": runnerDigest(t)}}}),
+		"wrong digest":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "sha256": map[string]string{testPlatform: strings.Repeat("0", 64)}}}),
 	}
 	for name, c := range cases {
 		runs, driver, _, _ := newRuns(t, t.TempDir())
@@ -216,6 +291,17 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
 		}
+		// A missing secret is found after the runner's fetch: the checked release stays cached.
+		if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err == nil && name != "missing secret" {
+			t.Errorf("%s: a runner was kept", name)
+		}
+	}
+
+	// A host with no runner cache cannot start a runner.
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	runs.Runners = nil
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "no runner cache") {
+		t.Fatalf("no cache: %v", err)
 	}
 
 	// An image that cannot be pulled: declined, saying why, so Symphony ends the run.
@@ -618,7 +704,7 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	dir := t.TempDir()
 	runs, driver, _, _ := newRuns(t, dir)
 	ctx := context.Background()
-	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096}}`
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096},"runner_tree":"` + runnerTree + `"}`
 	if got := runs.Reported(ctx, time.Now()); len(got) != 0 || got == nil {
 		t.Fatalf("no run: %v", got)
 	}
@@ -661,4 +747,50 @@ func sameRuns(got, want []manifest.Run) bool {
 	sort.Slice(got, func(i, j int) bool { return got[i].RunID < got[j].RunID })
 	sort.Slice(want, func(i, j int) bool { return want[i].RunID < want[j].RunID })
 	return reflect.DeepEqual(got, want)
+}
+
+func TestAStartedRunKeepsOnlyTheRunnerTreesAndImagesOfTheSandboxesLatestRuns(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	otherTree := strings.Repeat("b", 40)
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request"},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:def","runner_tree":"` + otherTree + `","limits":{"cpus":2,"memory_mb":4096}}`
+
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Handle(ctx, start(t, "pr-formbricks-7-1", pullRequestSpec)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tree := range []string{runnerTree, otherTree} {
+		if _, err := os.Stat(runs.Runners.Folder(tree)); err != nil {
+			t.Fatalf("runner %s is not kept: %v", tree, err)
+		}
+	}
+	if got := driver.keptImages[len(driver.keptImages)-1]; !reflect.DeepEqual(sorted(got), []string{"run:abc", "run:def"}) {
+		t.Fatalf("images kept %v", got)
+	}
+
+	// The pull request's sandbox is gone: the ticket's next run keeps its own tree and image only.
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "pr-formbricks-7-1"})); err != nil {
+		t.Fatal(err)
+	}
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-2", secondRunSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(runs.Runners.Folder(otherTree)); !os.IsNotExist(err) {
+		t.Fatalf("runner %s is still kept: %v", otherTree, err)
+	}
+	if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err != nil {
+		t.Fatalf("runner %s is gone: %v", runnerTree, err)
+	}
+	if got := driver.keptImages[len(driver.keptImages)-1]; !reflect.DeepEqual(got, []string{"run:abc"}) {
+		t.Fatalf("images kept %v", got)
+	}
+}
+
+func sorted(values []string) []string {
+	values = append([]string(nil), values...)
+	sort.Strings(values)
+	return values
 }
