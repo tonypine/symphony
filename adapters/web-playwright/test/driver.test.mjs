@@ -193,13 +193,23 @@ function tabbedPlaywright() {
   const contextListeners = {};
   const tabs = [];
   const dialog = { type: () => "confirm", message: () => "Delete the draft?", accept: async () => calls.push(["accept"]), dismiss: async () => calls.push(["dismiss"]) };
-  const alert = { type: () => "alert", message: () => "Deleted", accept: async () => calls.push(["accept alert"]), dismiss: async () => calls.push(["dismiss alert"]) };
+  const alert = {
+    type: () => "alert",
+    message: () => "Deleted",
+    accept: async () => {
+      calls.push(["accept alert"]);
+      tabs[0].released?.();
+    },
+    dismiss: async () => calls.push(["dismiss alert"]),
+  };
+  // As Chromium does, the confirm's answer resolves before the page's script goes on and opens
+  // the alert, and the page answers nothing while the alert is open.
   const chained = {
     type: () => "confirm",
     message: () => "Delete for good?",
     accept: async () => {
-      tabs[0].listeners.dialog(alert);
       calls.push(["accept chained"]);
+      tabs[0].blocked = new Promise((opened) => setTimeout(opened, 20)).then(() => tabs[0].listeners.dialog(alert));
     },
     dismiss: async () => {
       throw new Error("Target page, context or browser has been closed");
@@ -260,7 +270,12 @@ function tabbedPlaywright() {
         tab.address = tab.history.pop();
         return { status: () => 200 };
       },
-      evaluate: async () => true,
+      evaluate: async () => {
+        if (!tab.blocked) return true;
+        await tab.blocked;
+        tab.blocked = null;
+        return new Promise((answer) => (tab.released = () => answer(true)));
+      },
       evaluateHandle: async (_inPage, id) => ({ asElement: () => nodes.get(id) ?? null }),
       bringToFront: async () => calls.push(["bringToFront", tabs.indexOf(tab)]),
       close: async () => tabs.splice(tabs.indexOf(tab), 1),
