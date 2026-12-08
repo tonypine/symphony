@@ -593,6 +593,43 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:turn, "code", "session-0", _prompt}
   end
 
+  test "a spec that resumes a question a lost run asked enters at its step with the answer, in that run's session, and asks nothing", context do
+    resume = %{"entry_step" => "code", "answer" => %{"text" => "Use A", "option" => 1, "label" => "A"}, "session_id" => "session-0"}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "Answer: Use A"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", "session-0", _prompt}
+    refute_received {:question, _body}
+  end
+
+  test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do
+    steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))
+    resume = %{"entry_step" => "fast_checks", "answer" => %{"text" => "Make the check fast"}, "session_id" => nil}
+    spec = context.spec |> Map.put("steps", steps) |> Map.put("resume", resume)
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "Make the check fast"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+    refute_received {:question, _body}
+  end
+
+  test "a spec that resumes a step its list does not have walks from where the last run stopped", context do
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", %{"entry_step" => "gone"})
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+  end
+
   test "the walk runs in the runner by default with Claude Code and the real prepare", context do
     assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer)
   end

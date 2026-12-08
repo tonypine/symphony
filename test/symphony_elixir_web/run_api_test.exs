@@ -61,6 +61,26 @@ defmodule SymphonyElixirWeb.RunApiTest do
     assert applied() == 1
   end
 
+  test "a runner of the previous protocol reporting across Symphony's restart has every report applied once, its end included", %{token: token} do
+    spec = %{ticket: %{repo_key: "symphony", issue_id: @issue_id, identifier: "SY-1"}, kind: "implementation", steps: []}
+    :ok = RunStore.put_run_spec("run-1", spec)
+    assert post_reports(batch([1, 2], 0), token) |> json_response(200) == %{"applied_through" => 2}
+
+    # Symphony restarts (an app update): the endpoint comes back with nothing in memory, the run's
+    # spec, token and how far its reports were applied are read from the store.
+    :ok = stop_supervised(SymphonyElixirWeb.Endpoint)
+    start_supervised!({SymphonyElixirWeb.Endpoint, []})
+
+    finished = %{"seq" => 4, "type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => "The checks failed."}}
+    body = %{"protocol" => 0, "reports" => Enum.map([2, 3], &report/1) ++ [finished]}
+    assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 4}
+
+    assert applied() == 3
+    assert [%{payload: %{run_id: "run-1", outcome: "failed"}}] = TicketEvents.query(@issue_id, types: ["run.finished"])
+    assert RunStore.get_run_spec("run-1") == nil
+    assert RunToken.verify("run-1", token) == :error
+  end
+
   test "a revoked token gets 401, as do a missing, wrong and another run's token", %{token: token} do
     {other, _digest} = RunToken.mint("run-2")
 

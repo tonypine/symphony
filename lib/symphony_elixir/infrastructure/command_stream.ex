@@ -68,6 +68,11 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def ack(host_id, command_id, server \\ __MODULE__) when is_binary(host_id) and is_integer(command_id),
     do: GenServer.call(server, {:ack, host_id, command_id})
 
+  @doc "Whether a command of `type` for run `run_id` waits for `host_id`'s agent to ack it."
+  @spec pending?(String.t(), String.t(), String.t(), GenServer.server()) :: boolean()
+  def pending?(host_id, run_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id) and is_binary(type),
+    do: GenServer.call(server, {:pending?, host_id, run_id, type})
+
   defp valid?(%{type: type, run_id: run_id}) when type in @run_types and is_binary(run_id), do: run_id != ""
   defp valid?(%{type: type, host_id: host_id}) when type in @host_vm_types and is_binary(host_id), do: host_id != ""
   defp valid?(_command), do: false
@@ -109,6 +114,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   end
 
   def handle_call({:connected?, host_id}, _from, hosts), do: {:reply, host(hosts, host_id).stream != nil, hosts}
+
+  def handle_call({:pending?, host_id, run_id, type}, _from, hosts),
+    do: {:reply, Enum.any?(host(hosts, host_id).pending, &match?(%{type: ^type, run_id: ^run_id}, &1)), hosts}
 
   def handle_call({:ack, host_id, command_id}, _from, hosts) do
     host = host(hosts, host_id)

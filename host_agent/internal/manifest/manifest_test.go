@@ -52,6 +52,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		},
 		Machine:      Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
 		Capacity:     &Capacity{HostKind: "linux", SlotsTotal: 2, SlotsUsed: 1, Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"}},
+		Runs:         []Run{{RunID: "run-contract", RunnerGone: false}, {RunID: "run-gone", RunnerGone: true}},
 		AgentVersion: "0.1.0",
 	}
 	encoded, err := json.Marshal(report)

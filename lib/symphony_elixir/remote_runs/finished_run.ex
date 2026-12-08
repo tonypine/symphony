@@ -32,7 +32,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   head the run did not move past stays pending), so they hold no wait of its end.
 
   Every end it reads, decided or not, is told to the orchestrator's task that waits on the run
-  (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`).
+  (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`). A run on a host goes on through Symphony's
+  restart, and no task waits on it after one: an end that is not decided (failed, stopped, lost)
+  then tells the orchestrator itself, so the ticket's next run goes at once.
   """
 
   require Logger
@@ -117,6 +119,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
         :global.trans({{__MODULE__, finished.issue_id}, self()}, fn -> decide_passed(finished, opts) end)
 
       outcome ->
+        # No task waits on a run Symphony restarted under: the orchestrator is told, so the
+        # ticket's next run goes at once.
+        unless HostRun.awaited?(finished.run_id), do: Orchestrator.request_refresh(finished.repo_key, due: :now)
         :ok = HostRun.notify_end(finished.run_id, {:ended, outcome, field(payload, :error)})
         :skipped
     end

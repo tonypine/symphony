@@ -4,12 +4,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, RepoManifest}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
-  alias SymphonyElixir.{TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -80,6 +80,36 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute spec |> Jason.encode!() |> String.contains?(token)
 
       assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
+    end
+
+    test "a ticket whose run that asked a question is gone enters at the question's step with its answer, in that run's session" do
+      host!("linux", 2, 0)
+      ticket = {:ticket, "web", @issue_id}
+
+      request = %{
+        title: "Pick the wording",
+        question: "Which wording?",
+        why: "Two fit.",
+        if_unanswered: "The step waits.",
+        recommendation_reason: "A reads better.",
+        options: [%{label: "A", effect: "Uses A", recommended: true}, %{label: "B", effect: "Uses B"}]
+      }
+
+      {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :run, name: "The run", run_id: "run-0"}, step: "code")
+      session = %{run_id: "run-0", kind: "session", data: %{"session_id" => "session-0"}}
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "agent.event", session, run_id: "run-0")
+      paused = %{step_id: "code", mode: "delegated", title: "Code", outcome: "paused", question_id: question.id}
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "step.completed", paused, run_id: "run-0")
+
+      # Open: the run walks as it would.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").resume == nil
+
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+
+      assert %{entry_step: "code", answer: %{text: _text, option: 1, label: "A"}, session_id: "session-0"} =
+               RunStore.get_run_spec("run-2").resume
     end
 
     test "names the image, the limits, the branch and the address it is given" do

@@ -1,0 +1,143 @@
+defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
+  # A remote run whose runner is gone, as its host reports it, ends lost
+  # (SymphonyElixir.RemoteRuns.RunnerLoss): through the host's report, and once at Symphony's startup
+  # from each host's last stored report.
+  use SymphonyElixir.TestSupport
+
+  import ExUnit.CaptureLog
+
+  alias SymphonyElixir.{Infrastructure, TicketEvents}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
+  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunToken}
+
+  @repo_key "web"
+  @issue_id "issue-1"
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    host_id = host!()
+    {:ok, _report} = report(host_id, nil)
+    %{host_id: host_id, host: Store.read(fn -> Store.get(Host, host_id) end)}
+  end
+
+  defp host! do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
+    host.id
+  end
+
+  defp report(host_id, runs) do
+    report = %{status: "live", services: %{}, machine: %{}, capacity: %{host_kind: "linux", slots_total: 2, slots_used: 1}}
+    Infrastructure.report_host(host_id, if(runs, do: Map.put(report, :runs, runs), else: report))
+  end
+
+  # A run on `host_id`, dispatched now: its spec kept, its token minted and its dispatch recorded.
+  defp run!(run_id, host_id) do
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-1"}
+    :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, kind: "implementation", ticket: ticket})
+    {token, _digest} = RunToken.mint(run_id)
+    {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)
+    token
+  end
+
+  defp finished(run_id), do: TicketEvents.query(@issue_id, types: ["run.finished"], run_id: run_id, limit: :all)
+  defp later(seconds), do: DateTime.add(DateTime.utc_now(), seconds, :second)
+
+  test "a host that reports a run's runner gone ends it lost: its token revoked, its spec forgotten, so its ticket goes on", %{host_id: host_id} do
+    token = run!("run-1", host_id)
+    run!("run-2", host_id)
+
+    runs = [%{run_id: "run-1", runner_gone: true}, %{run_id: "run-2", runner_gone: false}]
+    capture_log(fn -> assert {:ok, _host} = report(host_id, runs) end)
+
+    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert error =~ "The runner of run run-1 on host host-"
+    assert RunStore.get_run_spec("run-1") == nil
+    assert RunToken.verify("run-1", token) == :error
+
+    # Its runner answers: the run goes on.
+    assert finished("run-2") == []
+    assert %{run_id: "run-2"} = RunStore.get_run_spec("run-2")
+    assert %{last_report: %{"runs" => [%{"run_id" => "run-1", "runner_gone" => true}, %{"run_id" => "run-2", "runner_gone" => false}]}} = Store.read(fn -> Store.get(Host, host_id) end)
+  end
+
+  test "a run the host does not list is lost once its start no longer waits and its grace passed", %{host_id: host_id, host: host} do
+    run!("run-1", host_id)
+
+    # Just dispatched: it may still be on its way to the host.
+    assert RunnerLoss.after_host_report(host, [], DateTime.utc_now()) == :ok
+    assert finished("run-1") == []
+
+    # Its run.start still waits for the agent to take it: the host may be pulling its image.
+    {:ok, command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})
+    assert CommandStream.pending?(host_id, "run-1", "run.start")
+    assert RunnerLoss.after_host_report(host, [], later(600)) == :ok
+    assert finished("run-1") == []
+
+    {:ok, _command} = CommandStream.ack(host_id, command_id)
+    refute CommandStream.pending?(host_id, "run-1", "run.start")
+    capture_log(fn -> assert RunnerLoss.after_host_report(host, [], later(600)) == :ok end)
+    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert error =~ "has no run run-1"
+  end
+
+  test "a host that says nothing of its runs, a run of another host and a run whose dispatch is not recorded end nothing", %{host_id: host_id, host: host} do
+    run!("run-1", host_id)
+    other = host!()
+    run!("run-other", other)
+    :ok = RunStore.put_run_spec("run-unrecorded", %{run_id: "run-unrecorded", host_id: host_id, ticket: %{repo_key: @repo_key, issue_id: "issue-unrecorded"}})
+    :ok = RunStore.put_run_spec("run-no-ticket", %{run_id: "run-no-ticket", host_id: host_id})
+
+    assert {:ok, _host} = report(host_id, nil)
+    assert RunnerLoss.after_host_report(host, nil, later(600)) == :ok
+    assert RunnerLoss.after_host_report(host, [%{"run_id" => "run-1", "runner_gone" => false}], later(600)) == :ok
+
+    assert finished("run-1") == []
+    assert finished("run-other") == []
+    assert %{} = RunStore.get_run_spec("run-unrecorded")
+    assert %{} = RunStore.get_run_spec("run-no-ticket")
+  end
+
+  test "a loss that cannot be recorded is logged", %{host_id: host_id, host: host} do
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, ticket: %{}})
+
+    log = capture_log(fn -> RunnerLoss.after_host_report(host, [%{"run_id" => "run-1", "runner_gone" => true}], DateTime.utc_now()) end)
+    assert log =~ "Lost run run-1 on host #{host_id} was not ended as lost"
+  end
+
+  test "startup ends the runs each host's last stored report says are gone, once, and ignores a host that never reported its runs", %{host_id: host_id} do
+    # The host's last report before Symphony stopped: the runner was gone, its run not yet known here.
+    {:ok, _host} = report(host_id, [%{run_id: "run-1", runner_gone: true}])
+    run!("run-1", host_id)
+    silent = host!()
+    run!("run-silent", silent)
+
+    capture_log(fn -> assert RunnerLoss.reconcile() == :ok end)
+    assert [%{payload: %{outcome: "lost"}}] = finished("run-1")
+    assert finished("run-silent") == []
+
+    # Started in a task at boot.
+    run!("run-3", host_id)
+    stored = %{last_report: %{"runs" => [%{"run_id" => "run-3", "runner_gone" => true}]}}
+    {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, stored, DateTime.utc_now()), do: {:ok, host, []} end)
+
+    capture_log(fn ->
+      assert RunnerLoss.start_reconcile() == :ok
+      assert_eventually(fn -> finished("run-3") != [] end)
+    end)
+  end
+
+  defp wait_and_check(check, attempts) do
+    Process.sleep(20)
+    assert_eventually(check, attempts - 1)
+  end
+
+  defp assert_eventually(check, attempts \\ 100) do
+    cond do
+      check.() -> :ok
+      attempts == 0 -> flunk("the check never held")
+      true -> wait_and_check(check, attempts)
+    end
+  end
+end

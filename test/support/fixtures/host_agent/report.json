@@ -20,5 +20,9 @@
     "slots_used": 1,
     "capabilities": {"node": "24", "android-emulator": "kvm"}
   },
+  "runs": [
+    {"run_id": "run-contract", "runner_gone": false},
+    {"run_id": "run-gone", "runner_gone": true}
+  ],
   "agent_version": "0.1.0"
 }

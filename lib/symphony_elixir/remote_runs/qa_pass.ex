@@ -18,14 +18,17 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   (`SymphonyElixir.RemoteRuns.FinishedRun`): the verdict the runner held (`qa_verdict`) moves the
   ticket as a pass on this Mac does (`QaVerification.apply_host_pass/4`), with the gaps, the
   evidence the run reported and whether an app started; a run that ended without a verdict is a
-  block. A stopped run applies nothing, and a run a provider's usage limit ended is held as on the
+  block. A stopped run applies nothing, nor does a run lost with its runner or host
+  (`SymphonyElixir.RemoteRuns.RunnerLoss`), and a run a provider's usage limit ended is held as on the
   Mac: nothing recorded, the ticket untouched, and the waiting task ends on the limit. The end is
   recorded (`run.decided`) and told to the task waiting on the run.
 
   An epic review's pass (`review_epic/3`, `SymphonyElixir.EpicReview`) goes to a host the same way,
   at the head of the base branch: its end is handed back to the waiting review, which decides it
   (files the follow-ups, closes the epic, or blocks), rather than applied here. A base head that
-  does not build there is a `fail` the review files as a follow-up, as a red base branch is.
+  does not build there is a `fail` the review files as a follow-up, as a red base branch is. A
+  pass that ended while no review waited on it (Symphony restarted under it) is left undecided,
+  and the review that starts again takes it rather than running the pass again.
   """
 
   require Logger
@@ -37,6 +40,11 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   alias SymphonyElixir.RemoteRuns.{HostFaults, HostRun}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, UsageLimit}
 
+  # A run stopped, or lost with its runner or host, has no pass to apply: the ticket's next pass
+  # runs, and an epic review's is its error, which runs the review again.
+  @unapplied_outcomes ~w(stopped lost)
+  # The outcomes of a run that ended its pass, verdict or none.
+  @pass_outcomes ~w(passed failed)
   @evidence_note ~r/\AQA (?:picture|element tree|gap list|report): (.+)\z/s
 
   @host_section """
@@ -134,9 +142,28 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
         epic_review: true
       }
 
-      job.issue |> dispatch(job, pass, opts) |> epic_pass()
+      case unclaimed_pass(job) do
+        {:ok, pass_end} -> epic_pass({:ok, pass_end})
+        nil -> job.issue |> dispatch(job, pass, opts) |> epic_pass()
+      end
     else
       QaAgent.run(job, settings, opts)
+    end
+  end
+
+  # The pass a run of this review (its run id names the head) ended while no review waited on it:
+  # Symphony restarted under it. The newest of the run's events is its `run.finished`, a pass with
+  # no usage limit, and no decision took it yet: the review takes it, records it decided, and does
+  # not run the pass again.
+  defp unclaimed_pass(%{run_id: run_id, repo_key: repo_key, issue: %Issue{id: issue_id}}) do
+    with [_ | _] = events <- TicketEvents.query(issue_id, types: ~w(run.dispatched run.finished run.decided), run_id: run_id, limit: :all),
+         %{type: "run.finished", payload: payload} <- Enum.max_by(events, &{DateTime.to_unix(&1.at, :microsecond), &1.seq}),
+         true <- field(payload, :outcome) in @pass_outcomes and usage_limit(payload) == nil do
+      Logger.info("Epic review of issue_id=#{issue_id} takes the pass run #{run_id} ended while no review waited")
+      record_decided(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}}, %{result: "decided"})
+      {:ok, pass_end(run_id, issue_id, payload)}
+    else
+      _none -> nil
     end
   end
 
@@ -208,8 +235,9 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @spec apply_end(String.t(), map(), map(), keyword()) :: :decided | :failed | :skipped | :held
   def apply_end(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}} = spec, payload, opts \\ []) do
     case {field(payload, :outcome), usage_limit(payload)} do
-      {"stopped", _limit} ->
-        :ok = HostRun.notify_end(run_id, {:ended, "stopped", field(payload, :error)})
+      {outcome, _limit} when outcome in @unapplied_outcomes ->
+        unless HostRun.awaited?(run_id), do: Orchestrator.request_refresh(repo_key, due: :now)
+        :ok = HostRun.notify_end(run_id, {:ended, outcome, field(payload, :error)})
         :skipped
 
       {_ended, %{} = info} ->
@@ -241,11 +269,18 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   # An epic review's pass is decided by the review that waits on it (`review_epic/3`): its end is
-  # handed back, and recorded as decided once handed.
+  # handed back, and recorded as decided once handed. A pass no review waits on (Symphony restarted
+  # while it ran) is left undecided for the review that starts again to take (`unclaimed_pass/1`).
   defp hand_back(run_id, spec, payload) do
-    :ok = HostRun.notify_end(run_id, {:pass, pass_end(run_id, spec.ticket.issue_id, payload)})
-    record_decided(run_id, spec, %{result: "decided"})
-    :decided
+    if HostRun.awaited?(run_id) do
+      :ok = HostRun.notify_end(run_id, {:pass, pass_end(run_id, spec.ticket.issue_id, payload)})
+      record_decided(run_id, spec, %{result: "decided"})
+      :decided
+    else
+      Logger.info("Epic review run #{run_id} of issue_id=#{spec.ticket.issue_id} ended with no review waiting; its pass waits for the review to start again")
+      Orchestrator.request_refresh(spec.ticket.repo_key, due: :now)
+      :skipped
+    end
   end
 
   defp usage_limit(payload) do

@@ -140,6 +140,21 @@ defmodule SymphonyElixir.OrchestratorUpdateWindowTest do
     assert update_reasons() == ["0.0.1.1053"]
   end
 
+  test "a run on a host does not count: nothing of it runs on this Mac, so the update holds at once and the drain does not wait on it" do
+    state =
+      orchestrator_state()
+      |> run(issue("run-1", "TP-1", "In Progress"), at(-5), host_run: %{run_id: "run-1", host_id: "host-1"})
+      |> clock(0)
+
+    {{:ok, %{phase: :holding}}, state} = ready(state, "0.0.1.1053")
+    assert update_reasons() == ["0.0.1.1053"]
+
+    {:reply, snapshot, _state} = Orchestrator.handle_call(:snapshot, {self(), make_ref()}, state)
+    assert [%{host_run: %{host_id: "host-1"}} = entry] = snapshot.running
+    assert SymphonyElixirWeb.Presenter.stops_with_symphony?(entry)
+    refute SymphonyElixirWeb.Presenter.between_turns?(entry)
+  end
+
   # c8 (TP-1590): Conductor runs are not agent runs here; they go on under the hold and never postpone it.
   test "a Conductor run does not count as an agent run: the update holds while one runs, and a Resume opens the gate again" do
     test = self()

@@ -334,6 +334,17 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       refute_received {:memory_tracker_state_update, _issue_id, _state}
     end
 
+    test "a run lost with its runner or host applies nothing and records no decision, waited on or not" do
+      await_end("run-qa")
+      assert QaPass.apply_end("run-qa", spec("e"), %{"outcome" => "lost", "error" => "The runner is gone."}) == :skipped
+      assert_received {HostRun, "run-qa", {:ended, "lost", "The runner is gone."}}
+
+      # Symphony restarted under the run: no task waits on it, and the ticket's next pass runs.
+      assert QaPass.apply_end("run-gone", spec("e"), %{"outcome" => "lost"}) == :skipped
+      assert TicketEvents.query(@issue_id, types: ["run.decided"]) == []
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+    end
+
     test "FinishedRun hands a QA run's end to the pass" do
       await_end("run-qa")
       assert FinishedRun.start("run-qa", spec("f"), %{"outcome" => "stopped"}) == :ok
@@ -443,6 +454,36 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       opts = [run_profile: @profile, qa_on_host: false, git: refused_git]
       capture_log(fn -> QaPass.review_epic(agent_job, settings!(), opts) end)
       refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+    end
+
+    test "a pass that ended while no review waited is left undecided, and the review that starts again takes it rather than running it again" do
+      HostDispatchDouble.qa_on_host(true)
+      qa = %{verdict: @passed, gaps: [], evidence: [], app_started: true}
+      {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.dispatched", %{run_id: "run-epic", host_id: "host-1", kind: "qa"}, run_id: "run-epic")
+      {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.finished", %{run_id: "run-epic", outcome: "passed", qa: qa}, run_id: "run-epic")
+
+      assert QaPass.apply_end("run-epic", epic_spec(), %{"outcome" => "passed", "qa" => qa}, settings: settings!()) == :skipped
+      assert TicketEvents.query(@issue_id, types: ["run.decided"]) == []
+
+      assert {:ok, %{result: %{verdict: :pass}}} = review_epic()
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+      assert [%{payload: %{result: "decided", run_id: "run-epic"}}] = TicketEvents.query(@issue_id, types: ["run.decided"])
+
+      # Taken once: the next review runs its pass.
+      task = Task.async(fn -> review_epic() end)
+      assert_receive {:host_dispatched, "run-epic", _ticket, :qa, _opts}, 10_000
+      :ok = HostRun.notify_end("run-epic", {:ended, "lost", nil})
+      assert {:error, {:host_run_failed, {:host_run_ended, "lost", nil}}, _tokens} = Task.await(task)
+    end
+
+    test "a review whose last run was lost, or held on a usage limit, runs its pass again" do
+      HostDispatchDouble.qa_on_host(true)
+      {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.finished", %{run_id: "run-epic", outcome: "lost"}, run_id: "run-epic")
+
+      task = Task.async(fn -> review_epic() end)
+      assert_receive {:host_dispatched, "run-epic", _ticket, :qa, _opts}, 10_000
+      :ok = HostRun.notify_end("run-epic", {:held, {:usage_limited, %{}}})
+      assert {:error, {:usage_limited, %{}}, _tokens} = Task.await(task)
     end
 
     test "its run's end is handed back to the review that waits on it and recorded as decided, applying nothing" do

@@ -32,7 +32,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       → `{:ok, pass_end}`, what the run reported of its pass.
 
   Once dispatched, the orchestrator is told the run's host (`{:host_run, issue_id, %{host_id: ...}}`),
-  and the snapshot shows the question the run waits on (`waiting_step/3`).
+  and the snapshot shows the question the run waits on (`waiting_step/3`). Nothing of the run runs on
+  this Mac: an update or a restart does not wait on it (the snapshot's entry carries `host_run`), and
+  the run goes on through the restart, its reports applied once Symphony is back. The task ends with
+  Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
   """
 
   alias SymphonyElixir.{Config, FirstTurnPrompt, Messages, Questions, RunStore, TicketPlan}
@@ -102,6 +105,13 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, run_id, run_end})
     :ok
   end
+
+  @doc """
+  Whether a task waits on run `run_id`: none does once Symphony restarted while the run was on its
+  host, and whoever decides its end then tells the orchestrator itself.
+  """
+  @spec awaited?(String.t()) :: boolean()
+  def awaited?(run_id) when is_binary(run_id), do: Registry.lookup(@registry, run_id) != []
 
   @doc """
   The step run `run_id` on a host waits at for the Director, as the snapshot shows a step

@@ -9,6 +9,7 @@
     "ram_used_mb": 20480,
     "disk_used_gb": 210
   },
+  "runs": null,
   "agent_version": "0.3.0",
   "agent_started_at": "2026-12-07T09:00:00Z",
   "host_vm": {

@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.{BuildInfo, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
@@ -102,6 +102,30 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert spec.session == %{resume_id: "sess-1"}
     assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
     assert spec.agent == %{harness: nil, model: nil, effort: nil}
+  end
+
+  test "a spec resumes a question Symphony asked with no session, and a pull request's run resumes nothing", %{manifest: manifest} do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    ticket = {:ticket, @ticket.repo_key, @ticket.issue_id}
+
+    request = %{
+      title: "Pick",
+      question: "Which?",
+      why: "Two fit.",
+      if_unanswered: "The step waits.",
+      recommendation_reason: "A.",
+      options: [%{label: "A", effect: "A", recommended: true}, %{label: "B", effect: "B"}]
+    }
+
+    {:ok, question} = Questions.ask(ticket, request, step: "fast_checks")
+    {:ok, _answered} = Questions.answer(ticket, question.id, "2")
+    paused = %{step_id: "fast_checks", mode: "machine", title: "Fast checks", outcome: "paused", question_id: question.id}
+    {:ok, _event} = TicketEvents.record(@ticket.repo_key, @ticket.issue_id, "step.completed", paused, run_id: "run-0")
+
+    assert %{entry_step: "fast_checks", answer: %{option: 2, label: "B"}, session_id: nil} = RunSpec.build(@ticket, :implementation, manifest, options()).resume
+    pull_request = {:pull_request, %{repository: "acme/web", number: 7, head_sha: nil}}
+    assert RunSpec.build(@ticket, :implementation, manifest, options(subject: pull_request)).resume == nil
   end
 
   test "a spec runs the runner tree of this build, from that tree's run image", %{manifest: manifest} do

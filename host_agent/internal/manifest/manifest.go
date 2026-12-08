@@ -48,7 +48,19 @@ type Report struct {
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
 	HostVM *HostVM `json:"host_vm,omitempty"`
-	Error  string  `json:"error,omitempty"`
+	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
+	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
+	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
+	// says nothing of its runs.
+	Runs  []Run  `json:"runs"`
+	Error string `json:"error,omitempty"`
+}
+
+// Run is a run the host started: its id, and whether its runner is gone (its sandbox runs no
+// runner past the start's grace, so the run cannot report again).
+type Run struct {
+	RunID      string `json:"run_id"`
+	RunnerGone bool   `json:"runner_gone"`
 }
 
 // HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",

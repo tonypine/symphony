@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, FinishedRun, HostRun}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -397,6 +397,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Once per boot: the steers sent to runs on hosts that no agent answered go down their hosts'
     # streams again, as the commands kept in memory are gone (`SymphonyElixir.RemoteRuns.Control`).
     :ok = Control.resend_pending_steers()
+    # Once per boot: a run on a host whose runner its host last reported gone, or that its host
+    # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+    RunnerLoss.start_reconcile()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)
@@ -8199,9 +8202,14 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The start of each active agent run; one between turns is not active (`GET /api/v1/drain`).
+  # A run on a host is not active here either: nothing of it runs on this Mac, and it goes on
+  # through Symphony's restart, its reports applied once Symphony is back.
   defp active_run_starts(running, now) do
-    for {_issue_id, entry} <- running, not between_turns?(entry), do: active_since(entry, now)
+    for {_issue_id, entry} <- running, not between_turns?(entry), not on_host?(entry), do: active_since(entry, now)
   end
+
+  defp on_host?(%{host_run: %{}}), do: true
+  defp on_host?(_entry), do: false
 
   # A QA pass is judged by its step in flight, not by the whole pass.
   defp active_since(%{step: %{qa: true, started_at: %DateTime{} = started_at}}, _now), do: started_at
@@ -10168,6 +10176,7 @@ defmodule SymphonyElixir.Orchestrator do
           linear_wait_until: active_linear_wait_until(metadata, now),
           pending_tool: pending_tool(metadata, now, pending_tool_report_after_ms),
           step: snapshot_step(metadata),
+          host_run: Map.get(metadata, :host_run),
           runtime_seconds: running_seconds(metadata.started_at, now),
           connected: Connected.build(metadata.issue, Map.get(metadata, :linked))
         }

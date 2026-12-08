@@ -11,7 +11,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   such as the answer to its question (`SymphonyElixir.RemoteRuns.RunQuestions`). It carries the
   Run API address the runner reports to (`api_url`) and what the walker reads of the ticket's past
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
-  stores.
+  stores. A ticket's run whose last run is gone while its question waited goes on at the question's
+  step with its answer (`resume`, `resume/3`), and asks nothing again.
 
   A run's `subject` is what it works for: a ticket (`{:ticket, issue_id}`) or a pull request with
   no ticket (`{:pull_request, %{repository, number, head_sha}}`: its GitHub repository as `gh`
@@ -33,9 +34,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this one and the one before it (`accepted_protocols/0`).
   """
 
-  alias SymphonyElixir.{BuildInfo, RepoManifest, RunKind, RunStore, StepList}
+  alias SymphonyElixir.{BuildInfo, PhaseSteps, RepoManifest, RunKind, RunStore, StepList, TicketEvents}
   alias SymphonyElixir.Config.Schema.Phases
-  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
   alias SymphonyElixir.StepList.Step
 
   @protocol 1
@@ -66,6 +68,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             caches: [],
             adapters: [],
             session: %{resume_id: nil},
+            resume: nil,
             qa: nil,
             host_id: nil,
             api_url: nil,
@@ -96,6 +99,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           caches: [%{path: String.t(), sha256: String.t()}],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
+          resume: resume() | nil,
           qa: qa() | nil,
           host_id: String.t() | nil,
           api_url: String.t() | nil,
@@ -117,6 +121,14 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           checks: [map()],
           unprovable: %{unselected: [String.t()], dev_server_ruled_out: String.t() | nil}
         }
+
+  @typedoc """
+  Where a ticket's run goes on from a question its run that is gone asked (`resume/3`): the step the
+  question paused (`entry_step`), the question's answer as a run receives it
+  (`SymphonyElixir.RemoteRuns.Control.answer_of/1`) and the agent session of the run that asked it
+  (`session_id`, nil when it reported none).
+  """
+  @type resume :: %{entry_step: String.t(), answer: map(), session_id: String.t() | nil}
 
   @doc "The protocol version this engine speaks and puts in a spec."
   @spec protocol() :: pos_integer()
@@ -147,6 +159,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
     runner_tree = Keyword.get_lazy(opts, :runner_tree, &BuildInfo.runner_tree/0)
     subject = Keyword.get(opts, :subject, {:ticket, issue_id})
+    steps = steps(kind, manifest, opts)
 
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
@@ -158,7 +171,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       plan: Keyword.get(opts, :plan),
       agent: Map.merge(%{harness: nil, model: nil, effort: nil}, Map.take(Keyword.get(opts, :agent, %{}), [:harness, :model, :effort])),
       manifest: manifest.raw,
-      steps: kind |> steps(manifest, opts) |> Enum.map(&encode_step/1),
+      steps: Enum.map(steps, &encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
       egress: Keyword.get(opts, :egress, []),
       image: Keyword.get_lazy(opts, :image, fn -> BuildInfo.run_image(runner_tree) end),
@@ -167,12 +180,49 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       caches: Keyword.get(opts, :caches, []),
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
+      resume:
+        Keyword.get_lazy(opts, :resume, fn ->
+          resume(subject, %{repo_key: repo_key, issue_id: issue_id}, steps)
+        end),
       qa: Keyword.get(opts, :qa),
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
   end
+
+  @doc """
+  Where a run of the ticket `ticket` (`repo_key`, `issue_id`) walking `steps` goes on: when the
+  ticket's newest step event is a step paused on a question that is answered now
+  (`SymphonyElixir.PhaseSteps.resume_point/2`), that step, the answer and the session of the run
+  that asked it (`t:resume/0`); else nil. The runner cannot read the question, so Symphony reads it
+  at dispatch: the run that asked it is gone (its runner was lost, or its host restarted), and the
+  new run enters at the step with the answer instead of asking again. A pull request's run resumes
+  nothing.
+  """
+  @spec resume(subject(), %{repo_key: String.t(), issue_id: String.t()}, [Step.t()]) :: resume() | nil
+  def resume({:ticket, _issue_id}, %{repo_key: repo_key, issue_id: issue_id}, steps) do
+    case PhaseSteps.resume_point(steps, %{repo_key: repo_key, issue_id: issue_id, sink: LocalSink}) do
+      {step, question} -> %{entry_step: step.id, answer: Control.answer_of(question), session_id: session_of(issue_id, question.asked_by)}
+      nil -> nil
+    end
+  end
+
+  def resume({:pull_request, _pull_request}, _ticket, _steps), do: nil
+
+  # The newest agent session the run that asked the question reported (`agent.event` of kind
+  # `session`, `SymphonyElixir.Runner.Walk`).
+  defp session_of(issue_id, %{run_id: run_id}) when is_binary(run_id) do
+    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["agent.event"], run_id: run_id, limit: :all), do: []
+
+    events
+    |> Enum.filter(&(&1.payload[:kind] == "session"))
+    |> Enum.map(&get_in(&1.payload, [:data, "session_id"]))
+    |> Enum.filter(&is_binary/1)
+    |> List.last()
+  end
+
+  defp session_of(_issue_id, _asker), do: nil
 
   defp steps(:qa, _manifest, opts) do
     case opts |> Keyword.get(:qa_steps, []) |> Enum.reject(&(&1.mode == "machine")) do

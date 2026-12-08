@@ -5243,6 +5243,23 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.
+- A host's agent reports, with each heartbeat, the runs it started (each sandbox's latest) and
+  whether each one's runner is gone: its sandbox runs no runner past a two-minute start grace. A run
+  with a live spec on that host whose runner is gone, or that the host does not list once its
+  `run.start` is no longer waiting in the host's command stream and two minutes passed since its
+  dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends
+  none. A loss that could not be recorded is tried again at the host's next report. Symphony's
+  startup runs the same check once, from each host's last stored report.
+- A ticket's run whose last step paused on a question that is answered now, asked by a run that is
+  gone, enters at that step with the answer and the asking run's agent session (the spec's
+  `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.
+- A run on a host goes on through Symphony's restart: an update or a restart never waits on it
+  (it counts as stoppable in the drain and in the update's gate), and the reports its runner sends
+  after the restart, in this protocol or the one before it, are applied from the stored spec,
+  token and progress. A run's end that no task waits on after a restart tells the orchestrator
+  itself, so the ticket's next run goes at once. An epic review's pass that ended while no review
+  waited is left undecided, and the review that starts again takes it (records it decided) rather
+  than running the pass again; a QA run that is lost, like one stopped, applies nothing.
 - Symphony decides what comes next from the runner's `run.finished` report: it records
   `run.decided` (the gate lifts and the queue is read at once), `run.awaiting` (recorded again
   only when its reason or head changes) or a failure. A wait is decided again on each GitHub report

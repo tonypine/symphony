@@ -6,12 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -558,4 +563,53 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || runs.SlotsUsed() != 0 {
 		t.Fatalf("remove run-2: %v %v", err, driver.calls)
 	}
+}
+
+func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTheStartsGrace(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	pullRequestSpec := `{"run_id":"pr-formbricks-7-1","subject":{"type":"pull_request","repository":"acme/formbricks","number":7},"ticket":{"repo_key":"formbricks","issue_id":"pr:formbricks:7"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096}}`
+	if got := runs.Reported(ctx, time.Now()); len(got) != 0 || got == nil {
+		t.Fatalf("no run: %v", got)
+	}
+	for _, c := range []commands.Command{start(t, "run-1", runSpec), start(t, "pr-formbricks-7-1", pullRequestSpec)} {
+		if err := runs.Handle(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	// The ticket's runner was started long ago; the pull request's a moment ago.
+	old := now.Add(-RunnerStartGrace - time.Second)
+	if err := os.Chtimes(filepath.Join(dir, "started", "run-1"), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both runners answer: none is gone.
+	want := []manifest.Run{{RunID: "run-1"}, {RunID: "pr-formbricks-7-1"}}
+	if got := runs.Reported(ctx, now); !sameRuns(got, want) {
+		t.Fatalf("running: %v", got)
+	}
+	// Neither answers: the ticket's runner is gone; the pull request's may still be binding its socket.
+	driver.state = sandbox.StateIdle
+	want = []manifest.Run{{RunID: "run-1", RunnerGone: true}, {RunID: "pr-formbricks-7-1"}}
+	if got := runs.Reported(ctx, now); !sameRuns(got, want) {
+		t.Fatalf("gone: %v", got)
+	}
+	// A sandbox whose run did not start lists nothing; a host with no driver neither.
+	if err := os.Remove(filepath.Join(dir, "started", "run-1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := runs.Reported(ctx, now); !sameRuns(got, []manifest.Run{{RunID: "pr-formbricks-7-1"}}) {
+		t.Fatalf("not started: %v", got)
+	}
+	if got := (&Runs{Dir: dir}).Reported(ctx, now); len(got) != 0 {
+		t.Fatalf("no driver: %v", got)
+	}
+}
+
+func sameRuns(got, want []manifest.Run) bool {
+	sort.Slice(got, func(i, j int) bool { return got[i].RunID < got[j].RunID })
+	sort.Slice(want, func(i, j int) bool { return want[i].RunID < want[j].RunID })
+	return reflect.DeepEqual(got, want)
 }

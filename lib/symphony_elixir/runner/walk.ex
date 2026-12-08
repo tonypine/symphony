@@ -5,8 +5,10 @@ defmodule SymphonyElixir.Runner.Walk do
   `SymphonyElixir.StepList`) with the same walker as on the Mac (`SymphonyElixir.PhaseSteps`),
   recording and reading through `SymphonyElixir.PhaseSteps.RemoteSink`.
 
-    * It starts where the ticket's last run stopped (`PhaseSteps.restart_point/2`), else at the
-      first step after `prepare`.
+    * It starts at the step the spec resumes (`spec.resume`: a question a run that is gone asked
+      there, answered since, `SymphonyElixir.RemoteRuns.RunSpec.resume/3`), with the answer and
+      that run's session, and asks nothing again; else where the ticket's last run stopped
+      (`PhaseSteps.restart_point/2`), else at the first step after `prepare`.
     * Machine steps run in the workspace, each command with the manifest's runtimes
       (`SymphonyElixir.Runner.Prepare.in_runtimes/2`).
     * An agent step is a turn of the harness (Claude Code, `SymphonyElixir.ClaudeCode.AppServer`) in
@@ -332,8 +334,18 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 
-  # Where the ticket's last run stopped, else the first step after `prepare`.
-  defp entry(steps, context) do
+  # The step the spec resumes at with its question's answer (`spec.resume`, read by Symphony at
+  # dispatch), else where the ticket's last run stopped, else the first step after `prepare`.
+  defp entry(steps, %{spec: %{"resume" => %{"entry_step" => step_id} = resume}} = context) do
+    case Enum.find(steps, &(&1.id == step_id)) do
+      nil -> stopped_at(steps, context)
+      step -> {:resume, step, Map.get(resume, "answer") || %{}, Map.get(resume, "session_id")}
+    end
+  end
+
+  defp entry(steps, context), do: stopped_at(steps, context)
+
+  defp stopped_at(steps, context) do
     case PhaseSteps.restart_point(steps, context) do
       %{step: step, carry: carry, session_id: session_id, mid_step: mid_step?} ->
         notes = %{restarted: if(mid_step?, do: :mid_step, else: :between_steps)}
@@ -345,6 +357,16 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp walk_from(_steps, {nil, _carry, _notes, _session_id}, _context), do: {:done, :handed_off}
+
+  # The question was asked by a run that is gone and is answered: the step goes on as the answer
+  # says, in the session of the run that asked it, and nothing is asked again.
+  defp walk_from(steps, {:resume, step, answer, session_id}, context) do
+    context = if is_binary(session_id), do: %{context | session_id: session_id}, else: context
+
+    if PhaseSteps.machine?(step),
+      do: resume_machine(steps, step, answer, context),
+      else: walk(steps, step, nil, %{resume: resume_note(step, answer)}, context)
+  end
 
   defp walk_from(steps, {step, carry, notes, session_id}, context) do
     context = if session_id, do: %{context | session_id: session_id}, else: context

@@ -249,6 +249,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
 		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
+		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
 		}

@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.RemoteRuns.RunSpec
+  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -292,11 +292,14 @@ defmodule SymphonyElixir.Infrastructure do
   the `capabilities` it offers runs, such as `node` with its version), the
   `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
-  `address`).
+  `address`). A host with sandboxes reports the runs it started (`runs`: each sandbox's latest, its
+  `run_id` and whether its `runner_gone`), which ends a run whose runner is gone, or that the host
+  does not have, as lost (`SymphonyElixir.RemoteRuns.RunnerLoss`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
-  services and the status, what Settings › Infrastructure shows, and the capacity a valid one
-  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`). A report that changes the status,
+  services and the status, what Settings › Infrastructure shows, the capacity a valid one
+  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`, and the runs it
+  reported, which Symphony's startup reads again). A report that changes the status,
   the services, the manifest or the error is also a `host_reports` row and an
   `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
   each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
@@ -313,6 +316,7 @@ defmodule SymphonyElixir.Infrastructure do
     with {:ok, report} <- read_report(report),
          {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
+      RunnerLoss.after_host_report(host, report.runs, now)
       {:ok, host}
     end
   end
@@ -1002,7 +1006,8 @@ defmodule SymphonyElixir.Infrastructure do
          agent_version: text_or_nil(attr(report, :agent_version)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
-         host_vm_command: HostVm.read_command(attr(report, :host_vm))
+         host_vm_command: HostVm.read_command(attr(report, :host_vm)),
+         runs: runs(attr(report, :runs))
        }}
     else
       {:error, :invalid_report}
@@ -1021,6 +1026,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> Map.put("status", report.status)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
+          |> put_present("runs", report.runs)
 
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
@@ -1106,6 +1112,16 @@ defmodule SymphonyElixir.Infrastructure do
   # which placement checks a run's needs against; a value that is not text is dropped.
   defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
   defp capabilities(_capabilities), do: %{}
+
+  # The runs the host started, each saying whether its runner is gone; an entry that is not one is
+  # dropped. nil when the report has none: an agent before it says nothing of its runs.
+  defp runs(runs) when is_list(runs) do
+    for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
+      %{"run_id" => run_id, "runner_gone" => attr(run, :runner_gone) == true}
+    end
+  end
+
+  defp runs(_runs), do: nil
 
   defp put_capacity(last_report, nil), do: last_report
   defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)

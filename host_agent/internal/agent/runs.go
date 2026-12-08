@@ -10,10 +10,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
+
+// RunnerStartGrace is how long a started runner may take to answer on its control socket before
+// its sandbox's health says it is gone: a driver starts the runner and returns before the runner
+// binds its socket.
+const RunnerStartGrace = 2 * time.Minute
 
 // The command types of the host's command stream.
 const (
@@ -282,6 +289,32 @@ func (r *Runs) SlotsUsed() int {
 		return 0
 	}
 	return len(entries)
+}
+
+// Reported is what the host reports of its runs at now: each sandbox's latest run that was
+// started, and whether its runner is gone: the sandbox's health is not running, past the start's
+// grace (RunnerStartGrace). A health the driver cannot read says nothing: the runner is not gone.
+// It reads Dir without waiting for a command being carried out, as SlotsUsed does.
+func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
+	reported := []manifest.Run{}
+	if r.Sandboxes == nil {
+		return reported
+	}
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		runID := r.latestRun(key.Name())
+		started, err := os.Stat(filepath.Join(r.Dir, "started", runID))
+		if runID == "" || err != nil {
+			continue
+		}
+		gone := false
+		if now.Sub(started.ModTime()) >= RunnerStartGrace {
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
+			gone = err == nil && state != sandbox.StateRunning
+		}
+		reported = append(reported, manifest.Run{RunID: runID, RunnerGone: gone})
+	}
+	return reported
 }
 
 // Restore sets up again the sandboxes the agent holds, from their latest specs, as

@@ -1,0 +1,120 @@
+defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
+  @moduledoc """
+  Ends as lost a remote run whose runner is gone, from what its host reports: the run cannot report
+  again, so nothing else would end it.
+
+  A host's agent reports the runs it started (`runs`: each sandbox's latest run and whether its
+  runner is gone, past the start's grace), and each report goes through `after_host_report/3`. A
+  run Symphony keeps a spec for (`SymphonyElixir.RunStore.list_run_specs/0`: its `run.finished` is
+  not applied yet) on that host is ended lost (`SymphonyElixir.RemoteRuns.Report.lost/2`, which
+  records its `run.finished` and has `SymphonyElixir.RemoteRuns.FinishedRun` decide what comes
+  after it) when:
+
+    * the host reports its runner gone: a runner that ended without delivering its end, a sandbox
+      the host's restart stopped, a runner killed in its sandbox;
+    * the host does not list it, its `run.start` no longer waits in the host's command stream
+      (`SymphonyElixir.Infrastructure.CommandStream.pending?/4`) and it was dispatched longer than
+      the start's grace before the report (`@start_grace_seconds`): the host has no such run, as
+      after its state was lost, or after Symphony's restart lost a `run.start` the agent never
+      took.
+
+  A host whose agent says nothing of its runs (an agent before the report carried them, or a host
+  with no sandbox driver) ends none. A loss that could not be recorded is tried again at the host's
+  next report, as the run's spec still lives.
+
+  The ticket's next run is dispatched once its spec is gone (`SymphonyElixir.Dispatch.HostRunHold`)
+  and goes on from where the lost run stopped: at a step it paused on a question answered since,
+  with that answer (`SymphonyElixir.RemoteRuns.RunSpec.resume/3`), else as the ticket's past says.
+
+  Symphony's startup is a trigger: `start_reconcile/0` runs the same check once, from each host's
+  last stored report and when it came (`last_report`, `last_reported_at`), so a run whose runner was
+  gone before Symphony stopped does not wait for the host's next report. A host's silence while
+  Symphony was down says nothing: it could not report.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.RemoteRuns.Report
+
+  # How long a run may be on its way to its host (its run.start taken, its runner started) before a
+  # host that does not list it has no such run: the agent's own grace for a runner to bind its
+  # socket (RunnerStartGrace) is two minutes.
+  @start_grace_seconds 120
+
+  @typedoc "A run a host reports, as `SymphonyElixir.Infrastructure.report_host/2` reads it."
+  @type reported_run :: %{required(String.t()) => String.t() | boolean()}
+
+  @doc """
+  Ends as lost each run on `host` (an `SymphonyElixir.Infrastructure` host, its `id` and `name`)
+  that its report at `reported_at` says is gone or does not list (see the moduledoc). `runs` nil
+  says nothing.
+  """
+  @spec after_host_report(map(), [reported_run()] | nil, DateTime.t()) :: :ok
+  def after_host_report(_host, nil, _reported_at), do: :ok
+
+  def after_host_report(%{id: host_id} = host, runs, %DateTime{} = reported_at) when is_list(runs) do
+    for %{host_id: ^host_id, run_id: run_id} = spec <- List.wrap(RunStore.list_run_specs()), is_binary(run_id) do
+      with reason when is_binary(reason) <- loss(spec, Enum.find(runs, &(&1["run_id"] == run_id)), host, reported_at),
+           do: end_lost(run_id, host_id, reason)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Runs `after_host_report/3` once for every host, from its last stored report, in a task of
+  `SymphonyElixir.TaskSupervisor` (started before the orchestrator, which calls this at its
+  start), so startup does not wait on it.
+  """
+  @spec start_reconcile() :: :ok
+  def start_reconcile do
+    {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, &reconcile/0)
+    :ok
+  end
+
+  @doc "`after_host_report/3` for every host, from its last stored report (see the moduledoc)."
+  @spec reconcile() :: :ok
+  def reconcile do
+    for %{last_report: %{"runs" => runs}, last_reported_at: reported_at} = host <- List.wrap(Infrastructure.list_hosts()),
+        is_list(runs),
+        {:ok, reported_at, _offset} <- [DateTime.from_iso8601(to_string(reported_at))] do
+      after_host_report(host, runs, reported_at)
+    end
+
+    :ok
+  end
+
+  defp loss(spec, %{"runner_gone" => true}, host, _reported_at),
+    do: "The runner of run #{spec.run_id} on host #{host_name(host)} is gone: its sandbox runs no runner, so the run cannot report again."
+
+  defp loss(_spec, %{}, _host, _reported_at), do: nil
+
+  defp loss(spec, nil, host, reported_at) do
+    if not CommandStream.pending?(host.id, spec.run_id, "run.start") and dispatched_before?(spec, DateTime.add(reported_at, -@start_grace_seconds)),
+      do: "Host #{host_name(host)} has no run #{spec.run_id}: its sandbox and runner are gone."
+  end
+
+  # Whether the run's `run.dispatched` was recorded before `bound`; a dispatch the ledger cannot
+  # show is not.
+  defp dispatched_before?(%{ticket: %{issue_id: issue_id}, run_id: run_id}, bound) do
+    case TicketEvents.query(issue_id, types: ["run.dispatched"], run_id: run_id, limit: :all) do
+      [_ | _] = events -> Enum.any?(events, &(DateTime.compare(&1.at, bound) == :lt))
+      _none -> false
+    end
+  end
+
+  defp dispatched_before?(_spec, _bound), do: false
+
+  defp end_lost(run_id, host_id, reason) do
+    Logger.warning("Run #{run_id} on host #{host_id} is lost: #{reason}")
+
+    case Report.lost(run_id, reason) do
+      {:ok, _applied} -> :ok
+      {:error, error} -> Logger.warning("Lost run #{run_id} on host #{host_id} was not ended as lost; the host's next report tries again: #{inspect(error)}")
+    end
+  end
+
+  defp host_name(host), do: Map.get(host, :name) || host.id
+end
