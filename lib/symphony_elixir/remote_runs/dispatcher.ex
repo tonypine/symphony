@@ -76,7 +76,6 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
-          | :pull_credential_refused
   @type held ::
           :no_manifest
           | :no_host
@@ -86,6 +85,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_runner, [String.t()]}
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
+          | :pull_credential_refused
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
