@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
+  alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
   alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol, Session}
@@ -308,7 +309,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     # The run's end carrying it is one Symphony accepts.
     finished = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [fault]}}
-    assert {:ok, _payload} = SymphonyElixir.TicketEvents.Types.validate("run.finished", finished, :machine, nil)
+    assert {:ok, _payload} = Types.validate("run.finished", finished, :machine, nil)
   end
 
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do

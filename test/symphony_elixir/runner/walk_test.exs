@@ -533,7 +533,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
     assert %{"payload" => %{"qa" => %{"faults" => [%{"kind" => "build", "command" => "exit 3", "exit_status" => 3} = fault]}}} = finished
     refute Map.has_key?(fault, "output")
-    assert {:ok, [_report]} = SymphonyElixir.RemoteRuns.Report.validate("run-1", [finished])
+    assert {:ok, [_report]} = Report.validate("run-1", [finished])
   end
 
   test "app services the host cannot start leave the products a fault; a stop removes them; a QA run with none asks nothing", context do
