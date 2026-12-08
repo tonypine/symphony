@@ -6,10 +6,10 @@ defmodule SymphonyElixirWeb.OnboardingController do
       GET /join/windows/installer.exe     -> the Windows installer, with Symphony's address after it
 
   The page holds no token and no code: the person types the pairing code Settings › Infrastructure's
-  Add a machine… shows into the agent's own setup page once the agent is installed. The installer
-  is unsigned (Windows' SmartScreen asks: More info › Run anyway), asks for administrator rights
-  through UAC, and carries the agent channel's address (`SymphonyElixir.Infrastructure.AgentUrl`),
-  which is no secret.
+  Add a machine… shows into the installer's own window, which sends it through the agent's setup
+  page once the agent is installed. The installer is unsigned (Windows' SmartScreen asks: More info ›
+  Run anyway), asks for administrator rights through UAC, and carries the agent channel's address
+  (`SymphonyElixir.Infrastructure.AgentUrl`), which is no secret.
 
   The page follows the Mac app's design system: `docs/design/catalog/tokens.css`, embedded as it is,
   gives every colour, type, radius and space, and the page's own rules copy the catalog's Settings

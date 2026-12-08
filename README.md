@@ -248,10 +248,12 @@ make host-agent
 
 With a Tailscale account added under Networks (an OAuth client allowed to create auth keys tagged
 `tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. A Windows PC joins
-from `/join`: it downloads the installer (unsigned, so Windows asks before running it), and the person types
-the pairing code Add a machine… shows into the agent's setup page. Its agent runs as a Windows service and
-keeps a Hyper-V host VM that takes the runs; the VM's cores, memory and disk are set on that page or from
-VM settings… in Settings › Infrastructure. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+from `/join`: it downloads the installer (unsigned, so Windows asks before running it), a small window where
+the person types the pairing code Add a machine… shows and presses Install (one administrator prompt; no
+console window). The window follows setup until the host VM reports, and the Start menu's "Symphony agent"
+opens it again; Add/Remove Programs uninstalls the agent, and the host VM only when asked. Its agent runs as a
+Windows service and keeps a Hyper-V host VM that takes the runs; the VM's cores, memory and disk are set from
+VM settings… in Settings › Infrastructure or on the agent's setup page. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
 
 ## Configuration
 

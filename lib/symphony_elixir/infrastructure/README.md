@@ -162,20 +162,34 @@ A Windows PC joins as a **machine** from an onboarding page. A person opens Symp
 (`SymphonyElixirWeb.OnboardingController`, tailnet only: `tailscale serve --bg --set-path /join
 http://127.0.0.1:4000/join`) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
 built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
-4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer asks once for administrator rights, enables
-Hyper-V, installs `qemu-img`, downloads the agent, writes the address into `C:\ProgramData\Symphony\agent`
-(SYSTEM and administrators only), installs the `symphony-agent` service (automatic start, restarted on
-failure) and its tray icon at every login, then opens the agent's setup page (`http://127.0.0.1:47100/setup`,
-bound to localhost, a POST only with that Host and Origin). It is built (`scripts/build-agent-installer.sh`)
-and tested for its text, never run here.
+4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer is a native Win32 window
+(`host_agent/internal/installui`, its window in `installui/gui`; a GUI-subsystem program, so no console ever
+shows): it shows the address it joins, takes the pairing code (checked for its form before anything runs)
+and, at Install, asks once for administrator rights (UAC) and runs the install hidden as administrator. The
+install enables Hyper-V, installs `qemu-img`, downloads the agent, writes the address into
+`C:\ProgramData\Symphony\agent` (SYSTEM and administrators only), installs the `symphony-agent` service
+(automatic start, restarted on failure) and its tray icon at every login, copies the installer into
+`C:\Program Files\Symphony\symphony-agent-setup.exe` behind a Start menu shortcut ("Symphony agent") and
+adds an Add/Remove Programs entry (`HKLM\...\Uninstall\SymphonyAgent`); its progress and its error come
+back to the window as event lines in a file the window reads. The window then sends the code through the
+agent's setup page (`http://127.0.0.1:47100/setup/pair`, bound to localhost, a POST only with that Host and
+Origin; asked for JSON it answers 204 or the refusal's `code` and message, which the window says in plain
+words) and shows the agent's own progress from its status page (`/status.json`: paired, the VM's settings,
+`vm_stage` while it makes the VM with the image's bytes as they download, `vm_error`, the VM's state and the
+host VM's last report): agent installed, machine enrolled, VM size chosen ("Choose VM size in Symphony"
+while none is), host VM image, VM created, VM booting, host agent reporting. It says "This PC is joined"
+only once the host VM's agent has reported; it may be closed earlier, and the agent goes on. The uninstall
+(Add/Remove Programs) stops and deletes the service and the tray icon and removes the agent's files, its
+shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
+host VM". It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.
 
-On the setup page the person types the **pairing code** Settings › Infrastructure shows (Add a machine…,
+On the installer's window (or the setup page) the person types the **pairing code** Settings › Infrastructure shows (Add a machine…,
 `POST /api/v1/control/infrastructure/pairing_codes`): `Pairing` keeps only its hash, in memory, 10 minutes,
 one use; five wrong codes from one address refuse it for 10 minutes. The agent posts it to
 `POST /agent/pairing` with the machine's cores, memory and free disk, and gets its credential (kept in a 0600
 file) and the **host VM's settings** (`HostVmSettings`): the limits leave 2 cores, 4 GB and 20 GB to the
-machine, and the VM's disk only grows. The page offers suggested settings; the VM is made once they are
-chosen. A change later, from the page (`PUT /agent/vm_settings`, `by` `machine_page`) or from the Mac app's
+machine, and the VM's disk only grows. The setup page offers suggested settings; the VM is made once they are
+chosen there or in the Mac app. A change later, from the page (`PUT /agent/vm_settings`, `by` `machine_page`) or from the Mac app's
 VM settings… (`PUT /api/v1/control/infrastructure/hosts/:id/vm_settings`, `by` `mac_app`), goes through
 `Infrastructure.change_host_vm_settings/3` (a `person.action` `change_host_vm_settings`): it waits on the
 machine's row until the host VM holds no run, then goes as `vm.reconfigure`; the machine stops the VM, sets
@@ -197,8 +211,7 @@ recreates the VM with the fresh cloud-init, as a `vm.recreate` would. The cloud-
 host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
 is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
 PowerShell script block that stops at its first failure, run with no window on the person's screen
-(`CREATE_NO_WINDOW`, `-WindowStyle Hidden`), as is the installer's request for administrator rights; the
-install itself shows its steps in the elevated installer's one console. Inside the VM the host agent enrols the
+(`CREATE_NO_WINDOW`, `-WindowStyle Hidden`), as is the install itself. Inside the VM the host agent enrols the
 VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
 (Hyper-V's state, its heartbeat, whether the guest answers) and its own CPU and memory use, which Windows
 answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no `capacity`).
