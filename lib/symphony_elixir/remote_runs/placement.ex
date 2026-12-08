@@ -31,13 +31,16 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   def silent_after_seconds, do: @silent_after_seconds
   @type refusal :: :no_host | :no_free_slot
 
+  @typedoc "The ticket a run is placed for: its `issue_id`, with whatever else the caller holds of it."
+  @type ticket :: %{required(:issue_id) => String.t(), optional(atom()) => term()}
+
   @doc """
   The host for the next run of `ticket` (`issue_id`) on a host of `host_kind`: the ticket's last
   host while its sandbox is there, else the host of the kind with the most free slots. `:no_host`
   when no enrolled host that still reports takes runs of the kind, `:no_free_slot` when every one
   is full. Option: `now` (the time host reports are measured against, now by default).
   """
-  @spec pick(%{required(:issue_id) => String.t(), optional(atom()) => term()}, host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
+  @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     hosts = Enum.filter(Infrastructure.list_hosts(), &(takes?(&1, host_kind) and reporting?(&1, reported_since)))
