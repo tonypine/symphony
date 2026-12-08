@@ -4,7 +4,8 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   (`priv/ui_driver/protocol.schema.json`, read at compile time).
 
   JSON-RPC 2.0, one object per line over a byte stream (the adapter process's stdin and stdout,
-  relayed by the host agent). The first call is `hello {protocol}`; an adapter answering with a
+  relayed by the host agent). A request Symphony stops waiting for is cancelled with a notification
+  (`encode_cancel/1`). The first call is `hello {protocol}`; an adapter answering with a
   protocol outside `oldest_version/0` to `version/0` is refused. Each method is the adapter side
   of one `ui_*` tool and belongs to a group: `core`, which every adapter supports, or a group an
   adapter declares in its capabilities. Errors carry one of a closed list of codes
@@ -20,6 +21,7 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @version @document["protocol"]
   @oldest_version @document["oldest_protocol"]
   @handshake @document["handshake"]
+  @cancel @document["cancel"]["method"]
   @methods @document["methods"]
   @variants @document["variants"]
   @error_numbers Map.new(@document["errors"], fn {name, %{"number" => number}} -> {String.to_atom(name), number} end)
@@ -96,6 +98,13 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @doc "One request line, newline included."
   @spec encode_request(integer(), method(), map()) :: binary()
   def encode_request(id, method, params), do: Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}) <> "\n"
+
+  @doc """
+  The notification line (newline included) that tells the adapter Symphony gave up on request `id`,
+  so it runs no more of that call.
+  """
+  @spec encode_cancel(integer()) :: binary()
+  def encode_cancel(id), do: Jason.encode!(%{"jsonrpc" => "2.0", "method" => @cancel, "params" => %{"id" => id}}) <> "\n"
 
   @doc """
   Reads one line from the adapter: a result or an error for a request id. An error number

@@ -6,6 +6,7 @@
   "protocol": 2,
   "oldest_protocol": 2,
   "handshake": "hello",
+  "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "methods": {
     "start": { "tool": "ui_start_app", "group": "core", "description": "Start the product's app from its ui.target and attach to it." },
     "stop": { "tool": "ui_stop_app", "group": "core", "description": "Stop the app and detach." },

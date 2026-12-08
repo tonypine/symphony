@@ -71,6 +71,12 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Jason.decode!(line) == %{"jsonrpc" => "2.0", "id" => 7, "method" => "find", "params" => %{"test_id" => "save"}}
   end
 
+  test "encodes the cancel of a request as one JSON-RPC notification line, with no id of its own" do
+    line = Protocol.encode_cancel(7)
+    assert String.ends_with?(line, "\n")
+    assert Jason.decode!(line) == %{"jsonrpc" => "2.0", "method" => "$/cancel", "params" => %{"id" => 7}}
+  end
+
   describe "decode_frame/1" do
     test "reads a result" do
       assert {:ok, {:result, 3, %{"state" => "running"}}} = Protocol.decode_frame(~s({"jsonrpc":"2.0","id":3,"result":{"state":"running"}}))

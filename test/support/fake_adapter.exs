@@ -16,7 +16,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter do
 
   @doc "Starts a fake that answers with `handler` from `state`."
   def start(handler, state) do
-    {:ok, log} = Agent.start_link(fn -> %{calls: [], connections: []} end)
+    {:ok, log} = Agent.start_link(fn -> %{calls: [], cancels: [], connections: []} end)
     {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listener)
     acceptor = spawn_link(fn -> accept(listener, log, handler, state) end)
@@ -38,6 +38,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter do
 
   @doc "The requests every connection received, in order, as `{method, params}`."
   def calls(%{log: log}), do: log |> Agent.get(& &1.calls) |> Enum.reverse()
+
+  @doc "The ids of the requests Symphony cancelled (`$/cancel`), in order."
+  def cancels(%{log: log}), do: log |> Agent.get(& &1.cancels) |> Enum.reverse()
 
   @doc "Ends every open connection's stream, as an adapter that exits."
   def close(%{log: log}), do: log |> Agent.get(& &1.connections) |> Enum.each(&send(&1, :close))
@@ -78,11 +81,17 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter do
   defp serve(%{socket: socket} = connection) do
     receive do
       {:tcp, ^socket, line} ->
-        %{"id" => id, "method" => method, "params" => params} = Jason.decode!(line)
-        Agent.update(connection.log, &%{&1 | calls: [{method, params} | &1.calls]})
-        {reply, state} = connection.handler.(method, params, connection.state)
-        connection = %{connection | state: state}
-        if send_reply(connection, id, reply) == :closed, do: :ok, else: serve(connection)
+        case Jason.decode!(line) do
+          %{"id" => id, "method" => method, "params" => params} ->
+            Agent.update(connection.log, &%{&1 | calls: [{method, params} | &1.calls]})
+            {reply, state} = connection.handler.(method, params, connection.state)
+            connection = %{connection | state: state}
+            if send_reply(connection, id, reply) == :closed, do: :ok, else: serve(connection)
+
+          %{"method" => "$/cancel", "params" => %{"id" => id}} ->
+            Agent.update(connection.log, &%{&1 | cancels: [id | &1.cancels]})
+            serve(connection)
+        end
 
       {:send_later, id, reply} ->
         if send_reply(connection, id, reply) == :closed, do: :ok, else: serve(connection)

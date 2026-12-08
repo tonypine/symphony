@@ -1,12 +1,18 @@
 // The UI driver protocol on a byte stream: JSON-RPC 2.0, one object per line. Requests are answered
 // one at a time, in the order they came, so an answer never overtakes the one before it; only
-// hello, status and stop are answered at once, beside the call in progress (AT_ONCE).
+// hello, status and stop are answered at once, beside the call in progress (AT_ONCE). When
+// Symphony gives up waiting for a request it says so ($/cancel, a notification): a request not
+// yet started answers timeout without running, and one in progress has its signal aborted, which
+// the driver reads to send no more of its native calls.
 // A tool the adapter declares unsupported (capabilities.json) answers gap with its reason and never
 // reaches the driver.
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
 export const PROTOCOL = 2;
+
+// The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
+export const CANCEL = "$/cancel";
 
 // The most elements a find describes (protocol.schema.json, find_result): the first ones the
 // platform's query matched.
@@ -76,8 +82,9 @@ export function gapReason(capabilities, method, params) {
   return null;
 }
 
-// Answers one request: hello from the adapter's identity, every other method from the driver.
-export async function answer({ identity, driver }, request) {
+// Answers one request: hello from the adapter's identity, every other method from the driver,
+// which is handed the request's signal (aborted when Symphony cancels it).
+export async function answer({ identity, driver }, request, signal = new AbortController().signal) {
   const { method, params = {} } = request;
 
   if (method === "hello") return { protocol: PROTOCOL, ...identity };
@@ -85,7 +92,7 @@ export async function answer({ identity, driver }, request) {
 
   const reason = gapReason(identity.capabilities, method, params);
   if (reason !== null) throw new AdapterError("gap", reason);
-  return driver[method](params);
+  return driver[method](params, { signal });
 }
 
 // The methods answered as soon as they come, beside the call in progress: whether the app answers
@@ -100,12 +107,19 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
   const lines = createInterface({ input, crlfDelay: Infinity });
   let queue = Promise.resolve();
   const atOnce = new Set();
+  // The abort controller of each request not yet answered, by its id.
+  const cancels = new Map();
 
   const send = (frame) => output.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
 
   lines.on("line", (line) => {
     const request = parse(line);
     if (request === null) return;
+    if (request.method === CANCEL) {
+      cancels.get(request.params?.id)?.abort();
+      return;
+    }
+    cancels.set(request.id, new AbortController());
     if (AT_ONCE.has(request.method)) {
       const handled = handle(request).finally(() => atOnce.delete(handled));
       atOnce.add(handled);
@@ -118,6 +132,7 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
     if (line.trim() === "") return null;
     try {
       const request = JSON.parse(line);
+      if (request?.method === CANCEL && request.id === undefined) return request;
       return Number.isInteger(request?.id) ? request : null;
     } catch {
       return null;
@@ -125,10 +140,14 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
   }
 
   async function handle(request) {
+    const { signal } = cancels.get(request.id);
     try {
-      send({ id: request.id, result: await answer({ identity, driver }, request) });
+      if (signal.aborted) throw new AdapterError("timeout", "Symphony gave up on this call before it started");
+      send({ id: request.id, result: await answer({ identity, driver }, request, signal) });
     } catch (error) {
       send({ id: request.id, error: errorObject(error) });
+    } finally {
+      cancels.delete(request.id);
     }
   }
 

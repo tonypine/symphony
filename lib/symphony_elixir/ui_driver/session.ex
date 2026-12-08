@@ -10,7 +10,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   be valid (`SymphonyElixir.UiDriver.Capabilities`).
 
   `call/4` checks the params, sends one request, and waits at most `timeout_ms` for its answer:
-  past that the call is a `timeout` error and a late answer is dropped. Every error comes back as
+  past that the call is a `timeout` error, the adapter is told to run no more of it (a cancel
+  notification), and a late answer is dropped. Every error comes back as
   `%{code, detail}` (with `grant` when the adapter names a missing OS grant) and is never retried
   here: a `stale` handle is the caller's to look up again. A result that doesn't match the
   protocol is an `adapter_fault`, so no field the protocol doesn't name reaches a tool.
@@ -175,6 +176,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   def handle_info({:call_timeout, id}, state) do
     case Map.pop(state.pending, id) do
       {%{from: from, method: method, timeout_ms: timeout_ms}, pending} ->
+        write(state, Protocol.encode_cancel(id))
         GenServer.reply(from, {:error, %{code: :timeout, detail: "the adapter did not answer #{method} within #{timeout_ms} ms"}})
         {:noreply, %{state | pending: pending}}
 

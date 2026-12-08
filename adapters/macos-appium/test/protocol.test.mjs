@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { FIND_LIMIT, PROTOCOL, answer, TOOLS } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, answer, serve, TOOLS } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "macos-appium", version: "1.0.0", capabilities };
@@ -45,4 +46,38 @@ test("the protocol version and the find limit are the schema's", () => {
   const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
   assert.equal(PROTOCOL, schema.protocol);
   assert.equal(FIND_LIMIT, schema.definitions.find_result.properties.elements.allOf[1].maxItems);
+});
+
+test("a cancelled request in progress has its signal aborted, and one not yet started answers timeout without running", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const ran = [];
+  let lookSignal = null;
+  const driver = {
+    look: (_params, { signal }) => {
+      lookSignal = signal;
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ tree: null })));
+    },
+    find: async () => (ran.push("find"), { elements: [] }),
+    read: async () => (ran.push("read"), { element: {} }),
+    close: async () => {},
+  };
+  const lines = [];
+  output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
+
+  const served = serve({ input, output, identity, driver });
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":2,"method":"find","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":3,"method":"read","params":{}}\n');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(lookSignal.aborted, false);
+  input.write('{"jsonrpc":"2.0","method":"$/cancel","params":{"id":2}}\n');
+  input.write('{"jsonrpc":"2.0","method":"$/cancel","params":{"id":1}}\n');
+  input.write('{"jsonrpc":"2.0","method":"$/cancel","params":{"id":99}}\n');
+  input.end();
+  await served;
+
+  assert.equal(lookSignal.aborted, true);
+  assert.deepEqual(ran, ["read"]);
+  assert.deepEqual(lines.map((line) => JSON.parse(line)).map(({ id, result, error }) => [id, result ? "result" : error.message]), [[1, "result"], [2, "timeout"], [3, "result"]]);
 });

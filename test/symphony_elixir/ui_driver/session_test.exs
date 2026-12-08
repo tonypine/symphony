@@ -85,10 +85,11 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
     end
 
     test "bounds a call, drops its late answer and goes on" do
-      {_fake, session} = open!([{"look", {:later, 300, {:result, %{}}}}, @status_ok])
+      {fake, session} = open!([{"look", {:later, 300, {:result, %{}}}}, @status_ok])
       assert {:error, %{code: :timeout, detail: "the adapter did not answer look within 100 ms"}} = Session.call(session, "look", %{}, 100)
       Process.sleep(300)
       assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 1_000)
+      assert FakeAdapter.cancels(fake) == [2], "the adapter is told to run no more of the call it was given up on"
     end
 
     test "logs and drops a line that is not an answer" do
