@@ -8,7 +8,8 @@
 // from the app's root or from the `within` element. Its answer carries each element's attributes
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
 // with no further call; were they missing, each element's are read, all at once. A reveal finds the
-// element's scroll area by XPath too and scrolls it with UiScrollable: it reads no page source. Handles are
+// element's scroll area by XPath too, among the element's own ancestors, and scrolls it with
+// UiScrollable: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
@@ -22,7 +23,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasHolding, xpathOfScrollAreasOfClass } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround, xpathOfScrollAreasOfClass } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -319,21 +320,29 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
   }
 
-  // The UiSelector of the scroll area holding an element alike the one described: the innermost of
-  // the app's scrollable elements UiAutomator2's XPath finds holding one, named by its class and
+  // The UiSelector of an element's own scroll area: the innermost of its scrollable ancestors, which
+  // UiAutomator2's XPath finds from the element (xpathOfScrollAreasAround), named by its class and
   // resource-id, else by its place among the app's scrollable elements of its class (UiSelector's
-  // instance, counted in the same order). Null when no scroll area holds one; not_found when the
-  // device's answers cannot tell its place.
-  async function scrollAreaSelectorOf(attributes) {
+  // instance, counted in the same order). Null when the element is in no scroll area; not_found
+  // when the device's answers cannot tell the area's place.
+  async function scrollAreaSelectorOf(elementId) {
     const session = await running();
-    const holding = (await bounded(session.findElements("xpath", xpathOfScrollAreasHolding(attributes, target.app_package)))) ?? [];
-    const innermost = holding.filter((each) => idOfFound(each) !== null).at(-1);
+    const around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
+    const innermost = around.filter((each) => idOfFound(each) !== null).at(-1);
     if (!innermost) return null;
     const area = await nativeFound(innermost);
     if (area.attributes["resource-id"]) return selectorOfScrollArea(area.attributes, null, target.app_package);
     const instance = await placeAmong(xpathOfScrollAreasOfClass(area.attributes.class, target.app_package), idOfFound(innermost), area.rect);
     if (instance === -1) throw new AdapterError("not_found", `the scroll area holding the element cannot be told from the other ${area.attributes.class} areas`);
     return selectorOfScrollArea(area.attributes, instance, target.app_package);
+  }
+
+  // The app's page source, kept with the evidence, for a reveal that finds the element in no
+  // scroll area: what the device showed then.
+  async function keptSource() {
+    const name = await evidenceFile("reveal", "xml");
+    await writeFile(join(evidenceDirectory, name), await bounded((await running()).getPageSource()));
+    return name;
   }
 
   // UiScrollable's scrollIntoView on the element's own scroll area (scrollAreaSelectorOf), looking
@@ -345,8 +354,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
     if (String(attributes.displayed) === "true") return;
-    const area = await scrollAreaSelectorOf(attributes);
-    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
+    const area = await scrollAreaSelectorOf(elementId);
+    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
     const scrolling = `new UiScrollable(${area}).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
     const shown = idOfFound(await bounded((await running()).findElement(UIAUTOMATOR, scrolling)));
     if (!shown) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
@@ -390,6 +399,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             "appium:autoGrantPermissions": true,
             "appium:newCommandTimeout": 0,
             "appium:settings[allowInvisibleElements]": true,
+            // An XPath from an element reaches the whole hierarchy, so a reveal finds the element's
+            // own scroll area among its ancestors (xpathOfScrollAreasAround).
+            "appium:settings[limitXpathContextScope]": false,
             // Every window the user can reach, so a menu or dialog the app opens never hides its view.
             "appium:settings[enableMultiWindows]": true,
             "appium:settings[waitForIdleTimeout]": 0,

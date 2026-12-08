@@ -1,7 +1,8 @@
 // The XPath 1.0 that source_model.mjs xpathOf writes, evaluated over a parsed page source as
 // UiAutomator2 evaluates it on the device: `//*[condition]` from the root or `.//*[condition]` from
 // an element, the condition made of or, and, not(), parentheses, @attribute, string literals, =,
-// contains(), concat() and `.//*[condition]` (whether any node under it matches). A node's package is its window's, as UiAutomator2 gives every node one.
+// contains(), concat() and `.//*[condition]` (whether any node under it matches), and
+// `ancestor::*[condition]` from an element. A node's package is its window's, as UiAutomator2 gives every node one.
 import { flatten } from "../lib/source_model.mjs";
 
 const TOKEN = /\s*(?:("[^"]*"|'[^']*')|(@[\w-]+)|([\w-]+)\(|(\.\/\/\*\[)|(\(|\)|\]|,|=))/y;
@@ -112,14 +113,20 @@ function withPackages(node, inherited = null) {
   for (const child of node.children) withPackages(child, own);
 }
 
-// The nodes under (and with) from that the XPath matches, in document order.
+// The nodes under (and with) from that the XPath matches, in document order; for
+// `ancestor::*[condition]`, the nodes above from that match, outermost first.
 // `(xpath)[position() <= n]` keeps the first n.
 export function evaluateXPath(xpath, root, from = root) {
   const limited = /^\(([\s\S]*)\)\[position\(\) <= (\d+)\]$/.exec(xpath);
   if (limited) return evaluateXPath(limited[1], root, from).slice(0, Number(limited[2]));
+  withPackages(root);
+  const ancestors = /^ancestor::\*\[([\s\S]*)\]$/.exec(xpath);
+  if (ancestors) {
+    const condition = parse(withWords(ancestors[1]));
+    return flatten(root).filter((node) => node !== from && node.type !== "hierarchy" && flatten(node).includes(from) && condition(node));
+  }
   const match = /^(\.?)\/\/\*\[([\s\S]*)\]$/.exec(xpath);
   if (!match) throw new Error(`not an XPath xpathOf writes: ${xpath}`);
-  withPackages(root);
   const condition = parse(withWords(match[2]));
   return flatten(from).filter((node) => node.type !== "hierarchy" && condition(node));
 }

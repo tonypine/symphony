@@ -281,13 +281,12 @@ export function nodesAlike(root, attributes) {
   });
 }
 
-// The XPath of the app's scroll areas holding an element alike the one described natively,
-// outermost first: UiAutomator2 evaluates it on the device, so a reveal reads no page source. The
-// last is the innermost scroll area holding the element itself, unless another scroll area later in
-// the view holds an element alike it (two lists with the same row): the reveal then scrolls that
-// one, and answers not_found when the element does not show.
-export function xpathOfScrollAreasHolding(attributes, appPackage) {
-  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and .//*[${alikeConditions(attributes)}]]`;
+// The XPath of the scroll areas an element lies in, from the element itself: its app's scrollable
+// ancestors, outermost first, so the last is its own scroll area. UiAutomator2 evaluates it on the
+// device from the element's own node in the whole hierarchy (limitXpathContextScope false), so the
+// area is the element's by identity, not an area holding an element alike it.
+export function xpathOfScrollAreasAround(appPackage) {
+  return `ancestor::*[@package=${xpathString(appPackage)} and @scrollable="true"]`;
 }
 
 // The XPath of the app's scrollable elements of one class, in the order UiSelector counts their

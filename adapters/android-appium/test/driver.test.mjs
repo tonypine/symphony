@@ -80,7 +80,13 @@ function fakeSession(world) {
       return world.answers.scrollIntoView?.(value) ?? { error: "no such element" };
     },
     findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "xpath" ? findByXPathAll(world, value) : []),
-    findElementsFromElement: async (elementId, using, value) => (using === "xpath" ? findByXPathAll(world, value, elementNode(world, elementId)) : []),
+    // An XPath from an element reaches above it only with limitXpathContextScope false: by default
+    // UiAutomator2 evaluates it over the element's own subtree.
+    findElementsFromElement: async (elementId, using, value) => {
+      if (using !== "xpath") return [];
+      const whole = world.sessions.at(-1).capabilities["appium:settings[limitXpathContextScope]"] === false;
+      return whole || !value.startsWith("ancestor::") ? findByXPathAll(world, value, elementNode(world, elementId)) : [];
+    },
     getElementAttribute: async (elementId, name) => {
       world.elementReads += 1;
       return attributeOf(elementNode(world, elementId), name);
@@ -154,6 +160,7 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.equal(capabilities["appium:appPackage"], target.app_package);
   assert.equal(capabilities["appium:appActivity"], ".HomeActivity");
   assert.equal(capabilities["appium:settings[allowInvisibleElements]"], true, "an item scrolled out of view is still found");
+  assert.equal(capabilities["appium:settings[limitXpathContextScope]"], false, "an XPath from an element reaches its ancestors");
   assert.equal(capabilities["appium:settings[enableMultiWindows]"], true, "a menu over the app does not hide its view");
   assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
   assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
@@ -321,7 +328,7 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   await driver.scroll({ reveal: last.handle });
   assert.equal(world.sourceReads, sourceReads, "a reveal reads no page source");
   assert.deepEqual(world.finds, [
-    ['//*[@package="com.tonypine.symphony.qafixture" and @scrollable="true" and .//*[@class="android.widget.TextView" and @text="Item 30 & more"]]', null],
+    ['ancestor::*[@package="com.tonypine.symphony.qafixture" and @scrollable="true"]', `${ITEMS}/android.widget.LinearLayout[1]/android.widget.TextView[2]`],
     [
       'new UiScrollable(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.ScrollView").scrollable(true).resourceId("com.tonypine.symphony.qafixture:id/items")).setMaxSearchSwipes(20).scrollIntoView(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.TextView").text("Item 30 & more"))',
       null,
@@ -360,6 +367,26 @@ test("an element in no scroll area that does not show cannot be revealed", async
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
   await assert.rejects(driver.scroll({ reveal: save.handle }), (error) => error.code === "not_found" && /not in a scroll area/.test(error.message));
+});
+
+test("a reveal finds the element's own scroll area among its ancestors, and keeps the page source when it finds none", async () => {
+  const { driver, world, evidenceDirectory } = await fixture();
+  await driver.start({ target });
+  // Another scroll area after the list holds a row alike Item 30: the list's own row is revealed by
+  // scrolling the list.
+  const other = `<android.widget.ScrollView index="5" class="android.widget.ScrollView" text="" resource-id="${target.app_package}:id/other" content-desc="" scrollable="true" bounds="[42,1030][1038,1200]" displayed="true" enabled="true"><android.widget.TextView index="0" class="android.widget.TextView" text="Item 30 &amp; more" resource-id="" bounds="[0,0][0,0]" displayed="false" enabled="true"/></android.widget.ScrollView>`;
+  world.source = world.source.replace("      </android.widget.ScrollView>\n", `      </android.widget.ScrollView>\n${other}\n`);
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.finds = [];
+  world.answers.scrollIntoView = () => ({ [ELEMENT_KEY]: "id:found" });
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found" && !/not in a scroll area/.test(error.message));
+  assert.match(world.finds[1][0], /resourceId\("com\.tonypine\.symphony\.qafixture:id\/items"\)/);
+
+  world.sessions.at(-1).capabilities["appium:settings[limitXpathContextScope]"] = true;
+  let detail = "";
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => ((detail = error.message), error.code === "not_found" && /not in a scroll area/.test(error.message)));
+  const [, kept] = /the page source: ([^)]+)\)/.exec(detail);
+  assert.equal(await readFile(join(evidenceDirectory, kept), "utf8"), world.source);
 });
 
 test("an element UiScrollable never finds cannot be revealed: not_found, not a wait", async () => {
