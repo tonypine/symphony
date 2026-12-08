@@ -89,7 +89,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   # neither the run token nor the model credential reaches what the repository makes it run.
   defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace, options) when map_size(runtimes) > 0 do
     runner = Keyword.get(options, :command_runner, &run_command/3)
-    command = Enum.join(["mise", "install" | tools(runtimes)], " ")
+    command = install_command(tools(runtimes))
     activate = Keyword.get(options, :activate_runtimes, &Runtimes.activate/1)
 
     with {:ok, {_output, 0}} <- runner.(command, workspace, @command_timeout_ms),
@@ -103,6 +103,18 @@ defmodule SymphonyElixir.Runner.Prepare do
   end
 
   defp install_runtimes(_toolchain, _workspace, _options), do: :ok
+
+  @doc """
+  The shell command that installs `tools` (`node@24`, ...) only when mise does not already have
+  every one of them: a Linux host's runtime cache holds them as mise's system installs, and a
+  `mise install` that finds a tool there rebuilds mise's system shims, root's, which the sandbox
+  user cannot.
+  """
+  @spec install_command([String.t()]) :: String.t()
+  def install_command(tools) do
+    found = Enum.map_join(tools, " && ", &"mise where #{&1} >/dev/null 2>&1")
+    "#{found} || mise install #{Enum.join(tools, " ")}"
+  end
 
   defp run_commands(box, toolchain, workspace, options) do
     runner = Keyword.get(options, :command_runner, &run_command/3)

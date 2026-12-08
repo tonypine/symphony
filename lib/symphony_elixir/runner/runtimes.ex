@@ -18,7 +18,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
   the next run of the repository has it from its start.
   """
 
-  alias SymphonyElixir.Runner.AgentSocket
+  alias SymphonyElixir.Runner.{AgentSocket, Prepare}
   alias SymphonyElixir.Workspace
 
   @tool_name "runtime_add"
@@ -113,7 +113,8 @@ defmodule SymphonyElixir.Runner.Runtimes do
   end
 
   defp activate(runner, workspace, tool) do
-    command = ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; mise install #{tool})
+    command =
+      ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; ) <> Prepare.install_command([tool])
 
     case runner.(command, workspace, @fill_timeout_ms) do
       {:ok, {_output, 0}} ->

@@ -147,7 +147,12 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     activate = fn runtimes -> send(self(), {:activated, runtimes}) && :ok end
 
     assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran), activate_runtimes: activate) == :ok
-    assert Agent.get(ran, & &1) == ["mise install elixir@1.19 erlang@28", "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"]
+
+    assert Agent.get(ran, & &1) == [
+             "mise where elixir@1.19 >/dev/null 2>&1 && mise where erlang@28 >/dev/null 2>&1 || mise install elixir@1.19 erlang@28",
+             "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"
+           ]
+
     assert_received {:activated, %{"elixir" => "1.19", "erlang" => "28"}}
   end
 
