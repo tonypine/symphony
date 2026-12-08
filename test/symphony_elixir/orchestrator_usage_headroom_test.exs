@@ -659,6 +659,11 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
   end
 
   describe "a fresh read before a run starts (TP-1735)" do
+    # The tickets these tests start are coding runs, which start on a host: the stand-in takes them.
+    setup do
+      SymphonyElixir.HostDispatchDouble.install()
+    end
+
     # A reader whose reads wait for the test's answer: each read tells the test it started.
     defp gated_reader do
       test = self()
@@ -753,9 +758,6 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     end
 
     test "right after a start, a retry waits for the fresh read: held at the reserve, started below it or on a failed read", ctx do
-      # The retry is a coding run, which starts on a host: the stand-in takes it.
-      SymphonyElixir.HostDispatchDouble.install()
-
       capture_log(fn ->
         {pid, ticket, reader} = retry_waiting_for_read!(ctx, :RetryHeldOrchestrator)
 
