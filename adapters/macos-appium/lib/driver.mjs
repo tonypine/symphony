@@ -57,6 +57,8 @@ const APPEARANCE_ARGUMENTS = {
 };
 const DRAG_STEPS = 30;
 const DRAG_MOVE_MS = 10;
+// The shortest pointer move WebDriverAgentMac takes: it refuses one of 0 ms.
+const SHORTEST_MOVE_MS = 1;
 // An edge scroll scrolls a page at a time until the content stays where it is twice running.
 const EDGE_ROUNDS = 40;
 const EDGE_STILL = 2;
@@ -621,7 +623,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const end = await pointOf(to);
       const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
       const actions = [
-        { type: "pointerMove", duration: 0, origin: "viewport", ...at(0) },
+        { type: "pointerMove", duration: SHORTEST_MOVE_MS, origin: "viewport", ...at(0) },
         { type: "pointerDown", button: 0 },
         { type: "pause", duration: holdMs },
         ...Array.from({ length: steps }, (_each, step) => ({ type: "pointerMove", duration: DRAG_MOVE_MS, origin: "viewport", ...at((step + 1) / steps) })),

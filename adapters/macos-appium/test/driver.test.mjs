@@ -41,7 +41,12 @@ function fakeSession(world) {
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    performActions: async (actions) => world.executed.push(["actions", actions]),
+    // WebDriverAgentMac refuses a pointer move under 1 ms, as it refused the drag on ci-macos.
+    performActions: async (actions) => {
+      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration >= 1))))
+        throw new Error("Pointer move duration must be greater or equal to 1ms");
+      world.executed.push(["actions", actions]);
+    },
     releaseActions: async () => world.executed.push(["release actions"]),
     findElement: async (_using, query) => findByXPath(world, query),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
@@ -305,7 +310,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
-  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 0, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 1, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
   assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
   assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });
