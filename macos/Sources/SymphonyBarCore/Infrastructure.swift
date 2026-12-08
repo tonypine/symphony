@@ -504,6 +504,17 @@ public enum InfrastructureControl: Equatable {
         return "POST"
     }
 
+    /// How long the request may take. Symphony waits up to 30 s for Claude Code's sign-in address and up to 120 s for
+    /// the token after the code (`SymphonyElixir.Infrastructure.ClaudeLogin`), so Connect and Finish wait longer than
+    /// that: an answer arriving late is never shown as a failure while the engine went on.
+    public var timeout: TimeInterval {
+        switch self {
+        case .startClaudeLogin: 30 + 15
+        case .submitClaudeLoginCode: 120 + 30
+        default: InfrastructureAPI.timeout
+        }
+    }
+
     /// What a failure line starts with.
     public var failurePrefix: String {
         switch self {
@@ -625,7 +636,7 @@ public struct InfrastructureAPI {
         guard let endpoint = endpoint() else { return .failed("\(control.failurePrefix): Symphony isn't answering") }
         guard let token = endpoint.token else { return .failed("\(control.failurePrefix): no control token") }
         var request = URLRequest(
-            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout
+            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
         request.httpMethod = control.method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

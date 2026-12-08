@@ -690,6 +690,28 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(InfrastructureControl.disconnectClaude.method, "POST")
     }
 
+    func testConnectAndFinishWaitLongerThanSymphonyWaitsForClaudeCode() async {
+        // Symphony waits up to 30 s for the sign-in address and up to 120 s for the token.
+        XCTAssertGreaterThan(InfrastructureControl.startClaudeLogin.timeout, 30)
+        XCTAssertGreaterThan(InfrastructureControl.submitClaudeLoginCode(loginID: "cl_1", code: "c").timeout, 120)
+        XCTAssertEqual(InfrastructureControl.disconnectClaude.timeout, InfrastructureAPI.timeout)
+
+        var timeouts: [String: TimeInterval] = [:]
+        let api = InfrastructureAPI(
+            endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+            transport: { request in
+                timeouts[request.url?.path ?? ""] = request.timeoutInterval
+                return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+        _ = await api.send(.startClaudeLogin)
+        _ = await api.send(.submitClaudeLoginCode(loginID: "cl_1", code: "c"))
+        _ = await api.send(.disconnectClaude)
+        XCTAssertEqual(timeouts["/" + InfrastructureControl.prefix + "claude/login"], 45)
+        XCTAssertEqual(timeouts["/" + InfrastructureControl.prefix + "claude/login/cl_1/code"], 150)
+        XCTAssertEqual(timeouts["/" + InfrastructureControl.prefix + "claude/disconnect"], InfrastructureAPI.timeout)
+    }
+
     func testAStartAnswerThatIsNotALoginSaysSo() async {
         let settings = InfrastructureSettings(
             api: InfrastructureAPI(
