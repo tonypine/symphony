@@ -22,19 +22,37 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   @doc """
   The SHA-256 of the binary for `arch` (lowercase hex), or why there is none: the Windows installer
   compares it with the running agent's own (`agent_digest` on its status page) and installs this one
-  when they differ.
+  when they differ. A file is hashed once and its digest kept until its size, modification time or
+  inode changes (a new build put in place), since the installer asks at every read.
   """
   @spec sha256(String.t()) :: {:ok, String.t()} | {:error, :unknown_arch | :not_built}
   def sha256(arch) do
-    with {:ok, path} <- path(arch) do
-      digest =
-        path
-        |> File.stream!(65_536)
-        |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
-        |> :crypto.hash_final()
+    with {:ok, path} <- path(arch),
+         {:ok, %File.Stat{size: size, mtime: mtime, inode: inode}} <- File.stat(path, time: :posix) do
+      key = {__MODULE__, :sha256, path}
+      version = {size, mtime, inode}
 
-      {:ok, Base.encode16(digest, case: :lower)}
+      case :persistent_term.get(key, nil) do
+        {^version, digest} ->
+          {:ok, digest}
+
+        _other ->
+          digest = hash(path)
+          :persistent_term.put(key, {version, digest})
+          {:ok, digest}
+      end
+    else
+      # A file gone since it was found (a build being replaced) is not built.
+      {:error, reason} -> {:error, if(reason == :unknown_arch, do: :unknown_arch, else: :not_built)}
     end
+  end
+
+  defp hash(path) do
+    path
+    |> File.stream!(65_536)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
   end
 
   @installer "symphony-agent-installer-windows-amd64.exe"

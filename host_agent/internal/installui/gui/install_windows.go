@@ -13,8 +13,8 @@ func Alert(text string) { alert(text) }
 type stepRow struct{ dot, title, detail uintptr }
 
 // RunInstall opens the install window for the Symphony whose agent channel is at address (shown as
-// a person knows it: installui.DisplayAddress) and runs flow until the person closes it. The flow reads the agent's progress while the window is open; closing the window
-// leaves the agent going.
+// a person knows it: installui.DisplayAddress) and runs flow until the person closes it. The flow
+// reads the agent's progress while the window is open; closing the window leaves the agent going.
 func RunInstall(address string, flow *installui.Flow) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -115,3 +115,33 @@ func TestEncodedCommandIsUTF16LittleEndianInBase64(t *testing.T) {
 		t.Fatalf("decoded %q", string(utf16.Decode(units)))
 	}
 }
+
+// The downloaded agent replaces the installed one only once its SHA-256 is the build Symphony
+// serves; a mismatch fails the install (the window shows why on the agent's step) and leaves the
+// installed agent as it was, its service not even stopped.
+func TestTheScriptInstallsOnlyTheBuildSymphonyServes(t *testing.T) {
+	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []string{
+		`Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Download`,
+		`Invoke-RestMethod -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64/sha256"`,
+		`Get-FileHash -Algorithm SHA256 -Path $Download`,
+		`if ($Downloaded -ne $Served) {`,
+		`throw "The downloaded agent is not the build Symphony serves`,
+		`Stop-Service -Name 'symphony-agent' -Force`,
+		`Move-Item -Force -Path $Download -Destination $Agent`,
+	}
+	at := 0
+	for _, step := range steps {
+		index := strings.Index(script[at:], step)
+		if index < 0 {
+			t.Fatalf("%q missing or out of order in\n%s", step, script)
+		}
+		at += index + len(step)
+	}
+	if strings.Contains(script, "-OutFile $Agent") {
+		t.Fatalf("the agent is downloaded straight over the installed one:\n%s", script)
+	}
+}

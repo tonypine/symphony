@@ -379,3 +379,87 @@ func TestAnAgentIsTakenAsItIsUntilSymphonySaysWhichBuildItServes(t *testing.T) {
 	served <- servedBuild
 	waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate && !v.CodeShown })
 }
+
+// Symphony is asked which build it serves at every read and after each install: an agent of the
+// build Symphony served when the window opened is offered the update once Symphony serves another,
+// and the update puts that one in place, offered no more.
+func TestTheBuildSymphonyServesIsAskedAgainWhileTheWindowIsOpen(t *testing.T) {
+	first := "1111111111111111111111111111111111111111111111111111111111111111"
+	agent := &fakeAgent{installed: true, paired: true, build: &first}
+	flow, installs := flowFor(agent, nil)
+	var mu sync.Mutex
+	served := first
+	flow.ServedDigest = func(context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return served, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
+
+	mu.Lock()
+	served = servedBuild
+	mu.Unlock()
+	waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate })
+	flow.Submit(ctx, "")
+	view := waitFor(t, flow, "joined again", func(v View) bool { return v.Joined })
+	time.Sleep(20 * time.Millisecond)
+	if view = flow.View(); *installs != 1 || view.Action != ActionNone || !view.Joined {
+		t.Fatalf("installs %d, view %+v", *installs, view)
+	}
+}
+
+// After an install, Symphony is asked again before the agent is judged: a build Symphony began
+// serving during the install is not taken for an outdated agent, though no read came between.
+func TestAnInstallAsksSymphonyWhichBuildItServesBeforeJudgingTheAgent(t *testing.T) {
+	tooOld := ""
+	agent := &fakeAgent{installed: true, paired: true, build: &tooOld}
+	flow, installs := flowFor(agent, nil)
+	flow.Every = time.Hour
+	var mu sync.Mutex
+	served := "1111111111111111111111111111111111111111111111111111111111111111"
+	flow.ServedDigest = func(context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return served, nil
+	}
+	install := flow.Install
+	flow.Install = func(ctx context.Context, report func(Event)) error {
+		mu.Lock()
+		served = servedBuild
+		mu.Unlock()
+		return install(ctx, report)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate })
+	flow.Submit(ctx, "")
+	view := waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
+	if *installs != 1 || view.Action != ActionNone {
+		t.Fatalf("installs %d, view %+v", *installs, view)
+	}
+}
+
+// An update needs no code, even while the outdated agent waits for one; a code typed is checked
+// and sent once the updated agent waits for it.
+func TestAnUpdateNeedsNoCode(t *testing.T) {
+	tooOld := ""
+	agent := &fakeAgent{installed: true, build: &tooOld}
+	flow, installs := flowFor(agent, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate && v.CodeOpen })
+	flow.Submit(ctx, "not a code")
+	if view := flow.View(); view.CodeProblem == "" || *installs != 0 {
+		t.Fatalf("installs %d, view %+v", *installs, view)
+	}
+	flow.Submit(ctx, "  ")
+	view := waitFor(t, flow, "updated, waiting for a code", func(v View) bool { return v.Action == ActionJoin })
+	if *installs != 1 || len(agent.codes) != 0 || !view.CodeShown || view.CodeProblem != "" {
+		t.Fatalf("installs %d, codes %v, view %+v", *installs, agent.codes, view)
+	}
+}

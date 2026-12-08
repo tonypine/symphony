@@ -3,6 +3,7 @@ package installui
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,7 +30,9 @@ type Installer func(ctx context.Context, report func(Event)) error
 type Flow struct {
 	Agent   Agent
 	Install Installer
-	// ServedDigest is the SHA-256 of the agent build Symphony serves; asked until it answers.
+	// ServedDigest is the SHA-256 of the agent build Symphony serves, asked at every read and after
+	// each install: Symphony may serve another build while the window is open. Its last answer is
+	// kept while Symphony does not answer.
 	ServedDigest func(ctx context.Context) (string, error)
 	// AgentInstalled is whether the agent is installed (its service exists), answering or not; nil
 	// reads as not installed.
@@ -47,7 +50,7 @@ type Flow struct {
 	agent *status.Snapshot
 	// misses counts the reads in a row the installed agent did not answer.
 	misses int
-	// served is ServedDigest's answer; empty until it answered.
+	// served is ServedDigest's last answer; empty until it answered.
 	served      string
 	code        string
 	codeProblem string
@@ -128,12 +131,10 @@ func (f *Flow) Run(ctx context.Context) {
 	}
 }
 
-// askServed asks Symphony which agent build it serves, until it has said.
+// askServed asks Symphony which agent build it serves now; an unanswered ask keeps the last
+// answer.
 func (f *Flow) askServed(ctx context.Context) {
-	f.mu.Lock()
-	known := f.served != ""
-	f.mu.Unlock()
-	if known || f.ServedDigest == nil {
+	if f.ServedDigest == nil {
 		return
 	}
 	served, err := f.ServedDigest(ctx)
@@ -163,7 +164,8 @@ func (f *Flow) Submit(ctx context.Context, text string) {
 		f.mu.Unlock()
 		return
 	}
-	needsCode := view.CodeOpen
+	// An update needs no code: one typed is sent once the updated agent waits for it.
+	needsCode := view.CodeOpen && (view.Action != ActionUpdate || strings.TrimSpace(text) != "")
 	if needsCode {
 		code, err := ParseCode(text)
 		if err != nil {
@@ -173,6 +175,8 @@ func (f *Flow) Submit(ctx context.Context, text string) {
 			return
 		}
 		f.code, f.codeProblem = code, ""
+	} else {
+		f.codeProblem = ""
 	}
 	f.local.PairError = ""
 	install := f.agent == nil || f.local.AgentOutdated
@@ -209,6 +213,7 @@ func (f *Flow) install(ctx context.Context) {
 	}
 	var agent *status.Snapshot
 	if err == nil {
+		f.askServed(ctx)
 		agent, _ = f.Agent.Snapshot(ctx)
 	}
 	f.mu.Lock()

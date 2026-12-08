@@ -40,6 +40,23 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     assert AgentBinary.sha256("mips") == {:error, :unknown_arch}
   end
 
+  test "a binary is hashed once, until another build is put in its place", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "symphony-agent-windows-amd64.exe")
+    File.write!(path, "MZ agent")
+    stamp = 1_765_000_000
+    File.touch!(path, stamp)
+    first = Base.encode16(:crypto.hash(:sha256, "MZ agent"), case: :lower)
+    assert AgentBinary.sha256("windows-amd64") == {:ok, first}
+
+    # Same size, time and file: the kept digest answers, the file is not read again.
+    File.write!(path, "MZ other")
+    File.touch!(path, stamp)
+    assert AgentBinary.sha256("windows-amd64") == {:ok, first}
+
+    File.write!(path, "MZ new build")
+    assert AgentBinary.sha256("windows-amd64") == {:ok, Base.encode16(:crypto.hash(:sha256, "MZ new build"), case: :lower)}
+  end
+
   test "an architecture not served, or not built anywhere, has none" do
     assert AgentBinary.path("riscv64") == {:error, :unknown_arch}
     assert AgentBinary.path("darwin-amd64") == {:error, :unknown_arch}

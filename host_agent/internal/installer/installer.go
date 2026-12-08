@@ -142,10 +142,20 @@ try {
   }
 
   Say doing 'Downloading the agent'
+  # The download is checked against the build Symphony serves before it replaces anything: a
+  # mismatch leaves the agent in place as it was.
+  $Download = "$Agent.download"
+  Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Download
+  $Served = ([string](Invoke-RestMethod -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64/sha256")).Trim().ToLowerInvariant()
+  $Downloaded = (Get-FileHash -Algorithm SHA256 -Path $Download).Hash.ToLowerInvariant()
+  if ($Downloaded -ne $Served) {
+    Remove-Item -Force $Download
+    throw "The downloaded agent is not the build Symphony serves (SHA-256 $Downloaded, Symphony's $Served)."
+  }
   $Service = Get-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue
   if ($Service) { Stop-Service -Name 'symphony-agent' -Force }
   Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue | Stop-Process -Force
-  Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Agent
+  Move-Item -Force -Path $Download -Destination $Agent
   Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
 
   Say doing 'Starting the agent'

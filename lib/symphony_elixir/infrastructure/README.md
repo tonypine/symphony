@@ -84,7 +84,6 @@ accept the other, the agent's tests decode the one and emit the other.
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`, else `404` | `run_secret/3` |
 | `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error`, `agent_started_at`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`); a machine's also `host_vm` (`state`, `heartbeat`, `guest_reachable`, `address`) → `host_id`, `reported_at`, a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`) | `report_host/2`, `host_vm_summary/1` |
-| `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: every host fetches the runner of a run from it, checks it against the SHA-256 `run.start` carries (`runner`: `tree`, `sha256` per platform) and caches it by tree; `404` when Symphony holds no such tarball, and a dispatch to a host kind whose tarballs are missing holds `No runner build` instead | `RunnerTarball.path/2` |
 | `POST /agent/host_vm/enrolment` | `agent_url` (optional), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with, a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
 | `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
@@ -188,7 +187,10 @@ answer, and never offers the install again. The window asks Symphony which agent
 (`GET /agent/binary/windows-amd64/sha256`) and compares it with the running agent's own (`agent_digest` on its
 status page, the SHA-256 of its program file): an agent of another build, or one too old to name its build, is
 shown "Agent out of date" and nothing more of it is read, and Update runs the same install (one UAC prompt),
-"Updating" on the agent's step. The server row shows Symphony's address without the channel's `/agent` path,
+"Updating" on the agent's step; no code is needed for it. Symphony's build is asked again at every read and
+after each install (Symphony hashes a file once, until its size, time or inode change), and the install
+script puts the downloaded agent in place only when its SHA-256 is Symphony's, else it fails on the step
+and leaves the agent as it was. The server row shows Symphony's address without the channel's `/agent` path,
 and the code row is shown only while a code is wanted. The uninstall (Add/Remove Programs) stops and deletes the
 service, the tray icon and any window opened from the Start menu, and removes the agent's files, its
 shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
