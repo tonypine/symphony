@@ -4,7 +4,7 @@
 // the session. `servers` holds the servers (host.mjs startedEarly), the same ones for the adapter's
 // life; `close` stops Appium and leaves the emulator warm.
 //
-// Handles are "<generation>.<id>": the id stands for an element's path in the page source
+// Handles are "<generation>.<id>": the id stands for an element's key in the page source
 // (source_model.mjs), and the generation moves on whenever the view is replaced (start, open,
 // relaunch, a device change). A handle of an earlier generation is stale; one whose path now holds
 // another element is not_found.
@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
-import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, scrollAreaOf, testIdOf } from "./source_model.mjs";
+import { appWindowsOf, describe, flatten, frameOf, isVisible, nodeWithKey, parseSource, scrollAreaOf, testIdOf } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -42,7 +42,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let stops = 0;
   let generation = 0;
   let ids = new Map();
-  let paths = [];
+  let keys = [];
   let pictures = 0;
 
   function session() {
@@ -76,15 +76,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   function newView() {
     generation += 1;
     ids = new Map();
-    paths = [];
+    keys = [];
   }
 
   function handleOf(node) {
-    if (!ids.has(node.path)) {
-      ids.set(node.path, paths.length);
-      paths.push({ path: node.path, type: node.type, testId: testIdOf(node.attributes["resource-id"]) });
+    if (!ids.has(node.key)) {
+      ids.set(node.key, keys.length);
+      keys.push({ key: node.key, type: node.type, testId: testIdOf(node.attributes["resource-id"]) });
     }
-    return `${generation}.${ids.get(node.path)}`;
+    return `${generation}.${ids.get(node.key)}`;
   }
 
   function toWire(node, depth = Infinity) {
@@ -94,7 +94,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   }
 
   async function source() {
-    return parseSource(await bounded((await running()).getPageSource()));
+    return appWindowsOf(parseSource(await bounded((await running()).getPageSource())), target.app_package);
   }
 
   function parseHandle(handle) {
@@ -106,9 +106,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
   // The node a handle stands for in a fresh page source, or not_found.
   async function nodeOf(handle, root = null) {
-    const known = paths[parseHandle(handle)];
+    const known = keys[parseHandle(handle)];
     if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
-    const node = nodeAt(root ?? (await source()), known.path);
+    const node = nodeWithKey(root ?? (await source()), known.key);
     if (!node || node.type !== known.type || testIdOf(node.attributes["resource-id"]) !== known.testId) throw new AdapterError("not_found", `${handle} is no longer in the view`);
     return node;
   }
@@ -229,6 +229,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             "appium:autoGrantPermissions": true,
             "appium:newCommandTimeout": 0,
             "appium:settings[allowInvisibleElements]": true,
+            // Every window the user can reach, so a menu or dialog the app opens never hides its view.
+            "appium:settings[enableMultiWindows]": true,
             "appium:settings[waitForIdleTimeout]": 0,
           },
         });

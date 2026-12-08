@@ -3,9 +3,17 @@
 // attributes text, resource-id, content-desc, hint, checkable, checked, enabled, focused, selected,
 // scrollable, displayed and bounds "[left,top][right,bottom]" in screen pixels).
 //
+// The source holds every window the user can interact with (UiAutomator2's enableMultiWindows,
+// driver.mjs), of which the driver keeps the app's own (appWindowsOf): its activity and a menu or
+// dialog it opened over it. A context menu therefore never hides the app's view from find, as on
+// macOS and the web.
+//
 // Each node has a path, its XPath from the root by position among siblings of its class, which is
-// how an action finds it again. The driver turns a path into a handle of the view's generation
-// (driver.mjs). A resource-id is the test id without its package: com.example:id/save is save.
+// how an action finds it on the device, and a key, the same path with its window named by package
+// and bounds instead of position: a window that opens over the app moves the app's window down the
+// list, so its paths change, never its keys. The driver turns a key into a handle of the view's
+// generation (driver.mjs). A resource-id is the test id without its package: com.example:id/save is
+// save.
 
 // View classes onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -72,7 +80,28 @@ export function parseSource(xml) {
     if (!selfClosing) stack.push(node);
   }
   if (top.children.length === 0) throw new Error("the page source holds no element");
-  return top.children[0];
+  const root = top.children[0];
+  root.key = root.path;
+  const windows = {};
+  for (const window of root.children) {
+    const name = `${window.attributes.package ?? ""}@${window.attributes.bounds ?? ""}`;
+    windows[name] = (windows[name] ?? 0) + 1;
+    keyTree(window, `${root.key}/window(${name})[${windows[name]}]`);
+  }
+  return root;
+}
+
+// The source with only the app's own windows (its activity, a menu or dialog it opened): the system
+// bars and the keyboard are not the app's, and their ids would answer for its own.
+export function appWindowsOf(root, appPackage) {
+  root.children = root.children.filter((window) => window.attributes.package === appPackage);
+  return root;
+}
+
+// The node's key, and its descendants': their path below the window, under the window's key.
+function keyTree(node, key) {
+  node.key = key;
+  for (const child of node.children) keyTree(child, key + child.path.slice(node.path.length));
 }
 
 // A resource-id as a test id: the name after the package's ":id/".
@@ -153,4 +182,9 @@ export function flatten(node) {
 // The node at path in the tree, or null.
 export function nodeAt(root, path) {
   return flatten(root).find((node) => node.path === path) ?? null;
+}
+
+// The node with key in the tree, or null.
+export function nodeWithKey(root, key) {
+  return flatten(root).find((node) => node.key === key) ?? null;
 }
