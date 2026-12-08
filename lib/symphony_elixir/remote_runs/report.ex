@@ -102,32 +102,57 @@ defmodule SymphonyElixir.RemoteRuns.Report do
           | {:error, {:invalid, [problem()]}}
           | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    :global.trans({{__MODULE__, run_id}, self()}, fn ->
-      with {:ok, checked} <- invalid(validate(run_id, reports)),
-           {:ok, progress} <- progress(run_id) do
-        pending = checked |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
-        run_id |> advance(progress, pending) |> finished(run_id, pending)
+    in_run_lock(run_id, fn -> apply_in_lock(run_id, reports) end)
+  end
+
+  # One run's reports are applied one batch at a time, Symphony's own ends (`ended/3`) included.
+  defp in_run_lock(run_id, fun), do: :global.trans({{__MODULE__, run_id}, self()}, fun)
+
+  defp apply_in_lock(run_id, reports) do
+    with {:ok, checked} <- invalid(validate(run_id, reports)),
+         {:ok, progress} <- progress(run_id) do
+      pending = checked |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
+      run_id |> advance(progress, pending) |> finished(run_id, pending)
+    end
+  end
+
+  @doc """
+  Ends run `run_id`, whose sandbox is gone with its host (a recreated host VM, a runner gone), as
+  its runner's own end would: `ended/3` with outcome `lost`.
+  """
+  @spec lost(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def lost(run_id, error) when is_binary(run_id) and is_binary(error), do: ended(run_id, "lost", error)
+
+  @doc """
+  Ends run `run_id`, whose runner cannot report its own end, as that end would: a `run.finished`
+  with `outcome` (`lost`, or `stopped` for a run stopped on a host that cannot hear it) and
+  `error`, applied next in line after what the runner reported (`apply/2`), so its spec is
+  forgotten and its ticket's waiting task told. The `seq` it takes is read under the run's lock, so
+  a runner's report applied at the same time never takes its place. A run whose spec is gone ended
+  already (`{:error, :unknown_run}`, nothing recorded); a run with a spec that Symphony has no
+  record of only has its spec forgotten.
+  """
+  @spec ended(String.t(), String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def ended(run_id, outcome, error) when is_binary(run_id) and outcome in ~w(lost stopped) and is_binary(error) do
+    in_run_lock(run_id, fn ->
+      case RunStore.get_run_spec(run_id) do
+        %{} -> end_in_lock(run_id, outcome, error)
+        nil -> {:error, :unknown_run}
+        {:error, _reason} = unreadable -> unreadable
       end
     end)
   end
 
-  @doc """
-  Ends run `run_id`, whose sandbox is gone with its host (a recreated host VM), as its runner's own
-  end would: a `run.finished` with outcome `lost` and `error`, applied next in line after what the
-  runner reported (`apply/2`), so its spec is forgotten and its ticket's waiting task told. A run
-  Symphony has no record of only has its spec forgotten.
-  """
-  @spec lost(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def lost(run_id, error) when is_binary(run_id) and is_binary(error) do
+  defp end_in_lock(run_id, outcome, error) do
     seq =
       case RunStore.get_run_reports(run_id) do
         %{applied_through: applied} -> applied + 1
         _none -> 1
       end
 
-    report = %{"seq" => seq, "type" => "run.finished", "payload" => %{"outcome" => "lost", "error" => error}}
+    report = %{"seq" => seq, "type" => "run.finished", "payload" => %{"outcome" => outcome, "error" => error}}
 
-    case __MODULE__.apply(run_id, [report]) do
+    case apply_in_lock(run_id, [report]) do
       {:error, :unknown_run} ->
         :ok = Dispatcher.finish(run_id)
         {:error, :unknown_run}
@@ -139,6 +164,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   # The run's stay on its host ends once its `run.finished` is applied, and Symphony decides what
   # comes after it (`FinishedRun`) from what the run's spec said, read before the spec is forgotten.
+  # A `run.finished` resent after it was applied finishes again what a failure left undone; once its
+  # spec is gone there is nothing left to decide.
   defp finished({:ok, applied}, run_id, pending) do
     case Enum.find(pending, &(&1.type == "run.finished" and &1.seq <= applied)) do
       nil ->

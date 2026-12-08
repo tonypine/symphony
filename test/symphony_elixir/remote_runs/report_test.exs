@@ -125,6 +125,27 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert RunStore.get_run_spec("run-unknown") == nil
   end
 
+  test "Symphony's end of a run that ended already records and decides nothing; one that cannot hear its stop ends stopped" do
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec(@run_id, %{run_id: @run_id, host_id: "hst_1", ticket: ticket})
+
+    # The runner's end applied first: a lost end that came after it finds the run ended.
+    assert Report.apply(@run_id, [report(1, "run.finished", %{"run_id" => @run_id, "outcome" => "passed"}, %{"head_sha" => @sha})]) == {:ok, 1}
+    assert Report.lost(@run_id, "Host h1 was recreated.") == {:error, :unknown_run}
+    assert [%{payload: %{outcome: "passed"}}] = events(["run.finished"])
+    assert RunStore.get_run_reports(@run_id) == nil
+
+    # A lost end takes the seq after the runner's last, read under the run's lock, so the runner's
+    # report at that seq, sent after it, is the one skipped.
+    :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: "hst_1", ticket: ticket})
+    :ok = RunStore.put_run(%{repo_key: @repo_key, run_id: "run-2", issue_id: @issue_id, started_at: DateTime.utc_now()})
+    assert Report.ended("run-2", "stopped", "Host h1 is silent.") == {:ok, 1}
+    assert Report.apply("run-2", [report(1, "run.finished", %{"run_id" => "run-2", "outcome" => "passed"}, %{"head_sha" => @sha})]) == {:ok, 1}
+    run_2_ends = TicketEvents.query(@issue_id, types: ["run.finished"], run_id: "run-2", limit: :all)
+    assert [%{payload: %{outcome: "stopped", error: "Host h1 is silent."}}] = run_2_ends
+    assert RunStore.get_run_spec("run-2") == nil
+  end
+
   test "an artifact is kept in the artifact store and put on the report's event" do
     bytes = "test output\n"
     artifact_meta = %{"kind" => "step_output", "label" => "Tests", "extension" => ".txt"}
