@@ -284,7 +284,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   spec (its host's slot is free) and how far its reports were applied, and records the steers its
   runner never took as undelivered (`Control.drop_pending_steers/2`). When it was the last run on a
   host VM whose machine waits to apply new settings, they are sent
-  (`SymphonyElixir.Infrastructure.after_run_finished/1`).
+  (`SymphonyElixir.Infrastructure.after_run_finished/1`); that is best effort, logged when it fails,
+  so the run's end always goes on to its ticket.
   """
   @spec finish(String.t()) :: :ok
   def finish(run_id) when is_binary(run_id) do
@@ -293,7 +294,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
     :ok = Control.drop_pending_steers(run_id)
-    if host_id, do: Infrastructure.after_run_finished(host_id), else: :ok
+    if host_id, do: send_drained_settings(host_id), else: :ok
+  end
+
+  defp send_drained_settings(host_id) do
+    Infrastructure.after_run_finished(host_id)
+  catch
+    kind, reason ->
+      Logger.warning("Host #{host_id}'s machine was not sent its settings after a run ended: #{Exception.format(kind, reason)}")
+      :ok
   end
 
   defp finished_run_host(run_id) do
