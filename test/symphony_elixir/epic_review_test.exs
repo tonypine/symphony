@@ -7,9 +7,11 @@ defmodule SymphonyElixir.EpicReviewTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.EpicReview
   alias SymphonyElixir.Handoff
+  alias SymphonyElixir.HostDispatchDouble
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.QaAgent
+  alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
   alias SymphonyElixir.TicketChecks
@@ -1551,8 +1553,8 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "with no stand-in the pass goes to a host when the products have an app environment, and its end is the review's" do
-      SymphonyElixir.HostDispatchDouble.install()
-      SymphonyElixir.HostDispatchDouble.qa_on_host(true)
+      HostDispatchDouble.install()
+      HostDispatchDouble.qa_on_host(true)
       profile = %{kind: :epic_review, harness: "claude", model: "claude-test", effort: nil}
       opts = Keyword.delete(default_opts(), :qa_agent) ++ [run_profile: profile]
       task = Task.async(fn -> EpicReview.run(epic(), @workspace, opts) end)
@@ -1569,7 +1571,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         files: %{}
       }
 
-      :ok = SymphonyElixir.RemoteRuns.HostRun.notify_end(run_id, {:pass, pass_end})
+      :ok = HostRun.notify_end(run_id, {:pass, pass_end})
 
       assert Task.await(task, 10_000) == :ok
       assert [%{outcome: "pass"} | _] = verdicts()
