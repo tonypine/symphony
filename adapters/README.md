@@ -94,7 +94,8 @@ pass's sessions) until its last session closes, crashes or the run stops. What i
 `/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
 run only where its adapter's grants are. A grant provisioning could not read (the TCC database
 behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
-recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`.
+recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`, and a later
+provisioning run that can't read the database keeps it.
 
 ## Ship it
 

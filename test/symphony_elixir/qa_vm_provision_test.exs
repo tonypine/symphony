@@ -67,6 +67,73 @@ defmodule SymphonyElixir.QaVmProvisionTest do
     refute tcc_grant =~ "2>/dev/null", "a TCC database that can't be read is told apart from a missing grant"
   end
 
+  # ssh joins the remote command's words with spaces and the VM's shell splits them again, so an
+  # empty word is lost. The stub ssh does the same, then runs the script on the "VM" with a home
+  # that holds a private key: the remote side stops at its push-credential guard (exit 3), after
+  # its argument check (exit 2) and before it changes anything.
+  test "every mode's arguments reach the VM through ssh's join" do
+    for mode <- [[], ["--appium-mac2"], ["--go-version", "1.26.1"], ["--record-grant", "screen-capture"]] do
+      {remote, _status} = through_stub_ssh(mode ++ ["admin@vm"])
+
+      assert remote =~ "refused: this QA VM has a private key ~/.ssh/id_test", "#{inspect(mode)}: #{remote}"
+      assert remote =~ "remote exit 3"
+    end
+  end
+
+  test "a recorded grant stays true when the TCC database can no longer be read" do
+    assert merged_grants(~s({"accessibility":true,"automation-mode":true}), ["accessibility", "unknown", "SIP"]) ==
+             %{"accessibility" => true, "automation-mode" => true}
+
+    assert merged_grants(~s({"screen-capture":false}), ["screen-capture", "unknown", "SIP"]) ==
+             %{"screen-capture" => %{"unknown" => "SIP"}}
+
+    assert merged_grants(~s({"screen-capture":true}), ["screen-capture", "false"]) == %{"screen-capture" => false}
+    assert merged_grants("", ["automation-mode", "true"]) == %{"automation-mode" => true}
+  end
+
+  defp through_stub_ssh(arguments) do
+    root = Path.join(System.tmp_dir!(), "provision-ssh-#{System.unique_integer([:positive])}")
+    bin = Path.join(root, "bin")
+    home = Path.join(root, "home")
+    log = Path.join(root, "remote.log")
+    File.mkdir_p!(bin)
+    File.mkdir_p!(Path.join(home, ".ssh"))
+    File.write!(Path.join(home, ".ssh/id_test"), "")
+
+    File.write!(Path.join(bin, "ssh"), """
+    #!/bin/sh
+    while [ "$1" = -o ]; do shift 2; done
+    shift
+    case "$1" in
+      /bin/sh) HOME="#{home}" SSH_AUTH_SOCK= /bin/sh -c "$*" >>"#{log}" 2>&1; echo "remote exit $?" >>"#{log}" ;;
+    esac
+    exit 0
+    """)
+
+    File.chmod!(Path.join(bin, "ssh"), 0o755)
+
+    try do
+      {_out, status} =
+        System.cmd("sh", [@script | arguments], env: [{"PATH", "#{bin}:#{System.get_env("PATH")}"}], stderr_to_stdout: true)
+
+      {File.read!(log), status}
+    after
+      File.rm_rf!(root)
+    end
+  end
+
+  defp merged_grants(current, arguments) do
+    file = Path.join(System.tmp_dir!(), "grants-#{System.unique_integer([:positive])}.json")
+    File.write!(file, current)
+
+    try do
+      {merged, 0} = System.cmd("sh", ["-c", ~s(f=$1; shift; sh "$0" --merged-grants "$@" < "$f"), @script, file | arguments])
+      Jason.decode!(merged)
+    after
+      File.rm(file)
+    end
+  end
+
   defp automation_mode_free(answer) do
     file = Path.join(System.tmp_dir!(), "automation-mode-#{System.unique_integer([:positive])}.txt")
     File.write!(file, answer)

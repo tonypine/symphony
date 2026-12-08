@@ -47,7 +47,8 @@
 #     (`accessibility-grant`, `screen-capture-grant`, `automation-mode-grant`), so placement sends
 #     macOS UI sessions only to a host that has them. Each grant is recorded as true, false, or
 #     {"unknown": <why>} when the TCC database can't be read here (SIP): a grant then given by hand
-#     in System Settings is recorded with `--record-grant <grant>`. `--appium-mac2` runs this part
+#     in System Settings is recorded with `--record-grant <grant>`, and a later run that can't read
+#     the database keeps it true. `--appium-mac2` runs this part
 #     alone, on a Mac that only runs the adapter (the CI VM ci-macos).
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
@@ -65,12 +66,13 @@
 #   scripts/qa-vm/provision.sh --record-grant <accessibility|screen-capture|automation-mode> admin@<host>
 #   scripts/qa-vm/provision.sh --desktop-pf-rules
 #   automationmodetool | scripts/qa-vm/provision.sh --automation-mode-free
+#   scripts/qa-vm/provision.sh --merged-grants <grant> <state> [<reason>] < grants.json
 #
 # Exit status: 0 provisioned, 1 a step failed, 2 a bad argument, 3 the VM holds push credentials.
 set -eu
 
 usage() {
-  echo "usage: $0 [--go-version <major.minor[.patch]> | --appium-mac2 | --record-grant <grant>] <user@host> | --desktop-pf-rules | --automation-mode-free" >&2
+  echo "usage: $0 [--go-version <major.minor[.patch]> | --appium-mac2 | --record-grant <grant>] <user@host> | --desktop-pf-rules | --automation-mode-free | --merged-grants <grant> <state> [<reason>]" >&2
   exit 2
 }
 
@@ -93,6 +95,12 @@ RULES
 automation_mode_free() {
   grep -Eqi 'automation mode is enabled|does not require user authentication'
 }
+
+# adapters/macos-appium/package.json pins appium-mac2-driver at this version, and its lib/host.mjs
+# reads WebDriverAgentMac from this path.
+mac2_version=5.3.0
+wda=/opt/symphony/wda-mac/$mac2_version
+runner_app="$wda/Build/Products/Debug/WebDriverAgentRunner-Runner.app"
 
 # The grants a host can record (grants.json's keys).
 valid_grant() {
@@ -196,10 +204,6 @@ automation_mode() {
 # Helper need, and the grants file the host agent offers as capabilities. Each step is skipped when
 # it is already done.
 appium_mac2() {
-  # adapters/macos-appium/package.json pins appium-mac2-driver at this version, and its
-  # lib/host.mjs reads WebDriverAgentMac from this path.
-  mac2_version=5.3.0
-  wda=/opt/symphony/wda-mac/$mac2_version
   node_major=22
 
   if ls -d "$mise_shared/installs/node/$node_major".* >/dev/null 2>&1; then
@@ -214,7 +218,6 @@ appium_mac2() {
 
   automation_mode
 
-  runner_app="$wda/Build/Products/Debug/WebDriverAgentRunner-Runner.app"
   if [ -d "$runner_app" ] && ls "$wda"/Build/Products/*.xctestrun >/dev/null 2>&1; then
     note_skipped "WebDriverAgentMac $mac2_version" "built at $wda"
   else
@@ -349,16 +352,7 @@ tcc_grant() {
 write_grant() {
   grants_file=/var/db/symphony-agent/grants.json
   current=$(sudo -n cat "$grants_file" 2>/dev/null || true)
-  # shellcheck disable=SC2016
-  next=$(printf '%s' "$current" | "$node_bin/node" -e '
-    let text = "";
-    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
-      let grants = {};
-      try { grants = JSON.parse(text); } catch {}
-      const [grant, state, reason] = process.argv.slice(1);
-      grants[grant] = state === "unknown" ? { unknown: reason } : state === "true";
-      process.stdout.write(JSON.stringify(grants));
-    });' "$1" "$2" "${3:-}")
+  next=$(printf '%s' "$current" | merged_grants "$node_bin/node" "$1" "$2" "${3:-}")
   if [ "$next" = "$current" ]; then
     note_skipped "grant $1" "$2"
   else
@@ -367,6 +361,24 @@ write_grant() {
     sudo -n chmod 644 "$grants_file"
     note_installed "grant $1: $2${3:+ ($3)}"
   fi
+}
+
+# The grants file on stdin with <grant> set to <state> (true, false, or unknown with <reason>),
+# run by the Node at <node>. A grant recorded true stays true when the database can no longer be
+# read (unknown): a grant given by hand and recorded is not lost on the next run.
+merged_grants() {
+  # shellcheck disable=SC2016
+  "$1" -e '
+    let text = "";
+    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
+      let grants = {};
+      try { grants = JSON.parse(text); } catch {}
+      const [grant, state, reason] = process.argv.slice(1);
+      if (!(state === "unknown" && grants[grant] === true)) {
+        grants[grant] = state === "unknown" ? { unknown: reason } : state === "true";
+      }
+      process.stdout.write(JSON.stringify(grants));
+    });' "$2" "$3" "${4:-}"
 }
 
 # Records a grant given by hand in System Settings, once checked where it can be: Automation Mode by
@@ -391,11 +403,13 @@ record_grant() {
     screen-capture) service=kTCCServiceScreenCapture ;;
   esac
   tcc="/Library/Application Support/com.apple.TCC/TCC.db"
+  [ -d "$runner_app" ] || { echo "error: no WebDriverAgentRunner at $runner_app; run provision.sh --appium-mac2 first" >&2; exit 1; }
+  runner=$(defaults read "$runner_app/Contents/Info" CFBundleIdentifier)
   if rows=$(sudo -n sqlite3 "$tcc" "SELECT client FROM access WHERE service = '$service' AND auth_value = 2" 2>&1); then
-    if printf '%s\n' "$rows" | grep -qx 'io.appium.WebDriverAgentRunner.xctrunner'; then
+    if printf '%s\n' "$rows" | grep -qxF "$runner"; then
       write_grant "$grant" true
     else
-      echo "error: the system TCC database has no $service grant for WebDriverAgentRunner; give it in System Settings first" >&2
+      echo "error: the system TCC database has no $service grant for $runner; give it in System Settings first" >&2
       exit 1
     fi
   else
@@ -462,6 +476,7 @@ remote() {
   go_version=$1
   mode=$2
   grant=$3
+  [ "$grant" != none ] || grant=""
   installed=""
   skipped=""
   note_installed() { installed="$installed $1"; echo "installed: $1"; }
@@ -611,6 +626,13 @@ if [ "${1:-}" = "--automation-mode-free" ]; then
   exit $?
 fi
 
+if [ "${1:-}" = "--merged-grants" ]; then
+  [ $# -eq 3 ] || [ $# -eq 4 ] || usage
+  shift
+  merged_grants node "$@"
+  exit 0
+fi
+
 if [ "${1:-}" = "--remote" ]; then
   [ $# -eq 4 ] || usage
   # The rest of this script is still on stdin, so nothing it runs may read stdin.
@@ -639,8 +661,10 @@ if [ "$mode" = record-grant ] && ! valid_grant "$grant"; then
 fi
 
 ssh_opts="-o ForwardAgent=no -o ClearAllForwardings=yes"
+# ssh joins the command's words with spaces and the VM's shell splits them again, so an empty word
+# would vanish: every argument is a checked word with no space, and no grant is "none".
 # shellcheck disable=SC2086
-ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$mode" "$grant" < "$0"
+ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$mode" "${grant:-none}" < "$0"
 
 if [ "$mode" != full ]; then
   # shellcheck disable=SC2086
