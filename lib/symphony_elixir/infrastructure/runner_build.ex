@@ -39,6 +39,7 @@ defmodule SymphonyElixir.Infrastructure.RunnerBuild do
   alias SymphonyElixir.Orchestrator
   alias SymphonyElixir.ProcessTree
   alias SymphonyElixir.RemoteRuns.RunnerRelease
+  alias SymphonyElixir.Workspace
 
   @retry_after_ms :timer.minutes(10)
   @build_timeout_ms :timer.minutes(20)
@@ -175,7 +176,14 @@ defmodule SymphonyElixir.Infrastructure.RunnerBuild do
     System.cmd("kill", ["-STOP", "--", "-#{os_pid}"], stderr_to_stdout: true)
     ProcessTree.terminate_port_descendants(port)
     System.cmd("kill", ["-KILL", "--", "-#{os_pid}"], stderr_to_stdout: true)
+    close(port)
+  end
+
+  # The killed group's end may close the port first (Linux does), and closing a closed port raises.
+  defp close(port) do
     Port.close(port)
+  rescue
+    ArgumentError -> true
   end
 
   # The known causes, read from the script's and Docker's own words.
@@ -209,7 +217,7 @@ defmodule SymphonyElixir.Infrastructure.RunnerBuild do
   end
 
   defp uncommitted_changes?(checkout) do
-    {_output, status} = System.cmd("git", ["-C", checkout, "diff", "--quiet", "HEAD", "--"], stderr_to_stdout: true)
+    {_output, status} = Workspace.safe_git(["-C", checkout, "diff", "--quiet", "HEAD", "--"], stderr_to_stdout: true)
     status != 0
   end
 
