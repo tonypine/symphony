@@ -21,13 +21,19 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   block. A stopped run applies nothing, and a run a provider's usage limit ended is held as on the
   Mac: nothing recorded, the ticket untouched, and the waiting task ends on the limit. The end is
   recorded (`run.decided`) and told to the task waiting on the run.
+
+  An epic review's pass (`review_epic/3`, `SymphonyElixir.EpicReview`) goes to a host the same way,
+  at the head of the base branch: its end is handed back to the waiting review, which decides it
+  (files the follow-ups, closes the epic, or blocks), rather than applied here.
   """
 
   require Logger
 
   alias SymphonyElixir.{Config, Orchestrator, PhaseSteps, QaAgent, QaVerification, RunStore, TicketEvents}
+  alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.QaAgent.Verdict
+  alias SymphonyElixir.RemoteRuns.{HostFaults, HostRun}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, UsageLimit}
 
   @evidence_note ~r/\AQA (?:picture|element tree|gap list|report): (.+)\z/s
@@ -79,7 +85,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @spec dispatch(Issue.t(), map(), map(), keyword()) :: :ok | {:error, term()}
   def dispatch(%Issue{} = issue, job, pass, opts) do
     repo_key = Keyword.get(opts, :repo_key) || issue.repo_key
-    pass = Map.put(pass, :pr_branch, pr_branch(repo_key, issue.id))
+    pass = Map.put_new_lazy(pass, :pr_branch, fn -> pr_branch(repo_key, issue.id) end)
 
     run_opts =
       opts
@@ -96,6 +102,61 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     Logger.info("QA for #{issue.identifier} head=#{pass.head} goes to a host run_id=#{job.run_id}")
     HostRun.run(issue, Keyword.get(opts, :host_run_recipient), run_opts)
   end
+
+  @doc """
+  Runs the agent pass of an epic review (`SymphonyElixir.EpicReview`): `job` is the review's QA job
+  (`epic_review: true`, `sha` the head of the base branch). It goes to a host when its repository's
+  products have an app environment (`on_host?/2`), at that head, which the clone keeps from the base
+  branch, and the pass its run reported comes back as a pass on this Mac does
+  (`SymphonyElixir.QaAgent.run/3`'s answer): the verdict its agent recorded with its gaps and the
+  evidence files, a block naming what the host could not give it (`HostFaults`), or one saying the
+  run ended without a verdict. A run that could not start or did not end as a pass is
+  `{:error, {:host_run_failed, reason}, tokens}`, the review's own error. A repository with no app
+  environment runs the pass here (`QaAgent.run/3`). `opts` are the review's: `run_profile`,
+  `host_run_recipient` and `qa_on_host` (`on_host?/2`) among them.
+  """
+  @spec review_epic(map(), Schema.t(), keyword()) :: {:ok, %{result: map(), tokens: map()}} | {:error, term(), map()}
+  def review_epic(%{epic_review: true, issue: %Issue{} = issue} = job, %Schema{} = settings, opts) do
+    opts = Keyword.merge(opts, settings: settings, repo_key: job.repo_key)
+
+    if on_host?(issue, opts) do
+      pass = %{
+        head: job.sha,
+        pr_url: nil,
+        pr_branch: Config.base_branch(job.repo_key),
+        playbooks: Enum.map(job.playbooks, & &1.kind),
+        environments: nil,
+        checks: [],
+        unprovable: %{unselected: [], dev_server_ruled_out: nil},
+        epic_review: true
+      }
+
+      job.issue |> dispatch(job, pass, opts) |> epic_pass()
+    else
+      QaAgent.run(job, settings, opts)
+    end
+  end
+
+  defp epic_pass({:ok, pass_end}) do
+    fault = HostFaults.block(pass_end.faults)
+
+    result =
+      case Verdict.from_map(pass_end.verdict) do
+        {:ok, result} ->
+          result
+          |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, gaps: pass_end.gaps})
+          |> QaVerification.with_host_fault(fault)
+
+        {:error, reason} ->
+          why = "the QA run on its host ended without a verdict: #{QaVerification.host_pass_error(pass_end.verdict, reason, pass_end.error)}"
+          Map.merge(%{verdict: :blocked, summary: why, reason: why, steps: [], findings: [], gaps: pass_end.gaps}, fault || %{})
+      end
+
+    {:ok, %{result: result, tokens: QaAgent.empty_tokens()}}
+  end
+
+  defp epic_pass({:error, {:usage_limited, _info} = reason}), do: {:error, reason, QaAgent.empty_tokens()}
+  defp epic_pass({:error, reason}), do: {:error, {:host_run_failed, reason}, QaAgent.empty_tokens()}
 
   defp pr_branch(repo_key, issue_id) do
     case TicketPullRequest.get(repo_key, issue_id) do
@@ -131,6 +192,9 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       {_ended, %{} = info} ->
         hold(run_id, spec, info)
 
+      {_ended, nil} when spec.qa.epic_review == true ->
+        hand_back(run_id, spec, payload)
+
       {_ended, nil} ->
         # One decision per ticket at a time, as a coding run's end (`FinishedRun.decide/2`).
         :global.trans({{SymphonyElixir.RemoteRuns.FinishedRun, issue_id}, self()}, fn ->
@@ -151,6 +215,14 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
     :ok = HostRun.notify_end(run_id, {:held, {:usage_limited, info}})
     :held
+  end
+
+  # An epic review's pass is decided by the review that waits on it (`review_epic/3`): its end is
+  # handed back, and recorded as decided once handed.
+  defp hand_back(run_id, spec, payload) do
+    :ok = HostRun.notify_end(run_id, {:pass, pass_end(run_id, spec.ticket.issue_id, payload)})
+    record_decided(run_id, spec, %{result: "decided"})
+    :decided
   end
 
   defp usage_limit(payload) do
@@ -215,6 +287,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   defp decided(run_id, spec, payload, answer) do
+    record_decided(run_id, spec, payload)
+    :ok = HostRun.notify_end(run_id, if(answer == :decided, do: :decided, else: {:failed, payload[:error]}))
+    answer
+  end
+
+  defp record_decided(run_id, spec, payload) do
     %{repo_key: repo_key, issue_id: issue_id} = spec.ticket
 
     with {:error, reason} <- TicketEvents.record(repo_key, issue_id, "run.decided", Map.put(payload, :run_id, run_id), run_id: run_id) do
@@ -222,8 +300,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     end
 
     Orchestrator.request_refresh(repo_key, due: :now)
-    :ok = HostRun.notify_end(run_id, if(answer == :decided, do: :decided, else: {:failed, payload[:error]}))
-    answer
   end
 
   defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), stringify(value)} end)

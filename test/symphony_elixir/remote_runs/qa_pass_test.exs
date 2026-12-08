@@ -340,6 +340,88 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     end
   end
 
+  describe "an epic review's pass" do
+    defp epic_job do
+      %{
+        issue: issue("Epic Review"),
+        epic_review: true,
+        epic_checks: [],
+        base_ref: "origin/main",
+        sha: String.duplicate("a", 40),
+        workspace_path: System.tmp_dir!(),
+        repo_key: @repo_key,
+        run_id: "run-epic",
+        playbooks: SymphonyElixir.QaAgent.Selection.playbooks(%{playbooks: %{}}),
+        token_limit: nil,
+        run_profile: @profile
+      }
+    end
+
+    defp review_epic(opts \\ []), do: QaPass.review_epic(epic_job(), settings!(), [run_profile: @profile] ++ opts)
+
+    defp epic_spec, do: %{kind: "qa", ticket: %{repo_key: @repo_key, issue_id: @issue_id}, qa: Map.put(pass("a"), :epic_review, true)}
+
+    defp await_epic(answer) do
+      HostDispatchDouble.qa_on_host(true)
+      task = Task.async(fn -> review_epic() end)
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+      :ok = HostRun.notify_end(run_id, answer)
+      {Task.await(task), opts}
+    end
+
+    test "goes to a host at the base branch's head and comes back as the verdict its agent recorded, with its gaps and evidence" do
+      gaps = [%{tool: "ui_drag", adapter: "mac2", reason: "no drag"}]
+      pass_end = %{verdict: @passed, gaps: gaps, app_started: true, error: nil, faults: [], files: %{"open.png" => "artifact-open"}}
+
+      assert {{:ok, %{result: result}}, opts} = await_epic({:pass, pass_end})
+      assert %{verdict: :pass, gaps: ^gaps, artifacts: %{files: %{"open.png" => "artifact-open"}}} = result
+      assert %{head: head, pr_branch: "main", pr_url: nil, epic_review: true, playbooks: [_ | _]} = opts[:qa]
+      assert head == String.duplicate("a", 40)
+      assert opts[:branch] == "qa/TP-816"
+      refute_received {:qa_head, _source}
+    end
+
+    test "a run that ended without a verdict, or whose host could not give what it needed, is a block naming why" do
+      pass_end = %{verdict: nil, gaps: [], app_started: false, error: "the sandbox ran out of memory", faults: [], files: %{}}
+      assert {{:ok, %{result: result}}, _opts} = await_epic({:pass, pass_end})
+      assert %{verdict: :blocked, reason: reason} = result
+      assert reason =~ "the QA run on its host ended without a verdict: the sandbox ran out of memory"
+
+      fault = %{"kind" => "environment", "product" => "app", "detail" => "the app environment did not start"}
+      blocked = %{"verdict" => "blocked", "summary" => "No window.", "reason" => "the app never showed a window", "steps" => []}
+      assert {{:ok, %{result: faulted}}, _opts} = await_epic({:pass, %{pass_end | verdict: blocked, faults: [fault]}})
+      assert %{verdict: :blocked, cause: {:qa_host_fault, "environment", "app", _detail}, reason: faulted_reason} = faulted
+      assert faulted_reason =~ "the QA host could not give app what it needs"
+    end
+
+    test "a run that did not end as a pass is the review's error, and a usage limit stays one" do
+      assert {{:error, {:host_run_failed, {:host_run_ended, "failed", "boom"}}, _tokens}, _opts} = await_epic({:ended, "failed", "boom"})
+
+      held = {:usage_limited, %{provider: "anthropic"}}
+      assert {{:error, ^held, _tokens}, _opts} = await_epic({:held, held})
+    end
+
+    test "stays here when its repository has no app environment" do
+      HostDispatchDouble.qa_on_host(true)
+      agent_job = Map.put(epic_job(), :workspace_path, Path.join(System.tmp_dir!(), "no-such-epic-workspace"))
+
+      capture_log(fn -> QaPass.review_epic(agent_job, settings!(), run_profile: @profile, qa_on_host: false, git: fn _args, _cwd -> {"no", 1} end) end)
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+    end
+
+    test "its run's end is handed back to the review that waits on it and recorded as decided, applying nothing" do
+      {:ok, _owner} = Registry.register(HostRun, "run-epic", nil)
+      payload = %{"outcome" => "passed", "qa" => %{"verdict" => @passed, "gaps" => [], "app_started" => true}}
+
+      assert QaPass.apply_end("run-epic", epic_spec(), payload, settings: settings!()) == :decided
+      assert_received {HostRun, "run-epic", {:pass, %{verdict: verdict, app_started: true}}}
+      assert verdict["verdict"] == "pass"
+      assert [%{payload: %{result: "decided", run_id: "run-epic"}}] = TicketEvents.query(@issue_id, types: ["run.decided"])
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert verdicts() == []
+    end
+  end
+
   defp flush_comments do
     receive do
       {:memory_tracker_comment, @issue_id, _comment} -> flush_comments()

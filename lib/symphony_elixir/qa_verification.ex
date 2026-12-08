@@ -582,19 +582,29 @@ defmodule SymphonyElixir.QaVerification do
     end
   end
 
-  # A block the agent gave no cause of takes the host's fault as its cause.
-  # The fault's reason leads; the agent's own account of the block stays beside it.
-  defp with_host_fault(%{verdict: :blocked} = outcome, %{} = fault) do
+  @doc """
+  `outcome` (a pass's result) with the block of what its host could not give it
+  (`SymphonyElixir.RemoteRuns.HostFaults.block/1`, nil for none): a block the agent gave no cause
+  of takes the host's fault as its cause, the fault's reason leading and the agent's own account of
+  the block beside it. Any other outcome is left as it is.
+  """
+  @spec with_host_fault(map(), map() | nil) :: map()
+  def with_host_fault(%{verdict: :blocked} = outcome, %{} = fault) do
     if own_block?(outcome), do: outcome, else: Map.merge(outcome, %{fault | reason: beside_agent_reason(fault.reason, Map.get(outcome, :reason))})
   end
 
-  defp with_host_fault(outcome, _fault), do: outcome
+  def with_host_fault(outcome, _fault), do: outcome
 
   defp beside_agent_reason(reason, agent), do: if(is_binary(agent) and String.trim(agent) not in ["", reason], do: "#{reason} (the QA agent: #{agent})", else: reason)
 
-  defp host_pass_error(nil, _reason, error) when is_binary(error), do: error
-  defp host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"
-  defp host_pass_error(_verdict, reason, _error), do: "the recorded verdict is not one: " <> Verdict.describe_error(reason)
+  @doc """
+  Why a pass on a host has no verdict: the run's `error` when its agent recorded none, else that it
+  never called `qa_verdict`, or why the one it recorded is not one (`reason`, `Verdict.from_map/1`'s).
+  """
+  @spec host_pass_error(map() | nil, term(), String.t() | nil) :: String.t()
+  def host_pass_error(nil, _reason, error) when is_binary(error), do: error
+  def host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"
+  def host_pass_error(_verdict, reason, _error), do: "the recorded verdict is not one: " <> Verdict.describe_error(reason)
 
   # An agent that could not run at all: a usage limit, or a model API it could not reach, holds the
   # run instead of applying a verdict (SPEC §8.4.1). The QA run records no verdict, writes no report

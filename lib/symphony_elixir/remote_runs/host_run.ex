@@ -27,7 +27,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`;
     * a QA run a provider's usage limit ended (`SymphonyElixir.RemoteRuns.QaPass`) → `{:error,
       {:usage_limited, info}}`, which the orchestrator holds until the limit resets, as it holds
-      the same pass on the Mac.
+      the same pass on the Mac;
+    * an epic review's pass, which the waiting task decides itself (`SymphonyElixir.EpicReview`)
+      → `{:ok, pass_end}`, what the run reported of its pass.
 
   Once dispatched, the orchestrator is told the run's host (`{:host_run, issue_id, %{host_id: ...}}`),
   and the snapshot shows the question the run waits on (`waiting_step/3`).
@@ -47,6 +49,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:failed, error :: String.t() | nil}
           | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
           | {:held, {:usage_limited, map()}}
+          | {:pass, map()}
 
   @doc "The registry the waiting tasks register in, one per run id: a child of the application."
   @spec child_spec(term()) :: Supervisor.child_spec()
@@ -61,7 +64,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   `dispatcher/0`. `recipient` is the orchestrator, told of the run's
   host; the wait ends with it.
   """
-  @spec run(Issue.t(), pid() | nil, keyword()) :: :ok | {:error, term()}
+  @spec run(Issue.t(), pid() | nil, keyword()) :: :ok | {:ok, map()} | {:error, term()}
   def run(%Issue{} = issue, recipient, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
     run_profile = Keyword.fetch!(opts, :run_profile)
@@ -191,4 +194,5 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp result({:failed, error}), do: {:error, {:host_run_undecided, error}}
   defp result({:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
   defp result({:held, reason}), do: {:error, reason}
+  defp result({:pass, pass_end}), do: {:ok, pass_end}
 end

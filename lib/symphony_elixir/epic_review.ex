@@ -25,9 +25,14 @@ defmodule SymphonyElixir.EpicReview do
        tick starts the review again once the child lands (`:not_ready`).
     2. The **entry move** into the configured `Epic Review` state (`:epic_review_enter`), skipped
        when the parent is already there.
-    3. The **agent pass**: `SymphonyElixir.QaAgent` in its epic-review mode, journey-driven, in a
-       throwaway worktree at the head of the base branch — the epic's intent against what actually
-       shipped on the default branch, with every check of the epic's plan resolved by its id. It waits for CI: the
+    3. The **agent pass**: `SymphonyElixir.QaAgent` in its epic-review mode, journey-driven, at the
+       head of the base branch — the epic's intent against what actually shipped on the default
+       branch, with every check of the epic's plan resolved by its id. It runs as a QA pass does
+       (`SymphonyElixir.RemoteRuns.QaPass.review_epic/3`): on a host, driving the products through
+       the `ui_*` tools, when the repository's products have an app environment, its verdict, gaps
+       and evidence handed back to this review once the run ends; else in a throwaway worktree on
+       this Mac. A host run that could not start, or ended without a pass, is the review's error,
+       and the review runs again; it records nothing. It waits for CI: the
        orchestrator does not dispatch the review while a workflow run on the base branch's head is
        still going (`SymphonyElixir.EpicReview.MainCi`, checked before dispatch and lifted by the
        completion of CI on the commit). Should CI start between that check and the run, the agent
@@ -98,6 +103,7 @@ defmodule SymphonyElixir.EpicReview do
   alias SymphonyElixir.Linear.{Issue, TransientRetry}
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection}
+  alias SymphonyElixir.RemoteRuns.QaPass
   alias SymphonyElixir.Repo.Fetcher
 
   @verdict_kind "epic_review"
@@ -250,6 +256,10 @@ defmodule SymphonyElixir.EpicReview do
 
         {:error, {:usage_limited, info}}
 
+      %{run_error: reason} ->
+        Logger.warning("Epic review for #{issue_label(issue)} did not run on its host: #{inspect(reason)}; the epic keeps its state and runs again")
+        {:error, reason}
+
       %{ci_pending: info} ->
         Logger.info(
           "Epic review for #{issue_label(issue)} waits for CI on #{short_sha(info.sha)}: " <>
@@ -318,11 +328,14 @@ defmodule SymphonyElixir.EpicReview do
     job = agent_job(issue, workspace, context, settings, opts, playbooks)
     runtime = fn -> System.monotonic_time(:second) - started_at end
 
-    case Keyword.get(opts, :qa_agent, QaAgent).run(job, settings, agent_opts(opts)) do
+    case run_pass(job, settings, opts) do
       {:ok, %{result: result, tokens: tokens}} ->
         result
         |> run_outcome(tokens, playbooks, checks)
         |> Map.merge(%{sha: context.sha, ref: context.base_ref, runtime_seconds: runtime.()})
+
+      {:error, {:host_run_failed, reason}, _tokens} ->
+        %{run_error: reason}
 
       {:error, reason, tokens} ->
         reason
@@ -387,7 +400,16 @@ defmodule SymphonyElixir.EpicReview do
     }
   end
 
-  defp agent_opts(opts), do: Keyword.take(opts, [:git, :linear_client, :on_message])
+  # The pass runs on a host when the repository's products have an app environment, else here
+  # (`SymphonyElixir.RemoteRuns.QaPass.review_epic/3`); `opts[:qa_agent]` stands in for it in tests.
+  defp run_pass(job, settings, opts) do
+    case Keyword.fetch(opts, :qa_agent) do
+      {:ok, agent} -> agent.run(job, settings, agent_opts(opts))
+      :error -> QaPass.review_epic(job, settings, agent_opts(opts))
+    end
+  end
+
+  defp agent_opts(opts), do: Keyword.take(opts, [:git, :linear_client, :on_message, :run_profile, :host_run_recipient, :qa_on_host])
 
   # A verdict already recorded for the commit under review is this epic's verdict: the run that
   # earned it moved the parent on, or stopped between the verdict and the move and the tick started
@@ -1066,6 +1088,7 @@ defmodule SymphonyElixir.EpicReview do
       playbooks: playbook_kinds(playbooks),
       checks: checks
     }
+    |> Map.merge(Map.take(result, [:cause, :gaps]))
   end
 
   # An agent that could not run at all: a usage limit holds the ticket and starts it again once the

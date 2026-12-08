@@ -1539,6 +1539,28 @@ defmodule SymphonyElixir.EpicReviewTest do
       refute_received {:memory_tracker_comment, _issue_id, _body}
     end
 
+    test "a pass whose host run could not start or did not end as a pass is the run's error: nothing applied, it runs again" do
+      agent_error({:host_run_failed, {:host_run_ended, "failed", "the sandbox died"}})
+
+      log = capture_log(fn -> assert {:error, {:host_run_ended, "failed", "the sandbox died"}} = run(epic()) end)
+
+      assert log =~ "the sandbox died"
+      assert state_updates() == [{@issue_id, "Epic Review"}]
+      assert verdicts() == []
+      refute_received {:memory_tracker_comment, _issue_id, _body}
+    end
+
+    test "a pass's gaps and the cause of its block reach the review's outcome" do
+      gaps = [%{tool: "ui_drag", adapter: "mac2", reason: "no drag"}]
+      agent_result(:blocked, %{summary: "No window.", reason: "The host could not start the app.", cause: {:qa_host_fault, "app", "app", "no window"}, gaps: gaps})
+
+      capture_log(fn -> run(epic()) end)
+
+      assert [%{outcome: "blocked"} | _] = verdicts()
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- `ui_drag` on mac2: no drag"
+    end
+
     test "a CI read that fails is not waited on: the review runs and judges CI itself" do
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: gh_runner({"HTTP 502", 1})) end)
 
