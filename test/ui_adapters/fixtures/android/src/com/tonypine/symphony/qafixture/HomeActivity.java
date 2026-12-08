@@ -7,6 +7,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.ContextMenu;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -17,6 +19,10 @@ import android.widget.TextView;
  * The conformance suite's home view: Save sets the status to Saved, Name takes typing, Items
  * scrolls past the view, Hang blocks the main thread for 8 seconds (well past the suite's 2 second
  * bound), and a long press on Save opens its context menu, Copy.
+ *
+ * <p>The view has no action bar and keeps clear of the system bars: targeting API 35 makes the window
+ * edge to edge, so without the bars' insets as padding the top of the page (Save) lies under the
+ * status bar or the action bar, and a tap on it never reaches it.
  */
 public final class HomeActivity extends Activity {
   private static final int ITEM_COUNT = 30;
@@ -27,10 +33,12 @@ public final class HomeActivity extends Activity {
   @Override
   protected void onCreate(Bundle state) {
     super.onCreate(state);
+    requestWindowFeature(Window.FEATURE_NO_TITLE);
     LinearLayout page = new LinearLayout(this);
     page.setOrientation(LinearLayout.VERTICAL);
     int padding = dp(16);
     page.setPadding(padding, padding, padding, padding);
+    page.setOnApplyWindowInsetsListener(HomeActivity::padForSystemBars);
 
     TextView status = new TextView(this);
     status.setId(R.id.status);
@@ -77,6 +85,18 @@ public final class HomeActivity extends Activity {
   @Override
   public void onCreateContextMenu(ContextMenu menu, View view, ContextMenu.ContextMenuInfo info) {
     menu.add(0, R.id.copy, 0, "Copy");
+  }
+
+  /** The page's padding plus the system bars' insets, so no element lies under a bar. */
+  @SuppressWarnings("deprecation")
+  private static WindowInsets padForSystemBars(View page, WindowInsets insets) {
+    int padding = Math.round(16 * page.getResources().getDisplayMetrics().density);
+    page.setPadding(
+        padding + insets.getSystemWindowInsetLeft(),
+        padding + insets.getSystemWindowInsetTop(),
+        padding + insets.getSystemWindowInsetRight(),
+        padding + insets.getSystemWindowInsetBottom());
+    return insets.consumeSystemWindowInsets();
   }
 
   private int dp(int value) {

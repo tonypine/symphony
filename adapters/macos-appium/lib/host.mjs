@@ -47,7 +47,7 @@ export function run(file, args, { timeout = 30_000 } = {}) {
 export async function checkAutomationMode(runTool = run) {
   let answer;
   try {
-    answer = await runTool("/usr/sbin/automationmodetool", []);
+    answer = await runTool("/usr/bin/automationmodetool", []);
   } catch (error) {
     answer = `${error?.stdout ?? ""}${error?.stderr ?? ""}`;
   }
