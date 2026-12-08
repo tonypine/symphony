@@ -224,7 +224,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           optional(:grant) => String.t(),
           optional(:secrets) => [String.t()],
           optional(:command) => String.t(),
-          optional(:exit_status) => pos_integer(),
+          optional(:exit_status) => non_neg_integer(),
           optional(:output) => String.t()
         }
 
@@ -811,18 +811,28 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
+  # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
+  # would let the path name a file outside both while it reads as inside.
   defp agent_file(workspace, path) do
     absolute = Path.expand(path, workspace)
-    tmp = System.tmp_dir!() |> Path.expand()
 
-    cond do
-      inside?(absolute, workspace) -> {:ok, Path.relative_to(absolute, Path.expand(workspace)), absolute}
-      inside?(absolute, tmp) -> {:ok, Path.relative_to(absolute, tmp), absolute}
-      true -> {:error, "#{path} is outside the workspace and $TMPDIR"}
+    case Enum.find([Path.expand(workspace), Path.expand(System.tmp_dir!())], &inside?(absolute, &1)) do
+      nil ->
+        {:error, "#{path} is outside the workspace and $TMPDIR"}
+
+      root ->
+        label = Path.relative_to(absolute, root)
+        if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, absolute}
     end
   end
 
-  defp inside?(path, directory), do: String.starts_with?(path, Path.expand(directory) <> "/")
+  defp inside?(path, directory), do: String.starts_with?(path, directory <> "/")
+
+  defp linked?(root, components) do
+    components
+    |> Enum.scan(root, &Path.join(&2, &1))
+    |> Enum.any?(&match?({:ok, %File.Stat{type: :symlink}}, File.lstat(&1)))
+  end
 
   # An app the environment started that has exited is crashed, its log named as a crash report.
   # The app's own log is kept redacted of its secrets; the adapter's crash reports as they are.

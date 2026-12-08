@@ -336,6 +336,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 
+  test "ui_keep_file refuses a path that goes through a symbolic link, to a file or a directory outside", context do
+    state = new_state(context, [web("Web")], %{})
+    outside = Path.join(System.tmp_dir!(), "ui-keep-outside-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf(outside) end)
+    File.write!(Path.join(outside, "secret.txt"), "not evidence")
+
+    File.ln_s!(Path.join(outside, "secret.txt"), Path.join(context.workspace, "linked.txt"))
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_keep_file", %{"path" => "linked.txt"})
+    assert detail == "linked.txt goes through a symbolic link"
+
+    File.ln_s!(outside, Path.join(context.workspace, "linked-dir"))
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_keep_file", %{"path" => "linked-dir/secret.txt"})
+    assert detail == "linked-dir/secret.txt goes through a symbolic link"
+
+    assert {[], _state} = UiTools.take_evidence(state)
+  end
+
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do
     fake =
       FakeAdapter.start(
