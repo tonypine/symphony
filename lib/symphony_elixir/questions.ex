@@ -596,7 +596,7 @@ defmodule SymphonyElixir.Questions do
 
   @doc """
   The open question on `ticket` that the Director's Unblock answers: one Symphony asked when it
-  paused the ticket on a dispatch loop or a quiet handoff (`SymphonyElixir.DispatchLoop`), an idle
+  paused the ticket on a dispatch loop (`SymphonyElixir.DispatchLoop`), an idle
   run's park (`SymphonyElixir.IdlePark`), a run that spent its token budget
   (`SymphonyElixir.TokenBudget`), or a
   run's block report asked (`SymphonyElixir.TransitionGuard.block_report_question/1`), known by its

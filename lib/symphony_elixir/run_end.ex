@@ -309,8 +309,8 @@ defmodule SymphonyElixir.RunEnd do
   # run that finds its PR already on the workspace HEAD (an interrupted run's successor, a park and
   # unpark) has nothing to push, so no hook fires and every successor would stop the same way. The
   # ticket is then exactly where a signal for that head would put it, so the signal is recorded for
-  # the head and the run hands off. A HEAD or PR head that can't be read hands nothing off; the
-  # orchestrator caps those quiet runs.
+  # the head and the run hands off. A HEAD or PR head that can't be read hands nothing off: the
+  # run's end waits on GitHub.
   # Records the handoff signal for a quiet run's PR head and hands the ticket off, as the push hook would.
   defp hand_off_quiet_pr_head(%Issue{} = previous_issue, %Issue{} = issue, run_context) do
     pr_url = ticket_pr_url(issue, run_context.opts) || ticket_pr_url(previous_issue, run_context.opts)

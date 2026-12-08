@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Conductor.Message do
       same changes (`SymphonyElixir.Conductor.Tree.intent/2`).
 
   A message may be the person's answer, in their own words, to the question the ticket is held on
-  (a dispatch loop's, a quiet handoff's, a park's, a spent budget's or a block report's:
+  (a dispatch loop's, a park's, a spent budget's or a block report's:
   `SymphonyElixir.DirectorMoves.answer_held_question/4`), when it names that question
   (`question_id`). The question goes into the turn's facts (`answers_question`, with `rules` that
   say what to do), and the ticket waits on the turn (`reading_reason/1`) instead of on a person.

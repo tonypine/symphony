@@ -1848,7 +1848,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   describe "a question Symphony paused the ticket on" do
     @director %{kind: :person, name: "Director"}
 
-    # The question the orchestrator asks for a dispatch loop or a quiet handoff, which pauses the ticket.
+    # The question the orchestrator asks for a dispatch loop, which pauses the ticket.
     defp ask_and_hold(repo_key, stop) do
       {:ok, question} = Questions.ask({:ticket, repo_key, "pr"}, DispatchLoop.question_attrs(stop, "MOT-40"))
       question
@@ -1856,9 +1856,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
     defp loop, do: %{kind: "implementation", count: 4, window_ms: 600_000, runs: []}
 
-    test "the Inbox lists a quiet handoff, and Unblock lifts it, answering its question with Run it again", %{opts: opts} do
+    test "the Inbox lists a dispatch loop, and Unblock lifts it, answering its question with Run it again", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
-      question = ask_and_hold("repo-director", {:quiet_handoff, 2})
+      question = ask_and_hold("repo-director", loop())
 
       assert %{kind: :action} = Item.from_question(TicketState.normalize(RunStore.get_ticket_state("pr")), question)
 
@@ -1869,17 +1869,15 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_comment, "pr", "Unblocked by the Director: MOT-40 continues in place."}
     end
 
-    test "Restart lifts a dispatch loop or a quiet handoff, answering its question with Start it over from main", %{opts: opts} do
-      for stop <- [loop(), {:quiet_handoff, 2}] do
-        github_activity(state: "OPEN")
-        put_issues([restart_issue()])
-        question = ask_and_hold("repo-restart", stop)
+    test "Restart lifts a dispatch loop, answering its question with Start it over from main", %{opts: opts} do
+      github_activity(state: "OPEN")
+      put_issues([restart_issue()])
+      question = ask_and_hold("repo-restart", loop())
 
-        assert {:ok, %{to_state: "In Progress"}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "Start over"}, restart_opts(opts))
+      assert {:ok, %{to_state: "In Progress"}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "Start over"}, restart_opts(opts))
 
-        assert %{state: :answered, answer: %{option: 2}} = Questions.find({:ticket, "repo-restart", "pr"}, question.id)
-        refute Pauses.paused?({:ticket, "repo-restart", "pr"})
-      end
+      assert %{state: :answered, answer: %{option: 2}} = Questions.find({:ticket, "repo-restart", "pr"}, question.id)
+      refute Pauses.paused?({:ticket, "repo-restart", "pr"})
     end
 
     test "answering \"Run it again\" is Unblock: the pause goes and the ticket continues in place", %{opts: opts} do
@@ -1947,7 +1945,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
 
       for {answer, said} <- [{"Keep it paused", "You kept it paused: "}, {"Let me look first", "You answered in your own words: "}] do
-        question = ask_and_hold("repo-director", {:quiet_handoff, String.length(answer)})
+        question = ask_and_hold("repo-director", loop())
 
         assert {:ok, %{move: "decide", moved: false, commented: false}} = DirectorMoves.answer_held_question("MOT-40", question.id, answer, opts)
 
@@ -2671,7 +2669,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{move: "unblock"}} = DirectorMoves.answer_held_question("MOT-40", question.id, "Run it again", opts)
       refute Pauses.paused?(@held)
 
-      {:ok, kept} = Questions.ask(@held, DispatchLoop.question_attrs({:quiet_handoff, 2}, "MOT-40"))
+      {:ok, kept} = Questions.ask(@held, DispatchLoop.question_attrs(loop(), "MOT-40"))
       assert {:ok, %{move: "decide"} = result} = DirectorMoves.answer_held_question("MOT-40", kept.id, "Keep it paused", opts)
       refute Map.has_key?(result, :conductor)
       assert ["You kept it paused: " <> _title] = Pauses.why(@held)

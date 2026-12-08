@@ -53,9 +53,9 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
     # (`SymphonyElixir.IdlePark.hold/5`, the agent runner's), and one an older build parked in
     # Backlog (`SymphonyElixir.IdlePark.ask/4`, the start-up backfill's).
     "lib/symphony_elixir/idle_park.ex" => [:idle_park],
-    # The dispatch-loop guard (`SymphonyElixir.DispatchLoop`) and the quiet handoff: "<id> ran N
-    # times in M minutes without finishing" and "<id>'s last two runs ended without a handoff".
-    "lib/symphony_elixir/orchestrator.ex" => [:dispatch_loop, :quiet_handoff],
+    # The dispatch-loop guard (`SymphonyElixir.DispatchLoop`): "<id> ran N times in M minutes
+    # without finishing".
+    "lib/symphony_elixir/orchestrator.ex" => [:dispatch_loop],
     # The questions the backfill finds in the holds and decisions already recorded.
     "lib/symphony_elixir/pauses/backfill.ex" => [:backfill],
     # A machine step with no result twice (the output and the ways forward: go on, retry, own
@@ -109,7 +109,6 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
 
     orchestrator = Map.new(lib_files())["lib/symphony_elixir/orchestrator.ex"]
     assert orchestrator =~ "DispatchLoop.question_attrs(loop,"
-    assert orchestrator =~ "DispatchLoop.question_attrs({:quiet_handoff,"
 
     idle_park = Map.new(lib_files())["lib/symphony_elixir/idle_park.ex"]
     assert idle_park =~ "Questions.ask(ticket, hold_question_attrs(name, phase, cause, said(issue_id, run_id)))"

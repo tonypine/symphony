@@ -2964,7 +2964,7 @@ Symphony, so this is the way to move one freely. The ticket keeps its workspace,
 reset. The record's phase is written first, then Linear, and a move Linear refuses stands on the
 record for the reconciler to project. A phase that dispatches starts a cycle at once; a move into
 Backlog or a closed state stops a running turn as Stop does, without the stop's pause. A pause from a
-dispatch loop, a quiet handoff or an idle run's pause lifts with the move (its question is answered "Run it
+dispatch loop or an idle run's pause lifts with the move (its question is answered "Run it
 again"); every other pause reason stays. The ticket's timeline gets one `ticket.moved` event ("Moved
 to In Progress from Backlog") with the note. A move to the phase the ticket is already in answers
 200 with `moved: false`. A ticket in no configured repository, one Symphony has no record of
@@ -3568,7 +3568,7 @@ conductor:
   the Conductor replies to it, and no run is given the message; `child_message` then shows a
   sub-ticket's message to its parent's Conductor (`docs/control-api.md`, **Messages**). A person's
   answer in their own words (no option picked) to the question a ticket is held on (a dispatch
-  loop's, a quiet handoff's, a park's, a spent budget's, a block report's) is such a message, naming
+  loop's, a park's, a spent budget's, a block report's) is such a message, naming
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
   question, or replies and has the question asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an

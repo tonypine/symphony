@@ -16,7 +16,7 @@ defmodule SymphonyElixir.DirectorMoves do
     agent to exit before it touches the workspace. It closes the ticket's
     pull requests, removes its workspaces — so the next dispatch branches fresh from the configured
     base branch — then moves the ticket to `In Progress`
-    (`SymphonyElixir.Restart`). The question a dispatch loop or a quiet handoff paused the ticket on
+    (`SymphonyElixir.Restart`). The question a dispatch loop paused the ticket on
     is answered "Start it over from main" (`SymphonyElixir.DispatchLoop`), since the attempt it held
     is the one thrown away, and an operator's stop is released (`SymphonyElixir.Pauses.stop/2`).
     Every other open question nobody needs any more is withdrawn with the reason
@@ -41,7 +41,7 @@ defmodule SymphonyElixir.DirectorMoves do
   - `:unblock`: a ticket whose pause has a reason the Director may release (an operator's stop, a
     wait for CI, a broken environment, a block nobody named) or a question Unblock answers
     (`SymphonyElixir.Questions.held/1`: an agent's block report, answered "Unblock and run again",
-    `SymphonyElixir.TransitionGuard.block_report_question/1`; a dispatch loop or a quiet handoff,
+    `SymphonyElixir.TransitionGuard.block_report_question/1`; a dispatch loop,
     answered "Run it again", `SymphonyElixir.DispatchLoop`) has the question answered and those
     reasons released, and continues in place, with no state move. So does one waiting on its
     competing pull requests (`SymphonyElixir.PrWatch.Competitors`): its landing reasons go, and it no
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.DirectorMoves do
     `SymphonyElixir.TransitionGuard`. Without one, a pick of an option that carries its own move
     (`SymphonyElixir.DecisionMove`, QA's "Merge without a QA result") makes that move. A ticket
     with no such Question whose pause waits on the Question `question_id` that Unblock answers
-    (`SymphonyElixir.Questions.held/1`: a dispatch loop's, a quiet handoff's, a park's, a block
+    (`SymphonyElixir.Questions.held/1`: a dispatch loop's, a park's, a block
     report's) is answered with the first pick, as `answer_held_question/4` says; any other is
     refused. A Question a step asked (a machine step's, such as the Window tests step's "Run it
     again" or "Send it back to the code") is never one Unblock answers, whatever its options are
@@ -84,7 +84,7 @@ defmodule SymphonyElixir.DirectorMoves do
     phase is written first, then Linear (`SymphonyElixir.TransitionGuard`), so the phase is
     Symphony's from then on (`phase_owner: :symphony`) and Linear never moves it back; a move Linear
     refuses stands on the record for the reconciler to project, as a Cancel's does. A dispatch
-    loop's, a quiet handoff's or a park's pause lifts with it (a person moving the ticket answers
+    loop's or a park's pause lifts with it (a person moving the ticket answers
     "it looks stuck": its question is answered "Run it again"), and so does the wait on the
     Conductor reading a person's answer (`SymphonyElixir.Conductor.Message.reading_reason/1`);
     every other pause reason stays. A
@@ -99,7 +99,7 @@ defmodule SymphonyElixir.DirectorMoves do
     `ticket.moved` is the Conductor turn's (an agent of run kind `conductor`, its `run_id`) with its
     reason as the note, and the audit record names it (`by`, `run_id`).
 
-  `answer_held_question/4` answers the question a dispatch loop, a quiet handoff or a block report
+  `answer_held_question/4` answers the question a dispatch loop or a block report
   paused the ticket on, and does what the picked option asks: Unblock, Restart, or nothing; an
   answer in the Director's own words goes to the ticket's Conductor, which acts on it.
   `run_again/2` is the Unblock the Conductor's answer to those words makes.
@@ -382,7 +382,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp subject_repo_key(:symphony), do: nil
 
   @doc """
-  Answers the question `question_id` the ticket `identifier` is paused on (a dispatch loop's or a quiet handoff's, `SymphonyElixir.DispatchLoop.question_attrs/2`, or a run's
+  Answers the question `question_id` the ticket `identifier` is paused on (a dispatch loop's, `SymphonyElixir.DispatchLoop.question_attrs/2`, or a run's
   block report's, `SymphonyElixir.TransitionGuard.block_report_question/1`) with `answer`, as the
   Director, then does what the answer's option asks (`SymphonyElixir.DispatchLoop.answer_move/1`):
   "Run it again" and "Unblock and run again" are `:unblock`, "Start it over from main" is
@@ -513,7 +513,7 @@ defmodule SymphonyElixir.DirectorMoves do
      }}
   end
 
-  # A dispatch loop's or a quiet handoff's question, which Restart answers: one with its option.
+  # A dispatch loop's question, which Restart answers: one with its option.
   defp loop_question?(%{options: options}), do: Enum.any?(options, &(&1.label == DispatchLoop.option_label(:restart)))
 
   defp held_answer_move(question) do
@@ -708,7 +708,7 @@ defmodule SymphonyElixir.DirectorMoves do
     :ok
   end
 
-  # The attempt a dispatch loop or a quiet handoff held is the one Restart throws away, so the
+  # The attempt a dispatch loop held is the one Restart throws away, so the
   # question it paused the ticket on is answered "Start it over from main" (a reason set when that
   # question could not be asked goes too), and the ticket starts again with its count at zero; an
   # operator's stop is released by the Restart that starts the ticket over. A block report's question
@@ -722,7 +722,7 @@ defmodule SymphonyElixir.DirectorMoves do
     ticket |> Pauses.clear_reasons(&loop_reason?/1, by: Pauses.director()) |> log_failed("Restarted #{issue.identifier} but couldn't clear its pause")
   end
 
-  # The reason a dispatch loop, a quiet handoff or a park paused the ticket on when its question could
+  # The reason a dispatch loop or a park paused the ticket on when its question could
   # not be asked (`SymphonyElixir.Orchestrator`, `SymphonyElixir.AgentRunner`).
   defp loop_reason?(%{kind: :environment, waits_on: %{condition: condition}}), do: condition in [DispatchLoop.hold_type(), Handoff.missing_signal(), IdlePark.signal_reason()]
   defp loop_reason?(_reason), do: false
@@ -953,7 +953,7 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # A person moving the ticket is the answer to a dispatch loop's, a quiet handoff's or a park's
+  # A person moving the ticket is the answer to a dispatch loop's or a park's
   # "it looks stuck": the question is answered "Run it again", which empties the counted runs, and
   # the reason set when it couldn't be asked goes. A block report's question and every other reason
   # stay. Best-effort: the move stands, and Unblock still lifts what is left.
@@ -1006,7 +1006,7 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   # A block report's question is answered with its own option, "Unblock and run again"
-  # (`TransitionGuard.block_report_question/1`); a dispatch loop's or a quiet handoff's with "Run it
+  # (`TransitionGuard.block_report_question/1`); a dispatch loop's with "Run it
   # again", and a spent token budget's with "Give it another budget" (`SymphonyElixir.TokenBudget`).
   defp unblock_label(%{options: options}) do
     labels = Enum.map(options, & &1.label)
@@ -1141,7 +1141,7 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # The Inbox answers a question Unblock answers (a dispatch loop's, a quiet handoff's, a park's, a
+  # The Inbox answers a question Unblock answers (a dispatch loop's, a park's, a
   # block report's) with Decide, as it answers any question: its first pick is the answer, and the
   # option it picked does what `answer_held_question/4` says.
   defp decide_held_question(issue, question, %{picks: [%{answer: answer} = pick | _picks]}, opts),

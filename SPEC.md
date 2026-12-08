@@ -591,7 +591,7 @@ spec says a run's or a ticket's "attached PR", it means the PR the record answer
   run whose ticket had a PR at dispatch logs a warning naming the issue when the record no longer
   answers one.
 - The orchestrator: running and completed run entries, the run records it persists, watching
-  entries, the PR run's own PR and the "went quiet on its PR" check. A PR URL the run itself
+  entries and the PR run's own PR. A PR URL the run itself
   reported stays on its entry; only the read off the ticket changes.
 - `/api/v1/state`, the dashboard and the terminal status read those entries. Quality eval records,
   one-shot run records, issue notifications and the epic review's pull-request check carry the
@@ -3904,12 +3904,8 @@ Rules:
   (a walkthrough proof recorded again, a description field), once the run itself called the push or
   pull-request tool for its unchanged head, or its machine `handoff` step pushed it, with no review,
   CI or conflict signal pending; a `Rework` run that only goes quiet on that head stays in `Rework`.
-  A run that ends without it MUST record `handoff_missing`
-  and leave the ticket where it is for the retry machinery, which MUST back off its quiet runs and
-  hold the ticket `Blocked` with `handoff_missing` after a bounded number on the same head. A
-  ticket on a hold is not counted: it waits on the hold alone. Before the hold, Symphony asks a
-  question as the dispatch-loop guard does ("<id>'s last two runs ended without a handoff", with the
-  same three options), so a person releases the ticket with `Unblock` or `Restart`. Recording a
+  A run that ends without it MUST record `handoff_missing` and leave the ticket where it is; the
+  run's end then waits on GitHub or on the ticket's next run (Section 10.0). Recording a
   decision also lifts a `handoff_missing` hold on the same ticket, so the ticket resumes with no
   other hold to clear.
 - **Dispatch-loop guard.** Every run dispatched for a ticket is recorded in its ticket-state record

@@ -93,8 +93,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
-  # Quiet runs a ticket gets on one head before it is held with `handoff_missing`.
-  @max_quiet_handoff_runs 2
   # The control API authenticates one shared token, so a Pause or Resume is the Director's.
   @director_setter %{kind: :person, name: "Director"}
   # Symphony sets an update's pause itself once the moment it picks has come (`SymphonyElixir.UpdateWindow`).
@@ -180,7 +178,6 @@ defmodule SymphonyElixir.Orchestrator do
       running: %{},
       completed: MapSet.new(),
       completed_run_metadata: %{},
-      quiet_handoff_runs: %{},
       shipped: %{},
       watching: %{},
       conflicts: %{},
@@ -1154,8 +1151,7 @@ defmodule SymphonyElixir.Orchestrator do
   # A run that ended normally while its ticket is held (`hold?/1`: a pause, a decision request, a
   # wait for a build) ended because of that hold: the runner stops a run whose ticket waits on one
   # (`SymphonyElixir.AgentRunner`). Its end is `:held`: no continuation follows it, and it counts
-  # towards neither the dispatch-loop guard nor the quiet-handoff count. A PR run has no ticket to
-  # hold.
+  # towards the dispatch-loop guard. A PR run has no ticket to hold.
   defp held_exit(:normal, %{issue: %Issue{} = issue} = running_entry) do
     if not pr_run_entry?(running_entry) and hold?(issue), do: :held, else: :normal
   end
@@ -6754,10 +6750,6 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.info("Dropping retry of #{issue_context(issue)}: not assigned to this Symphony's worker; releasing its claim")
         {:noreply, %{state | watching: Map.delete(state.watching, issue_id)} |> release_issue_claim(issue_id)}
 
-      quiet_continuation?(issue, state, metadata) ->
-        on_pushed = &handle_quiet_handoff(&1, issue, attempt, metadata)
-        handle_pushed_quiet_issue(state, issue, issue_id, attempt, metadata, on_pushed)
-
       active_retry_issue?(issue, terminal_states) ->
         issue = freeze_issue_repo_key(issue, retry_repo_key(state, metadata, %{}, issue_id))
         handle_quality_gated_active_retry(state, issue, attempt, metadata)
@@ -6779,83 +6771,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_retry_issue_lookup(nil, state, issue_id, _attempt, _metadata) do
     Logger.debug("Issue no longer visible, removing claim issue_id=#{issue_id}")
     {:noreply, state |> forget_completed_issue(issue_id) |> release_issue_claim(issue_id)}
-  end
-
-  # A quiet issue whose workspace holds unpushed commits is looked up again, now marked, so it is
-  # dispatched to push them; one with everything pushed takes `on_pushed`.
-  defp handle_pushed_quiet_issue(state, issue, issue_id, attempt, metadata, on_pushed) do
-    case keep_unpushed_issue_active(state, issue, metadata) do
-      {:unpushed, state} -> handle_retry_issue_lookup(issue, state, issue_id, attempt, metadata)
-      :pushed -> on_pushed.(state)
-    end
-  end
-
-  # The run that last worked on the PR ended with commits in its workspace that no remote has, so
-  # the PR is still on its old head. Moving on would put that old head through review, so the
-  # issue stays active, and the marker on its completed run lets it be dispatched again to review
-  # and push them. The next run's completion replaces the marker.
-  defp keep_unpushed_issue_active(%State{} = state, %Issue{id: issue_id} = issue, metadata) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
-    workspace = metadata[:workspace_path] || Map.get(completed_metadata, :workspace_path)
-    worker_host = metadata[:worker_host] || Map.get(completed_metadata, :worker_host)
-
-    case WorkspaceHead.unpushed_head(workspace, worker_host) do
-      nil ->
-        :pushed
-
-      head ->
-        Logger.warning("Not handing #{issue_context(issue)} off: its workspace HEAD #{head} has commits its PR does not; keeping it in #{issue.state}")
-        completed_metadata = Map.put(completed_metadata, :unpushed_head, head)
-        {:unpushed, %{state | completed_run_metadata: Map.put(state.completed_run_metadata, issue_id, completed_metadata)}}
-    end
-  end
-
-  # A ticket whose run went quiet on its PR without the handoff signal. The runner hands off
-  # a run whose PR is on its workspace HEAD, so one left here could not show that; each successor
-  # would stop the same way, so instead of continuing every second its runs back off and, after
-  # `@max_quiet_handoff_runs` on the same head, it is held with `handoff_missing` until a person
-  # unblocks it. A new commit starts the count again. A ticket on a hold, such as one waiting on its
-  # decision request, went quiet because it waits, not because a handoff is missing: it is not
-  # counted, and the claim is released below so the hold alone says when it runs again.
-  defp quiet_continuation?(%Issue{} = issue, %State{} = state, metadata) do
-    metadata[:continuation] == true and Handoff.origin?(issue.state) and quiet_post_pr_issue?(issue, state) and
-      not hold?(issue) and not waits_on_blocker?(issue, terminal_state_set())
-  end
-
-  defp handle_quiet_handoff(%State{} = state, %Issue{id: issue_id} = issue, attempt, metadata) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
-    workspace = metadata[:workspace_path] || Map.get(completed_metadata, :workspace_path)
-    head = WorkspaceHead.read(workspace, metadata[:worker_host] || Map.get(completed_metadata, :worker_host))
-
-    quiet_runs =
-      case Map.get(state.quiet_handoff_runs, issue_id) do
-        {^head, count} -> count + 1
-        _other_head -> 1
-      end
-
-    if quiet_runs >= @max_quiet_handoff_runs do
-      hold_quiet_handoff(state, issue, head, quiet_runs)
-    else
-      Logger.warning("#{issue_context(issue)} went quiet on its PR without the handoff signal (#{quiet_runs} of #{@max_quiet_handoff_runs}); backing off")
-      state = %{state | quiet_handoff_runs: Map.put(state.quiet_handoff_runs, issue_id, {head, quiet_runs})}
-      retry_metadata = metadata |> Map.drop([:continuation, :delay_type]) |> Map.put(:error, Handoff.missing_signal())
-
-      {:noreply, schedule_issue_retry(state, issue_id, max(attempt, quiet_runs) + 1, retry_metadata)}
-    end
-  end
-
-  defp hold_quiet_handoff(%State{} = state, %Issue{id: issue_id} = issue, head, quiet_runs) do
-    repo_key = issue_repo_key(issue)
-
-    request = DispatchLoop.question_attrs({:quiet_handoff, quiet_runs}, issue.identifier || issue_id)
-    reason = "#{Handoff.missing_signal()}: #{quiet_runs} runs went quiet on the PR without handing it off"
-
-    # A store write that fails is as best-effort as the ledger's: the claim is released either way.
-    pause_on_question(repo_key, issue, request, Handoff.missing_signal(), reason)
-    Logger.warning("Holding #{issue_context(issue)}: #{reason}")
-
-    record_signal(issue, Handoff.missing_signal(), %{head: head, quiet_runs: quiet_runs, held: true})
-    {:noreply, release_issue_claim(state, issue_id)}
   end
 
   # The question that pauses the ticket, asked through the one writer (`SymphonyElixir.Questions`).
@@ -7743,8 +7658,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp release_issue_claim(%State{} = state, issue_id) do
     state = delete_persisted_retry(state, issue_id)
-    # A released claim ends the quiet cycle, so a later one on the same head counts from zero.
-    %{state | claimed: MapSet.delete(state.claimed, issue_id), quiet_handoff_runs: Map.delete(state.quiet_handoff_runs, issue_id)}
+    %{state | claimed: MapSet.delete(state.claimed, issue_id)}
   end
 
   defp retry_delay(attempt, metadata) when is_integer(attempt) and attempt > 0 and is_map(metadata) do
@@ -10919,8 +10833,7 @@ defmodule SymphonyElixir.Orchestrator do
       state
       | completed: MapSet.delete(state.completed, issue_id),
         completed_run_metadata: Map.delete(state.completed_run_metadata, issue_id),
-        watching: Map.delete(state.watching, issue_id),
-        quiet_handoff_runs: Map.delete(state.quiet_handoff_runs, issue_id)
+        watching: Map.delete(state.watching, issue_id)
     }
   end
 
@@ -12188,24 +12101,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A run that went quiet on its PR. The run that opens the PR was dispatched without one, so the
-  # ticket's PR in Symphony's record counts too. Quiet never advances a ticket: a move takes the
-  # session's explicit handoff signal (`SymphonyElixir.Handoff`).
-  defp quiet_post_pr_issue?(%Issue{id: issue_id} = issue, %State{} = state)
-       when is_binary(issue_id) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id)
-
-    is_map(completed_metadata) and
-      is_nil(Map.get(completed_metadata, :unpushed_head)) and
-      (completed_run_has_pr?(completed_metadata) or ticket_has_pr?(issue, completed_metadata, state)) and
-      active_issue_state?(issue.state) and
-      !rework_state?(issue.state) and
-      !merging_state?(issue.state) and
-      !pending_rework_signal?(issue, completed_metadata)
-  end
-
-  defp quiet_post_pr_issue?(_issue, _state), do: false
-
   # The reviewer run starts only on a green, conflict-free head (the PR watcher's `dispatch`). A
   # verdict binds to the head it judged, so a verdict on a red head is not actionable; a head whose
   # checks are still running, or that has none yet, is not green either.
@@ -12351,51 +12246,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp code_review_reviewer_disabled_recorded?(_issue), do: false
 
-  defp ticket_has_pr?(issue, completed_metadata, %State{} = state),
-    do: is_binary(ticket_pr_url(issue, repo_key_from(completed_metadata) || state.repo_key))
-
-  defp completed_run_has_pr?(completed_metadata) when is_map(completed_metadata) do
-    is_binary(URLUtils.pull_request_url(completed_metadata))
-  end
-
-  defp pending_rework_signal?(%Issue{} = issue, completed_metadata) do
-    issue_updated_after_last_run?(issue, completed_metadata) or
-      pending_reviewer_comments?(issue.id, repo_key_from(completed_metadata)) or
-      pending_ci_failure?(issue.id, repo_key_from(completed_metadata))
-  end
-
-  defp issue_updated_after_last_run?(%Issue{updated_at: %DateTime{} = updated_at}, %{last_ran_at: %DateTime{} = last_ran_at}) do
-    DateTime.compare(updated_at, last_ran_at) == :gt
-  end
-
-  defp issue_updated_after_last_run?(_issue, _completed_metadata), do: false
-
-  defp pending_reviewer_comments?(issue_id, repo_key) when is_binary(issue_id) do
-    PrReviewPoller.pending_reviewer_comments(issue_id, repo_key_opt(repo_key)) != []
-  end
-
-  defp pending_reviewer_comments?(_issue_id, _repo_key), do: false
-
-  defp pending_ci_failure?(issue_id, repo_key) when is_binary(issue_id) do
-    not is_nil(PrWatch.pending_ci_failure(issue_id, repo_key_opt(repo_key)))
-  end
-
-  defp pending_ci_failure?(_issue_id, _repo_key), do: false
-
   defp repo_key_opt(repo_key) when is_binary(repo_key) and repo_key != "", do: [repo_key: repo_key]
   defp repo_key_opt(_repo_key), do: []
-
-  defp active_issue_state?(state_name) when is_binary(state_name) do
-    MapSet.member?(active_state_set(), normalize_issue_state(state_name))
-  end
-
-  defp active_issue_state?(_state_name), do: false
-
-  defp rework_state?(state_name) when is_binary(state_name) do
-    normalize_issue_state(state_name) == "rework"
-  end
-
-  defp rework_state?(_state_name), do: false
 
   # A `Merging` issue is approved; keep re-dispatching its landing agent instead of parking it.
   defp merging_state?(state_name) when is_binary(state_name) do
