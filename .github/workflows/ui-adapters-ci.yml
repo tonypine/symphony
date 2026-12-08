@@ -288,6 +288,16 @@ jobs:
         timeout-minutes: 30
         run: mise exec node@22 -- mix ui_adapters.conformance android-appium
 
+      # The suite's screenshots (look's pictures), which a failure's message names.
+      - name: Upload the suite's evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: android-appium-conformance-evidence
+          path: /tmp/ui-conformance-android-appium-*/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The required check. It passes when no adapter job was needed or every one passed, and fails
   # when choosing the adapters or an adapter job failed. It does not run when the run is cancelled
   # (a newer push supersedes it), so the superseded head's check reads cancelled, not failed.

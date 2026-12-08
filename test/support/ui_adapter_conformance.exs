@@ -75,7 +75,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       status = find!(session, %{"test_id" => "status"})
       assert read!(session, status).text == "Ready"
       call!(session, "click", %{"target" => %{"handle" => save.handle}})
-      settle!(fn -> read!(session, status).text == "Saved" end, "status never read Saved after Save was clicked")
+
+      settle!(fn -> read!(session, status).text == "Saved" end, "status never read Saved after Save was clicked", fn ->
+        click_diagnosis(session, context, save, status)
+      end)
 
       name = find!(session, %{"test_id" => "name"})
       call!(session, "type", %{"target" => %{"handle" => name.handle}, "text" => "Ada", "replace" => true})
@@ -256,17 +259,43 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end
   end
 
-  defp settle!(check, message, waited \\ 0) do
+  defp settle!(check, message, diagnosis \\ fn -> nil end, waited \\ 0) do
     cond do
       check.() ->
         :ok
 
       waited >= @settle_ms ->
-        flunk(message)
+        flunk(Enum.join(Enum.reject([message, diagnosis.()], &is_nil/1), "\n"))
 
       true ->
         Process.sleep(100)
-        settle!(check, message, waited + 100)
+        settle!(check, message, diagnosis, waited + 100)
     end
+  end
+
+  # Where a click that changed nothing went: Save's frame against the screen and the status as it
+  # reads now, with a picture of the screen under UI_EVIDENCE_DIR.
+  defp click_diagnosis(session, context, save, status) do
+    status_now = Session.call(session, "read", %{"handle" => status.handle}, @call_timeout_ms)
+
+    screen =
+      case Session.call(session, "look", %{}, @call_timeout_ms) do
+        {:ok, look} ->
+          under = look["tree"] |> element!() |> elements_at(center(save.frame)) |> Enum.map_join(", ", &"#{&1.role} #{&1.test_id || &1.name} #{inspect(&1.frame)}")
+          "the screen #{look["width"]}x#{look["height"]}, its picture #{Path.join(context.evidence_directory, look["picture"])}, at Save's center: #{under}"
+
+        error ->
+          "look failed: #{inspect(error)}"
+      end
+
+    "Save's frame #{inspect(save.frame)}, the status now #{inspect(status_now)}, #{screen}"
+  end
+
+  defp center({x, y, width, height}), do: {x + width / 2, y + height / 2}
+
+  # Every element whose frame holds the point, outermost first.
+  defp elements_at(%Element{frame: {x, y, width, height}} = element, {px, py} = point) do
+    inside = px >= x and px <= x + width and py >= y and py <= y + height
+    if(inside, do: [element], else: []) ++ Enum.flat_map(element.children, &elements_at(&1, point))
   end
 end
