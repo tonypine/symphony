@@ -133,8 +133,13 @@ the suite prints their last lines; CI uploads them when the job fails.
 each case starts from. A session uninstalls at close only the packages it installed that the emulator
 did not hold when it started, so the fixture installed first outlives every case. The suite needs KVM, so it
 runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host. The adapter keeps
-its logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `appium.log`, and at close
-`logcat.log`, the device's last warnings and errors (the app's and UiAutomator2's crashes and ANRs).
+its own logs only when asked to: when `$UI_EVIDENCE_DIR/adapter-logs` is there as it starts, which
+the conformance suite makes and a QA run on a product never does. It then keeps them under
+`$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `appium.log`, and at close `logcat.log`, the
+device's last warnings and errors (the app's and UiAutomator2's crashes and ANRs), or why adb could
+not read them. Asked or not, Appium's log never holds what was typed: its log filters
+(`appium-log-filters.json`, Appium's `--log-filters`) write `**SECURE**` in place of the
+text sent to an element and the keys pressed.
 
 ## A desktop adapter on a host
 

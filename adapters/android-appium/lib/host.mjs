@@ -9,7 +9,7 @@
 // another sandbox's; isolation from another sandbox's emulator is the host's (a container's own
 // loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
-import { existsSync, openSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -238,18 +238,37 @@ async function answers(url) {
   }
 }
 
+// The Appium server's command line: on loopback, its log filtered by the adapter's
+// appium-log-filters.json (`--log-filters`, which Appium applies itself). The rules write
+// **SECURE** in place of what a request's body types: the text sent to an element
+// (`elementSendKeys`'s `text` and `value`) and the keys pressed (`performActions`' keyDown and keyUp
+// values); each one stops at the end of the line too, since Appium shortens a long body. Appium
+// reads an array argument as comma-separated values, so the rules go by their file, not inline.
+export function appiumArguments({ folder, appiumPort }) {
+  return [
+    join(folder, "node_modules", "appium", "index.js"),
+    "server",
+    "--address",
+    "127.0.0.1",
+    "--port",
+    String(appiumPort),
+    "--log-level",
+    "info",
+    "--log-timestamp",
+    "--log-filters",
+    join(folder, "appium-log-filters.json"),
+    "--allow-insecure",
+    "uiautomator2:adb_shell",
+  ];
+}
+
 // Starts the sandbox's emulator (or finds it warm) and the Appium server, and answers where Appium
-// listens, the emulator, and how to stop Appium. Appium's own log goes to logs/appium.log when
-// `logs` names a folder.
-export async function startServers({ folder, logs = null, timeoutMs = STARTUP_TIMEOUT_MS }) {
+// listens, the emulator, and how to stop Appium. Appium's own log goes to
+// logsDirectory/appium.log when `logsDirectory` names a folder, and nowhere otherwise.
+export async function startServers({ folder, logsDirectory = null, timeoutMs = STARTUP_TIMEOUT_MS }) {
   const emulator = await warmEmulator();
   const appiumPort = await freePort();
-  const log = logs ? openSync(join(logs, "appium.log"), "a") : "ignore";
-  const appium = spawn(
-    process.execPath,
-    [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "info", "--log-timestamp", "--allow-insecure", "uiautomator2:adb_shell"],
-    { env: { ...emulator.env, APPIUM_HOME: folder }, stdio: ["ignore", log, log] },
-  );
+  const appium = spawnWithLog(process.execPath, appiumArguments({ folder, appiumPort }), { env: { ...emulator.env, APPIUM_HOME: folder } }, logsDirectory && join(logsDirectory, "appium.log"));
   const stop = () => appium.exitCode === null && appium.kill("SIGKILL");
   const deadline = Date.now() + timeoutMs;
   while (!(await answers(`http://127.0.0.1:${appiumPort}/status`))) {
@@ -367,9 +386,21 @@ export async function removeDownloads(emulator, names, adbTool = adb) {
 }
 
 // The device's log of warnings and errors (crashes, ANRs, the UiAutomator2 server's failures), its
-// last lines, written to `file`.
+// last lines, written to `file`; when adb cannot read it, `file` says why instead.
 export async function keepDeviceLog(emulator, file, adbTool = adb) {
-  await writeFile(file, await adbTool(emulator, ["logcat", "-d", "-t", "2000", "*:W"], { timeout: 15_000 }));
+  const log = await adbTool(emulator, ["logcat", "-d", "-t", "2000", "*:W"], { timeout: 15_000 }).catch((error) => `adb logcat failed: ${error.message}\n`);
+  await writeFile(file, log);
+}
+
+// Spawns a process with its stdout and stderr appended to `logFile`, or discarded when there is
+// none. The file is the child's: this process closes its own descriptor once the child has it.
+export function spawnWithLog(command, args, options, logFile, spawnProcess = spawn) {
+  const log = logFile ? openSync(logFile, "a") : "ignore";
+  try {
+    return spawnProcess(command, args, { ...options, stdio: ["ignore", log, log] });
+  } finally {
+    if (log !== "ignore") closeSync(log);
+  }
 }
 
 // Starts the servers at once, so they are up by the first `start`. `get` gives them: the same

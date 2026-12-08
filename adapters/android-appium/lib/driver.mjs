@@ -33,9 +33,11 @@ const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
-// The most scroll gestures a reveal makes, and how much of its area each one scrolls.
+// The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
+// goes on making them: half of a call's 30 s, so the click that follows still has time.
 const REVEAL_SWIPES = 20;
 const REVEAL_PERCENT = 0.75;
+const REVEAL_WITHIN_MS = 15_000;
 // What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
 const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
 // A drag's moves when the call names none, and how long they take together.
@@ -55,7 +57,7 @@ export function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, logs = null, actionTimeoutMs = ACTION_TIMEOUT_MS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
   let browser = null;
   let emulator = null;
   let target = null;
@@ -326,15 +328,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logs = 
   // in no scroll area. An XPath from an element reaches its ancestors only while
   // limitXPathContextScope is false, which makes UiAutomator2 dump the whole hierarchy for it, so
   // the setting is false for this query only: every other find from an element stays within it.
+  // The setting is set back even when a call fails, the one that changed it included (it may time
+  // out here after the device applied it); a failure to set it back then does not hide the first.
   async function scrollAreaOf(elementId) {
     const session = await running();
-    await bounded(session.updateSettings({ limitXPathContextScope: false }));
+    const scopeToElement = () => bounded(session.updateSettings({ limitXPathContextScope: true }));
+    let around;
     try {
-      const around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
-      return idOfFound(around.filter((each) => idOfFound(each) !== null).at(-1));
-    } finally {
-      await bounded(session.updateSettings({ limitXPathContextScope: true }));
+      await bounded(session.updateSettings({ limitXPathContextScope: false }));
+      around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
+    } catch (error) {
+      await scopeToElement().catch(() => {});
+      throw error;
     }
+    await scopeToElement();
+    return idOfFound(around.filter((each) => idOfFound(each) !== null).at(-1));
   }
 
   // The app's page source, kept with the evidence, for a reveal that finds the element in no
@@ -347,18 +355,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logs = 
 
   // Which way an area scrolls to bring a hidden element into view: toward the side of the area
   // the element lies past (a hidden element's bounds are clipped at the area's edge it lies beyond).
+  // An element within the area's bounds that does not show (under a bar the list scrolls beneath)
+  // is scrolled toward from the area's middle: down when its middle is below the area's, else up.
   function directionToward(element, area) {
     if (element.y >= area.y + area.height) return "down";
     if (element.y + element.height <= area.y) return "up";
     if (element.x >= area.x + area.width) return "right";
     if (element.x + element.width <= area.x) return "left";
-    return "down";
+    return element.y + element.height / 2 > area.y + area.height / 2 ? "down" : "up";
   }
 
   // UiAutomator2's scroll gesture on the element's own scroll area (scrollAreaOf), toward the
   // element, one gesture at a time until the element shows or the area answers it can scroll no
-  // more, at most REVEAL_SWIPES gestures. Each is one short call, so a reveal that fails leaves no
-  // scroll running on the device. The handle's element must then show, as itself.
+  // more, at most REVEAL_SWIPES gestures and none begun after revealWithinMs. Each is one short
+  // call, so a reveal that fails leaves no scroll running on the device. The handle's element must
+  // then show, as itself.
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
@@ -367,7 +378,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logs = 
     if (!areaId) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
     const direction = directionToward(await rectOf(elementId), await rectOf(areaId));
     const session = await running();
-    for (let gesture = 0; gesture < REVEAL_SWIPES; gesture += 1) {
+    const deadline = Date.now() + revealWithinMs;
+    for (let gesture = 0; gesture < REVEAL_SWIPES && (gesture === 0 || Date.now() < deadline); gesture += 1) {
       const more = await execute("mobile: scrollGesture", { elementId: areaId, direction, percent: REVEAL_PERCENT });
       if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true" || more === false) break;
     }
@@ -604,7 +616,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logs = 
       installedFrom = null;
       await servers.stop();
       // Read last, once Appium is down: reading the log drives nothing on the device.
-      if (emulator && logs) await host.keepDeviceLog(emulator, join(logs, "logcat.log")).catch(() => {});
+      if (emulator && logsDirectory) await host.keepDeviceLog(emulator, join(logsDirectory, "logcat.log")).catch(() => {});
     },
   };
 }

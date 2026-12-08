@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { androidEnvironment, androidSdk, appPid, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+import { fstatSync, readFileSync } from "node:fs";
+import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
 
 // An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
 // PATH), emulator/emulator and one system image.
@@ -94,6 +96,51 @@ test("the device's log of warnings and errors is kept from adb logcat", async ()
   await keepDeviceLog({ serial: "emulator-5554" }, file, async (_emulator, args) => (calls.push(args), "E AndroidRuntime: FATAL EXCEPTION\n"));
   assert.deepEqual(calls, [["logcat", "-d", "-t", "2000", "*:W"]]);
   assert.equal(await readFile(file, "utf8"), "E AndroidRuntime: FATAL EXCEPTION\n");
+});
+
+test("when adb cannot read the device's log, the file says why", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "logcat.log");
+  await keepDeviceLog({ serial: "emulator-5554" }, file, async () => {
+    throw new Error("device offline");
+  });
+  assert.equal(await readFile(file, "utf8"), "adb logcat failed: device offline\n");
+});
+
+// A log line through the adapter's filters the way Appium applies them (its
+// SecureValuesPreprocessor): each rule's pattern as a global RegExp, replaced by its replacer.
+const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
+const filters = JSON.parse(readFileSync(join(folder, "appium-log-filters.json"), "utf8"));
+const filtered = (line) => filters.reduce((text, rule) => text.replace(new RegExp(rule.pattern, "g"), rule.replacer), line);
+
+test("Appium starts on loopback with its log filtered of what is typed and the keys pressed", () => {
+  const args = appiumArguments({ folder, appiumPort: 4723 });
+  assert.deepEqual(args.slice(0, 6), [join(folder, "node_modules/appium/index.js"), "server", "--address", "127.0.0.1", "--port", "4723"]);
+  assert.equal(args[args.indexOf("--log-filters") + 1], join(folder, "appium-log-filters.json"));
+
+  assert.equal(filtered('--> POST /session/s/element/e/value {"text":"fake \\"secret\\"","value":["f","a"]}'), '--> POST /session/s/element/e/value {"text":"**SECURE**","value":["**SECURE**"]}');
+  assert.equal(
+    filtered('{"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"f"},{"type":"keyUp","value":"f"}]}]}'),
+    '{"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"**SECURE**"},{"type":"keyUp","value":"**SECURE**"}]}]}',
+  );
+  assert.equal(filtered('--> POST /session/s/element/e/value {"text":"fake text Appium short'), '--> POST /session/s/element/e/value {"text":"**SECURE**"', "a shortened body is filtered to its end");
+  const find = '--> POST /session/s/element {"using":"xpath","value":"//*[@text=\'Save\']"}';
+  assert.equal(filtered(find), find, "a find's query stays readable");
+});
+
+test("a process's output goes to its log file, appended, or nowhere; this process keeps no descriptor", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "appium.log");
+  const spawned = [];
+  const spawnProcess = (command, args, options) => (spawned.push([command, args, options]), { pid: 1 });
+  spawnWithLog("node", ["a"], { env: {} }, null, spawnProcess);
+  assert.deepEqual(spawned[0][2], { env: {}, stdio: ["ignore", "ignore", "ignore"] });
+  spawnWithLog("node", ["b"], { env: {} }, file, spawnProcess);
+  const [, out, err] = spawned[1][2].stdio;
+  assert.equal(out, err);
+  assert.throws(() => fstatSync(out), { code: "EBADF" }, "the descriptor is closed once the child has it");
+  assert.throws(() => spawnWithLog("node", ["c"], {}, file, () => {
+    throw new Error("spawn failed");
+  }), /spawn failed/);
+  assert.throws(() => fstatSync(out), { code: "EBADF" }, "and when the spawn fails");
 });
 
 test("the servers start once, early, and again after a start that failed", async () => {

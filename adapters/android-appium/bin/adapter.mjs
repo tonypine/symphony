@@ -1,7 +1,7 @@
 // android-appium: the UI driver protocol (priv/ui_driver/protocol.schema.json) on stdin and stdout,
 // driving an Android app on the sandbox's emulator through an Appium server and its UiAutomator2
 // driver, with WebdriverIO. Pictures go under $UI_EVIDENCE_DIR.
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,14 +26,16 @@ if (!evidenceDirectory) {
 }
 
 // The adapter's own logs (appium.log, and at close the device's logcat.log), one folder per adapter
-// process, under the evidence directory.
-mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
-const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
+// process, kept only when asked: when $UI_EVIDENCE_DIR/adapter-logs is already there, as the
+// conformance suite makes it. A QA run on a product never makes it, so what its tester typed and
+// its app logged is never kept there.
+const adapterLogs = join(evidenceDirectory, "adapter-logs");
+const logsDirectory = existsSync(adapterLogs) ? mkdtempSync(join(adapterLogs, `${new Date().toISOString().replaceAll(":", "")}-`)) : null;
 
 await serve({
   input: process.stdin,
   output: process.stdout,
   identity: { adapter: capabilities.adapter, version: `${ownVersion} (appium ${appiumVersion}, uiautomator2 ${uiautomator2Version})`, capabilities },
-  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs })), remote, evidenceDirectory, host, logs }),
+  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logsDirectory })), remote, evidenceDirectory, host, logsDirectory }),
 });
 process.exit(0);

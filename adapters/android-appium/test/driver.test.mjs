@@ -85,11 +85,15 @@ function fakeSession(world) {
     findElementsFromElement: async (elementId, using, value) => {
       if (using !== "xpath") return [];
       world.wholeHierarchyFinds += world.settings.limitXPathContextScope === false ? 1 : 0;
+      if (world.findsFromElementFail) throw new Error("the UiAutomator2 server is gone");
       return world.settings.limitXPathContextScope === false || !value.startsWith("ancestor::") ? findByXPathAll(world, value, elementNode(world, elementId)) : [];
     },
+    // `settingsFail` names the setting's values whose change the device applies and then fails to
+    // answer, as a call that times out after the device acted.
     updateSettings: async (settings) => {
       world.settingsChanged.push(settings);
       if (!world.settingsIgnored) Object.assign(world.settings, settings);
+      if (world.settingsFail.includes(settings.limitXPathContextScope)) throw new Error(`no answer to limitXPathContextScope: ${settings.limitXPathContextScope}`);
     },
     getElementAttribute: async (elementId, name) => {
       world.elementReads += 1;
@@ -110,9 +114,9 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ logs = null } = {}) {
+async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, wholeHierarchyFinds: 0, deviceLogs: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -146,7 +150,7 @@ async function fixture({ logs = null } = {}) {
     world.running = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, logs, actionTimeoutMs: 200 });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs });
   return { driver, world, evidenceDirectory };
 }
 
@@ -400,6 +404,48 @@ test("a reveal that never shows the element makes at most 20 gestures: not_found
   assert.equal(gesturesOf(world).length, 20);
 });
 
+test("a reveal makes no gesture begun after its time is up: not_found, not a wait", async () => {
+  const { driver, world } = await fixture({ revealWithinMs: 0 });
+  world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.executed = [];
+  scrollShowing(world);
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found");
+  assert.equal(gesturesOf(world).length, 1);
+});
+
+test("a hidden row within the list's bounds is scrolled toward from the list's middle", async () => {
+  for (const [bounds, direction] of [
+    ['bounds="[42,900][1038,1000]" displayed="false"', "down"],
+    ['bounds="[42,420][1038,500]" displayed="false"', "up"],
+  ]) {
+    const { driver, world } = await fixture();
+    world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', bounds);
+    await driver.start({ target });
+    const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+    world.executed = [];
+    world.answers["mobile: scrollGesture"] = () => ((world.source = world.source.replace(bounds, bounds.replace('"false"', '"true"'))), true);
+    await driver.scroll({ reveal: last.handle });
+    assert.deepEqual(gesturesOf(world), [["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction, percent: 0.75 }]]);
+  }
+});
+
+test("a reveal whose query fails, or whose setting change gets no answer, still sets the setting back", async () => {
+  for (const fail of [(world) => (world.settingsFail = [false]), (world) => (world.findsFromElementFail = true), (world) => ((world.findsFromElementFail = true), (world.settingsFail = [true]))]) {
+    const { driver, world } = await fixture();
+    world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+    await driver.start({ target });
+    const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+    world.executed = [];
+    fail(world);
+    await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => /no answer to limitXPathContextScope: false|the UiAutomator2 server is gone/.test(error.message));
+    assert.deepEqual(world.settingsChanged.at(-1), { limitXPathContextScope: true }, "the setting is set back");
+    assert.equal(world.settings.limitXPathContextScope, true);
+    assert.deepEqual(gesturesOf(world), []);
+  }
+});
+
 test("an element in no scroll area that does not show cannot be revealed", async () => {
   const { driver, world } = await fixture();
   world.source = SOURCE.replace('content-desc="" bounds="[42,42][300,168]" displayed="true"', 'content-desc="" bounds="[0,0][0,0]" displayed="false"');
@@ -548,7 +594,7 @@ test("close ends the app and the session and stops Appium, leaving the emulator 
 });
 
 test("close keeps the device's log in the adapter's logs folder", async () => {
-  const { driver, world } = await fixture({ logs: "/logs/adapter" });
+  const { driver, world } = await fixture({ logsDirectory: "/logs/adapter" });
   await driver.close();
   assert.deepEqual(world.deviceLogs, [], "before a start there is no emulator to read");
   await driver.start({ target });
