@@ -1147,8 +1147,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp send_merging_ci_wait(_recipient, _issue, _wait), do: :ok
 
-  defp merging_state?(state_name) when is_binary(state_name), do: normalize_issue_state(state_name) == "merging"
-  defp merging_state?(_state_name), do: false
+  defp merging_state?(state_name), do: normalize_issue_state(state_name) == "merging"
 
   # The head the run's workspace holds; tests stand in for git with `workspace_head_reader`.
   defp read_workspace_head(workspace, worker_host, opts) do
