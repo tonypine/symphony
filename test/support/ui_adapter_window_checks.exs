@@ -285,9 +285,16 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   defp text_of(%Element{text: text, name: name}), do: text || name || ""
 
+  # Every text that shows, of the first `Protocol.find_limit/0` texts: only on a pad with fewer
+  # texts than that (the drag pad), where a label is read by its pattern rather than its words.
   defp texts(session), do: session |> found(%{"role" => "text"}) |> Enum.filter(&(:visible in &1.states))
 
-  defp text_element(session, wanted), do: Enum.find(texts(session), &(text_of(&1) == wanted))
+  # A text by its words, through the platform's own query: a find answers only its first
+  # `Protocol.find_limit/0` matches, so listing every text and picking one misses a row past them,
+  # and on macOS it reads each of those texts' attributes besides.
+  defp text_element(session, wanted) do
+    session |> found(%{"role" => "text", "text" => wanted}) |> Enum.find(&(:visible in &1.states and text_of(&1) == wanted))
+  end
 
   defp text_element!(session, wanted), do: text_element(session, wanted) || flunk("no #{inspect(wanted)} shows")
 
@@ -299,7 +306,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   end
 
   defp wait_text!(session, wanted) do
-    settle!(fn -> text_shown?(session, wanted) end, "#{inspect(wanted)} never showed; the texts: #{inspect(Enum.map(texts(session), &text_of/1))}")
+    settle!(fn -> text_shown?(session, wanted) end, "#{inspect(wanted)} never showed")
   end
 
   defp window?(session, title), do: found(session, %{"role" => "window", "name" => title}) != []
