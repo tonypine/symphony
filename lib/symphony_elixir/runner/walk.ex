@@ -95,7 +95,7 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   # The walk runs in a task, so a stop ends it wherever it is: in a turn, a command or a wait.
-  defp supervise(task, step_id, context) do
+  defp supervise(%Task{ref: ref} = task, step_id, context) do
     receive do
       {__MODULE__, :at_step, id} ->
         supervise(task, id, context)
@@ -110,7 +110,7 @@ defmodule SymphonyElixir.Runner.Walk do
         report_finished(context, "stopped", nil)
         {:stopped, step_id}
 
-      {ref, result} when ref == task.ref ->
+      {^ref, result} ->
         Process.demonitor(ref, [:flush])
         finish(result, context)
     end

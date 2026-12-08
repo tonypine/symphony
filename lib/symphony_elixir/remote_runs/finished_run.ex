@@ -49,8 +49,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @typedoc """
   The run whose end is decided: its ticket, whether its list ends on `handoff`, its `run.finished`
-  payload and, for a run that waits already, when its wait started (`since`) and on what (`reason`,
-  `head`).
+  payload and, for a run that waits already, when its wait started (`since`), on what (`reason`,
+  `head`) and what ends it (`ends_on`).
   """
   @type finished :: %{
           required(:run_id) => String.t(),
@@ -61,6 +61,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
           optional(:since) => DateTime.t(),
           optional(:reason) => String.t(),
           optional(:head) => String.t(),
+          optional(:ends_on) => String.t() | nil,
           optional(:owed_note) => String.t()
         }
 

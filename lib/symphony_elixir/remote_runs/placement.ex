@@ -37,7 +37,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   when no enrolled host that still reports takes runs of the kind, `:no_free_slot` when every one
   is full. Option: `now` (the time host reports are measured against, now by default).
   """
-  @spec pick(%{issue_id: String.t()}, host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
+  @spec pick(%{required(:issue_id) => String.t(), optional(atom()) => term()}, host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     hosts = Enum.filter(Infrastructure.list_hosts(), &(takes?(&1, host_kind) and reporting?(&1, reported_since)))

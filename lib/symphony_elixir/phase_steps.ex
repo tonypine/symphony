@@ -175,7 +175,7 @@ defmodule SymphonyElixir.PhaseSteps do
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
   the merge conflict it was sent for (`pr_conflict`) and its pull request (`pr_url`), which the
-  failed-check step reads.
+  failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
           required(:repo_key) => String.t(),
@@ -201,7 +201,16 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:failed_check_opts) => keyword(),
           optional(:manifest) => RepoManifest.t() | nil,
           optional(:host) => :linux | :macos | nil,
-          optional(:last_failures) => [String.t()]
+          optional(:last_failures) => [String.t()],
+          optional(atom()) => term()
+        }
+
+  @typedoc "What `changes/1` reads: the workspace, its base branch and the command runner."
+  @type changes_context :: %{
+          required(:workspace) => Path.t(),
+          optional(:base_branch) => String.t() | nil,
+          optional(:command_runner) => (String.t(), map(), pos_integer() -> runner_result()),
+          optional(atom()) => term()
         }
 
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
@@ -266,7 +275,7 @@ defmodule SymphonyElixir.PhaseSteps do
   (`WindowTests.manifest_path/0`) and its GitHub workflow files (`.github/workflows`), each as YAML
   reads it; one YAML can't read is left out. A workspace git can't read changed nothing.
   """
-  @spec changes(context()) :: changes()
+  @spec changes(changes_context()) :: changes()
   def changes(context) do
     env = %{"SYMPHONY_BASE_BRANCH" => Map.get(context, :base_branch) || "main", "SYMPHONY_WINDOW_TESTS" => WindowTests.manifest_path()}
 
