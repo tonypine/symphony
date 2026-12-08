@@ -62,6 +62,11 @@ const DRAG_STEPS = 30;
 const DRAG_MOVE_MS = 10;
 // The shortest pointer move XCTest takes: it refuses "events that last 1ms or less".
 const SHORTEST_MOVE_MS = 2;
+// A pause after each move. A move leaves an event at its end, at its offset in seconds plus its
+// duration, and XCTest refuses an event that starts before it; WebDriverAgentMac counts offsets in
+// ms, so the next move starts at exactly that end, which floating point can put just past it
+// (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
+const MOVE_GAP = { type: "pause", duration: 1 };
 // An edge scroll scrolls a page at a time until the content stays where it is twice running.
 const EDGE_ROUNDS = 40;
 const EDGE_STILL = 2;
@@ -657,11 +662,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const start = await pointOf(from);
       const end = await pointOf(to);
       const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
+      const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
       const actions = [
-        { type: "pointerMove", duration: SHORTEST_MOVE_MS, origin: "viewport", ...at(0) },
+        ...moveTo(0, SHORTEST_MOVE_MS),
         { type: "pointerDown", button: 0 },
         { type: "pause", duration: holdMs },
-        ...Array.from({ length: steps }, (_each, step) => ({ type: "pointerMove", duration: DRAG_MOVE_MS, origin: "viewport", ...at((step + 1) / steps) })),
+        ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
         { type: "pointerUp", button: 0 },
       ];
       await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));

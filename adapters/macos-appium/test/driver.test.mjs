@@ -32,6 +32,30 @@ function findByXPath(world, query) {
   return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
 }
 
+// Refuses pointer actions as XCTest refused them on ci-macos. A move of 1 ms or less fails
+// "duration > 0.001". A move leaves an event at its end, its offset in seconds plus its duration
+// (WebDriverAgentMac counts offsets in ms and turns each into seconds), and an event that starts
+// before the last one fails "decreasing offsets": 0.152 + 0.010 is past 0.162 in floating point.
+function refuseAsXCTest(items) {
+  let offsetMs = 0;
+  let lastEventAt = 0;
+  for (const item of items) {
+    if (item.type === "pause") {
+      offsetMs += item.duration ?? 0;
+      continue;
+    }
+    const startsAt = offsetMs / 1000;
+    if (startsAt < lastEventAt) throw new Error(`Events cannot be added to paths with decreasing offsets (new event at ${startsAt}s)`);
+    if (item.type !== "pointerMove") {
+      lastEventAt = startsAt;
+      continue;
+    }
+    if (!(item.duration > 1)) throw new Error("Invalid parameter not satisfying: duration > 0.001");
+    lastEventAt = startsAt + item.duration / 1000;
+    offsetMs += item.duration;
+  }
+}
+
 // A WebdriverIO session stand-in, recording the Mac2 methods the driver executes.
 function fakeSession(world) {
   return {
@@ -44,10 +68,8 @@ function fakeSession(world) {
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    // XCTest refuses a pointer move of 1 ms or less ("duration > 0.001"), as it refused the drag on ci-macos.
     performActions: async (actions) => {
-      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration > 1))))
-        throw new Error("Invalid parameter not satisfying: duration > 0.001");
+      for (const source of actions) refuseAsXCTest(source.actions);
       world.executed.push(["actions", actions]);
     },
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
@@ -387,10 +409,12 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
-  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.deepEqual(actions.slice(0, 4), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pause", duration: 1 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
-  assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
-  assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });
+  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
+
+  // The holds the conformance cases asked for on ci-macos, where the moves' offsets clashed.
+  for (const hold of [150, 200]) assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: hold }), { via: "hid", moves: 30 });
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { point: { x: 150, y: 200 } }, steps: 4 }), { via: "hid", moves: 4 });
   const [, [{ actions: stepped }]] = world.executed.findLast(([method]) => method === "actions");
