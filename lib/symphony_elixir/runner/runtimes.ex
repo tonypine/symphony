@@ -6,8 +6,13 @@ defmodule SymphonyElixir.Runner.Runtimes do
   the host agent fills its runtime cache with it (`POST /run/runtime` on the agent socket,
   `SymphonyElixir.Runner.AgentSocket`), as it fills the manifest's runtimes before a run starts.
   The runner then refreshes the sandbox user's copy of the cache's version lists, installs the
-  runtime from the cache and makes it the user's global one (`mise use --global`), so the agent's
-  shell has it from its next command.
+  runtime from the cache and adds it to the agent's runtimes (`activate/1`), so the agent's shell
+  has it from its next command.
+
+  The agent's runtimes are the manifest's (`SymphonyElixir.Runner.Prepare` activates them) and the
+  ones added: Claude Code sources its env file (`CLAUDE_ENV_FILE`, `env_file/0`) before each of the
+  agent's commands, and the file puts them on the command's PATH (`mise env`). Neither mise's shims
+  nor its global config serve: both are the image's, root's.
 
   The answer tells the agent to declare the runtime in the manifest's toolchain in its change, so
   the next run of the repository has it from its start.
@@ -37,6 +42,34 @@ defmodule SymphonyElixir.Runner.Runtimes do
       }
     }
   }
+
+  @doc "The file Claude Code sources before each of the agent's commands (`CLAUDE_ENV_FILE`)."
+  @spec env_file() :: Path.t()
+  def env_file, do: Path.join([System.user_home!(), ".config", "symphony", "runtimes.sh"])
+
+  @doc """
+  Adds `runtimes` (name -> version) to the agent's runtimes: its env file puts every one of them on
+  the PATH of each of its commands from the next.
+  """
+  @spec activate(%{optional(String.t()) => String.t()}) :: :ok | {:error, String.t()}
+  def activate(runtimes) do
+    file = env_file()
+    known = Path.rootname(file) <> ".json"
+    all = Map.merge(read_runtimes(known), runtimes)
+    tools = all |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
+
+    with :ok <- File.mkdir_p(Path.dirname(file)),
+         :ok <- File.write(known, Jason.encode!(all)),
+         :ok <- File.write(file, ~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]) do
+      :ok
+    else
+      {:error, reason} -> {:error, "the agent's runtimes could not be written: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp read_runtimes(known) do
+    with {:ok, body} <- File.read(known), {:ok, %{} = runtimes} <- Jason.decode(body), do: runtimes, else: (_none -> %{})
+  end
 
   @type command_runner :: (String.t(), Path.t(), timeout() -> {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()})
 
@@ -79,15 +112,21 @@ defmodule SymphonyElixir.Runner.Runtimes do
   end
 
   defp activate(runner, workspace, tool) do
-    command =
-      ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; ) <>
-        "mise install #{tool} && mise use --global #{tool}"
+    command = ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; mise install #{tool})
 
     case runner.(command, workspace, @fill_timeout_ms) do
-      {:ok, {_output, 0}} -> :ok
-      {:ok, {output, status}} -> {:error, "mise could not install #{tool} from the host's cache (exit #{status}): #{String.trim(output)}"}
-      {:timeout, output} -> {:error, "mise did not install #{tool} in time: #{String.trim(output)}"}
-      {:error, reason} -> {:error, "mise could not run: #{inspect(reason)}"}
+      {:ok, {_output, 0}} ->
+        [name, version] = String.split(tool, "@", parts: 2)
+        activate(%{name => version})
+
+      {:ok, {output, status}} ->
+        {:error, "mise could not install #{tool} from the host's cache (exit #{status}): #{String.trim(output)}"}
+
+      {:timeout, output} ->
+        {:error, "mise did not install #{tool} in time: #{String.trim(output)}"}
+
+      {:error, reason} ->
+        {:error, "mise could not run: #{inspect(reason)}"}
     end
   end
 

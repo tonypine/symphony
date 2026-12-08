@@ -72,7 +72,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       secrets: secret_reader(spec),
       settings: harness_settings(),
       run_profile: run_profile(spec["agent"]),
-      credential_variables: List.wrap(spec["credentials"])
+      credential_variables: List.wrap(spec["credentials"]),
+      extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
     ] ++ runner_tools(Keyword.get(options, :ui_sessions), Keyword.get(options, :agent_socket), Keyword.get(options, :workspace))
   end
 
