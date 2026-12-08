@@ -66,6 +66,12 @@ type Driver struct {
 	Arch string
 	// Log gets why the host offers no Android emulator (kvmOffer), when that changes.
 	Log *log.Logger
+	// DockerSocket is the Docker daemon's socket the run image is pulled through (PullImage):
+	// DOCKER_HOST's Unix socket, else DefaultDockerSocket, when empty.
+	DockerSocket string
+	// PullStall is how long a run image pull may go without progress before it is cancelled
+	// (download.StallTimeout when zero).
+	PullStall time.Duration
 
 	platformMu sync.Mutex
 	platform   string
@@ -380,8 +386,9 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 
 // runnerScript puts the release's bin/ ($1), then Claude Code's ($2), first on the image's PATH, so
 // symphony_runner and claude are on it for the runner and what it starts (the image holds no Claude
-// Code), and runs the runner with the rest of the arguments.
-const runnerScript = `release="$1"; claude="$2"; shift 2; PATH="$release/bin:$claude/bin:$PATH"; export PATH; exec symphony_runner "$@"`
+// Code), turns Claude Code's own updater off (the version is Symphony's pin, read-only), and runs
+// the runner with the rest of the arguments.
+const runnerScript = `release="$1"; claude="$2"; shift 2; PATH="$release/bin:$claude/bin:$PATH"; DISABLE_AUTOUPDATER=1; export PATH DISABLE_AUTOUPDATER; exec symphony_runner "$@"`
 
 // PruneImages removes the run images (RunImageRepository) no container uses and keep does not name:
 // a host keeps only the images its sandboxes run.

@@ -2,11 +2,18 @@ package docker
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/download"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -66,34 +73,98 @@ func (d *Driver) HasImage(ctx context.Context, image string) (bool, error) {
 	return err == nil, err
 }
 
-// PullImage pulls image from its registry, logged in with credential under a Docker config of its
-// own: a folder only root reads, made for this pull and removed after it, whatever came of it. The
-// token reaches docker on its standard input only: never on a command line, in the agent's own
-// Docker config or in a log.
+// DefaultDockerSocket is where the Docker daemon listens when DOCKER_HOST names no Unix socket.
+const DefaultDockerSocket = "/var/run/docker.sock"
+
+// maxDaemonRefusal bounds what is read of the daemon's refusal of a pull.
+const maxDaemonRefusal = 64 << 10
+
+// PullImage pulls image from its registry with credential, through the Docker daemon's Engine API
+// (POST /images/create) on its socket (DockerSocket): the credential travels in the request's
+// X-Registry-Auth header only, so it is never on a command line, in a file or in a credential
+// store. The pull is bounded by its progress, not by a timeout: the daemon streams a progress
+// message per chunk it downloads and extracts, and the pull is cancelled once none came for
+// PullStall (download.StallTimeout when zero), so nothing waiting on it waits forever.
 func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox.RegistryCredential) error {
 	if err := checkImage(image); err != nil {
 		return err
 	}
-	if credential.Username == "" || credential.Token == "" || strings.HasPrefix(credential.Username, "-") {
+	if credential.Username == "" || credential.Token == "" {
 		return errors.New("the image pull credential is incomplete")
 	}
-	registry, _, _ := strings.Cut(image, "/")
-	config, err := os.MkdirTemp("", "symphony-pull-*")
+	socket, err := d.dockerSocket()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(config)
-	if err := os.Chmod(config, 0o700); err != nil {
+	registry, _, _ := strings.Cut(image, "/")
+	auth, err := json.Marshal(map[string]string{"username": credential.Username, "password": credential.Token, "serveraddress": registry})
+	if err != nil {
 		return err
 	}
-	env := append(clientEnv([]string{"DOCKER_CONFIG"}), "DOCKER_CONFIG="+config)
-	if _, err := run(ctx, env, []byte(credential.Token), "login", registry, "--username", credential.Username, "--password-stdin"); err != nil {
-		return fmt.Errorf("logging in to %s: %w", registry, err)
-	}
-	if _, err := run(ctx, env, nil, "pull", image); err != nil {
+	repository, tag := image[:strings.LastIndex(image, ":")], image[strings.LastIndex(image, ":")+1:]
+	address := "http://docker/images/create?" + url.Values{"fromImage": {repository}, "tag": {tag}}.Encode()
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "unix", socket)
+	}}}
+	defer client.CloseIdleConnections()
+	err = download.Guarded(ctx, d.PullStall, "the pull of "+image, func(ctx context.Context, moved func()) error {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, nil)
+		if err != nil {
+			return err
+		}
+		request.Header.Set("X-Registry-Auth", base64.URLEncoding.EncodeToString(auth))
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			var refusal struct {
+				Message string `json:"message"`
+			}
+			body, _ := io.ReadAll(io.LimitReader(response.Body, maxDaemonRefusal))
+			if json.Unmarshal(body, &refusal) != nil || refusal.Message == "" {
+				refusal.Message = strings.TrimSpace(string(body))
+			}
+			return fmt.Errorf("the Docker daemon answered %d: %s", response.StatusCode, refusal.Message)
+		}
+		progress := json.NewDecoder(download.Progress{Reader: response.Body, Moved: moved})
+		for {
+			var message struct {
+				Error string `json:"error"`
+			}
+			if err := progress.Decode(&message); errors.Is(err, io.EOF) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if message.Error != "" {
+				return errors.New(message.Error)
+			}
+		}
+	})
+	if err != nil {
 		return fmt.Errorf("pulling %s: %w", image, err)
 	}
 	return nil
+}
+
+// dockerSocket is the Docker daemon's socket: DockerSocket, else DOCKER_HOST's unix:// path, else
+// DefaultDockerSocket. A DOCKER_HOST that is not a Unix socket is refused: the pull speaks to the
+// local daemon only.
+func (d *Driver) dockerSocket() (string, error) {
+	if d.DockerSocket != "" {
+		return d.DockerSocket, nil
+	}
+	host := os.Getenv("DOCKER_HOST")
+	if host == "" {
+		return DefaultDockerSocket, nil
+	}
+	if path, ok := strings.CutPrefix(host, "unix://"); ok && path != "" {
+		return path, nil
+	}
+	return "", fmt.Errorf("DOCKER_HOST %q is not a Unix socket: the run image is pulled from the local Docker daemon only", host)
 }
 
 // checkImage refuses an image that is not a run image: the credential is for that package alone.

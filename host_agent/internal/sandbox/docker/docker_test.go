@@ -85,16 +85,7 @@ run)
   [ -n "$FAKE_SERVICE_HEALTH" ] && echo "$FAKE_SERVICE_HEALTH" > "$state/health-$name"
   exit 0 ;;
 version) [ -n "$FAKE_DAEMON_ARCH" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo "$FAKE_DAEMON_ARCH"; exit 0 ;;
-login)
-  # A login keeps its Docker config folder, its mode, and what came on stdin; it writes its auth there.
-  [ -n "$FAKE_LOGIN_FAILS" ] && { echo "Error response from daemon: unauthorized" >&2; exit 1; }
-  echo "$DOCKER_CONFIG" > "$state/login-config"
-  stat -f %Lp "$DOCKER_CONFIG" > "$state/login-mode" 2>/dev/null || stat -c %a "$DOCKER_CONFIG" > "$state/login-mode"
-  cat > "$state/login-stdin"
-  echo '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
-  exit 0 ;;
 pull)
-  [ -n "$DOCKER_CONFIG" ] && [ -f "$DOCKER_CONFIG/config.json" ] && echo "$DOCKER_CONFIG" > "$state/pull-config"
   [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
   [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
   touch "$state/image-$(echo "$last" | tr / _)"; exit 0 ;;
