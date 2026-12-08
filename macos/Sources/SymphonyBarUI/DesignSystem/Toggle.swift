@@ -9,6 +9,8 @@ import SymphonyBarCore
 /// the accent track while on, the white knob at its end; the strong edge (or the brighter accent) under the pointer,
 /// the knob stretched toward where it will go while pressed, the focus ring, and the whole at 45 % while off.
 public struct SwitchFace: View {
+    public var componentName = "switch-face"
+
     let on: Bool
     var state: DesignTokens.Interaction
     let reduceMotion: Bool
@@ -19,7 +21,9 @@ public struct SwitchFace: View {
         self.reduceMotion = reduceMotion
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.Switch.self
         let hovered = state.hovered && !state.disabled
         let pressed = state.pressed && !state.disabled
@@ -56,10 +60,14 @@ public struct SwitchFace: View {
     }
 }
 
+extension SwitchFace: NamedComponent {}
+
 /// The switch on its own: a click or Space flips it, and the change applies at once. VoiceOver reads it as a switch
 /// with its label and "on" or "off". It is off while the view is disabled (as a `SettingsRow` with a reason turns it
 /// off). `drawnAs` draws it still in a state, for the Component Gallery.
 public struct DirectorSwitch: View {
+    public var componentName = "director-switch"
+
     let label: String?
     @Binding var isOn: Bool
     var drawnAs: DesignTokens.Interaction?
@@ -84,7 +92,9 @@ public struct DirectorSwitch: View {
         return state
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         SwitchFace(on: isOn, state: state, reduceMotion: reduceMotion)
             .contentShape(Capsule())
             .onHover { hovered = $0 }
@@ -117,10 +127,14 @@ public struct DirectorSwitch: View {
     }
 }
 
+extension DirectorSwitch: NamedComponent {}
+
 /// The catalog's Toggle: a `SettingsRow` of the label, the line that says what being on does, and the switch. With
 /// `disabledReason` the setting is off and the reason replaces the effect line. VoiceOver reads "Notify me about new
 /// questions, on", with the effect as its help.
 public struct DirectorToggle: View {
+    public var componentName = "director-toggle"
+
     let label: String
     @Binding var isOn: Bool
     var effect: String?
@@ -138,9 +152,13 @@ public struct DirectorToggle: View {
         self.drawnAs = drawnAs
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         SettingsRow(label, help: effect, disabledReason: disabledReason) {
             DirectorSwitch(label, isOn: $isOn, drawnAs: drawnAs)
         }
     }
 }
+
+extension DirectorToggle: NamedComponent {}

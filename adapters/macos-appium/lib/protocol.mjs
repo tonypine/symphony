@@ -1,0 +1,123 @@
+// The UI driver protocol on a byte stream: JSON-RPC 2.0, one object per line. Requests are answered
+// one at a time, in the order they came, so an answer never overtakes the one before it; only
+// hello, status and stop are answered at once, beside the call in progress (AT_ONCE).
+// A tool the adapter declares unsupported (capabilities.json) answers gap with its reason and never
+// reaches the driver.
+import { createInterface } from "node:readline";
+import { AdapterError, errorObject } from "./errors.mjs";
+
+export const PROTOCOL = 1;
+
+// Each method's QA tool (protocol.schema.json, methods).
+export const TOOLS = {
+  start: "ui_start_app",
+  stop: "ui_stop_app",
+  status: "ui_app_status",
+  open: "ui_open",
+  look: "ui_look",
+  find: "ui_find",
+  click: "ui_click",
+  type: "ui_type",
+  key: "ui_key",
+  scroll: "ui_scroll",
+  read: "ui_read",
+  drag: "ui_drag",
+  hover: "ui_hover",
+  context_menu: "ui_context_menu",
+  resize: "ui_resize",
+  appearance: "ui_appearance",
+  device: "ui_device",
+  catalog_list: "ui_catalog_list",
+  requests: "ui_requests",
+  logs: "ui_logs",
+  relaunch: "ui_relaunch",
+  install: "ui_install",
+  menu_bar: "ui_menu_bar",
+  sample: "ui_sample",
+};
+
+// The tools a request asks for: its method's, and each variant its params name.
+export function toolsOf(method, params = {}) {
+  const tools = [TOOLS[method]];
+  if (method === "look" && "crop" in params) tools.push("ui_look.crop");
+  if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
+  if (method === "open" && "component" in params) tools.push("ui_open.catalog");
+  return tools;
+}
+
+// The reason the first unsupported tool of a request gives, or null.
+export function gapReason(capabilities, method, params) {
+  for (const tool of toolsOf(method, params)) {
+    const declaration = capabilities.tools[tool];
+    if (declaration?.status === "unsupported") return declaration.reason;
+  }
+  return null;
+}
+
+// Answers one request: hello from the adapter's identity, every other method from the driver.
+export async function answer({ identity, driver }, request) {
+  const { method, params = {} } = request;
+
+  if (method === "hello") return { protocol: PROTOCOL, ...identity };
+  if (!(method in TOOLS)) throw new AdapterError("invalid_params", `${method} is not a method of the protocol`);
+
+  const reason = gapReason(identity.capabilities, method, params);
+  if (reason !== null) throw new AdapterError("gap", reason);
+  return driver[method](params);
+}
+
+// The methods answered as soon as they come, beside the call in progress: whether the app answers
+// and stopping it must work while a call waits on a page that never yields.
+const AT_ONCE = new Set(["hello", "status", "stop"]);
+// How long the calls in progress have to answer once input ends and the driver is closed.
+const CLOSE_GRACE_MS = 5_000;
+
+// Serves the protocol on input and output until input ends; then stops the driver at once, so a
+// stuck call never keeps the browser (or this process) alive after the session.
+export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GRACE_MS }) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let queue = Promise.resolve();
+  const atOnce = new Set();
+
+  const send = (frame) => output.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+
+  lines.on("line", (line) => {
+    const request = parse(line);
+    if (request === null) return;
+    if (AT_ONCE.has(request.method)) {
+      const handled = handle(request).finally(() => atOnce.delete(handled));
+      atOnce.add(handled);
+    } else {
+      queue = queue.then(() => handle(request));
+    }
+  });
+
+  function parse(line) {
+    if (line.trim() === "") return null;
+    try {
+      const request = JSON.parse(line);
+      return Number.isInteger(request?.id) ? request : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function handle(request) {
+    try {
+      send({ id: request.id, result: await answer({ identity, driver }, request) });
+    } catch (error) {
+      send({ id: request.id, error: errorObject(error) });
+    }
+  }
+
+  return new Promise((resolve) => {
+    lines.on("close", async () => {
+      await Promise.resolve(driver.close?.()).catch(() => {});
+      let timer;
+      const grace = new Promise((graceOver) => (timer = setTimeout(graceOver, closeGraceMs)));
+      await Promise.race([Promise.allSettled([queue, ...atOnce]), grace]);
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}

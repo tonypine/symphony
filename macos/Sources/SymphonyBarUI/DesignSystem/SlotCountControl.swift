@@ -7,6 +7,8 @@ import SymphonyBarCore
 // adjustable element: "Slots, 3 slots", and Up and Down step it.
 
 public struct SlotCountControl: View {
+    public var componentName = "slot-count-control"
+
     @Binding var count: Int
 
     public init(count: Binding<Int>) {
@@ -29,7 +31,9 @@ public struct SlotCountControl: View {
         count = DesignTokens.HomeQueue.slots(count, step: step)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: 0) {
             stepButton("minus", help: "Fewer slots", step: -1)
@@ -69,6 +73,8 @@ public struct SlotCountControl: View {
         .accessibilityLabel(help)
     }
 }
+
+extension SlotCountControl: NamedComponent {}
 
 /// A step of the slot count: the glyph in the secondary colour; under the pointer primary on the hover surface; faded
 /// when off.

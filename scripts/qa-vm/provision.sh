@@ -34,6 +34,16 @@
 #     prints the rules.
 #   * The QA user's ~/.symphony-qa, where QA passes unpack and launch their app, is shared with
 #     symphony-desktop: QA passes run their app and driver in its desktop session.
+#   * The macOS UI adapter's host (adapters/macos-appium, Appium's Mac2 driver): Node 22 in mise's
+#     shared installs (/usr/local/share/mise, where the host agent finds the adapter's Node);
+#     WebDriverAgentMac built once, from the Mac2 driver the adapter pins, at
+#     /opt/symphony/wda-mac/<version> (never rebuilt, so its code signature, and the grant that
+#     names it, never change); the Accessibility grant in the system TCC database for its runner
+#     (WebDriverAgentRunner-Runner.app) and for Xcode Helper, each pinned to the binary's own
+#     designated requirement; and /var/db/symphony-agent/grants.json, the grants the host agent
+#     offers as capabilities (`accessibility-grant`, `automation-mode-grant`), so placement sends
+#     macOS UI sessions only to a host that has them. `--appium-mac2` runs this part alone, on a
+#     Mac that only runs the adapter (the CI VM ci-macos).
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
 # so a non-login SSH shell (the one the QA build and the QA host check run in) finds it. Running it
@@ -46,13 +56,14 @@
 #
 # Usage:
 #   scripts/qa-vm/provision.sh [--go-version 1.26] admin@<host>
+#   scripts/qa-vm/provision.sh --appium-mac2 admin@<host>
 #   scripts/qa-vm/provision.sh --desktop-pf-rules
 #
 # Exit status: 0 provisioned, 1 a step failed, 2 a bad argument, 3 the VM holds push credentials.
 set -eu
 
 usage() {
-  echo "usage: $0 [--go-version <major.minor[.patch]>] <user@host> | --desktop-pf-rules" >&2
+  echo "usage: $0 [--go-version <major.minor[.patch]> | --appium-mac2] <user@host> | --desktop-pf-rules" >&2
   exit 2
 }
 
@@ -151,6 +162,90 @@ desktop_user() {
   desktop_qa_folder "$user"
 }
 
+# The macOS UI adapter's host (adapters/macos-appium): Node, WebDriverAgentMac built once at a pinned
+# path, the Accessibility grants its runner and Xcode Helper need, and the grants file the host
+# agent offers as capabilities. Each step is skipped when it is already done.
+appium_mac2() {
+  # adapters/macos-appium/package.json pins appium-mac2-driver at this version, and its
+  # lib/host.mjs reads WebDriverAgentMac from this path.
+  mac2_version=5.3.0
+  wda=/opt/symphony/wda-mac/$mac2_version
+  node_major=22
+  mise_shared=/usr/local/share/mise
+
+  if ls -d "$mise_shared/installs/node/$node_major".* >/dev/null 2>&1; then
+    note_skipped "Node $node_major (mise shared)" "present"
+  else
+    [ -x /opt/homebrew/bin/mise ] || "$brew" install --quiet mise
+    sudo -n env MISE_DATA_DIR="$mise_shared" MISE_CACHE_DIR="$mise_shared/cache" /opt/homebrew/bin/mise install "node@$node_major" >/dev/null
+    sudo -n chmod -R go+rX "$mise_shared"
+    note_installed "Node $node_major (mise shared)"
+  fi
+  node_bin=$(ls -d "$mise_shared/installs/node/$node_major".*/bin | sort -V | tail -1)
+
+  runner_app="$wda/Build/Products/Debug/WebDriverAgentRunner-Runner.app"
+  if [ -d "$runner_app" ] && ls "$wda"/Build/Products/*.xctestrun >/dev/null 2>&1; then
+    note_skipped "WebDriverAgentMac $mac2_version" "built at $wda"
+  else
+    work=$(mktemp -d)
+    (cd "$work" && PATH="$node_bin:$PATH" npm pack --silent "appium-mac2-driver@$mac2_version" >/dev/null)
+    tar -xzf "$work/appium-mac2-driver-$mac2_version.tgz" -C "$work"
+    sudo -n mkdir -p "$wda"
+    sudo -n chown "$(id -un)" "$wda"
+    # Signed ad hoc, once: the grant below names this build's designated requirement.
+    xcodebuild build-for-testing -quiet \
+      -project "$work/package/WebDriverAgentMac/WebDriverAgentMac.xcodeproj" -scheme WebDriverAgentRunner \
+      -destination platform=macOS -derivedDataPath "$wda" \
+      CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO >/dev/null
+    rm -rf "$work" "$wda/Build/Intermediates.noindex" "$wda/Index.noindex"
+    sudo -n chown -R root:wheel "$wda"
+    sudo -n chmod -R go+rX "$wda"
+    note_installed "WebDriverAgentMac $mac2_version at $wda"
+  fi
+
+  helper="$(xcode-select -p)/../Applications/Xcode Helper.app"
+  granted=true
+  for app in "$runner_app" "$helper"; do
+    tcc_grant kTCCServiceAccessibility "$app" || granted=false
+  done
+
+  automation=false
+  if automationmodetool 2>/dev/null | grep -q 'does not require'; then automation=true; fi
+
+  grants="{\"accessibility\":$granted,\"automation-mode\":$automation}"
+  if [ "$(sudo -n cat /var/db/symphony-agent/grants.json 2>/dev/null)" = "$grants" ]; then
+    note_skipped "grants file" "$grants"
+  else
+    sudo -n mkdir -p /var/db/symphony-agent
+    printf '%s' "$grants" | sudo -n tee /var/db/symphony-agent/grants.json >/dev/null
+    sudo -n chmod 644 /var/db/symphony-agent/grants.json
+    note_installed "grants file $grants"
+  fi
+}
+
+# Grants <service> to the app at <path> in the system TCC database, pinned to the app's own
+# designated requirement (`codesign -d -r-`), so the grant holds only for that build. Fails (status
+# 1) when the database can't be written here.
+tcc_grant() {
+  service=$1
+  app=$2
+  tcc="/Library/Application Support/com.apple.TCC/TCC.db"
+  client=$(defaults read "$app/Contents/Info" CFBundleIdentifier)
+  requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
+  csreq_file=$(mktemp)
+  printf '%s\n' "$requirement" | csreq -r- -b "$csreq_file"
+  csreq=$(xxd -p "$csreq_file" | tr -d '\n')
+  rm -f "$csreq_file"
+  if sudo -n sqlite3 "$tcc" "SELECT 1 FROM access WHERE service = '$service' AND client = '$client' AND auth_value = 2 AND hex(csreq) = upper('$csreq')" 2>/dev/null | grep -q 1; then
+    note_skipped "$service for $client" "granted"
+  elif sudo -n sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$client', 0, 2, 4, 1, X'$csreq', 0, CAST(strftime('%s', 'now') AS INTEGER))" 2>/dev/null; then
+    note_installed "$service for $client"
+  else
+    echo "note: the system TCC database can't be written here (SIP); grant $service to $app by hand in System Settings"
+    return 1
+  fi
+}
+
 # symphony-desktop's pf anchor, loaded now and by a LaunchDaemon at every boot.
 desktop_network() {
   user=$1
@@ -207,6 +302,7 @@ desktop_qa_folder() {
 
 remote() {
   go_version=$1
+  only_appium_mac2=$2
   installed=""
   skipped=""
   note_installed() { installed="$installed $1"; echo "installed: $1"; }
@@ -237,6 +333,13 @@ remote() {
   export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
   export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
   sudo -n mkdir -p /usr/local/bin
+
+  if [ "$only_appium_mac2" = true ]; then
+    appium_mac2
+    echo "installed:${installed:- nothing}"
+    echo "skipped:${skipped:- nothing}"
+    return
+  fi
 
   # Links /usr/local/bin/<name> to <target> unless it already points there.
   link() {
@@ -326,6 +429,7 @@ remote() {
   fi
 
   desktop_user
+  appium_mac2
 
   echo "installed:${installed:- nothing}"
   echo "skipped:${skipped:- nothing}"
@@ -340,16 +444,18 @@ if [ "${1:-}" = "--desktop-pf-rules" ]; then
 fi
 
 if [ "${1:-}" = "--remote" ]; then
-  [ $# -eq 2 ] || usage
+  [ $# -eq 3 ] || usage
   # The rest of this script is still on stdin, so nothing it runs may read stdin.
-  remote "$2" < /dev/null
+  remote "$2" "$3" < /dev/null
   exit 0
 fi
 
 go_version=1.26
+only_appium_mac2=false
 while [ $# -gt 1 ]; do
   case "$1" in
     --go-version) [ $# -ge 3 ] || usage; go_version=$2; shift 2 ;;
+    --appium-mac2) only_appium_mac2=true; shift ;;
     *) usage ;;
   esac
 done
@@ -360,7 +466,13 @@ valid_go_version "$go_version" || { echo "error: --go-version takes a Go release
 
 ssh_opts="-o ForwardAgent=no -o ClearAllForwardings=yes"
 # shellcheck disable=SC2086
-ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" < "$0"
+ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$only_appium_mac2" < "$0"
+
+if [ "$only_appium_mac2" = true ]; then
+  # shellcheck disable=SC2086
+  ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-agent/grants.json; echo'
+  exit 0
+fi
 
 # A fresh SSH session, so the versions come from the PATH a non-login shell gets.
 echo "symphony-qa-provision:begin host=$host"

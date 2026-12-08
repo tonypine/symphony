@@ -9,6 +9,8 @@ import SymphonyBarCore
 /// a `summary`, the one line of what the page shows: on its own line under the controls on a laptop, right aligned
 /// beside them from `DesignTokens.ControlBar.summaryBesideWidth` (a desktop) when the line holds both.
 public struct ControlBar<Narrow: View, Act: View>: View {
+    public var componentName = "control-bar"
+
     let label: String
     let summary: String?
     let narrow: Narrow
@@ -24,7 +26,9 @@ public struct ControlBar<Narrow: View, Act: View>: View {
         self.act = act()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.ControlBar.self
         let shape = RoundedRectangle(cornerRadius: bar.radius, style: .continuous)
         Group {
@@ -82,6 +86,8 @@ public struct ControlBar<Narrow: View, Act: View>: View {
             .accessibilityLabel("Showing \(summary)")
     }
 }
+
+extension ControlBar: NamedComponent {}
 
 extension ControlBar where Act == EmptyView {
     /// A bar whose controls all narrow the page.

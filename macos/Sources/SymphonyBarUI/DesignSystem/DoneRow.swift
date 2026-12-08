@@ -32,6 +32,8 @@ public struct DoneRowModel: Equatable, Identifiable {
 }
 
 public struct DoneRow: View {
+    public var componentName = "done-row"
+
     /// The cells after the title, chosen by the place that draws the row.
     public struct Cells: OptionSet, Hashable {
         public let rawValue: Int
@@ -112,7 +114,9 @@ public struct DoneRow: View {
         return parts
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
         HStack(spacing: queue.rowPartGap) {
@@ -242,3 +246,5 @@ public struct DoneRow: View {
         .fixedSize()
     }
 }
+
+extension DoneRow: NamedComponent {}

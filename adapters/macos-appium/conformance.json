@@ -1,0 +1,8 @@
+{
+  "fixtures": {
+    "main": {
+      "target": { "bundle_id": "com.tonypine.symphony.qa-fixture", "launch_arguments": ["-QaFixturePad", "conformance"] },
+      "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" }
+    }
+  }
+}

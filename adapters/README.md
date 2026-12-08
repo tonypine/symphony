@@ -76,6 +76,22 @@ mix ui_adapters.conformance <name>
 The template passes `hello` and fails on the core verbs: the suite catches an empty adapter. The
 adapter is done when the whole suite passes.
 
+`macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
+`qa-fixture://home` and `qa-fixture://other`), built and registered with Launch Services on a Mac
+provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
+`/opt/symphony/wda-mac/<version>`, Automation Mode without a password, the Accessibility grant), on
+the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
+
+## A desktop adapter on a host
+
+An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as that desktop's user,
+`symphony-desktop`, in a long-lived desktop session (`host_agent/internal/desktop`): refused while
+anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
+pass's sessions) until its last session closes, crashes or the run stops. What it writes under
+`UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
+(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as a
+capability (`accessibility-grant`), so placement sends the run only where its adapter's grants are.
+
 ## Ship it
 
 - CI: add a job `ui adapters (<platform>: <tool>)` to `.github/workflows/ui-adapters-ci.yml`, filtered

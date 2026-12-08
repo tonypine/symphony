@@ -15,13 +15,13 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     %{root: root, socket: Path.join(root, "agent.sock"), evidence: Path.join(root, "evidence")}
   end
 
-  defp desktop_app, do: %Product{name: "Symphony.app", kind: :frontend, path: ".", platform: :macos, ui: %Ui{adapter: "macos-mac2", target: %{bundle_id: "dev.symphony.app"}}}
+  defp desktop_app, do: %Product{name: "Symphony.app", kind: :frontend, path: ".", platform: :macos, ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.app"}}}
   defp web_app(ui \\ %Ui{target: %{base_url: "http://app.test"}}), do: %Product{name: "Web", kind: :frontend, path: ".", platform: :web, ui: ui}
 
   defp options(context, extra \\ []) do
     Keyword.merge(
       [
-        adapters: [%{"name" => "macos-mac2", "tree" => "aaa"}, %{"name" => "web-playwright", "tree" => "bbb"}],
+        adapters: [%{"name" => "macos-appium", "tree" => "aaa"}, %{"name" => "web-playwright", "tree" => "bbb"}],
         adapters_root: context.root,
         agent_socket: context.socket,
         evidence_directory: context.evidence
@@ -80,11 +80,11 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 
     assert {:ok, opened} = UiSessions.open_session(desktop_app(), options(context, pass_id: "run-7"))
-    assert %{session: session, adapter: "macos-mac2", capabilities: capabilities} = opened
+    assert %{session: session, adapter: "macos-appium", capabilities: capabilities} = opened
     assert capabilities.adapter == "web-fake"
 
     assert_received {:session_request, %{line: "POST /run/ui-session HTTP/1.1", body: body}}
-    assert body == %{"adapter" => "macos-mac2", "tree" => "aaa", "target" => %{"bundle_id" => "dev.symphony.app"}, "evidence_dir" => context.evidence, "pass_id" => "run-7"}
+    assert body == %{"adapter" => "macos-appium", "tree" => "aaa", "target" => %{"bundle_id" => "dev.symphony.app"}, "evidence_dir" => context.evidence, "pass_id" => "run-7"}
 
     assert {:ok, %{"state" => "running"}} = Session.call(session, "start", %{"target" => %{"bundle_id" => "dev.symphony.app"}}, 5_000)
     Session.close(session)
@@ -140,11 +140,11 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert detail =~ "the host agent's socket #{context.socket} does not answer"
 
     no_adapters = options(context, adapters: [])
-    detail = "the run carries no macos-mac2 adapter for this host"
+    detail = "the run carries no macos-appium adapter for this host"
     assert {:error, {:environment_fault, %{detail: ^detail}}} = UiSessions.open_session(desktop_app(), no_adapters)
 
     no_default = %{desktop_app() | ui: %Ui{target: %{}}}
-    assert {:error, {"no_adapter", "Symphony.app names no ui.adapter and its platform (macos) has no default adapter"}} = UiSessions.open_session(no_default, options(context))
+    assert {:error, {:environment_fault, %{detail: ^detail}}} = UiSessions.open_session(no_default, no_adapters)
     assert {:error, {"no_adapter", "Symphony.app names no ui.adapter and its platform (none) has no default adapter"}} = UiSessions.open_session(%{no_default | platform: nil}, options(context))
   end
 
@@ -196,7 +196,56 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     GenServer.stop(pass)
   end
 
-  test "the agent's socket sits beside the runner's control socket" do
-    assert UiSessions.agent_socket_path("/run/symphony/control.sock") == "/run/symphony/agent.sock"
+  test "the agent's socket sits beside the runner's control socket: agent.sock where there is one, else the desktop socket", context do
+    control = Path.join(context.root, "control.sock")
+    assert UiSessions.agent_socket_path(control) == Path.join(context.root, "desktop.sock")
+    File.write!(Path.join(context.root, "agent.sock"), "")
+    assert UiSessions.agent_socket_path(control) == Path.join(context.root, "agent.sock")
+  end
+
+  test "a relayed session of a pass reads back the evidence its adapter wrote on the host", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+    options = options(context, pass_id: "run-7")
+    assert {:ok, %{session: session, fetch_evidence: fetch}} = UiSessions.open_session(desktop_app(), options)
+    Session.close(session)
+
+    serve_evidence(context.socket, "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\npicture")
+    assert fetch.("looks/look 1.png") == {:ok, "picture"}
+    assert_received {:evidence_request, "GET /run/ui-session/evidence?name=looks%2Flook+1.png&pass=run-7 HTTP/1.1"}
+
+    serve_evidence(context.socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\n\r\nno such\n\n\n")
+    assert fetch.("gone.png") == {:error, {:evidence_refused, 404, "no such"}}
+
+    serve_evidence(context.socket, "")
+    assert fetch.("late.png") == {:error, {:relay_unanswered, :closed}}
+
+    File.rm!(context.socket)
+    assert {:error, {:agent_unreachable, _detail}} = UiSessions.fetch_evidence(context.socket, "run-7", "look.png")
+  end
+
+  test "a session opened here, or relayed without a pass, reads no evidence back", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+    assert {:ok, opened} = UiSessions.open_session(desktop_app(), options(context))
+    refute Map.has_key?(opened, :fetch_evidence)
+    Session.close(opened.session)
+  end
+
+  # A host agent on `socket` that answers one evidence request with `answer`, telling the test its line.
+  defp serve_evidence(socket, answer) do
+    File.rm(socket)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    test = self()
+
+    acceptor =
+      spawn_link(fn ->
+        {:ok, connection} = :gen_tcp.accept(listener)
+        {:ok, request} = :gen_tcp.recv(connection, 0)
+        send(test, {:evidence_request, request |> String.split("\r\n") |> hd()})
+        :ok = :gen_tcp.send(connection, answer)
+        :gen_tcp.close(connection)
+        :gen_tcp.close(listener)
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
   end
 end

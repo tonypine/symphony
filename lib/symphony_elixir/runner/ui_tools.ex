@@ -54,12 +54,31 @@ defmodule SymphonyElixir.Runner.UiTools do
   @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
   @type tool_result :: %{String.t() => term()}
 
-  @typedoc "An open session of the pass: its product, the session, the adapter's name and capabilities."
-  @type entry :: %{product: Product.t(), session: pid(), adapter: String.t(), capabilities: Capabilities.t()}
+  @typedoc """
+  An open session of the pass: its product, the session, the adapter's name and capabilities, and
+  for an adapter that writes its evidence on the host, how to read a file of it back
+  (`fetch_evidence`, given its path relative to the evidence directory).
+  """
+  @type entry :: %{
+          required(:product) => Product.t(),
+          required(:session) => pid(),
+          required(:adapter) => String.t(),
+          required(:capabilities) => Capabilities.t(),
+          optional(:fetch_evidence) => evidence_fetch()
+        }
+
+  @typedoc "Reads one file of a session's evidence kept on the host, by its path relative to the evidence directory."
+  @type evidence_fetch :: (String.t() -> {:ok, binary()} | {:error, term()})
 
   @typedoc "How `open_session` answers: an entry's session, adapter and capabilities, or why it could not open."
   @type opened ::
-          {:ok, %{session: pid(), adapter: String.t(), capabilities: Capabilities.t()}}
+          {:ok,
+           %{
+             required(:session) => pid(),
+             required(:adapter) => String.t(),
+             required(:capabilities) => Capabilities.t(),
+             optional(:fetch_evidence) => evidence_fetch()
+           }}
           | {:error, {:environment_fault, map()}}
           | {:error, {String.t(), String.t()}}
 
@@ -184,7 +203,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     method = Map.fetch!(@methods_by_tool, tool)
 
     on_current(state, tool, [], fn entry, state ->
-      state |> request(entry, method, arguments) |> keep_report()
+      state |> request(entry, method, arguments) |> keep_report(entry)
     end)
   end
 
@@ -233,7 +252,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     on_current(state, "ui_look", variants, fn entry, state ->
       case request(state, entry, "look", look_params(arguments)) do
-        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, look)}
+        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
         other -> other
       end
     end)
@@ -492,14 +511,35 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
-  defp keep_look(state, %{"picture" => picture, "tree" => tree}) do
+  defp keep_look(state, entry, %{"picture" => picture, "tree" => tree}) do
     state
-    |> keep(%{kind: :picture, label: picture, path: Path.join(state.evidence_directory, picture)})
+    |> keep_file(entry, :picture, picture)
     |> keep(%{kind: :tree, label: Path.rootname(picture) <> ".tree.json", bytes: Jason.encode!(tree)})
   end
 
-  defp keep_report({{:ok, %{"report" => report}} = body, state}), do: {body, keep(state, %{kind: :report, label: report, path: Path.join(state.evidence_directory, report)})}
-  defp keep_report(answer), do: answer
+  defp keep_report({{:ok, %{"report" => report}} = body, state}, entry), do: {body, keep_file(state, entry, :report, report)}
+  defp keep_report(answer, _entry), do: answer
+
+  # A file the adapter wrote, by its path relative to the evidence directory: one the adapter wrote
+  # on the host is brought into the directory first.
+  defp keep_file(state, entry, kind, relative) do
+    path = Path.join(state.evidence_directory, relative)
+    bring_back(entry, path, relative)
+    keep(state, %{kind: kind, label: relative, path: path})
+  end
+
+  defp bring_back(%{fetch_evidence: fetch}, path, relative) do
+    with false <- File.exists?(path),
+         {:ok, _inside} <- Path.safe_relative(relative),
+         {:ok, contents} <- fetch.(relative) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, contents)
+    end
+
+    :ok
+  end
+
+  defp bring_back(_entry, _path, _relative), do: :ok
 
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
@@ -519,7 +559,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         adapter_reports = Map.get(status, "crash_reports", [])
         report = Path.relative_to(health.log, state.evidence_directory)
         status = Map.merge(status, %{"state" => "crashed", "detail" => "#{health.product} exited with status #{code}", "crash_reports" => adapter_reports ++ [report]})
-        state = Enum.reduce(adapter_reports, state, &keep(&2, %{kind: :report, label: &1, path: Path.join(state.evidence_directory, &1)}))
+        state = Enum.reduce(adapter_reports, state, &keep_file(&2, entry, :report, &1))
         app_log = AppEnvironment.log_contents(environment, health.product)
         {{:ok, status}, keep(state, %{kind: :report, label: report, bytes: app_log})}
     end

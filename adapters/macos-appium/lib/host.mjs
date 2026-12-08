@@ -1,0 +1,174 @@
+// What the adapter starts on the Mac besides the app: WebDriverAgentMac (the XCTest runner that
+// drives the app, prebuilt once at a pinned path so its code signature, and the Accessibility
+// grant given to it, never change) and the Appium server with the Mac2 driver, which talks to it.
+// Both bind the loopback, on ports free at start, and live in this process's group, so they end
+// with the adapter. The grants they need are checked first: one missing is an environment_fault
+// naming it, never a hang.
+import { execFile, spawn } from "node:child_process";
+import { readdir } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { AdapterError } from "./errors.mjs";
+
+// Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
+// (package.json): one build per driver version, never rebuilt.
+export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
+const STARTUP_TIMEOUT_MS = 90_000;
+const POLL_MS = 500;
+const PROVISION = "provision it with scripts/qa-vm/provision.sh";
+
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+export function run(file, args, { timeout = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else resolve(String(stdout));
+    });
+  });
+}
+
+// Automation Mode lets an XCTest runner drive the desktop; without it, or with it asking for a
+// password, WebDriverAgentMac waits on a prompt no one answers.
+export async function checkAutomationMode(runTool = run) {
+  let answer;
+  try {
+    answer = await runTool("/usr/sbin/automationmodetool", []);
+  } catch (error) {
+    answer = `${error?.stdout ?? ""}${error?.stderr ?? ""}`;
+  }
+  if (/automation mode is enabled/i.test(answer) || /does not require user authentication/i.test(answer)) return;
+  throw new AdapterError(
+    "environment_fault",
+    `Automation Mode needs a password on this Mac (automationmodetool: ${answer.trim() || "no answer"}); ` +
+      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISION}`,
+    "automation-mode",
+  );
+}
+
+// The prebuilt runner's test run file, or an environment_fault when the host has none.
+export async function xctestrun(root = WDA_ROOT) {
+  const products = join(root, "Build", "Products");
+  const files = await readdir(products).catch(() => []);
+  const found = files.find((file) => file.endsWith(".xctestrun"));
+  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISION}`, "webdriveragent-mac");
+  return join(products, found);
+}
+
+async function answers(url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(url, child, what, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new AdapterError("environment_fault", `${what} ended as it started (status ${child.exitCode})`);
+    if (await answers(url)) return;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  throw new AdapterError("environment_fault", `${what} did not answer within ${timeoutMs / 1000} s`);
+}
+
+// A child the adapter owns: stdout never reaches the protocol's stream.
+function child(file, args, env) {
+  return spawn(file, args, { env, stdio: ["ignore", "ignore", "ignore"] });
+}
+
+// Starts WebDriverAgentMac and the Appium server, and answers where Appium listens, where
+// WebDriverAgentMac listens, and how to stop both.
+export async function startServers({ folder, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
+  await checkAutomationMode();
+  const testRun = await xctestrun(wdaRoot);
+  const wdaPort = await freePort();
+  const wda = child("/usr/bin/xcodebuild", ["test-without-building", "-xctestrun", testRun, "-destination", "platform=macOS"], {
+    ...process.env,
+    USE_PORT: String(wdaPort),
+    USE_HOST: "127.0.0.1",
+  });
+  const children = [wda];
+  const stop = () => children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+  try {
+    await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
+    const appiumPort = await freePort();
+    const appium = child(process.execPath, [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "error"], {
+      ...process.env,
+      APPIUM_HOME: folder,
+    });
+    children.push(appium);
+    await waitFor(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
+    return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };
+  } catch (error) {
+    stop();
+    throw error;
+  }
+}
+
+// The pid of the app with bundleId, as Launch Services knows it; null when it does not run.
+export async function appPid(bundleId, runTool = run) {
+  const answer = await runTool("/usr/bin/lsappinfo", ["info", "-only", "pid", bundleId]).catch(() => "");
+  const match = /"pid"\s*=\s*(\d+)/.exec(answer);
+  return match ? Number(match[1]) : null;
+}
+
+export function alive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// The name of pid's program, as its crash reports are named.
+export async function processName(pid, runTool = run) {
+  const answer = await runTool("/bin/ps", ["-o", "comm=", "-p", String(pid)]).catch(() => "");
+  const path = answer.trim();
+  return path ? path.split("/").pop() : null;
+}
+
+export function kill(pid) {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+// Starts the servers at once, so they are up by the first `start` (the suite and QA give a call
+// 30 s, about what WebDriverAgentMac takes to start). `get` gives them: the same servers each time,
+// or, after a start that failed, a new start. `stop` stops what started, if anything did.
+export function startedEarly(start) {
+  let pending = null;
+  const get = () => {
+    pending ??= start().catch((error) => {
+      pending = null;
+      throw error;
+    });
+    return pending;
+  };
+  get().catch(() => {});
+  return {
+    get,
+    async stop() {
+      const started = await pending?.catch(() => null);
+      pending = null;
+      started?.stop();
+    },
+  };
+}

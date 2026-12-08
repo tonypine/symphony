@@ -244,6 +244,8 @@ public final class MenuSession: ObservableObject {
 /// With `search` it is the Searchable pop-up's list: 280 pt, the search field on top holding `query`, the choices
 /// under it cut to 220 pt and scrolling, and a line saying nothing matches in their place when none is left.
 public struct MenuList: View {
+    public var componentName = "menu-list"
+
     let items: [MenuItem]
     let highlighted: Int?
     var minWidth: Double
@@ -287,7 +289,9 @@ public struct MenuList: View {
 
     private var showsChecks: Bool { items.contains { $0.checked != nil } }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let menu = DesignTokens.Menu.self
         let shape = RoundedRectangle(cornerRadius: menu.radius, style: .continuous)
         Group {
@@ -443,6 +447,8 @@ public struct MenuList: View {
         return item.destructive ? DesignTokens.Status.problem.text : DesignTokens.TextColor.primary.color
     }
 }
+
+extension MenuList: NamedComponent {}
 
 /// An open session's list, live: it follows the session's highlight, and rises 6 pt and fades in as it opens.
 struct MenuSessionList: View {

@@ -92,7 +92,7 @@ type adapterLauncher struct {
 
 // Launch starts the adapter with `docker exec -i` as the sandbox's user, in a session of its own
 // whose id it writes to a file, so it and everything it starts (a browser) can be ended together.
-func (l adapterLauncher) Launch(ctx context.Context, folder, evidenceDir string) (uisession.Process, error) {
+func (l adapterLauncher) Launch(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
 	relative, err := filepath.Rel(l.root, folder)
 	if err != nil || strings.HasPrefix(relative, "..") || strings.Contains(relative, "/") {
 		return nil, fmt.Errorf("%s is not an adapter in the cache", folder)
@@ -100,7 +100,7 @@ func (l adapterLauncher) Launch(ctx context.Context, folder, evidenceDir string)
 	pidFile := "/tmp/symphony-ui-session-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".pid"
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
-		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, evidenceDir, executable)
+		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, session.EvidenceDir, executable)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, err

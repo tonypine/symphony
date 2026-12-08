@@ -91,13 +91,17 @@ private struct Shake: ViewModifier {
 /// What sits under a field: the reason it is off (the inline refusal), the error in the problem colour, which rises in,
 /// or the help in the secondary colour.
 public struct FieldFootnote: View {
+    public var componentName = "field-footnote"
+
     let footnote: DesignTokens.Field.Footnote
 
     public init(footnote: DesignTokens.Field.Footnote) {
         self.footnote = footnote
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         switch footnote {
         case let .reason(reason):
             Refusal(reason: reason)
@@ -115,6 +119,8 @@ public struct FieldFootnote: View {
         }
     }
 }
+
+extension FieldFootnote: NamedComponent {}
 
 /// Watches Escape while a field has the keyboard, before the window's key equivalents see it, so a sheet's Cancel
 /// does not take the key that clears the field. The monitor sees every key of the app, so it takes Escape only when the
@@ -282,6 +288,8 @@ final class FieldAnchorView: NSView {
 /// identifier such as a harness's command (`.h-field input`). `secure` is its secure form, for a key: the text is
 /// masked as it is typed and drawn as dots.
 public struct DirectorTextField: View {
+    public var componentName = "director-text-field"
+
     let label: String?
     @Binding var text: String
     var placeholder: String
@@ -345,7 +353,9 @@ public struct DirectorTextField: View {
     }
     private var still: Bool { drawnAs != nil || offscreenSnapshot }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
             if let label, !label.isEmpty {
                 Text(label)
@@ -405,6 +415,8 @@ public struct DirectorTextField: View {
     }
 }
 
+extension DirectorTextField: NamedComponent {}
+
 // MARK: - Search field
 
 /// The catalog's Search field: filters what it sits over as the Director types. A sunken capsule with the search
@@ -413,6 +425,8 @@ public struct DirectorTextField: View {
 /// given) and a clear button that pops in; with a query and no match, the line under it says what it searched
 /// (`searched`). Escape clears the query, and with no query gives up the keyboard. Return calls `onSubmit`.
 public struct SearchField: View {
+    public var componentName = "search-field"
+
     let placeholder: String
     @Binding var text: String
     var matches: Int?
@@ -466,7 +480,9 @@ public struct SearchField: View {
         return DesignTokens.Field.noMatch(text, searched: searched)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
             capsule
             if let noMatchLine { FieldFootnote(footnote: .help(noMatchLine)) }
@@ -572,6 +588,8 @@ public struct SearchField: View {
     }
 }
 
+extension SearchField: NamedComponent {}
+
 // MARK: - Text area
 
 /// The catalog's multi-line input (the own-words field, the box for writing to a ticket): the text field's surface for
@@ -580,6 +598,8 @@ public struct SearchField: View {
 /// rest, as under a picked own-words card. While `still` (a sheet covers the window, an offscreen snapshot) its text is
 /// drawn as a `Text`, which dims with the window as the system's text view doesn't.
 public struct TextArea: View {
+    public var componentName = "text-area"
+
     let label: String
     @Binding var text: String
     var placeholder: String
@@ -637,7 +657,9 @@ public struct TextArea: View {
         drawnAs ?? (focusBinding.wrappedValue ? .focused : hovering ? .hover : .rest)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Field.areaRadius, style: .continuous)
         // A hidden copy of the text sizes the area: at least `minLines`, at most `maxLines`.
         Text(text.isEmpty || text.hasSuffix("\n") ? text + " " : text)
@@ -719,3 +741,5 @@ public struct TextArea: View {
         }
     }
 }
+
+extension TextArea: NamedComponent {}

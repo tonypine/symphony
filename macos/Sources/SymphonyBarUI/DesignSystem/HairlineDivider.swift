@@ -6,6 +6,8 @@ import SymphonyBarCore
 /// the moves row's `.rail-sep` 20 pt); a horizontal one runs as wide as it is offered unless a length is set. It
 /// draws nothing VoiceOver reads. Named apart from SwiftUI's own `Divider`, which stays where it is used for now.
 public struct HairlineDivider: View {
+    public var componentName = "hairline-divider"
+
     public enum Axis: Equatable {
         case vertical
         case horizontal
@@ -22,10 +24,14 @@ public struct HairlineDivider: View {
         self.length = length
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Rectangle()
             .fill(DesignTokens.ColorToken.strokeSeparator.color)
             .frame(width: axis == .vertical ? Self.thickness : length, height: axis == .vertical ? length : Self.thickness)
             .accessibilityHidden(true)
     }
 }
+
+extension HairlineDivider: NamedComponent {}

@@ -15,9 +15,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
     * **relayed**: a target the sandbox cannot drive (a desktop app, run by `symphony-desktop` in
       the host's desktop session), or an adapter the sandbox does not hold: the host agent fetches
       and starts it, `POST /run/ui-session {adapter, tree, target, evidence_dir, pass_id}` on its socket
-      (`agent.sock` beside the runner's control socket), and relays its stdio over that connection
-      once it answers `101`. The adapter speaks only once asked (`hello`), so nothing of its stream
-      comes with the `101`.
+      (`agent_socket_path/1`), and relays its stdio over that connection once it answers `101`. The
+      adapter speaks only once asked (`hello`), so nothing of its stream comes with the `101`. An
+      adapter the host runs outside the sandbox (a desktop app's) writes its evidence on the host:
+      the session's entry carries `fetch_evidence`, which reads a picture or report back through the
+      agent (`fetch_evidence/3`) when it is not in the sandbox's evidence directory.
 
   The host lacking what the adapter needs is an `environment_fault` naming it, never a failure:
   the run carrying no tree of the adapter, the relay refusing to start it, or the adapter's
@@ -31,8 +33,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   alias SymphonyElixir.UiDriver.{Adapter, Registry, Session}
 
   @agent_socket "agent.sock"
+  @desktop_socket "desktop.sock"
   @adapters_root "/opt/symphony/adapters"
   @relay_path "/run/ui-session"
+  @evidence_path "/run/ui-session/evidence"
   @relay_timeout_ms 120_000
 
   @doc """
@@ -55,9 +59,16 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec tools(GenServer.server()) :: [map()]
   def tools(server), do: GenServer.call(server, :tools)
 
-  @doc "The host agent's socket beside the runner's control socket `control_path`."
+  @doc """
+  The host agent's socket beside the runner's control socket `control_path`: `agent.sock` where the
+  host serves one (a Linux host), else the desktop socket (a macOS host, whose sandbox profile
+  reaches that one socket only, and which answers UI sessions as well as desktop jobs).
+  """
   @spec agent_socket_path(Path.t()) :: Path.t()
-  def agent_socket_path(control_path), do: Path.join(Path.dirname(control_path), @agent_socket)
+  def agent_socket_path(control_path) do
+    agent_socket = Path.join(Path.dirname(control_path), @agent_socket)
+    if File.exists?(agent_socket), do: agent_socket, else: Path.join(Path.dirname(control_path), @desktop_socket)
+  end
 
   @impl true
   def init(options) do
@@ -96,9 +107,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def open_session(product, options) do
     with {:ok, adapter} <- adapter_name(product),
          {:ok, tree} <- adapter_tree(adapter, Keyword.get(options, :adapters, [])),
-         {:ok, session} <- Session.open(connect(product, adapter, tree, options), open_options(options)) do
+         {connect, evidence_source} = connect(product, adapter, tree, options),
+         {:ok, session} <- Session.open(connect, open_options(options)) do
       hello = Session.hello(session)
-      {:ok, %{session: session, adapter: adapter, capabilities: hello.capabilities}}
+      {:ok, Map.merge(%{session: session, adapter: adapter, capabilities: hello.capabilities}, evidence_source)}
     else
       {:error, reason} -> {:error, open_error(reason)}
     end
@@ -127,10 +139,47 @@ defmodule SymphonyElixir.Runner.UiSessions do
     evidence_directory = Keyword.fetch!(options, :evidence_directory)
 
     if not AppEnvironment.desktop_app?(product) and File.dir?(folder) do
-      Adapter.connect(folder, evidence_directory)
+      {Adapter.connect(folder, evidence_directory), %{}}
     else
-      request = %{adapter: adapter, tree: tree, target: relayed_target(product), evidence_dir: evidence_directory, pass_id: Keyword.get(options, :pass_id)}
-      relay_connect(Keyword.get(options, :agent_socket), request)
+      socket = Keyword.get(options, :agent_socket)
+      pass_id = Keyword.get(options, :pass_id)
+
+      request = %{
+        adapter: adapter,
+        tree: tree,
+        target: relayed_target(product),
+        evidence_dir: evidence_directory,
+        pass_id: pass_id
+      }
+
+      {relay_connect(socket, request), relayed_evidence(socket, pass_id)}
+    end
+  end
+
+  defp relayed_evidence(socket, pass_id) when is_binary(socket) and is_binary(pass_id), do: %{fetch_evidence: &fetch_evidence(socket, pass_id, &1)}
+  defp relayed_evidence(_socket, _pass_id), do: %{}
+
+  @doc """
+  Reads one file of pass `pass_id`'s evidence the host keeps (an adapter run outside the sandbox
+  writes there), `name` relative to the pass's evidence folder:
+  `GET /run/ui-session/evidence?pass=<pass_id>&name=<name>` on the host agent's `socket`.
+  """
+  @spec fetch_evidence(Path.t(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
+  def fetch_evidence(socket, pass_id, name) do
+    with {:ok, connection} <- connect_agent(socket) do
+      query = URI.encode_query(%{"pass" => pass_id, "name" => name})
+      head = "GET #{@evidence_path}?#{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+      answer =
+        with :ok <- :gen_tcp.send(connection, head), do: read_answer(connection, "")
+
+      :gen_tcp.close(connection)
+
+      case answer do
+        {:ok, 200, body} -> {:ok, body}
+        {:ok, status, body} -> {:error, {:evidence_refused, status, String.trim(body)}}
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 

@@ -25,6 +25,8 @@ extension View {
 /// and the reason as its help), else the error in the problem colour (the control's edge turns red too), else the
 /// help; never two. VoiceOver reads the row's label for its control, and the line as its hint.
 public struct SettingsRow<Trailing: View>: View {
+    public var componentName = "settings-row"
+
     let label: String
     var help: String?
     var error: String?
@@ -55,7 +57,9 @@ public struct SettingsRow<Trailing: View>: View {
     private var disabled: Bool { if case .reason? = footnote { true } else { false } }
     private var invalid: Bool { if case .error? = footnote { true } else { false } }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.SettingsRow.self
         HStack(alignment: .center, spacing: tokens.columnGap) {
             VStack(alignment: .leading, spacing: tokens.lineGap) {
@@ -100,10 +104,14 @@ public struct SettingsRow<Trailing: View>: View {
     }
 }
 
+extension SettingsRow: NamedComponent {}
+
 /// A group of settings: its rows on one content card, a hairline between two of them, under the group's title in small
 /// capitals and over its footer, the line that says what the group is for. A title or footer that is nil or blank is
 /// not drawn.
 public struct SettingsGroup<Content: View>: View {
+    public var componentName = "settings-group"
+
     let title: String?
     let footer: String?
     let content: Content
@@ -114,7 +122,9 @@ public struct SettingsGroup<Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.SettingsRow.self
         let shape = RoundedRectangle(cornerRadius: tokens.radius, style: .continuous)
         VStack(alignment: .leading, spacing: tokens.groupGap) {
@@ -158,17 +168,23 @@ public struct SettingsGroup<Content: View>: View {
     }
 }
 
+extension SettingsGroup: NamedComponent {}
+
 /// A line of a group that is no one setting: the words that explain the rows around it, a status beside its action, an
 /// error that names where its reason shows, or a row of fields such as a variable's name and value. It is padded as a
 /// row, so the group draws its hairlines around it as around a row.
 public struct SettingsLine<Content: View>: View {
+    public var componentName = "settings-line"
+
     let content: Content
 
     public init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.SettingsRow.self
         content
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -176,6 +192,8 @@ public struct SettingsLine<Content: View>: View {
             .padding(.horizontal, tokens.horizontalPadding)
     }
 }
+
+extension SettingsLine: NamedComponent {}
 
 extension SettingsLine where Content == FieldFootnote {
     /// The words of a line: the help in the secondary colour, or an error in the problem colour.

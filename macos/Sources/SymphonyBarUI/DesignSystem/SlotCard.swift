@@ -130,6 +130,8 @@ public struct SlotCardModel: Equatable {
 
 /// The card of slot `slot` (from 1): its ticket, or an outline reading "Slot N" when it holds none.
 public struct SlotCard: View {
+    public var componentName = "slot-card"
+
     /// The columns' labels, left to right.
     public static let columns = ["Status", "Plan", "Pull request"]
 
@@ -165,7 +167,9 @@ public struct SlotCard: View {
     /// "Slot 3".
     public static func emptyLabel(_ slot: Int) -> String { "Slot \(slot)" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         if let ticket {
             card(ticket)
         } else {
@@ -341,6 +345,8 @@ public struct SlotCard: View {
     }
 }
 
+extension SlotCard: NamedComponent {}
+
 /// An empty slot: an outline in the separator colour, reading "Slot N" in the label style, tertiary.
 struct EmptySlot: View {
     let slot: Int
@@ -367,6 +373,8 @@ struct EmptySlot: View {
 
 /// The status pill: the status's glyph and word in its colour on its tint, then the sentence, cut with an ellipsis.
 public struct SlotStatusPill: View {
+    public var componentName = "slot-status-pill"
+
     let status: DesignTokens.Status
     let word: String
     let sentence: String
@@ -377,7 +385,9 @@ public struct SlotStatusPill: View {
         self.sentence = sentence
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: queue.pillGap) {
             Image(systemName: status.symbol)
@@ -404,6 +414,8 @@ public struct SlotStatusPill: View {
         .accessibilityLabel("\(word): \(sentence)")
     }
 }
+
+extension SlotStatusPill: NamedComponent {}
 
 /// The card's three columns on shared rows: the subviews row by row, three to a row, each column `columnShares` of the
 /// width, inset inside a hairline separator; each row as tall as its tallest cell, so the rows sit level.
@@ -498,6 +510,8 @@ struct SlotColumnsLayout: Layout {
 /// identifier, the title, the state and the time in the slot, on the queue's columns (`numberWidth` is the queue's
 /// number cell, so the identifier stands over the queue's). An empty slot reads "Slot N" inside an outline.
 public struct SlotStripLine: View {
+    public var componentName = "slot-strip-line"
+
     let slot: Int
     let ticket: SlotCardModel?
     let numberWidth: CGFloat
@@ -531,7 +545,9 @@ public struct SlotStripLine: View {
         return SlotDropTarget.accessibilityLabel("\(ticket.identifier), \(ticket.title)\(epic), \(ticket.word), \(ticket.since)", on: dropTarget)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         if let ticket {
             let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
@@ -606,3 +622,5 @@ public struct SlotStripLine: View {
         }
     }
 }
+
+extension SlotStripLine: NamedComponent {}

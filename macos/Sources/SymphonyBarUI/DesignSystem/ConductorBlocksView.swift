@@ -51,6 +51,8 @@ public extension EnvironmentValues {
 
 /// The blocks of one message, in order, one under another.
 public struct ConductorBlocksView: View {
+    public var componentName = "conductor-blocks-view"
+
     let blocks: [ConductorBlock]
 
     /// A block runs no wider than this, as the bench draws it.
@@ -60,7 +62,9 @@ public struct ConductorBlocksView: View {
         self.blocks = blocks
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 ConductorBlockView(block: block)
@@ -70,6 +74,8 @@ public struct ConductorBlocksView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+extension ConductorBlocksView: NamedComponent {}
 
 struct ConductorBlockView: View {
     let block: ConductorBlock

@@ -8,6 +8,8 @@ import SymphonyBarCore
 /// in the secondary text colour and turn primary under the pointer; they take the keyboard in order. VoiceOver reads it
 /// as one group, "Where you are", with each link a link.
 public struct Breadcrumb: View {
+    public var componentName = "breadcrumb"
+
     let crumbs: [Crumb]
     let go: (Crumb) -> Void
     /// Draws the link at this index under the pointer, for the gallery.
@@ -19,7 +21,9 @@ public struct Breadcrumb: View {
         self.go = go
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.Breadcrumb.self
         HStack(spacing: tokens.gap) {
             ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
@@ -57,6 +61,8 @@ public struct Breadcrumb: View {
         .accessibilityLabel(WindowBreadcrumb.accessibilityLabel)
     }
 }
+
+extension Breadcrumb: NamedComponent {}
 
 /// A link's words, with its glyph before them when it has one.
 private struct CrumbLabel: View {

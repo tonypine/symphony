@@ -293,3 +293,27 @@ final class QAProbeView: NSView {
         recorder?.changed()
     }
 }
+
+/// A design-system component that takes its name: its kind by default (`director-switch`), another by `named(_:)`.
+/// The component sets it as its accessibility identifier (`componentIdentifier`), so a UI adapter finds it by its test
+/// id in the accessibility tree.
+public protocol NamedComponent {
+    var componentName: String { get set }
+}
+
+extension NamedComponent {
+    /// The component under `name` (`save` for a page's Save button).
+    public func named(_ name: String) -> Self {
+        var named = self
+        named.componentName = name
+        return named
+    }
+}
+
+extension View {
+    /// A component's name as its accessibility identifier, on an accessibility group that keeps its children, as
+    /// `qaSection` does, so the name never lands on the elements inside.
+    public func componentIdentifier(_ name: String) -> some View {
+        accessibilityElement(children: .contain).accessibilityIdentifier(name)
+    }
+}

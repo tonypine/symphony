@@ -5,7 +5,8 @@
 # .xcodeproj is generated, never committed.
 #
 # - QaFixture: the UI test host, an app whose launch argument picks the pad a QA driver test drives
-#   (scroll, key and click, drag), or the appearance probe.
+#   (scroll, key and click, drag), the appearance probe, or the UI adapters' conformance app
+#   (macos-appium, its qa-fixture:// views).
 # - QaTools: the QA driver (priv/qa_driver/symphony-qa-driver.swift) built as Symphony builds it for
 #   a QA host (`-D SYMPHONY_QA_SSH`), and the appearance library built with build-appearance.sh, into
 #   the build products folder.
@@ -33,12 +34,16 @@ targets:
   QaFixture:
     type: application
     platform: macOS
-    sources: [QaFixture]
+    sources:
+      - path: QaFixture
+        excludes: [Info.plist]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.qa-fixture
         PRODUCT_NAME: QaFixture
+        # Xcode's generated keys merged with QaFixture/Info.plist's URL scheme (qa-fixture://).
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: QaFixture/Info.plist
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
   SymphonyWindowTests:
     type: bundle.ui-testing

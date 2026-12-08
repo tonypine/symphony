@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       web-playwright: ${{ steps.adapters.outputs.web-playwright }}
+      macos-appium: ${{ steps.adapters.outputs.macos-appium }}
 
     steps:
       - name: Checkout
@@ -49,6 +50,7 @@ jobs:
         run: |
           if [ "$ALL" = "true" ]; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
+            echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
@@ -59,6 +61,11 @@ jobs:
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$" changed.txt; then
+            echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
   web-playwright:
@@ -115,6 +122,86 @@ jobs:
       - name: Run the conformance suite
         run: mise exec node@22 -- mix ui_adapters.conformance web-playwright
 
+  # The macOS adapter drives a real app on a desktop: it runs on the self-hosted ci-macos VM, whose
+  # runners share one login session, so the suite holds the desktop lock (scripts/ci/desktop-lock.sh).
+  # WebDriverAgentMac, Automation Mode and the Accessibility grant are the VM's provisioning
+  # (scripts/qa-vm/provision.sh --appium-mac2), never this job's: a missing one fails the preflight
+  # at once, naming it, before the lock is taken. No other job needs them.
+  macos-appium:
+    name: "ui adapters (macos: appium)"
+    needs: changes
+    if: ${{ needs.changes.outputs.macos-appium == 'true' }}
+    runs-on: [self-hosted, macOS, tahoe]
+    # Room for the suite to wait for the other runner's desktop steps.
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Select the pinned Xcode
+        run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
+
+      # mise's Erlang, Elixir and the adapter's Node 22, and xcodegen, which the runner's service
+      # does not have on its PATH.
+      - name: Prepare the runner
+        run: |
+          tools="$RUNNER_TEMP/tools"; rm -rf "$tools"; mkdir -p "$tools"
+          for tool in mise xcodegen; do ln -s "/opt/homebrew/bin/$tool" "$tools/$tool"; done
+          echo "$tools" >> "$GITHUB_PATH"
+          export PATH="$tools:$PATH"
+          mise trust -q && mise install -q && mise install -q node@22
+          echo "$(mise where node@22)/bin" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+
+      # What the VM's provisioning gives, checked before anything waits for the desktop: each one
+      # missing fails here, naming it and how to provision it.
+      - name: Check the VM's provisioning
+        working-directory: adapters/macos-appium
+        run: |
+          version=$(node -p 'require("./package.json").dependencies["appium-mac2-driver"]')
+          provision="run scripts/qa-vm/provision.sh --appium-mac2 admin@<ci-macos> from the Symphony Mac"
+          if ! ls "/opt/symphony/wda-mac/$version"/Build/Products/*.xctestrun > /dev/null 2>&1; then
+            echo "::error::WebDriverAgentMac $version is not built at /opt/symphony/wda-mac/$version: $provision"
+            exit 1
+          fi
+          if ! automationmodetool | grep -Eq 'does not require|is enabled'; then
+            echo "::error::grant automation-mode: Automation Mode needs a password on this VM: $provision"
+            exit 1
+          fi
+
+      - name: Install the adapter
+        working-directory: adapters/macos-appium
+        run: |
+          npm ci --no-audit --no-fund
+          npm run prepare-artifact
+
+      - name: Test the adapter's own modules
+        working-directory: adapters/macos-appium
+        run: npm test
+
+      - name: Install dependencies
+        run: time mix deps.get
+
+      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad), registered with
+      # Launch Services so Mac2 launches it by its bundle id and its qa-fixture:// views open.
+      - name: Build the fixture app
+        working-directory: macos
+        run: |
+          xcodegen generate --spec UITests/project.yml --quiet
+          xcodebuild build -quiet -project UITests/SymphonyWindowTests.xcodeproj -target QaFixture -configuration Debug \
+            SYMROOT="$RUNNER_TEMP/qa-fixture"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -f "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
+
+      - name: Run the conformance suite
+        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}
+        timeout-minutes: 40
+        run: mix ui_adapters.conformance macos-appium
+
   # The required check. It passes when no adapter job was needed or every one passed, and fails
   # when choosing the adapters or an adapter job failed. It does not run when the run is cancelled
   # (a newer push supersedes it), so the superseded head's check reads cancelled, not failed.
@@ -125,6 +212,7 @@ jobs:
     needs:
       - changes
       - web-playwright
+      - macos-appium
     if: ${{ !cancelled() }}
 
     steps:
@@ -132,11 +220,15 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           WEB_PLAYWRIGHT_RESULT: ${{ needs.web-playwright.result }}
+          MACOS_APPIUM_RESULT: ${{ needs.macos-appium.result }}
         run: |
           echo "changes: $CHANGES_RESULT"
           echo "web: playwright: $WEB_PLAYWRIGHT_RESULT"
+          echo "macos: appium: $MACOS_APPIUM_RESULT"
           [ "$CHANGES_RESULT" = "success" ] || exit 1
-          case "$WEB_PLAYWRIGHT_RESULT" in
-            success | skipped) ;;
-            *) exit 1 ;;
-          esac
+          for result in "$WEB_PLAYWRIGHT_RESULT" "$MACOS_APPIUM_RESULT"; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

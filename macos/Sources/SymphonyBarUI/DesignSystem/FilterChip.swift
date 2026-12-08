@@ -10,6 +10,8 @@ import SymphonyBarCore
 /// joined cross removes the filter. VoiceOver reads the chip as its words, the words as a menu button and the cross as
 /// `removeLabel`.
 public struct FilterChip: View {
+    public var componentName = "filter-chip"
+
     let field: String
     let value: String
     let removeLabel: String
@@ -35,7 +37,9 @@ public struct FilterChip: View {
     /// What the chip reads: "Epic is Phase 3b".
     public var words: String { "\(field) \(value)" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let field = field
         let value = value
         let trigger = MenuTrigger(
@@ -57,6 +61,8 @@ public struct FilterChip: View {
         }
     }
 }
+
+extension FilterChip: NamedComponent {}
 
 /// The chip's words, lit under the pointer, pressed or open, and in the focus ring while the keyboard is on them.
 private struct FilterChipWords: View {

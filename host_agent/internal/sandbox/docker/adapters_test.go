@@ -132,7 +132,7 @@ func TestAnArtifactWithoutAnAdapterIsRefused(t *testing.T) {
 func TestTheLauncherRunsOnlyAdaptersInTheCache(t *testing.T) {
 	launcher := adapterLauncher{root: "/var/cache/adapters", container: "symphony-sbx-x"}
 	for _, folder := range []string{"/etc", "/var/cache/adapters/a/b", "/var/cache/other"} {
-		if _, err := launcher.Launch(context.Background(), folder, "/tmp/e"); err == nil {
+		if _, err := launcher.Launch(context.Background(), folder, uisession.Request{EvidenceDir: "/tmp/e"}); err == nil {
 			t.Errorf("%s was launched", folder)
 		}
 	}

@@ -60,6 +60,8 @@ public struct EpicSlotCardModel: Equatable {
 }
 
 public struct EpicSlotCard: View {
+    public var componentName = "epic-slot-card"
+
     let slot: Int
     let epic: EpicSlotCardModel
     let ticket: SlotCardModel
@@ -162,7 +164,9 @@ public struct EpicSlotCard: View {
     public static func upcomingIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotUpcoming(slot) }
     public static func doneListIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotDone(slot) }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: queue.epicFrameRadius, style: .continuous)
         let numberWidth = QueueRow.numberWidth(widest: epic.widestNumber)
@@ -371,3 +375,5 @@ public struct EpicSlotCard: View {
             }
     }
 }
+
+extension EpicSlotCard: NamedComponent {}

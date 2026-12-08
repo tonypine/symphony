@@ -1,0 +1,359 @@
+//go:build !windows
+
+package macuser
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
+)
+
+const adapterTree = "0123456789abcdef0123456789abcdef01234567"
+
+// cachedAdapter puts an adapter in the host's cache, as a fetch would have.
+func cachedAdapter(t *testing.T, f *fixture) string {
+	t.Helper()
+	folder := filepath.Join(f.driver.AdapterRoot, "macos-appium-"+adapterTree)
+	if err := os.MkdirAll(filepath.Join(folder, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "bin", "adapter"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return folder
+}
+
+// openSession posts a UI session request on the ticket's desktop socket and answers the
+// connection, its reader and the answer's status line and headers.
+func openSession(t *testing.T, f *fixture, body string) (net.Conn, *bufio.Reader, string, http.Header) {
+	t.Helper()
+	connection, err := net.Dial("unix", filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: agent\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", uisession.Path, len(body), body)
+	reader := bufio.NewReader(connection)
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			return connection, reader, strings.TrimSpace(status), headers
+		}
+		name, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		headers.Add(name, strings.TrimSpace(value))
+	}
+}
+
+func desktopClient(f *fixture) *http.Client {
+	socket := filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock")
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}}
+}
+
+func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t *testing.T) {
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := cachedAdapter(t, f)
+	node := filepath.Join(f.driver.MiseShared, "installs", "node", "22.11.0", "bin")
+	if err := os.MkdirAll(node, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(node, "node"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	connection, reader, status, headers := openSession(t, f, `{"adapter":"macos-appium","tree":"`+adapterTree+`","pass_id":"qa-1","evidence_dir":"/Users/`+user+`/.evidence"}`)
+	if status != "HTTP/1.1 101 Switching Protocols" || headers.Get(uisession.EvidencePassHeader) != "qa-1" {
+		t.Fatalf("%s %v", status, headers)
+	}
+	fmt.Fprint(connection, `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n")
+	if line, err := reader.ReadString('\n'); err != nil || line != `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n" {
+		t.Fatalf("%q %v", line, err)
+	}
+
+	// As symphony-desktop in its own launchd domain, the adapter from the cache, no profile.
+	want := "launchctl asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + filepath.Join(folder, "bin", "adapter")
+	if !contains(f.argv(t), want) {
+		t.Fatalf("argv %v\nwant %s", f.argv(t), want)
+	}
+	// Only the allow-listed variables: the run's own never reach the desktop.
+	evidence := filepath.Join(f.driver.EvidenceRoot, ticket, "qa-1")
+	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(string(env)), "\n") {
+		name, value, _ := strings.Cut(line, "=")
+		switch name {
+		case "PWD", "SHLVL", "_", "OLDPWD":
+			continue
+		case "PATH":
+			if !strings.HasPrefix(value, node+":") {
+				t.Fatalf("PATH %s", value)
+			}
+		case "UI_EVIDENCE_DIR":
+			if value != evidence {
+				t.Fatalf("UI_EVIDENCE_DIR %s", value)
+			}
+		case "HOME":
+			if value != filepath.Join(f.driver.HomeRoot, DesktopUser) {
+				t.Fatalf("HOME %s", value)
+			}
+		}
+		names = append(names, name)
+	}
+	if !reflect.DeepEqual(names, []string{"HOME", "LANG", "PATH", "UI_EVIDENCE_DIR"}) {
+		t.Fatalf("env %v", names)
+	}
+	if !contains(f.argv(t), "chown -h 502:20 "+evidence) {
+		t.Fatalf("argv %v", f.argv(t))
+	}
+
+	// What the adapter writes on the host is read back through the same socket.
+	if err := os.WriteFile(filepath.Join(evidence, "look-1.png"), []byte("picture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response, err := desktopClient(f).Get("http://agent" + uisession.EvidencePath + "?pass=qa-1&name=look-1.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != "picture" {
+		t.Fatalf("%d %q", response.StatusCode, body)
+	}
+
+	// Removing the sandbox removes its sessions' evidence.
+	connection.Close()
+	if err := f.driver.Remove(context.Background(), box); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.EvidenceRoot, ticket)); !os.IsNotExist(err) {
+		t.Fatalf("the evidence is still there: %v", err)
+	}
+}
+
+func TestADesktopUISessionIsRefusedWhileTheDesktopIsNotSymphonyDesktops(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	cachedAdapter(t, f)
+	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
+	f.resetArgv()
+
+	_, reader, status, _ := openSession(t, f, `{"adapter":"macos-appium","tree":"`+adapterTree+`","pass_id":"qa-1"}`)
+	body, _ := io.ReadAll(reader)
+	if status != "HTTP/1.1 502 Bad Gateway" || !strings.Contains(string(body), `the desktop belongs to "admin", not symphony-desktop`) {
+		t.Fatalf("%s %s", status, body)
+	}
+	if count(f.argv(t), "launchctl") != 0 {
+		t.Fatal("an adapter ran")
+	}
+}
+
+func TestAnAdapterOutsideTheCacheIsNeverLaunched(t *testing.T) {
+	f := newFixture(t)
+	launcher := desktopLauncher{driver: f.driver, ticket: ticket}
+	for _, folder := range []string{"/usr/bin", filepath.Join(f.driver.AdapterRoot, "a", "b"), f.driver.AdapterRoot} {
+		if _, err := launcher.Launch(context.Background(), folder, uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, ticket, "p")}); err == nil {
+			t.Fatalf("%s was launched", folder)
+		}
+	}
+	folder := cachedAdapter(t, f)
+	if _, err := launcher.Launch(context.Background(), folder, uisession.Request{PassID: "p", EvidenceDir: "/tmp/p"}); err == nil {
+		t.Fatal("an evidence folder outside the evidence root was taken")
+	}
+	_ = os.Remove(filepath.Join(f.state, "users", DesktopUser))
+	if _, err := launcher.Launch(context.Background(), folder, uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, ticket, "p")}); err == nil ||
+		!strings.Contains(err.Error(), "no symphony-desktop user") {
+		t.Fatalf("without the desktop user: %v", err)
+	}
+}
+
+func TestAMacHostOffersItsXcodeDesktopUserNodeAndRecordedGrants(t *testing.T) {
+	f := newFixture(t)
+	for _, version := range []string{"20.18.0", "22.11.0", "lts"} {
+		bin := filepath.Join(f.driver.MiseShared, "installs", "node", version, "bin")
+		_ = os.MkdirAll(bin, 0o755)
+		_ = os.WriteFile(filepath.Join(bin, "node"), nil, 0o755)
+	}
+	_ = os.WriteFile(f.driver.GrantsFile, []byte(`{"accessibility":true,"automation-mode":true,"screen-recording":false,"Bad Name":true}`), 0o644)
+
+	want := map[string]string{
+		"xcode": "26.1", "desktop": "symphony-desktop", "node": "22",
+		"accessibility-grant": "true", "automation-mode-grant": "true",
+	}
+	if got := f.driver.Capabilities(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("capabilities %v", got)
+	}
+
+	_ = os.Remove(filepath.Join(f.state, "users", DesktopUser))
+	_ = os.WriteFile(f.driver.GrantsFile, []byte(`not json`), 0o644)
+	_ = os.RemoveAll(f.driver.MiseShared)
+	f.driver.Tools.Xcodebuild = "/nonexistent/xcodebuild"
+	if got := f.driver.Capabilities(); len(got) != 0 {
+		t.Fatalf("a bare host offers %v", got)
+	}
+}
+
+// registry serves one adapter's artifact the way ghcr.io does: a token, an index naming a darwin/arm64
+// image, its manifest and its layer.
+func registry(t *testing.T, layer []byte, platform string) *httptest.Server {
+	t.Helper()
+	sum := sha256.Sum256(layer)
+	layerDigest := "sha256:" + hex.EncodeToString(sum[:])
+	manifest, _ := json.Marshal(map[string]any{
+		"mediaType": "application/vnd.oci.image.manifest.v1+json",
+		"layers":    []map[string]any{{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": layerDigest}},
+	})
+	system, architecture, _ := strings.Cut(platform, "/")
+	index, _ := json.Marshal(map[string]any{
+		"mediaType": "application/vnd.oci.image.index.v1+json",
+		"manifests": []map[string]any{{"digest": "sha256:darwin", "platform": map[string]string{"os": system, "architecture": architecture}}},
+	})
+	repository := "/v2/tonypine/symphony-ui-adapter-macos-appium/"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		authorized := request.Header.Get("Authorization") == "Bearer anonymous"
+		switch {
+		case request.URL.Path == "/token" && request.URL.Query().Get("scope") == "repository:tonypine/symphony-ui-adapter-macos-appium:pull":
+			_, _ = writer.Write([]byte(`{"token":"anonymous"}`))
+		case authorized && request.URL.Path == repository+"manifests/"+adapterTree:
+			_, _ = writer.Write(index)
+		case authorized && request.URL.Path == repository+"manifests/sha256:darwin":
+			_, _ = writer.Write(manifest)
+		case authorized && request.URL.Path == repository+"blobs/"+layerDigest:
+			_, _ = writer.Write(layer)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+type entry struct {
+	name, link, body string
+	kind             byte
+}
+
+func layer(t *testing.T, entries ...entry) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	zipped := gzip.NewWriter(&buffer)
+	archive := tar.NewWriter(zipped)
+	for _, e := range entries {
+		header := &tar.Header{Name: e.name, Typeflag: e.kind, Linkname: e.link, Mode: 0o755, Size: int64(len(e.body)), ModTime: time.Unix(0, 0)}
+		if e.kind != tar.TypeReg {
+			header.Size = 0
+		}
+		if err := archive.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if e.kind == tar.TypeReg {
+			_, _ = archive.Write([]byte(e.body))
+		}
+	}
+	archive.Close()
+	zipped.Close()
+	return buffer.Bytes()
+}
+
+func TestAnAdaptersArtifactIsUnpackedFromTheRegistryOncePerTree(t *testing.T) {
+	root := t.TempDir()
+	server := registry(t, layer(t,
+		entry{name: "adapter/", kind: tar.TypeDir},
+		entry{name: "adapter/bin/adapter", kind: tar.TypeReg, body: "#!/bin/sh\n"},
+		entry{name: "adapter/node_modules/.bin/appium", kind: tar.TypeSymlink, link: "../appium/index.js"},
+		entry{name: "adapter/node_modules/appium/index.js", kind: tar.TypeReg, body: "//"},
+		entry{name: "other/file", kind: tar.TypeReg, body: "not the adapter's"},
+	), "darwin/arm64")
+	fetcher := &registryFetcher{registry: server.URL, root: root, client: server.Client()}
+
+	folder, err := fetcher.Fetch(context.Background(), "macos-appium", adapterTree)
+	if err != nil || folder != filepath.Join(root, "macos-appium-"+adapterTree) {
+		t.Fatalf("%s %v", folder, err)
+	}
+	info, err := os.Stat(filepath.Join(folder, "bin", "adapter"))
+	if err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("%v %v", info, err)
+	}
+	if target, err := os.Readlink(filepath.Join(folder, "node_modules", ".bin", "appium")); err != nil || target != "../appium/index.js" {
+		t.Fatalf("%s %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "other")); !os.IsNotExist(err) {
+		t.Fatal("a file outside adapter/ was unpacked")
+	}
+	server.Close()
+	if again, err := fetcher.Fetch(context.Background(), "macos-appium", adapterTree); err != nil || again != folder {
+		t.Fatalf("the cached adapter was fetched again: %v", err)
+	}
+}
+
+func TestAnArtifactThatReachesOutsideItsFolderOrHasNoDarwinImageIsRefused(t *testing.T) {
+	for name, test := range map[string]struct {
+		entries  []entry
+		platform string
+		why      string
+	}{
+		"absolute link": {[]entry{{name: "adapter/bin/adapter", kind: tar.TypeSymlink, link: "/etc/passwd"}}, "darwin/arm64", "links outside"},
+		"climbing link": {[]entry{{name: "adapter/up", kind: tar.TypeSymlink, link: "../.."}}, "darwin/arm64", "links outside"},
+		"chained link": {[]entry{
+			{name: "adapter/sub/", kind: tar.TypeDir}, {name: "adapter/sub/up", kind: tar.TypeSymlink, link: ".."},
+			{name: "adapter/sub/up/out", kind: tar.TypeSymlink, link: ".."}, {name: "adapter/sub/up/out/escaped", kind: tar.TypeReg, body: "x"},
+		}, "darwin/arm64", "outside"},
+		"device":      {[]entry{{name: "adapter/null", kind: tar.TypeChar}}, "darwin/arm64", "neither a folder"},
+		"no adapter":  {[]entry{{name: "adapter/README", kind: tar.TypeReg, body: "x"}}, "darwin/arm64", "no adapter/bin/adapter"},
+		"linux image": {[]entry{{name: "adapter/bin/adapter", kind: tar.TypeReg, body: "x"}}, "linux/arm64", "no darwin/arm64 image"},
+	} {
+		root := t.TempDir()
+		server := registry(t, layer(t, test.entries...), test.platform)
+		fetcher := &registryFetcher{registry: server.URL, root: root, client: server.Client()}
+		if _, err := fetcher.Fetch(context.Background(), "macos-appium", adapterTree); err == nil || !strings.Contains(err.Error(), test.why) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if entries, _ := os.ReadDir(root); len(entries) != 0 {
+			t.Fatalf("%s: left %v", name, entries)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escaped")); err == nil {
+			t.Fatalf("%s: a file was written outside", name)
+		}
+	}
+}
+
+func TestAnArtifactTheRegistryDoesNotHaveIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	fetcher := &registryFetcher{registry: server.URL, root: t.TempDir(), client: server.Client()}
+	if _, err := fetcher.Fetch(context.Background(), "macos-appium", adapterTree); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("%v", err)
+	}
+}

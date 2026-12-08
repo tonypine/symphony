@@ -20,6 +20,8 @@ public enum MenuControlContent: Equatable {
 /// value may be an identifier, in the mono face (`monoValue`), or come from a default, in the tertiary colour at the
 /// regular weight (`inheritedValue`), as the Searchable pop-up draws them.
 public struct MenuControlFace: View {
+    public var componentName = "menu-control-face"
+
     let content: MenuControlContent
     var size: DesignTokens.Control
     var quiet: Bool
@@ -46,7 +48,9 @@ public struct MenuControlFace: View {
     private var isOpen: Bool { open && !state.disabled }
     private var isPopUp: Bool { if case .popUp = content { true } else { false } }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
         // The glyph, the dot and the chevron are centred on the label's capitals, and the capitals between the edges.
         HStack(alignment: .capCenter, spacing: DesignTokens.Space.s2) {
@@ -147,6 +151,8 @@ public struct MenuControlFace: View {
         }
     }
 }
+
+extension MenuControlFace: NamedComponent {}
 
 /// A raised face's depth: the first elevation at rest and the second under the pointer, with the edge highlight; none
 /// while open or off. The face keeps one view tree in every state (only the shadows and the highlight change), so
@@ -329,6 +335,8 @@ struct MenuTrigger: View {
 /// destructive item sits last, under a separator, in the problem colour. `quiet` is the bar's form with no surface
 /// and accent words ("Filter"). While `disabledReason` is set it is off, and the reason shows under it.
 public struct MenuButton: View {
+    public var componentName = "menu-button"
+
     let content: MenuControlContent
     let title: String
     var size: DesignTokens.Control
@@ -378,7 +386,9 @@ public struct MenuButton: View {
         self.items = items
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
             content: content, size: size, quiet: quiet, alignment: alignment, label: title,
             drawnOpen: drawnOpen && disabledReason == nil, spokenLabel: accessibilityText, reason: disabledReason
@@ -395,6 +405,8 @@ public struct MenuButton: View {
         }
     }
 }
+
+extension MenuButton: NamedComponent {}
 
 // MARK: - Pop-up
 
@@ -418,6 +430,8 @@ public struct PopUpChoice<Value: Hashable> {
 /// it lit, Up and Down move, Return picks. VoiceOver reads it as a pop-up button with its value. While
 /// `disabledReason` is set it is off, and the reason shows under it.
 public struct PopUp<Value: Hashable>: View {
+    public var componentName = "pop-up"
+
     let label: String?
     @Binding var selection: Value
     let choices: [PopUpChoice<Value>]
@@ -467,7 +481,9 @@ public struct PopUp<Value: Hashable>: View {
     private var shown: String { value ?? choices.first { $0.value == selection }?.title ?? "" }
     private var spoken: String { accessibilityText ?? label ?? "" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
             content: .popUp(label: label, value: shown), size: size, quiet: false, inheritedValue: inherited, alignment: .leading,
             label: spoken.isEmpty ? shown : spoken, drawnOpen: drawnOpen && disabledReason == nil, role: .popUpButton,
@@ -485,6 +501,8 @@ public struct PopUp<Value: Hashable>: View {
         }
     }
 }
+
+extension PopUp: NamedComponent {}
 
 /// A filter's choices: `all` (nil, every value) first, a separator, then each of `values`.
 public func popUpChoices(all: String, _ values: [String]) -> [PopUpChoice<String?>] {

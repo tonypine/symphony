@@ -23,6 +23,8 @@ public enum SaveBarState: Equatable {
 /// `saveDisabledReason` says why it can't save yet (a value out of range), with the reason as its help. A refused save
 /// keeps every change and says why in the bar. The count is announced when it changes.
 public struct SaveBar<Leading: View>: View {
+    public var componentName = "save-bar"
+
     let changes: Int
     let state: SaveBarState
     let saveDisabledReason: String?
@@ -50,7 +52,9 @@ public struct SaveBar<Leading: View>: View {
     /// Whether Revert shows: something changed and no save is under way.
     var showsRevert: Bool { changes > 0 && state != .saving }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.SaveBar.self
         let shape = RoundedRectangle(cornerRadius: bar.radius, style: .continuous)
         HStack(spacing: bar.gap) {
@@ -129,6 +133,8 @@ public struct SaveBar<Leading: View>: View {
             .accessibilityHidden(true)
     }
 }
+
+extension SaveBar: NamedComponent {}
 
 extension SaveBar where Leading == EmptyView {
     /// A Save bar with nothing on its left.

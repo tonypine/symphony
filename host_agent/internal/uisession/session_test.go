@@ -24,6 +24,7 @@ type processTable struct {
 	mu        sync.Mutex
 	processes []*fakeProcess
 	launched  []string
+	sessions  []Request
 }
 
 // fakeProcess is an adapter that answers each line it reads with "echo: <line>", until it is stopped
@@ -42,14 +43,15 @@ type fakeProcess struct {
 	endedOnItsOwnAfter int
 }
 
-func (t *processTable) Launch(_ context.Context, folder, evidenceDir string) (Process, error) {
+func (t *processTable) Launch(_ context.Context, folder string, session Request) (Process, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	process := &fakeProcess{table: t, done: make(chan struct{}), running: true}
 	process.stdinRead, process.stdinWrite = io.Pipe()
 	process.stdoutRead, process.stdoutWrite = io.Pipe()
 	t.processes = append(t.processes, process)
-	t.launched = append(t.launched, folder+" "+evidenceDir)
+	t.launched = append(t.launched, folder+" "+session.EvidenceDir)
+	t.sessions = append(t.sessions, session)
 	go process.serve()
 	return process, nil
 }
@@ -229,8 +231,8 @@ func TestADroppedConnectionLeavesNoAdapterProcess(t *testing.T) {
 
 func TestAnAdapterThatEndsClosesItsConnection(t *testing.T) {
 	table := &processTable{}
-	launcher := launcherFunc(func(ctx context.Context, folder, evidenceDir string) (Process, error) {
-		process, err := table.Launch(ctx, folder, evidenceDir)
+	launcher := launcherFunc(func(ctx context.Context, folder string, session Request) (Process, error) {
+		process, err := table.Launch(ctx, folder, session)
 		process.(*fakeProcess).endedOnItsOwnAfter = 1
 		return process, err
 	})
@@ -252,10 +254,10 @@ func TestAnAdapterThatEndsClosesItsConnection(t *testing.T) {
 	}
 }
 
-type launcherFunc func(ctx context.Context, folder, evidenceDir string) (Process, error)
+type launcherFunc func(ctx context.Context, folder string, session Request) (Process, error)
 
-func (f launcherFunc) Launch(ctx context.Context, folder, evidenceDir string) (Process, error) {
-	return f(ctx, folder, evidenceDir)
+func (f launcherFunc) Launch(ctx context.Context, folder string, session Request) (Process, error) {
+	return f(ctx, folder, session)
 }
 
 func TestARequestThatIsNotOneStartsNoAdapter(t *testing.T) {
@@ -276,6 +278,8 @@ func TestARequestThatIsNotOneStartsNoAdapter(t *testing.T) {
 		{http.MethodPost, Path, `{"adapter":"web-playwright","tree":"main"}`, http.StatusBadRequest},
 		{http.MethodPost, Path, `{"adapter":"web-playwright","tree":"` + tree + `","evidence_dir":"/work/../etc"}`, http.StatusBadRequest},
 		{http.MethodPost, Path, `{"adapter":"web-playwright","tree":"` + tree + `","evidence_dir":"relative"}`, http.StatusBadRequest},
+		{http.MethodPost, Path, `{"adapter":"web-playwright","tree":"` + tree + `","pass_id":"../other"}`, http.StatusBadRequest},
+		{http.MethodGet, EvidencePath + "?pass=p1&name=look-1.png", "", http.StatusNotFound},
 	} {
 		request, _ := http.NewRequest(test.method, "http://agent"+test.path, strings.NewReader(test.body))
 		response, err := client.Do(request)
@@ -293,7 +297,7 @@ func TestARequestThatIsNotOneStartsNoAdapter(t *testing.T) {
 }
 
 func TestAnAdapterThatCannotBeFetchedOrStartedIsABadGateway(t *testing.T) {
-	failing := launcherFunc(func(context.Context, string, string) (Process, error) { return nil, errors.New("no docker") })
+	failing := launcherFunc(func(context.Context, string, Request) (Process, error) { return nil, errors.New("no docker") })
 	for _, server := range []*Server{
 		{Fetcher: &fakeFetcher{err: errors.New("manifest unknown")}, Launcher: &processTable{}},
 		{Fetcher: &fakeFetcher{}, Launcher: failing},
@@ -327,4 +331,146 @@ func TestListenIsOnceAndCloseStopsListening(t *testing.T) {
 	if _, err := net.Dial("unix", socket); err == nil {
 		t.Fatal("the socket still answers")
 	}
+}
+
+func TestASessionCarriesItsPassToTheLauncher(t *testing.T) {
+	table := &processTable{}
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table})
+
+	connection, reader, status := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`","pass_id":"qa-7.1","evidence_dir":"/work/.evidence"}`)
+	defer connection.Close()
+	if status != "HTTP/1.1 101 Switching Protocols" {
+		t.Fatalf("status = %q", status)
+	}
+	headers := readHeaders(t, reader)
+	if headers.Get(EvidencePassHeader) != "" {
+		t.Fatalf("the evidence is in the sandbox, yet the answer names a pass: %v", headers)
+	}
+	if table.sessions[0].PassID != "qa-7.1" || table.sessions[0].EvidenceDir != "/work/.evidence" {
+		t.Fatalf("session = %+v", table.sessions[0])
+	}
+}
+
+func TestEvidenceKeptOnTheHostIsReadBackThroughTheRelay(t *testing.T) {
+	root := t.TempDir()
+	table := &processTable{}
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root})
+
+	connection, reader, _ := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`","pass_id":"qa-7","evidence_dir":"/work/.evidence"}`)
+	defer connection.Close()
+	headers := readHeaders(t, reader)
+	if headers.Get(EvidencePassHeader) != "qa-7" {
+		t.Fatalf("headers = %v", headers)
+	}
+	if table.sessions[0].EvidenceDir != filepath.Join(root, "qa-7") {
+		t.Fatalf("evidence dir = %q", table.sessions[0].EvidenceDir)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "qa-7", "looks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	picture := strings.Repeat("picture ", 4096)
+	if err := os.WriteFile(filepath.Join(root, "qa-7", "looks", "look-1.png"), []byte(picture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := client(socket).Get("http://agent" + EvidencePath + "?pass=qa-7&name=looks/look-1.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != picture || response.ContentLength != int64(len(picture)) {
+		t.Fatalf("status %d, length %d, body %d bytes", response.StatusCode, response.ContentLength, len(body))
+	}
+}
+
+func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pass := filepath.Join(root, "qa-7")
+	if err := os.MkdirAll(pass, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pass, "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(pass, "folder")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(pass, "looks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}, EvidenceRoot: root})
+
+	for _, test := range []struct {
+		query  string
+		status int
+	}{
+		{"pass=qa-7&name=link.png", http.StatusNotFound},
+		{"pass=qa-7&name=folder/secret", http.StatusNotFound},
+		{"pass=qa-7&name=looks", http.StatusNotFound},
+		{"pass=qa-7&name=missing.png", http.StatusNotFound},
+		{"pass=qa-7&name=../qa-7/link.png", http.StatusBadRequest},
+		{"pass=qa-7&name=/etc/hosts", http.StatusBadRequest},
+		{"pass=qa-7&name=", http.StatusBadRequest},
+		{"pass=..&name=qa-7/link.png", http.StatusBadRequest},
+	} {
+		status, body := get(t, socket, EvidencePath+"?"+test.query)
+		if status != test.status || strings.Contains(body, "secret\n") || body == "secret" {
+			t.Fatalf("%s: status %d (want %d), body %q", test.query, status, test.status, body)
+		}
+	}
+	request, _ := http.NewRequest(http.MethodPost, "http://agent"+EvidencePath+"?pass=qa-7&name=x", nil)
+	if response, err := client(socket).Do(request); err != nil || response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST evidence: %v, %v", response, err)
+	}
+}
+
+func TestARequestWithoutAPassGetsOneOfItsOwnForItsHostEvidence(t *testing.T) {
+	root := t.TempDir()
+	table := &processTable{}
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root})
+
+	connection, reader, _ := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`"}`)
+	defer connection.Close()
+	pass := readHeaders(t, reader).Get(EvidencePassHeader)
+	if !strings.HasPrefix(pass, "pass-") || table.sessions[0].PassID != pass || table.sessions[0].EvidenceDir != filepath.Join(root, pass) {
+		t.Fatalf("pass %q, session %+v", pass, table.sessions[0])
+	}
+}
+
+func readHeaders(t *testing.T, reader *bufio.Reader) http.Header {
+	t.Helper()
+	headers := http.Header{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			return headers
+		}
+		name, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		headers.Add(name, strings.TrimSpace(value))
+	}
+}
+
+func client(socket string) *http.Client {
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}}
+}
+
+func get(t *testing.T, socket, path string) (int, string) {
+	t.Helper()
+	response, err := client(socket).Get("http://agent" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
 }

@@ -632,6 +632,10 @@ or a ticket page whose ticket isn't in the Inbox) is drawn as a plain `Text`, as
   thick glass); the system's own glass becomes opaque by itself.
 - Reduce Motion: no looping symbol effects; cross-fades only.
 - Live updates never steal focus; VoiceOver announces a new Inbox item once.
+- Every component in `SymphonyBarUI/DesignSystem/` takes its name (`componentName`: its kind, `director-switch`, by
+  default; `.named("save")` gives another) and sets it as its accessibility identifier (`componentIdentifier`, a group
+  that keeps its children, as `qaSection`), so UI tests and QA's adapters find it by test id.
+  `DesignSystemIdentifierTests` lists any component that does not.
 
 ## 7. Content
 

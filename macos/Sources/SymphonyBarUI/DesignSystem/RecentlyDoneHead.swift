@@ -7,6 +7,8 @@ import SymphonyBarCore
 // folds or opens the section; under the pointer the chevron stands on the pressed surface.
 
 public struct RecentlyDoneHead: View {
+    public var componentName = "recently-done-head"
+
     @Binding var range: HomeRead.DoneRange
     let count: String?
     let open: Bool
@@ -35,7 +37,9 @@ public struct RecentlyDoneHead: View {
 
     public static let rangeLabel = "Range"
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let hover = hovered ?? pointer
         HStack(spacing: queue.headGap) {
@@ -87,3 +91,5 @@ public struct RecentlyDoneHead: View {
         .onTapGesture(perform: toggle)
     }
 }
+
+extension RecentlyDoneHead: NamedComponent {}

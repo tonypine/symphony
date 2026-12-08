@@ -70,6 +70,8 @@ public struct WindowBarActions {
 /// needs the Director, and Refresh. The window drags by it, and a double-click on it does what one on a title bar does.
 /// VoiceOver reads it as one group, "Toolbar", in that order, which is also the keyboard's.
 public struct WindowBar<Switch: View, Results: View>: View {
+    public var componentName = "window-bar"
+
     let controls: WindowBarControls
     let actions: WindowBarActions
     @Binding var findText: String
@@ -98,7 +100,9 @@ public struct WindowBar<Switch: View, Results: View>: View {
         self.findResults = findResults()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.WindowBar.self
         HStack(spacing: bar.gap) {
             IconButton(bar.sidebarSymbol, help: WindowBarText.sidebar(shown: controls.sidebarShown), size: bar.control, action: actions.toggleSidebar)
@@ -164,10 +168,14 @@ public struct WindowBar<Switch: View, Results: View>: View {
 
 }
 
+extension WindowBar: NamedComponent {}
+
 /// The window's glass bars' material (`--material-glass` with `--material-blur`): the window bar over the page's top
 /// and the status line under it (TP-1498). Solid under Reduce Transparency and offscreen, which draws no material.
 /// `dragsWindow` makes its empty room a title bar.
 public struct BarGlass: View {
+    public var componentName = "bar-glass"
+
     let glass: DesignTokens.Glass
     let dragsWindow: Bool
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
@@ -178,7 +186,9 @@ public struct BarGlass: View {
         self.dragsWindow = dragsWindow
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         if offscreenSnapshot || reduceTransparency {
             Rectangle().fill(glass.solid.color)
         } else {
@@ -190,6 +200,8 @@ public struct BarGlass: View {
         }
     }
 }
+
+extension BarGlass: NamedComponent {}
 
 extension WindowBar where Switch == EmptyView {
     /// A bar without Work's switch.

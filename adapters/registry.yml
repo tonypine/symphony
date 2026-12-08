@@ -4,3 +4,4 @@
 # `default_for` the platforms whose products get it when their manifest names no adapter, `runtime`
 # what runs it on a host and `entry` its program in the folder, which bin/adapter starts.
 web-playwright: {platforms: [web], default_for: [web], runtime: node, entry: bin/adapter.mjs}
+macos-appium: {platforms: [macos], default_for: [macos], runtime: node, entry: bin/adapter.mjs}

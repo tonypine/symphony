@@ -117,6 +117,8 @@ public struct DataTableShown: Equatable {
 /// A cell's words in the body style: primary, or secondary (`secondary`), white on the picked row; a number column's in
 /// tabular figures. Cut with an ellipsis when its column is narrower.
 public struct DataTableText: View {
+    public var componentName = "data-table-text"
+
     let text: String
     let secondary: Bool
     let number: Bool
@@ -128,7 +130,9 @@ public struct DataTableText: View {
         self.number = number
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Text(text)
             .textStyle(.body)
             .tabularFigures(number)
@@ -141,6 +145,8 @@ public struct DataTableText: View {
             )
     }
 }
+
+extension DataTableText: NamedComponent {}
 
 extension View {
     /// Marks part of a cell as never cut: in a column that shares the spare width, the rest of the cell shortens
@@ -162,6 +168,8 @@ extension View {
 /// shows and sets the sort, and the rows are drawn as given. With no rows it shows `empty`. VoiceOver reads it as `label`, each header with its sort and
 /// each row as its cells after their titles. `drawnAs` draws hover and focus still, for a snapshot.
 public struct DataTable<Item: Identifiable>: View {
+    public var componentName = "data-table"
+
     let columns: [DataTableColumn<Item>]
     let rows: [Item]
     @Binding var selection: Item.ID?
@@ -207,7 +215,9 @@ public struct DataTable<Item: Identifiable>: View {
         self.rowMenu = rowMenu
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let laid = cache.layout(rows: rows, columns: columns, sort: presorted ? nil : sort)
         GeometryReader { geometry in
             let available = Double(geometry.size.width)
@@ -316,6 +326,8 @@ public struct DataTable<Item: Identifiable>: View {
         }
     }
 }
+
+extension DataTable: NamedComponent {}
 
 // MARK: - Sorting and measuring, once per change
 

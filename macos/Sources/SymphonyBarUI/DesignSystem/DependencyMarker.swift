@@ -34,13 +34,17 @@ public struct DependencyMarkerModel: Equatable, Identifiable {
 }
 
 public struct DependencyMarker: View {
+    public var componentName = "dependency-marker"
+
     let marker: DependencyMarkerModel
 
     public init(_ marker: DependencyMarkerModel) {
         self.marker = marker
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: DesignTokens.Space.s1) {
             Image(systemName: queue.afterSymbol)
@@ -54,3 +58,5 @@ public struct DependencyMarker: View {
         .accessibilityLabel(marker.accessibilityLabel)
     }
 }
+
+extension DependencyMarker: NamedComponent {}

@@ -39,6 +39,8 @@ struct ReorderGrip: Shape {
 /// A line's handle: the grip in the tertiary colour; under the pointer secondary on the pressed surface, with the
 /// focus secondary in the focus ring, and in the accent while its line is up.
 public struct ReorderHandleFace: View {
+    public var componentName = "reorder-handle-face"
+
     let lifted: Bool
     let hovered: Bool
     let focused: Bool
@@ -49,7 +51,9 @@ public struct ReorderHandleFace: View {
         self.focused = focused
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let list = DesignTokens.ReorderableList.self
         let shape = RoundedRectangle(cornerRadius: list.handleRadius, style: .continuous)
         ReorderGrip()
@@ -66,6 +70,8 @@ public struct ReorderHandleFace: View {
         return (hovered || focused ? DesignTokens.TextColor.secondary : DesignTokens.TextColor.tertiary).color
     }
 }
+
+extension ReorderHandleFace: NamedComponent {}
 
 /// A line's place: the number in a 20 pt disc on the pressed surface.
 struct ReorderNumber: View {
@@ -133,6 +139,8 @@ struct ReorderLine<Handle: View, Content: View>: View {
 /// no fallback says a run waits). `removable` keeps the remove button off the lines the page can't remove. `drawn`
 /// draws a still state for a story.
 public struct ReorderableList<Item: Identifiable, Line: View>: View {
+    public var componentName = "reorderable-list"
+
     let items: [Item]
     let onReorder: ([Item.ID]) -> Void
     let onRemove: ((Item.ID) -> Void)?
@@ -184,7 +192,9 @@ public struct ReorderableList<Item: Identifiable, Line: View>: View {
 
     private var pitch: Double { DesignTokens.ReorderableList.pitch(lineHeight) }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let list = DesignTokens.ReorderableList.self
         VStack(alignment: .leading, spacing: list.gap) {
             let lines = shown
@@ -385,6 +395,8 @@ public struct ReorderableList<Item: Identifiable, Line: View>: View {
     }
 }
 
+extension ReorderableList: NamedComponent {}
+
 /// The line beside the add button under the lines (`.run-waits`): in the tertiary colour, or in a status's text colour
 /// (`.run-waits.only`, "waiting on you" orange, when it warns).
 public struct ReorderFootNote: Equatable {
@@ -412,6 +424,8 @@ extension View {
 /// Why a line can't be used now, after its controls (`.off-note`): a 6 pt dot and the reason, in the "waiting on you"
 /// orange, in one line.
 public struct ReorderLineNote: View {
+    public var componentName = "reorder-line-note"
+
     let text: String
     let status: DesignTokens.Status
 
@@ -420,7 +434,9 @@ public struct ReorderLineNote: View {
         self.status = status
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let list = DesignTokens.ReorderableList.self
         HStack(spacing: list.offGap) {
             Circle().fill(status.color.color).frame(width: list.offDot, height: list.offDot)
@@ -430,3 +446,5 @@ public struct ReorderLineNote: View {
         .padding(.leading, list.offIndent)
     }
 }
+
+extension ReorderLineNote: NamedComponent {}

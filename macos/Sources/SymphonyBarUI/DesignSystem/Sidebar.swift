@@ -51,6 +51,8 @@ public enum SidebarText {
 /// the keyboard through the rows, and Space picks the one it is on. VoiceOver reads it as the group "Destinations",
 /// whose value is the current destination.
 public struct Sidebar<ID: Hashable>: View {
+    public var componentName = "sidebar"
+
     let entries: [SidebarEntry<ID>]
     let current: ID?
     let collapsed: Bool
@@ -80,7 +82,9 @@ public struct Sidebar<ID: Hashable>: View {
         self.select = select
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.Sidebar.self
         let active = windowActive ?? appearsActive
         VStack(alignment: .leading, spacing: tokens.rowGap) {
@@ -133,6 +137,8 @@ public struct Sidebar<ID: Hashable>: View {
         }
     }
 }
+
+extension Sidebar: NamedComponent {}
 
 /// A row of the sidebar (`.nav-row`): a button whose style draws its states. The in-page section list draws its rows
 /// with it too.

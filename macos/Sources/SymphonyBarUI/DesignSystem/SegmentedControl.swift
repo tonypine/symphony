@@ -7,6 +7,8 @@ import SymphonyBarCore
 /// segments sharing the width equally on a sunken capsule track, the selected one under a raised capsule thumb that
 /// slides to it, hover and pressed on the others, the focus ring on the selected one, and a disabled form.
 public struct SegmentedFace: View {
+    public var componentName = "segmented-face"
+
     let titles: [String]
     /// The selected segment; none draws no thumb (a value the segments don't hold, such as a custom range).
     let selected: Int?
@@ -31,7 +33,9 @@ public struct SegmentedFace: View {
         self.reduceMotion = reduceMotion
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let inset = DesignTokens.Segmented.inset
         EqualSegments {
             ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
@@ -93,6 +97,8 @@ public struct SegmentedFace: View {
     }
 }
 
+extension SegmentedFace: NamedComponent {}
+
 /// The thumb's depth: the first elevation and the edge highlight, as a raised control's.
 private struct ThumbDepth: ViewModifier {
     let raised: Bool
@@ -141,6 +147,8 @@ public struct Segment<Value: Hashable>: Hashable {
 /// focus, Left and Right move the selection; VoiceOver reads each segment with its place ("Week, selected, 2 of 3"). While
 /// `disabledReason` is set it is off, and the reason shows under it.
 public struct SegmentedControl<Value: Hashable>: View {
+    public var componentName = "segmented-control"
+
     let label: String
     @Binding var selection: Value
     let segments: [Segment<Value>]
@@ -169,7 +177,9 @@ public struct SegmentedControl<Value: Hashable>: View {
     private var selectedIndex: Int? { segments.firstIndex { $0.value == selection } }
     private var disabled: Bool { disabledReason != nil }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         SegmentedFace(
             titles: segments.map(\.title), selected: selectedIndex, size: size, hovered: hovered, pressed: pressed,
             focused: focused, disabled: disabled, reduceMotion: reduceMotion
@@ -230,3 +240,5 @@ public struct SegmentedControl<Value: Hashable>: View {
         return .handled
     }
 }
+
+extension SegmentedControl: NamedComponent {}

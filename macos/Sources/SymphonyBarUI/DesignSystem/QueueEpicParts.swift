@@ -8,9 +8,13 @@ import SymphonyBarCore
 
 /// The elbow that fills a sub-row's step (`.elbow`): a rounded corner, down then right, in the tertiary text colour.
 public struct QueueElbow: View {
+    public var componentName = "queue-elbow"
+
     public init() {}
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         QueueElbowShape()
             .stroke(queue.elbowColor.color, style: StrokeStyle(lineWidth: queue.elbowStroke * queue.elbowGlyph / queue.elbowGrid, lineCap: .round, lineJoin: .round))
@@ -20,6 +24,8 @@ public struct QueueElbow: View {
             .accessibilityHidden(true)
     }
 }
+
+extension QueueElbow: NamedComponent {}
 
 /// The elbow's line on the prototype's 16-unit grid (`M8 0.5v5a2.5 2.5 0 0 0 2.5 2.5h5`), scaled to the rect.
 struct QueueElbowShape: Shape {
@@ -37,6 +43,8 @@ struct QueueElbowShape: Shape {
 
 /// The epic's chevron in the state glyph's cell: down while its sub-tickets show, right while it is closed.
 public struct QueueEpicChevron: View {
+    public var componentName = "queue-epic-chevron"
+
     let open: Bool
 
     public init(open: Bool) {
@@ -45,7 +53,9 @@ public struct QueueEpicChevron: View {
 
     public static func symbol(open: Bool) -> String { RecentlyDoneHead.twistSymbol(open: open) }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         Image(systemName: Self.symbol(open: open))
             .font(DesignTokens.TypeStyle.font(size: queue.chevronGlyph, weight: DesignTokens.TypeStyle.label.weight))
@@ -56,9 +66,13 @@ public struct QueueEpicChevron: View {
     }
 }
 
+extension QueueEpicChevron: NamedComponent {}
+
 /// The epic's done count (`.q-done`): "2 of 11 done" in quiet text, a control that shows and hides the epic's done
 /// sub-tickets. Pressed while they show, and under the pointer, it stands on the pressed surface in the secondary colour.
 public struct QueueDoneCount: View {
+    public var componentName = "queue-done-count"
+
     let done: Int
     let total: Int
     let pressed: Bool
@@ -79,7 +93,9 @@ public struct QueueDoneCount: View {
     /// Whether it stands on the pressed surface: while pressed, and under the pointer.
     public static func lifted(pressed: Bool, hovered: Bool) -> Bool { pressed || hovered }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: queue.doneCountRadius, style: .continuous)
         let lifted = Self.lifted(pressed: pressed, hovered: hovered ?? pointer)
@@ -105,6 +121,8 @@ public struct QueueDoneCount: View {
             .qaName(QAElementNames.queueDoneCount)
     }
 }
+
+extension QueueDoneCount: NamedComponent {}
 
 /// A queue number in its cell: the whole number centred in a column `whole` wide, and the part after the point
 /// ("." and the sub-ticket's place) hanging right after its digits, in a column `fraction` wide.

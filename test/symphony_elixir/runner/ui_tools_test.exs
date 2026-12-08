@@ -304,6 +304,32 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert %{"role" => "window"} = Jason.decode!(tree)
   end
 
+  test "a picture the adapter wrote on the host is brought into the evidence directory before it is kept", context do
+    host = context.evidence <> "-host"
+    fake = FixtureApp.start(evidence_directory: host)
+    test = self()
+
+    open_session = fn _product ->
+      {:ok, session} = Session.open(fake.connect)
+
+      fetch = fn name ->
+        send(test, {:fetched, name})
+        File.read(Path.join(host, name))
+      end
+
+      {:ok, %{session: session, adapter: "macos-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fetch}}
+    end
+
+    state = UiTools.new(manifest: manifest([web("Web")]), workspace: context.workspace, evidence_directory: context.evidence, open_session: open_session)
+    {_started, true, state} = call!(state, "ui_start_app")
+    {%{"picture" => picture}, true, state} = call!(state, "ui_look")
+
+    assert_received {:fetched, ^picture}
+    {[%{kind: :picture, path: path} | _tree], _state} = UiTools.take_evidence(state)
+    assert path == Path.join(context.evidence, picture)
+    assert File.read!(path) == File.read!(Path.join(host, picture))
+  end
+
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do
     fake =
       FakeAdapter.scripted([

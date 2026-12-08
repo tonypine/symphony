@@ -13,7 +13,9 @@
 // asks for it on the socket beside its control socket (POST /run/desktop), and the agent runs it as
 // symphony-desktop (DesktopUser), the standard user logged in at the desktop that holds no secrets,
 // under the same profile with the test services besides, one at a time under the host's desktop
-// lock (package desktop). With anyone else at the desktop the job is refused.
+// lock (package desktop). With anyone else at the desktop the job is refused. A desktop app's UI
+// session is asked for on the same socket and runs the same way, as a long-lived desktop session
+// (uisessions.go).
 //
 // A credential reaches the runner only in its environment: the agent starts `launchctl asuser`
 // with exactly the run's variables, which pass from process to process (the agent's own `as-user`,
@@ -59,6 +61,7 @@ type Tools struct {
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
+	Xcodebuild  string
 }
 
 // SystemTools are macOS's own.
@@ -74,6 +77,7 @@ func SystemTools() Tools {
 		Launchctl:   "/bin/launchctl",
 		Taskpolicy:  "/usr/sbin/taskpolicy",
 		SandboxExec: "/usr/bin/sandbox-exec",
+		Xcodebuild:  xcodebuildPath,
 	}
 }
 
@@ -96,10 +100,23 @@ type Driver struct {
 	RunnerRoot string
 	// MiseShared is mise's shared installs, which the host's image fills.
 	MiseShared string
+	// AdapterRoot is the host's UI adapter cache, a folder per adapter and tree (adapters.go), read
+	// from AdapterRegistry.
+	AdapterRoot     string
+	AdapterRegistry string
+	// EvidenceRoot holds what the desktop sessions' adapters write, a folder per ticket and pass
+	// (uisessions.go).
+	EvidenceRoot string
+	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
+	GrantsFile string
 	Log        *log.Logger
 
 	mu       sync.Mutex
 	desktops map[string]*http.Server
+
+	adaptersMu      sync.Mutex
+	desktopSessions *desktop.Sessions
+	fetcher         *registryFetcher
 }
 
 // New is the driver with the host's folders.
@@ -114,7 +131,12 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
 		RunnerRoot:  "/opt/symphony/runner",
 		MiseShared:  "/usr/local/share/mise",
-		Log:         logger,
+		// The adapter cache and the evidence are root's, outside every sandbox's reach.
+		AdapterRoot:     "/opt/symphony/adapters",
+		AdapterRegistry: adapterRegistry,
+		EvidenceRoot:    "/var/db/symphony-agent/ui-evidence",
+		GrantsFile:      "/var/db/symphony-agent/grants.json",
+		Log:             logger,
 	}
 }
 
@@ -477,7 +499,7 @@ func (d *Driver) serveDesktop(ctx context.Context, ticket string, user account) 
 		listener.Close()
 		return err
 	}
-	server := &http.Server{Handler: desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)), ReadHeaderTimeout: controlTimeout}
+	server := &http.Server{Handler: d.desktopHandler(ticket), ReadHeaderTimeout: controlTimeout}
 	if d.desktops == nil {
 		d.desktops = map[string]*http.Server{}
 	}
@@ -809,7 +831,7 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 }
 
 // Remove tells the runner to cancel, stops the user's processes, deletes the user, its home and
-// its folders, and closes its proxy listener and desktop socket.
+// its folders and its UI sessions' evidence, and closes its proxy listener and desktop socket.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -836,7 +858,11 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		}
 	}
 	profiles, _ := filepath.Glob(d.profile(ticket, "@*"))
-	for _, path := range append([]string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.profile(ticket, "")}, profiles...) {
+	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.profile(ticket, "")}
+	if d.EvidenceRoot != "" {
+		paths = append(paths, filepath.Join(d.EvidenceRoot, ticket))
+	}
+	for _, path := range append(paths, profiles...) {
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}

@@ -76,6 +76,8 @@ public struct QueueRowModel: Equatable, Identifiable {
 }
 
 public struct QueueRow: View {
+    public var componentName = "queue-row"
+
     /// How a row is drawn: at rest, under the pointer, or dragged.
     public enum Look: String, CaseIterable, Equatable {
         case rest, hover, dragged
@@ -173,7 +175,9 @@ public struct QueueRow: View {
     /// Whether Start stands in the repo's place: under the pointer only (a dragged row keeps its repo).
     public static func starts(_ look: Look) -> Bool { look == .hover }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
         let look = shown
@@ -339,6 +343,8 @@ public struct QueueRow: View {
     }
 }
 
+extension QueueRow: NamedComponent {}
+
 /// A click on an epic's row opens and closes it (TP-1645); any other row takes no click. A click on the title opens the
 /// ticket's page instead (TP-1647): the title's own tap wins over the row's.
 private struct EpicToggle: ViewModifier {
@@ -375,6 +381,8 @@ private struct EpicActions: ViewModifier {
 /// both ends, in the 2 pt between the row above and the one below. A sub-row's line (`.drop-line.sub`) starts `indent`
 /// further in, at the sub-row's step (`indent(numberCell:)`).
 public struct QueueDropLine: View {
+    public var componentName = "queue-drop-line"
+
     let indent: CGFloat
 
     public init(indent: CGFloat = 0) {
@@ -387,7 +395,9 @@ public struct QueueDropLine: View {
         numberCell + DesignTokens.HomeQueue.rowPartGap + DesignTokens.HomeQueue.subRowStep
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         let shape = RoundedRectangle(cornerRadius: queue.dropLineRadius, style: .continuous)
         shape.fill(queue.dropColor.color)
@@ -405,6 +415,8 @@ public struct QueueDropLine: View {
     public static let accessibilityLabel = "Drop here"
     public static let accessibilityIdentifier = QAElementNames.queueDropLine
 }
+
+extension QueueDropLine: NamedComponent {}
 
 /// `--accent-glow` around `shape`, outside it only, as a CSS box-shadow draws.
 struct AccentGlow<S: Shape>: View {

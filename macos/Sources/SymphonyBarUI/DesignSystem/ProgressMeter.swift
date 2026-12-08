@@ -33,6 +33,8 @@ extension ProgressMeterReading.Level {
 /// orange from the mark and red only at 100 %. The fill grows to a new value on a spring. VoiceOver reads a meter:
 /// "Tokens today, 42 percent".
 public struct ProgressMeter: View {
+    public var componentName = "progress-meter"
+
     enum Form: Equatable {
         case full(ProgressMeterReading)
         case line(label: String, percent: Int, stop: Int?, resets: String?)
@@ -79,7 +81,9 @@ public struct ProgressMeter: View {
         }
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Group {
             switch form {
             case let .full(reading): full(reading)
@@ -140,6 +144,8 @@ public struct ProgressMeter: View {
         }
     }
 }
+
+extension ProgressMeter: NamedComponent {}
 
 /// The full form's track: a capsule of the fill's colour at 14 % over the sunken surface, sunk by a soft inner
 /// shadow, and the fill from its colour lightened to it, glowing faintly.

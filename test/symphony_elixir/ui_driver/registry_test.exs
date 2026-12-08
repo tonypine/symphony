@@ -14,6 +14,13 @@ defmodule SymphonyElixir.UiDriver.RegistryTest do
     assert Registry.default_for("windows") == {:error, :unknown_adapter}
   end
 
+  test "macos-appium is the macOS platform's adapter, run by node from bin/adapter.mjs" do
+    appium = %{name: "macos-appium", platforms: ["macos"], default_for: ["macos"], runtime: "node", entry: "bin/adapter.mjs"}
+
+    assert Registry.adapter("macos-appium") == {:ok, appium}
+    assert Registry.default_for("macos") == {:ok, appium}
+  end
+
   test "every registered adapter has its folder, an executable and capabilities that name it" do
     for {name, entry} <- Registry.entries() do
       folder = Path.join(@adapters_directory, name)

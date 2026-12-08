@@ -1,0 +1,19 @@
+{
+  "name": "symphony-ui-adapter-macos-appium",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Symphony's macOS UI adapter: the UI driver protocol on stdio, driving a desktop app through an Appium server and its Mac2 driver (XCTest), with WebdriverIO.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "prepare-artifact": "APPIUM_HOME=. appium driver list --installed"
+  },
+  "dependencies": {
+    "appium": "4.0.2",
+    "appium-mac2-driver": "5.3.0",
+    "webdriverio": "10.2.0"
+  }
+}

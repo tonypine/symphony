@@ -32,6 +32,8 @@ public struct ListCardContent: Equatable {
 /// second; selected it carries the accent edge and its tint ring, grey while the window is not focused
 /// (`windowFocused`); keyboard focus draws the focus ring.
 public struct ListCardFace: View {
+    public var componentName = "list-card-face"
+
     let content: ListCardContent
     let state: DesignTokens.Interaction
     let windowFocused: Bool
@@ -50,7 +52,9 @@ public struct ListCardFace: View {
         self.wraps = wraps
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let card = DesignTokens.ListCard.self
         let shape = RoundedRectangle(cornerRadius: card.radius, style: .continuous)
         let raised = state.hovered && !state.disabled
@@ -106,10 +110,14 @@ public struct ListCardFace: View {
     }
 }
 
+extension ListCardFace: NamedComponent {}
+
 /// The catalog's List card: one thing in the list beside its page, its name, one fact and where it stands. A click
 /// picks it (`action`); the list it sits in is a listbox whose arrows move the selection, and the page follows it.
 /// VoiceOver reads its name, its fact and its status line, and whether it is selected.
 public struct ListCard: View {
+    public var componentName = "list-card"
+
     let content: ListCardContent
     let selected: Bool
     let wraps: Bool
@@ -122,7 +130,9 @@ public struct ListCard: View {
         self.action = action
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentIdentifier(componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Button(action: action) { Text(content.title) }
             .buttonStyle(ListCardStyle(content: content, selected: selected, wraps: wraps))
             .focusEffectDisabled()
@@ -131,6 +141,8 @@ public struct ListCard: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
+
+extension ListCard: NamedComponent {}
 
 /// The live card: the pointer, keyboard focus, and whether its window is the key one.
 private struct ListCardStyle: ButtonStyle {

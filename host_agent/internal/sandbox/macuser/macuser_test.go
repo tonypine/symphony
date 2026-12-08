@@ -58,8 +58,10 @@ dscl)
   exit 0 ;;
 stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
+xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
   env | sort > "$state/env"
+  case "$*" in *bin/adapter) exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
   exit 0 ;;
 esac
@@ -99,7 +101,7 @@ func newFixture(t *testing.T) *fixture {
 	for name, field := range map[string]*string{
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
-		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec,
+		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
@@ -118,8 +120,13 @@ func newFixture(t *testing.T) *fixture {
 		ControlRoot: filepath.Join(root, "run"),
 		StateRoot:   filepath.Join(root, "db"),
 		RunnerRoot:  "/opt/symphony/runner",
-		MiseShared:  "/usr/local/share/mise",
-		Log:         log.New(io.Discard, "", 0),
+		MiseShared:  filepath.Join(root, "mise"),
+		// The registry is no one's: a test that fetches serves its own.
+		AdapterRoot:     filepath.Join(root, "adapters"),
+		AdapterRegistry: "http://127.0.0.1:1",
+		EvidenceRoot:    filepath.Join(root, "evidence"),
+		GrantsFile:      filepath.Join(root, "grants.json"),
+		Log:             log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
