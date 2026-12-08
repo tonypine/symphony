@@ -75,16 +75,7 @@ function fakeSession(world) {
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
     findElement: async (_using, query) => findByXPath(world, query),
-    // XCTest's query, which "predicate string" is: it finds elements the snapshot cut away.
-    findElements: async (using, value) => {
-      if (world.hang) return new Promise(() => {});
-      if (using !== "predicate string") return [];
-      world.predicates.push(value);
-      return Object.keys(world.queryable).map((id) => ({ [ELEMENT_KEY]: id }));
-    },
-    getElementTagName: async (id) => world.queryable[id].tag,
-    getElementAttribute: async (id, key) => world.queryable[id].attributes[key] ?? null,
-    getElementRect: async (id) => world.queryable[id].rect,
+    findElements: async () => (world.hang ? new Promise(() => {}) : []),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
@@ -94,7 +85,7 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [], queryable: {}, predicates: [] };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows, "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
@@ -267,53 +258,6 @@ test("a find that matches nothing keeps the page source it searched as evidence,
   const kept = (await readdir(evidenceDirectory)).filter((name) => name.startsWith("find-miss-"));
   assert.equal(kept.length, 3);
   assert.equal(await readFile(join(evidenceDirectory, kept[0]), "utf8"), SOURCE);
-});
-
-// A window whose pane holds more lines than XCTest's snapshot keeps (1000), the button after them
-// cut away, as the QA fixture's qa-key-deep window read on ci-macos.
-const CUT_SHORT_SOURCE = `<?xml version="1.0" encoding="UTF-8"?>
-<XCUIElementTypeApplication elementType="2" identifier="" label="Fixture" title="" enabled="true" selected="false" x="0" y="0" width="1440" height="900">
-  <XCUIElementTypeWindow identifier="" title="qa-key-deep" enabled="true" x="720" y="200" width="200" height="82">
-    <XCUIElementTypeGroup identifier="" label="" enabled="true" x="728" y="208" width="184" height="66">
-${Array.from({ length: 1000 }, (_each, line) => `      <XCUIElementTypeStaticText value="Line ${line}" enabled="true" x="728" y="208" width="1" height="1"/>`).join("\n")}
-    </XCUIElementTypeGroup>
-  </XCUIElementTypeWindow>
-</XCUIElementTypeApplication>`;
-
-test("a find past a snapshot cut short asks XCTest's query, and its handle clicks the element", async () => {
-  const { driver, world } = await fixture();
-  await driver.start({ target });
-  world.source = CUT_SHORT_SOURCE;
-  world.queryable = {
-    "deep-button": { tag: "XCUIElementTypeButton", attributes: { identifier: "", label: "", title: "Collapse deep", enabled: "true", selected: "false" }, rect: { x: 736, y: 240, width: 110, height: 22 } },
-    "deep-line": { tag: "XCUIElementTypeStaticText", attributes: { value: "Collapse deep", enabled: "true" }, rect: { x: 728, y: 208, width: 1, height: 1 } },
-  };
-
-  const { elements } = await driver.find({ role: "button", name: "Collapse deep" });
-
-  assert.deepEqual(world.predicates, ['(label == "Collapse deep" OR title == "Collapse deep" OR placeholderValue == "Collapse deep")']);
-  assert.equal(elements.length, 1, "the static text the wider query also found is not a button");
-  assert.equal(elements[0].role, "button");
-  assert.deepEqual(elements[0].frame, { x: 736, y: 240, width: 110, height: 22 });
-  assert.match(elements[0].handle, /^\d+\.q0$/);
-  assert.equal((await driver.read({ handle: elements[0].handle })).element.name, "Collapse deep");
-
-  world.executed = [];
-  await driver.click({ target: { handle: elements[0].handle } });
-  assert.deepEqual(world.executed, [["macos: click", { elementId: "deep-button" }]]);
-});
-
-test("a find in a source not cut short asks no query, and a quote in a name stays in its literal", async () => {
-  const { driver, world } = await fixture();
-  await driver.start({ target });
-  world.queryable = { stray: { tag: "XCUIElementTypeButton", attributes: { title: 'Say "hi"' }, rect: { x: 0, y: 0, width: 1, height: 1 } } };
-
-  await assert.rejects(driver.find({ name: 'Say "hi"' }), (error) => error.code === "not_found");
-  assert.deepEqual(world.predicates, []);
-
-  world.source = CUT_SHORT_SOURCE;
-  assert.equal((await driver.find({ name: 'Say "hi"' })).elements.length, 1);
-  assert.match(world.predicates[0], /label == "Say \\"hi\\""/);
 });
 
 test("revealing an element scrolls its scroll area until it shows", async () => {

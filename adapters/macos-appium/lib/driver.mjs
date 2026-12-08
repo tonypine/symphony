@@ -58,12 +58,6 @@ const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearanc
 // so the next call waits behind it and meets the hang as a timeout.
 const CLICK_ANSWER_WAIT_MS = 500;
 const MISSES_KEPT = 3;
-// XCTest's snapshot keeps at most this many children of an element: on ci-macos a pane of 1800
-// lines read as 1000, without the button after them. XCTest's own query still finds such an
-// element, as an XCUITest does (Mac2's "predicate string" is an XCUIElementQuery).
-const SNAPSHOT_CHILDREN_LIMIT = 1000;
-// The attributes a queried element is read with, as the page source gives them.
-const QUERIED_ATTRIBUTES = ["identifier", "label", "title", "value", "placeholderValue", "enabled", "selected"];
 const DRAG_STEPS = 30;
 // Each move lasts more than a display frame (16.7 ms at 60 Hz). AppKit hands an app at most one
 // mouse-dragged event per frame, merging the rest, so what arrives is about the drag's length in
@@ -105,32 +99,6 @@ export function reportElements(report, generation) {
   });
 }
 
-// Whether an element has every field a find asked for.
-function isWanted(element, wanted) {
-  return Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value);
-}
-
-// Whether the snapshot cut some element's children short.
-function isCutShort(root) {
-  return flatten(root).some((node) => node.children.length >= SNAPSHOT_CHILDREN_LIMIT);
-}
-
-// A string as an NSPredicate literal.
-function predicateLiteral(text) {
-  return `"${String(text).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-}
-
-// The NSPredicate an XCTest query finds a find's elements with, wider than the find (describe
-// picks among label, title and value); null when the find names no text to query by.
-function predicateOf({ name, test_id: testId, text }) {
-  const anyOf = (keys, value) => `(${keys.map((key) => `${key} == ${predicateLiteral(value)}`).join(" OR ")})`;
-  const clauses = [];
-  if (name !== undefined) clauses.push(anyOf(["label", "title", "placeholderValue"], name));
-  if (testId !== undefined) clauses.push(anyOf(["identifier"], testId));
-  if (text !== undefined) clauses.push(anyOf(["value", "label", "title"], text));
-  return clauses.length > 0 ? clauses.join(" AND ") : null;
-}
-
 export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
@@ -156,8 +124,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let relaunchStandIn = null;
   let screenScale = null;
   let lastSource = null;
-  // The elements found by a query past a snapshot cut short, by their handle's index.
-  let queried = [];
   let missesKept = 0;
 
   function session() {
@@ -208,7 +174,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     ids = new Map();
     paths = [];
     report = [];
-    queried = [];
   }
 
   function handleOf(node) {
@@ -238,26 +203,17 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     await writeFile(join(evidenceDirectory, await evidenceFile("find-miss", "xml")), lastSource).catch(() => {});
   }
 
-  // A handle's generation and kind: a page source node's (1.4), the app report's (1.r4), or a
-  // queried element's (1.q4).
   function parseHandle(handle) {
-    const match = /^(\d+)\.([rq]?)(\d+)$/.exec(handle);
+    const match = /^(\d+)\.(r?)(\d+)$/.exec(handle);
     if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
     if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
-    return { fromReport: match[2] === "r", fromQuery: match[2] === "q", index: Number(match[3]) };
+    return { fromReport: match[2] === "r", index: Number(match[3]) };
   }
 
-  function queriedIdOf(handle, index) {
-    const entry = queried[index];
-    if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
-    return entry.elementId;
-  }
-
-  // The node a handle stands for in a fresh page source (a queried element read afresh), or not_found.
+  // The node a handle stands for in a fresh page source, or not_found.
   async function nodeOf(handle, root = null) {
-    const { fromReport, fromQuery, index } = parseHandle(handle);
+    const { fromReport, index } = parseHandle(handle);
     if (fromReport) throw new AdapterError("invalid_params", `${handle} is from the app's report: it has a frame, not an element; use it as a target`);
-    if (fromQuery) return queriedNode(queriedIdOf(handle, index));
     const known = paths[index];
     if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
     const node = nodeWithSignature(root ?? (await source()), known);
@@ -279,8 +235,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // A target as Mac2's arguments: the element's id, or a point on the screen.
   async function located(where) {
     if (where.point) return { x: where.point.x, y: where.point.y };
-    const { fromReport, fromQuery, index } = parseHandle(where.handle);
-    if (fromQuery) return { elementId: queriedIdOf(where.handle, index) };
+    const { fromReport, index } = parseHandle(where.handle);
     if (fromReport) {
       const element = report[index];
       if (!element) throw new AdapterError("not_found", `${where.handle} is not in the app's report`);
@@ -293,39 +248,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     if (where.point) return where.point;
     if (parseHandle(where.handle).fromReport) return located(where);
     return center(frameOf(await nodeOf(where.handle)));
-  }
-
-  // A queried element as a page source node, read attribute by attribute; it has no parent or
-  // children, since the query answers the element alone.
-  async function queriedNode(elementId) {
-    const browser = running();
-    const attributes = {};
-    for (const key of QUERIED_ATTRIBUTES) {
-      const value = await bounded(browser.getElementAttribute(elementId, key));
-      if (value !== null && value !== undefined) attributes[key] = String(value);
-    }
-    const rect = await bounded(browser.getElementRect(elementId));
-    for (const key of ["x", "y", "width", "height"]) attributes[key] = String(rect[key]);
-    const type = String(await bounded(browser.getElementTagName(elementId))).replace(/^XCUIElementType/, "");
-    return { type, attributes, path: `query:${elementId}`, children: [], counts: {}, parent: null };
-  }
-
-  // The elements XCTest's query finds for what a find asked, with their handles: none when the
-  // find names nothing to query by (a role alone).
-  async function queriedElements(wanted) {
-    const predicate = predicateOf(wanted);
-    if (!predicate) return [];
-    const found = await bounded(running().findElements("predicate string", predicate));
-    const elements = [];
-    for (const reference of found ?? []) {
-      const elementId = reference?.[ELEMENT_KEY] ?? reference?.ELEMENT;
-      if (!elementId) continue;
-      const element = describe(await queriedNode(elementId));
-      if (!isWanted(element, wanted)) continue;
-      queried.push({ elementId });
-      elements.push({ ...element, handle: `${generation}.q${queried.length - 1}` });
-    }
-    return elements;
   }
 
   async function evidenceFile(prefix, extension) {
@@ -684,9 +606,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const wanted = { role, name, test_id: testId, text };
       const elements = flatten(scope)
         .map((node) => ({ node, element: describe(node) }))
-        .filter(({ element }) => isWanted(element, wanted))
+        .filter(({ element }) => Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value))
         .map(({ node }) => toWire(node, 1));
-      if (elements.length === 0 && !within && isCutShort(root)) elements.push(...(await queriedElements(wanted)));
       if (elements.length === 0) {
         await keepMissedSource();
         throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
