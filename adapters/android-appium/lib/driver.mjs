@@ -22,6 +22,8 @@ const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
+// The longest a view change waits for the app's windows to stop changing.
+const SETTLED_WITHIN_MS = 5_000;
 const REVEAL_TRIES = 20;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
@@ -95,6 +97,26 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
   async function source() {
     return appWindowsOf(parseSource(await bounded((await running()).getPageSource())), target.app_package);
+  }
+
+  // What a source says of the app's windows: each node's key, which names its window by bounds.
+  const layoutOf = (root) => flatten(root).map((node) => node.key).join("\n");
+
+  // Waits, after a view change, until two sources a moment apart show the app's windows alike.
+  // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
+  // answers), so a source read while an activity opens holds a window still animating in, at other
+  // bounds, or none: an element found then is gone, or keyed to bounds the window leaves, a moment
+  // later. Past SETTLED_WITHIN_MS the view is taken as it is.
+  async function settled() {
+    const deadline = Date.now() + SETTLED_WITHIN_MS;
+    let before = null;
+    while (Date.now() < deadline) {
+      await pause(SETTLE_MS);
+      const root = await source();
+      const layout = root.children.length > 0 ? layoutOf(root) : null;
+      if (layout !== null && layout === before) return;
+      before = layout;
+    }
   }
 
   function parseHandle(handle) {
@@ -176,6 +198,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await host.startActivity(emulator, target.app_package, target.app_activity);
     await findPid();
     newView();
+    await settled();
     return { state: "running" };
   }
 
@@ -244,6 +267,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       browser = opened;
       await findPid();
       newView();
+      await settled();
       return { state: "running" };
     },
 
@@ -269,7 +293,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     async open({ location }) {
       await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
       newView();
-      await pause(SETTLE_MS);
+      await settled();
       return {};
     },
 
@@ -386,7 +410,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       if (fontScale !== undefined) await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", String(fontScale)]);
       if (appearance) await host.deviceShell(emulator, ["cmd", "uimode", "night", appearance === "dark" ? "yes" : "no"]);
       newView();
-      await pause(SETTLE_MS);
+      await settled();
       return {};
     },
 
