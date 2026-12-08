@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describe, flatten, isVisible, nodeAt, parseSource, scrollAreaOf } from "../lib/source_model.mjs";
+import { describe, flatten, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, scrollAreaOf, signatureOf } from "../lib/source_model.mjs";
 
 export const SOURCE = `<?xml version="1.0" encoding="UTF-8"?>
 <XCUIElementTypeApplication elementType="2" identifier="" label="Fixture" title="" enabled="true" selected="false" x="0" y="0" width="1440" height="900">
@@ -46,4 +46,38 @@ test("a node scrolled out of its scroll area does not show, and the area is foun
 
 test("a source with no element is refused", () => {
   assert.throws(() => parseSource(`<?xml version="1.0"?>`));
+});
+
+// On ci-macos every click answered "no longer in the view": WebDriverAgentMac read
+// /XCUIElementTypeApplication[1]/… as ./XCUIElementTypeApplication[1]/…, a child of the app.
+test("an XPath names the path below the app, since WebDriverAgentMac reads it from the app's element", () => {
+  const all = flatten(parseSource(SOURCE));
+  assert.equal(queryOf(all[0].path), ".");
+  assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]");
+});
+
+test("a signature finds its element wherever it now is, by identifier, else by name", () => {
+  const [, , save, , , , , , last] = flatten(parseSource(SOURCE));
+  const moved = parseSource(
+    SOURCE.replace("<XCUIElementTypeButton ", '<XCUIElementTypeButton identifier="cancel" title="Cancel" x="1" y="1" width="9" height="9"/>\n    <XCUIElementTypeButton ').replace(
+      '<XCUIElementTypeStaticText identifier="" label="Item 1"',
+      '<XCUIElementTypeStaticText identifier="" label="Item 0" value="Item 0" x="120" y="200" width="200" height="20"/>\n      <XCUIElementTypeStaticText identifier="" label="Item 1"',
+    ),
+  );
+  assert.equal(nodeWithSignature(moved, signatureOf(save)).path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]");
+  assert.equal(nodeWithSignature(moved, signatureOf(last)).attributes.label, "Item 30 & more");
+  assert.equal(nodeWithSignature(parseSource(SOURCE.replace('identifier="save"', 'identifier="cancel"')), signatureOf(save)), null);
+});
+
+test("among elements alike, a signature finds the one at its path, else the one at its frame", () => {
+  const twins = (first, second) =>
+    parseSource(`<XCUIElementTypeApplication><XCUIElementTypeWindow>
+      <XCUIElementTypeButton identifier="row" title="Open" x="${first}" y="0" width="10" height="10"/>
+      <XCUIElementTypeButton identifier="row" title="Open" x="${second}" y="0" width="10" height="10"/>
+    </XCUIElementTypeWindow></XCUIElementTypeApplication>`);
+  const second = flatten(twins(0, 50))[3];
+  assert.equal(nodeWithSignature(twins(0, 50), signatureOf(second)).attributes.x, "50");
+  const signature = { ...signatureOf(second), path: "/elsewhere" };
+  assert.equal(nodeWithSignature(twins(50, 0), signature).path, second.path.replace("Button[2]", "Button[1]"));
+  assert.equal(nodeWithSignature(twins(1, 2), signature), null);
 });

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
+import { nodeAt, parseSource } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -21,6 +22,16 @@ function png(width, height) {
   return bytes;
 }
 
+// An XPath found as WebDriverAgentMac finds it: against the app's element, a leading "/" made
+// "./" (FBXPath's fb_toFixedXPathQuery). What it finds answers as the node's id, what it does not
+// as WebdriverIO answers a 404 of findElement: an error value, not a throw.
+function findByXPath(world, query) {
+  const app = parseSource(world.source);
+  const path = query === "." ? app.path : `${app.path}${query.replace(/^\./, "")}`;
+  const node = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
+  return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+}
+
 // A WebdriverIO session stand-in, recording the Mac2 methods the driver executes.
 function fakeSession(world) {
   return {
@@ -32,7 +43,7 @@ function fakeSession(world) {
     },
     performActions: async (actions) => world.executed.push(["actions", actions]),
     releaseActions: async () => world.executed.push(["release actions"]),
-    findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
+    findElement: async (_using, query) => findByXPath(world, query),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
@@ -160,6 +171,22 @@ test("a handle whose place now holds another element is not_found", async () => 
   world.source = SOURCE.replace('identifier="save"', 'identifier="cancel"');
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ test_id: "save" }), (error) => error.code === "not_found");
+});
+
+test("a handle follows its element when elements before it come and go, and the click finds it below the app", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  const [first] = (await driver.find({ name: "Item 1" })).elements;
+  world.source = SOURCE.replace("<XCUIElementTypeButton ", '<XCUIElementTypeButton identifier="hang" title="Hang" x="1" y="1" width="9" height="9"/>\n    <XCUIElementTypeButton ').replace(
+    '<XCUIElementTypeStaticText identifier="" label="Item 1"',
+    '<XCUIElementTypeStaticText identifier="" label="Item 0" value="Item 0" x="120" y="200" width="200" height="20"/>\n      <XCUIElementTypeStaticText identifier="" label="Item 1"',
+  );
+
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]" }]);
+  await driver.click({ target: { handle: first.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${ITEMS}/XCUIElementTypeStaticText[2]` }]);
 });
 
 test("typing with replace selects all and deletes before typing", async () => {
