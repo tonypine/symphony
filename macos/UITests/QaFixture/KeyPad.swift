@@ -7,7 +7,10 @@ import SwiftUI
 // View command. The window also holds a SwiftUI pane, as the Director's pages are: a button, a list,
 // a link inside text and a button that opens a popover, with a label naming the last thing clicked.
 // A second window holds 1800 lines before a button whose title flips on a click, and a crowd of
-// 1800 flat lines before another.
+// 1800 flat lines before another. `-QaFixtureLongPane deep`, `crowd` or `none` keeps only that part
+// of the second window (none: no second window); without it the window holds both. Every element
+// in the app makes each of WebDriverAgentMac's reads slower, so the conformance suite starts the
+// key pad with none and the deep fold and the crowd on pads of their own.
 
 // What the pane shows.
 final class PaneState: ObservableObject {
@@ -65,38 +68,62 @@ final class DeepState: ObservableObject {
     @Published var crowdFolded = false
 }
 
+// Which parts of the second window the pad shows, from `-QaFixtureLongPane`.
+struct LongPane {
+    let deep: Bool
+    let crowd: Bool
+
+    static func fromLaunchArguments() -> LongPane {
+        switch UserDefaults.standard.string(forKey: "QaFixtureLongPane") {
+        case "deep": return LongPane(deep: true, crowd: false)
+        case "crowd": return LongPane(deep: false, crowd: true)
+        case "none": return LongPane(deep: false, crowd: false)
+        default: return LongPane(deep: true, crowd: true)
+        }
+    }
+}
+
 struct DeepPane: View {
     @ObservedObject var state: DeepState
+    let parts: LongPane
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                ForEach(0..<60, id: \.self) { section in
-                    ZStack {
-                        ForEach(0..<30, id: \.self) { line in
-                            Text("Line \(section * 30 + line)").font(.system(size: 1)).frame(width: 1, height: 1)
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                }
-            }
-            .frame(width: 2, height: 2)
-            Button(state.folded ? "Expand deep" : "Collapse deep") { state.folded.toggle() }
-            VStack(alignment: .leading, spacing: 4) {
-                ZStack {
-                    ForEach(0..<1800, id: \.self) { line in
-                        Text("Line \(line)").font(.system(size: 1)).frame(width: 1, height: 1)
-                    }
-                }
-                .frame(width: 2, height: 2)
-                .accessibilityElement(children: .contain)
-                Button(state.crowdFolded ? "Expand crowd" : "Collapse crowd") { state.crowdFolded.toggle() }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("crowd")
+            if parts.deep { deepLines }
+            if parts.crowd { crowd }
         }
         .padding(8)
         .frame(width: 200, alignment: .leading)
+    }
+
+    @ViewBuilder var deepLines: some View {
+        ZStack {
+            ForEach(0..<60, id: \.self) { section in
+                ZStack {
+                    ForEach(0..<30, id: \.self) { line in
+                        Text("Line \(section * 30 + line)").font(.system(size: 1)).frame(width: 1, height: 1)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .frame(width: 2, height: 2)
+        Button(state.folded ? "Expand deep" : "Collapse deep") { state.folded.toggle() }
+    }
+
+    var crowd: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ZStack {
+                ForEach(0..<1800, id: \.self) { line in
+                    Text("Line \(line)").font(.system(size: 1)).frame(width: 1, height: 1)
+                }
+            }
+            .frame(width: 2, height: 2)
+            .accessibilityElement(children: .contain)
+            Button(state.crowdFolded ? "Expand crowd" : "Collapse crowd") { state.crowdFolded.toggle() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("crowd")
     }
 }
 
@@ -104,7 +131,7 @@ final class KeyPad: NSObject, NSWindowDelegate {
     let status = NSTextField(labelWithString: "Shown: Home")
     let field = NSTextField(string: "")
     var window: NSWindow!
-    var deep: NSWindow!
+    var deep: NSWindow?
     var settings: NSWindow?
 
     func show(_ page: String) { status.stringValue = "Shown: \(page)" }
@@ -157,11 +184,15 @@ final class KeyPad: NSObject, NSWindowDelegate {
         let stack = NSStackView(views: [status, field, NSHostingView(rootView: ClickPane(state: PaneState()))])
         stack.orientation = .vertical
         window.contentView = stack
-        deep = NSWindow(contentRect: NSRect(x: 720, y: 200, width: 220, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
-        deep.title = "qa-key-deep"
-        deep.isReleasedWhenClosed = false
-        deep.contentView = NSHostingView(rootView: DeepPane(state: DeepState()))
-        deep.orderFront(nil)
+        let parts = LongPane.fromLaunchArguments()
+        if parts.deep || parts.crowd {
+            let pane = NSWindow(contentRect: NSRect(x: 720, y: 200, width: 220, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
+            pane.title = "qa-key-deep"
+            pane.isReleasedWhenClosed = false
+            pane.contentView = NSHostingView(rootView: DeepPane(state: DeepState(), parts: parts))
+            pane.orderFront(nil)
+            deep = pane
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

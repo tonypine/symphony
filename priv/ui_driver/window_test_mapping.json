@@ -11,7 +11,7 @@
     { "window_test": "QaKeyTests.testAPlainKeyTypesTextIntoTheFocusedField", "pad": "key", "conformance_case": "key: a plain key types text into the focused field" },
     { "window_test": "QaKeyTests.testAClickPressesAButtonAndSelectsAListRow", "pad": "key", "conformance_case": "key: a click presses a button and selects a list row" },
     { "window_test": "QaKeyTests.testAClickOpensThePopoverAndAClickOutsideClosesIt", "pad": "key", "conformance_case": "key: a click opens the popover and a click outside closes it" },
-    { "window_test": "QaKeyTests.testAClickFoldsAControlDeepInALongPane", "pad": "key", "conformance_case": "key: a click folds a control deep in a long pane" },
+    { "window_test": "QaKeyTests.testAClickFoldsAControlDeepInALongPane", "pad": "deep", "conformance_case": "key: a click folds a control deep in a long pane" },
     { "window_test": "QaKeyTests.testAClickOpensALinkInText", "pad": "key", "conformance_case": "key: a click opens a link in text" },
     { "window_test": "QaDragTests.testADragFromAnElementToAPointArrivesAsOneMouseDragEndingWhereItWasAimed", "pad": "drag", "conformance_case": "drag: from an element to a point, one mouse drag ending where it was aimed" },
     { "window_test": "QaDragTests.testADragFromAPointToAnElementEndsAtTheElementsCentre", "pad": "drag", "conformance_case": "drag: from a point to an element, ending at the element's centre" },

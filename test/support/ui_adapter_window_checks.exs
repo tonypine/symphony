@@ -5,18 +5,19 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   QaFixture pads. `priv/ui_driver/window_test_mapping.json` maps each window test to its case's
   name; `run/2` runs a case by that name.
 
-  The pads come from the fixture's `window_pads`, a target per pad (`scroll`, `key`, `drag`,
-  `appearance`); an adapter whose fixture has none has no window to check, and every case passes
-  without a session.
+  The pads come from the fixture's `window_pads`, a target per pad (`scroll`, `key`, `deep`,
+  `drag`, `appearance`); an adapter whose fixture has none has no window to check, and every case
+  passes without a session.
 
     * scroll: a `ScrollView` whose lazy stack loads another page of rows at its end (60 at a time,
       up to Page row 180) beside a `List` of List row 1 to 200;
     * key: the Director's menus (Settings… ⌘,, View › Inbox ⌘1 and Back ⌘[, Window › Close ⌘W) with
       a label `Shown: <command>`, a focused field, and a SwiftUI pane (Count, Details with a
       popover, a list of Row Alpha and Row Beta, a link "the report") with a label `Clicked: <what>`;
-      a second window, qa-key-deep, holds 1800 lines, in 60 sections of 30, before a button
-      Collapse deep, and the conformance suite's crowd (`crowd`, a group of 1800 flat lines beside a
-      button Collapse crowd);
+    * deep: the key pad with a second window, qa-key-deep, holding 1800 lines, in 60 sections of
+      30, before a button Collapse deep. It is a pad of its own because every element in the app
+      slows each of WebDriverAgentMac's reads, and the key cases need none of them (the
+      conformance suite's crowd, `crowd`, is likewise the key pad with only the crowd);
     * drag: a pad ("Drag pad") counting its mouse events in a label `Drag: down <n> moved <n> up
       <n> dx <points> dy <points>`;
     * appearance: the conformance pad, whose text `appearance` reads `appearance=<effective

@@ -43,7 +43,7 @@
         "other": "qa-fixture://other"
       },
       "build": "main",
-      "crowd_pad": "key",
+      "crowd_pad": "crowd",
       "request": {
         "method": "GET",
         "path": "/api/items"
@@ -74,7 +74,27 @@
           "bundle_id": "com.tonypine.symphony.qa-fixture",
           "launch_arguments": [
             "-QaFixturePad",
-            "key"
+            "key",
+            "-QaFixtureLongPane",
+            "none"
+          ]
+        },
+        "deep": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "key",
+            "-QaFixtureLongPane",
+            "deep"
+          ]
+        },
+        "crowd": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "key",
+            "-QaFixtureLongPane",
+            "crowd"
           ]
         },
         "drag": {

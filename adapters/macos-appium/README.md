@@ -12,8 +12,11 @@ prove and ship an adapter is in [../README.md](../README.md).
 - A broad `ui_find` is slow on a large view (declared: `ui_find` `max_ms`). WebDriverAgentMac
   resolves an element again for every attribute read, taking a snapshot of the whole app each
   time, and has no batch read but the page source. A find reads what its fields leave open: about
-  5 reads for a text (rect, test id, label, hittable, value), more for a control. The 200,000 ms
-  bound is an estimate until CI measures it (the find_limit case prints its time per element): 20
-  texts × 5 reads × an estimated 1.7 s per read on the key pad, whose view holds about 3,600 elements, plus
-  a margin. `ui_wait_for` on a broad locator over such a view cannot answer before its deadline.
-  Find within a small container, or by text, where few elements match.
+  5 reads for a text (rect, test id, label, hittable, value), more for a control. A read's cost
+  grows with the whole app's tree, not the found element's: CI measured about 0.2 s on a small
+  pad and 1.4 to 2 s on the key pad when its second window held both 1,800-line panes (about
+  3,600 elements). The 200,000 ms bound covers 20 texts × 5 reads × 2 s on such an app, with a
+  margin; the conformance suite runs the crowd on a pad of its own (about 1,800 elements) and the
+  key checks on a pad without the long panes, so the suite's own reads stay cheap. `ui_wait_for`
+  on a broad locator over a large view cannot answer before its deadline. Find within a small
+  container, or by text, where few elements match.
