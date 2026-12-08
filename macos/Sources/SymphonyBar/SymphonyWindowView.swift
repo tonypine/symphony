@@ -367,6 +367,9 @@ final class SymphonyWindowModel: ObservableObject {
     @Published var providerKeys: ProviderKeys?
     /// The Key blocks' keys typed, tests and results.
     @Published var providerKeyEditor = ProviderKeyEditor()
+    /// Providers › Anthropic's Claude block: Symphony's Claude connection and its login; one that reaches no Symphony
+    /// until the app sets its own.
+    var claudeConnection = ClaudeConnectionModel(api: InfrastructureAPI(endpoint: { nil }, transport: { _ in throw URLError(.cannotConnectToHost) }))
     /// The reserves saved to `symphony.yml` (TP-1535) until Symphony's state says the same, by provider id.
     @Published var savedProviderReserves: [String: Int?] = [:]
     /// The provider whose reserve is being saved.
@@ -1254,7 +1257,7 @@ struct SymphonyDetail: View {
         case .runs:
             RunsContent(model: model)
         case .providers:
-            ProvidersContent(model: model)
+            ProvidersContent(model: model, claude: model.claudeConnection)
         case .journal:
             JournalContent(model: model)
         default:

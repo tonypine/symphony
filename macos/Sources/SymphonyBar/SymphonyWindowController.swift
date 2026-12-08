@@ -34,6 +34,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     var settingsPage: SettingsPage?
     /// The Repos page (SY-4): its selection stays across launches, its sheets close with the window.
     var reposPage: ReposPageHost?
+    /// Providers › Anthropic's Claude block: Symphony's Claude connection and its login.
+    var claudeConnection: ClaudeConnectionModel?
 
     private var window: NSWindow?
     private var model: SymphonyWindowModel?
@@ -153,6 +155,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             model.onOpenRepos = { [weak self] key in self?.openRepos(key) }
             model.settingsPage = settingsPage
             model.reposPage = reposPage
+            if let claudeConnection { model.claudeConnection = claudeConnection }
             model.scope = OverviewScope.load(from: AppStores.current.defaults)
             model.onScopeChange = { scope in scope.save(to: AppStores.current.defaults) }
             model.insightsSlice = InsightsSlice.load(from: AppStores.current.defaults)

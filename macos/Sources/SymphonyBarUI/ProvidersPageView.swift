@@ -9,7 +9,9 @@ import SymphonyBarCore
 // block between its head and Usage: the key in the Text field's secure form, Test connection, Enable or Disable and
 // Remove Key on one line, and the test's result as a one-line Situation line under it. A provider whose usage Symphony
 // reads (TP-1535) has "Stop new runs at" and its pop-up on one line under its meters, after a separator (`.use-set`),
-// and each meter's stop mark at that reserve.
+// and each meter's stop mark at that reserve. Anthropic has a Claude block under its head: the connection on one line
+// with Connect, or Reconnect and Disconnect; during the login the code field and Finish; a refusal as a one-line
+// Situation line under it.
 
 /// What the page asks of whoever holds it.
 public struct ProvidersPageActions {
@@ -27,12 +29,19 @@ public struct ProvidersPageActions {
     public var removeKey: (String) -> Void
     /// "Stop new runs at" on a provider: its id and the share in whole percent, nil for no reserve.
     public var setReserve: (String, Int?) -> Void
+    /// Connect or Reconnect Claude, the code typed during its login, Finish, and Disconnect once confirmed.
+    public var connectClaude: () -> Void
+    public var editClaudeCode: (String) -> Void
+    public var finishClaudeLogin: () -> Void
+    public var disconnectClaude: () -> Void
 
     public init(
         select: @escaping (String) -> Void, send: @escaping (ControlAction) -> Void,
         editKey: @escaping (String, String) -> Void = { _, _ in }, testKey: @escaping (String) -> Void = { _ in },
         setEnabled: @escaping (String, Bool) -> Void = { _, _ in }, removeKey: @escaping (String) -> Void = { _ in },
-        setReserve: @escaping (String, Int?) -> Void = { _, _ in }
+        setReserve: @escaping (String, Int?) -> Void = { _, _ in }, connectClaude: @escaping () -> Void = {},
+        editClaudeCode: @escaping (String) -> Void = { _ in }, finishClaudeLogin: @escaping () -> Void = {},
+        disconnectClaude: @escaping () -> Void = {}
     ) {
         self.select = select
         self.send = send
@@ -41,6 +50,10 @@ public struct ProvidersPageActions {
         self.setEnabled = setEnabled
         self.removeKey = removeKey
         self.setReserve = setReserve
+        self.connectClaude = connectClaude
+        self.editClaudeCode = editClaudeCode
+        self.finishClaudeLogin = finishClaudeLogin
+        self.disconnectClaude = disconnectClaude
     }
 
     /// Actions that do nothing, for a still picture.
@@ -128,7 +141,7 @@ public struct ProvidersPageView: View {
     }
 }
 
-/// The picked provider's page: its head, then its Key block when it takes a key, then Usage when Symphony reads its
+/// The picked provider's page: its head, then Anthropic's Claude block, then its Key block when it takes a key, then Usage when Symphony reads its
 /// windows, then Access.
 struct ProviderDetailView: View {
     let detail: ProvidersPage.Detail
@@ -140,6 +153,9 @@ struct ProviderDetailView: View {
         VStack(alignment: .leading, spacing: tokens.blockGap) {
             head
                 .padding(.bottom, tokens.headBottom)
+            if let claude = detail.claude {
+                ProviderClaudeBlock(row: claude, actions: actions)
+            }
             if let key = detail.key {
                 ProviderKeyBlock(id: detail.id, name: detail.name, key: key, actions: actions)
             }
@@ -238,6 +254,67 @@ struct ProviderKeyBlock: View {
                 ProviderSituationLine(state: ProvidersPage.state(result), oneLine: true)
             }
         }
+    }
+}
+
+/// Anthropic's Claude block: the connection on one line, "Not connected" with Connect, or "Connected · expires <date>"
+/// (or "Expired <date>") with Reconnect and Disconnect, which asks first; during the login (the sign-in page open in the
+/// browser) the code field and Finish; the engine's refusal on one line under it.
+struct ProviderClaudeBlock: View {
+    let row: ClaudeAccountRow
+    let actions: ProvidersPageActions
+    @State private var confirmingDisconnect = false
+
+    var body: some View {
+        let tokens = DesignTokens.ProvidersPage.self
+        TitledPanel(title: ProvidersPage.claudeTitle, spacing: tokens.meterGap) {
+            HStack(spacing: DesignTokens.Space.s3) {
+                if let login = row.login {
+                    DirectorTextField(
+                        nil, text: Binding(get: { login.code }, set: actions.editClaudeCode),
+                        placeholder: ProvidersPage.claudeCodePlaceholder, size: tokens.control, mono: true,
+                        onSubmit: actions.finishClaudeLogin
+                    )
+                    .accessibilityLabel("Claude code")
+                    .qaName("providers-claude-code")
+                    Button(ProvidersPage.finishTitle, action: actions.finishClaudeLogin)
+                        .directorButton(.primary, size: tokens.control, disabledReason: row.finishWaitReason)
+                        .fixedSize()
+                        .qaName("providers-claude-finish")
+                } else {
+                    Text(ProvidersPage.claudeConnectionState(row.connection))
+                        .textStyle(.body)
+                        .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        .lineLimit(1)
+                        .qaName("providers-claude-state")
+                    Spacer(minLength: 0)
+                    if row.connection.connected {
+                        connectButton(ProvidersPage.reconnectTitle)
+                        Button(ProvidersPage.disconnectTitle) { confirmingDisconnect = true }
+                            .directorButton(.destructive, size: tokens.control, disabledReason: row.actingReason)
+                            .fixedSize()
+                            .qaName("providers-claude-disconnect")
+                            .confirmationDialog(ProvidersPage.disconnectConfirmation, isPresented: $confirmingDisconnect) {
+                                Button(ProvidersPage.disconnectTitle, role: .destructive, action: actions.disconnectClaude)
+                                    .directorButton(.destructiveFilled)
+                            }
+                    } else {
+                        connectButton(ProvidersPage.connectTitle)
+                    }
+                }
+            }
+            if let refusal = row.refusal {
+                ProviderSituationLine(state: ProvidersPage.claudeRefusalState(refusal), oneLine: true)
+                    .qaName("providers-claude-refusal")
+            }
+        }
+    }
+
+    private func connectButton(_ title: String) -> some View {
+        Button(title, action: actions.connectClaude)
+            .directorButton(row.connection.connected ? .secondary : .primary, size: DesignTokens.ProvidersPage.control, disabledReason: row.actingReason)
+            .fixedSize()
+            .qaName("providers-claude-connect")
     }
 }
 

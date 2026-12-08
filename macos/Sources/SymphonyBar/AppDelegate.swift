@@ -269,9 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             copy: { text in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
-            },
-            open: { url in NSWorkspace.shared.open(url) }
+            }
         )
+        // Providers › Anthropic's Claude block: the sign-in page opens in the default browser.
+        symphonyWindow.claudeConnection = ClaudeConnectionModel(api: infrastructureAPI, open: { url in NSWorkspace.shared.open(url) })
         symphonyWindow.settingsPage = settingsPage
         symphonyWindow.reposPage = reposPage
         symphonyWindow.restartSymphony = { [weak self] in self?.restart() }

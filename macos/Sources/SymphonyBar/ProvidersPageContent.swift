@@ -8,13 +8,16 @@ import SymphonyBarUI
 // it, as Settings does, since Symphony reads its secrets only at start. "Stop new runs at" (TP-1535) writes the provider's
 // reserve to `symphony.yml` once `symphony check` passes on the whole file, or, with no symphony.yml named in Settings,
 // sends it to the connected Symphony (TP-1719); the page shows the saved reserve until Symphony's state says the same.
+// Anthropic's Claude block reads Symphony's Claude connection each time the page shows; Connect opens the sign-in page
+// in the default browser and takes the code back in the block.
 
 extension SymphonyWindowModel {
     /// The page from the last state Symphony served, on Symphony's clock, with the app's provider keys.
     var providersPage: ProvidersPage {
         ProvidersPage(
             providers: overviewState?.snapshot.providers, now: overviewState?.generatedAt ?? Date(), keys: providerKeys,
-            keyEditor: providerKeyEditor, savedReserves: savedProviderReserves, savingReserve: savingProviderReserve
+            keyEditor: providerKeyEditor, savedReserves: savedProviderReserves, savingReserve: savingProviderReserve,
+            claude: claudeConnection.row
         )
     }
 
@@ -26,7 +29,11 @@ extension SymphonyWindowModel {
             testKey: { [weak self] in self?.testProviderKey($0) },
             setEnabled: { [weak self] id, on in self?.setProviderEnabled(id, on) },
             removeKey: { [weak self] in self?.removeProviderKey($0) },
-            setReserve: { [weak self] id, percent in self?.saveProviderReserve(id, percent) }
+            setReserve: { [weak self] id, percent in self?.saveProviderReserve(id, percent) },
+            connectClaude: { [weak self] in Task { await self?.claudeConnection.connect() } },
+            editClaudeCode: { [weak self] code in self?.claudeConnection.editCode(code) },
+            finishClaudeLogin: { [weak self] in Task { await self?.claudeConnection.finish() } },
+            disconnectClaude: { [weak self] in Task { await self?.claudeConnection.disconnect() } }
         )
     }
 
@@ -114,6 +121,8 @@ extension SymphonyWindowModel {
 /// The page, or why there is none.
 struct ProvidersContent: View {
     @ObservedObject var model: SymphonyWindowModel
+    /// Observed so the Claude block redraws as its login moves.
+    @ObservedObject var claude: ClaudeConnectionModel
 
     var body: some View {
         let page = model.providersPage
@@ -126,6 +135,7 @@ struct ProvidersContent: View {
                 page: page, selection: model.providerSelection, actions: model.providersActions, sending: model.controlInFlight != nil
             )
             .onChange(of: model.overviewState?.snapshot.providers) { _, providers in model.settleProviderReserves(providers) }
+            .task { await claude.read() }
         }
     }
 }

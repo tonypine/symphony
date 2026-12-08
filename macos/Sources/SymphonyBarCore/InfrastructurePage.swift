@@ -15,90 +15,6 @@ public enum PullCredentialState: Equatable {
     case notSet, set, refused
 }
 
-/// Where Symphony's Claude connection stands, never its token: connected or not, and when the token expires.
-public struct ClaudeConnection: Equatable {
-    public var connected: Bool
-    public var expired: Bool
-    public var expiresAt: Date?
-
-    public init(connected: Bool, expired: Bool = false, expiresAt: Date? = nil) {
-        self.connected = connected
-        self.expired = expired
-        self.expiresAt = expiresAt
-    }
-
-    /// The read of the connection: `{"connected", "expired", "set_at", "expires_at"}`, never the token.
-    public static let path = "api/v1/infrastructure/claude"
-
-    static func decode(_ data: Data) -> ClaudeConnection? {
-        struct Payload: Decodable {
-            let connected: Bool
-            let expired: Bool?
-            let expiresAt: String?
-        }
-        guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
-        return ClaudeConnection(
-            connected: payload.connected, expired: payload.expired ?? false, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate)
-        )
-    }
-}
-
-/// A Claude login under way: the sign-in address opened in the browser, and the code the person copies back from it.
-public struct ClaudeLogin: Equatable {
-    public enum Phase: Equatable {
-        case editing
-        case finishing
-    }
-
-    public let loginID: String
-    public let url: URL
-    public var code = ""
-    public var phase: Phase = .editing
-
-    public init(loginID: String, url: URL) {
-        self.loginID = loginID
-        self.url = url
-    }
-
-    /// Finish is on once a code is entered, and off while it is on its way.
-    public var canFinish: Bool { phase == .editing && !code.trimmingWhitespace().isEmpty }
-
-    static func decode(_ data: Data) -> ClaudeLogin? {
-        struct Payload: Decodable {
-            let loginId: String
-            let url: String
-        }
-        guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data), let url = URL(string: payload.url) else { return nil }
-        return ClaudeLogin(loginID: payload.loginId, url: url)
-    }
-}
-
-/// The Claude account's row: where the connection stands, the login under way, an action on its way, and the engine's
-/// last refusal. One row now; the Anthropic group can hold a list of them later.
-public struct ClaudeAccountRow: Equatable {
-    public var connection: ClaudeConnection
-    public var login: ClaudeLogin?
-    public var acting: Bool
-    public var refusal: String?
-
-    public init(connection: ClaudeConnection, login: ClaudeLogin? = nil, acting: Bool = false, refusal: String? = nil) {
-        self.connection = connection
-        self.login = login
-        self.acting = acting
-        self.refusal = refusal
-    }
-
-    /// Why Connect, Reconnect and Disconnect are off: one of them is on its way.
-    public var actingReason: String? { acting ? "Working" : nil }
-
-    /// Why Finish is off: no code yet, or the code on its way.
-    public var finishWaitReason: String? {
-        guard let login else { return nil }
-        if login.phase == .finishing { return "Finishing" }
-        return login.canFinish ? nil : "Enter the code the sign-in page showed"
-    }
-}
-
 public struct InfrastructurePage: Equatable {
     public let providers: InfrastructureProviders
     public let hosts: InfrastructureHosts
@@ -131,27 +47,6 @@ public struct InfrastructurePage: Equatable {
     public static let pullCredentialLabel = "Pull credential"
     public static let setTitle = "Set…"
     public static let replaceTitle = "Replace…"
-    public static let anthropicTitle = "Anthropic"
-    public static let claudeLabel = "Claude"
-    public static let connectTitle = "Connect"
-    public static let reconnectTitle = "Reconnect"
-    public static let disconnectTitle = "Disconnect"
-    public static let disconnectConfirmation = "Disconnect Claude?"
-    public static let finishTitle = "Finish"
-    public static let claudeCodePlaceholder = "Code"
-
-    /// The Claude account's one line: never the token itself.
-    public static func claudeConnectionState(_ connection: ClaudeConnection, timeZone: TimeZone = .current) -> String {
-        guard connection.connected else { return "Not connected" }
-        let word = connection.expired ? "Expired" : "Connected · expires"
-        guard let expiresAt = connection.expiresAt else { return connection.expired ? "Expired" : "Connected" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "MMM d, yyyy"
-        return "\(word) \(formatter.string(from: expiresAt))"
-    }
-
     /// The pull credential's one word: the app never holds the credential itself.
     public static func pullCredentialState(_ state: PullCredentialState) -> String {
         switch state {
@@ -678,15 +573,6 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var notice: InfrastructureNotice?
     /// Where the run image's pull credential stands; nil from a Symphony older than it, which draws no row for it.
     @Published public private(set) var pullCredential: PullCredentialState?
-    /// Where Symphony's Claude connection stands; nil from a Symphony older than it, which draws no Anthropic group.
-    @Published public private(set) var claudeConnection: ClaudeConnection?
-    /// The Claude login under way: its code field and Finish show in the Claude row.
-    @Published public private(set) var claudeLogin: ClaudeLogin?
-    /// Connect, Finish or Disconnect on its way.
-    @Published public private(set) var claudeActing = false
-    /// The engine's refusal of the last Connect, Finish or Disconnect, under the Claude row.
-    @Published public private(set) var claudeRefusal: String?
-
     /// The read of whether the pull credential is set, and whether ghcr refused it: `{"set": bool, "refused": bool}`,
     /// never the credential.
     public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
@@ -694,17 +580,12 @@ public final class InfrastructureSettings: ObservableObject {
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let copy: (String) -> Void
-    private let open: (URL) -> Void
     private var reading = false
 
-    /// `open` shows an address in the default browser: the Claude sign-in page.
-    public init(
-        api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void, open: @escaping (URL) -> Void = { _ in }
-    ) {
+    public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
         self.api = api
         clock = now
         self.copy = copy
-        self.open = open
     }
 
     /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read.
@@ -712,10 +593,8 @@ public final class InfrastructureSettings: ObservableObject {
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
         async let pullCredential = api.read(Self.pullCredentialPath)
-        async let claude = api.read(ClaudeConnection.path)
-        let (providersRead, hostsRead, pullCredentialRead, claudeRead) = await (providers, hosts, pullCredential, claude)
+        let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
         self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
-        claudeConnection = (try? claudeRead.get()).flatMap(ClaudeConnection.decode)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
             guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData) else {
@@ -933,75 +812,6 @@ public final class InfrastructureSettings: ObservableObject {
             }
         }
         await read()
-    }
-
-    // MARK: Claude
-
-    /// Connect or Reconnect: Symphony starts Claude Code's login and the sign-in page opens in the browser; the row then
-    /// shows the code field and Finish. A refusal shows under the row.
-    public func connectClaude() async {
-        guard !claudeActing else { return }
-        claudeActing = true
-        claudeRefusal = nil
-        switch await api.send(.startClaudeLogin) {
-        case let .done(data):
-            if let login = ClaudeLogin.decode(data) {
-                claudeLogin = login
-                open(login.url)
-            } else {
-                claudeRefusal = "\(InfrastructureControl.startClaudeLogin.failurePrefix): Symphony's answer couldn't be read"
-            }
-        case let .refused(message), let .failed(message):
-            claudeRefusal = message
-        }
-        claudeActing = false
-    }
-
-    /// Changes the code being entered; nothing while it is on its way.
-    public func editClaudeCode(_ code: String) {
-        guard var login = claudeLogin, login.phase == .editing else { return }
-        login.code = code
-        claudeLogin = login
-    }
-
-    /// Finish: Symphony hands the code to Claude Code and keeps the token it prints. Either way the login is over: a
-    /// refusal (a wrong code, a login that ended) shows under the row, and Connect starts again.
-    public func finishClaudeLogin() async {
-        guard var login = claudeLogin, login.canFinish else { return }
-        login.phase = .finishing
-        claudeLogin = login
-        claudeActing = true
-        claudeRefusal = nil
-        switch await api.send(.submitClaudeLoginCode(loginID: login.loginID, code: login.code.trimmingWhitespace())) {
-        case .done:
-            break
-        case let .refused(message), let .failed(message):
-            claudeRefusal = message
-        }
-        claudeLogin = nil
-        claudeActing = false
-        await read()
-    }
-
-    /// Disconnect, once confirmed: Symphony deletes the token it keeps.
-    public func disconnectClaude() async {
-        guard !claudeActing else { return }
-        claudeActing = true
-        claudeRefusal = nil
-        claudeLogin = nil
-        switch await api.send(.disconnectClaude) {
-        case .done:
-            break
-        case let .refused(message), let .failed(message):
-            claudeRefusal = message
-        }
-        claudeActing = false
-        await read()
-    }
-
-    /// The Claude row as the page draws it; nil from a Symphony older than Connect Claude.
-    public var claudeRow: ClaudeAccountRow? {
-        claudeConnection.map { ClaudeAccountRow(connection: $0, login: claudeLogin, acting: claudeActing, refusal: claudeRefusal) }
     }
 
     public var now: Date { clock() }
