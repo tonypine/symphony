@@ -1,0 +1,155 @@
+defmodule SymphonyElixir.UiDriver.Protocol do
+  @moduledoc """
+  The UI driver protocol: what the QA tools and a UI adapter say to each other
+  (`priv/ui_driver/protocol.schema.json`, read at compile time).
+
+  JSON-RPC 2.0, one object per line over a byte stream (the adapter process's stdin and stdout,
+  relayed by the host agent). The first call is `hello {protocol}`; an adapter answering with a
+  protocol outside `version/0` or the one before it is refused. Each method is the adapter side
+  of one `ui_*` tool and belongs to a group: `core`, which every adapter supports, or a group an
+  adapter declares in its capabilities. Errors carry one of a closed list of codes
+  (`error_codes/0`); an adapter's own message rides in `data.detail` as plain text, so no vendor
+  type or id crosses. Params and results are checked against the schema's
+  `<method>_params` and `<method>_result` definitions, which allow no field they don't name.
+  """
+
+  @schema_path Path.expand("../../../priv/ui_driver/protocol.schema.json", __DIR__)
+  @external_resource @schema_path
+  @document @schema_path |> File.read!() |> Jason.decode!()
+
+  @version @document["protocol"]
+  @handshake @document["handshake"]
+  @methods @document["methods"]
+  @variants @document["variants"]
+  @error_numbers Map.new(@document["errors"], fn {name, %{"number" => number}} -> {String.to_atom(name), number} end)
+  @codes_by_number Map.new(@error_numbers, fn {code, number} -> {number, code} end)
+
+  @key {__MODULE__, :resolved}
+
+  @typedoc "A method's name, such as `click`."
+  @type method :: String.t()
+  @type error_code ::
+          :stale | :not_found | :timeout | :gap | :environment_fault | :app_crashed | :invalid_params | :adapter_fault
+  @typedoc "An error as it reaches the QA tools: its code, the adapter's text, and the OS grant it lacks, if that is why."
+  @type error :: %{required(:code) => error_code(), required(:detail) => String.t(), optional(:grant) => String.t()}
+  @type frame :: {:result, integer(), map()} | {:error, integer(), error()}
+
+  @doc "The protocol version this side speaks."
+  @spec version() :: pos_integer()
+  def version, do: @version
+
+  @doc "Whether an adapter speaking `protocol` is accepted: this version or the one before it."
+  @spec accepts?(term()) :: boolean()
+  def accepts?(protocol), do: protocol in [@version, @version - 1]
+
+  @doc "The first call of every session."
+  @spec handshake() :: method()
+  def handshake, do: @handshake
+
+  @doc "The methods after the handshake, sorted."
+  @spec methods() :: [method()]
+  def methods, do: @methods |> Map.keys() |> Enum.sort()
+
+  @doc "The `ui_*` tool a method serves."
+  @spec tool(method()) :: String.t()
+  def tool(method), do: @methods |> Map.fetch!(method) |> Map.fetch!("tool")
+
+  @doc "The group a method belongs to: `core`, or a group an adapter declares."
+  @spec group(method()) :: String.t()
+  def group(method), do: @methods |> Map.fetch!(method) |> Map.fetch!("group")
+
+  @doc "Every group, `core` first."
+  @spec groups() :: [String.t()]
+  def groups do
+    declared = Enum.map(@methods, fn {_method, %{"group" => group}} -> group end) ++ Enum.map(@variants, fn {_name, %{"group" => group}} -> group end)
+    ["core" | declared |> Enum.uniq() |> List.delete("core") |> Enum.sort()]
+  end
+
+  @doc """
+  The variants: a tool called with one param that is a capability of its own, such as
+  `ui_look.crop`, by name, with the method, the param and the group.
+  """
+  @spec variants() :: %{String.t() => %{method: method(), param: String.t(), group: String.t()}}
+  def variants do
+    Map.new(@variants, fn {name, variant} -> {name, %{method: variant["method"], param: variant["param"], group: variant["group"]}} end)
+  end
+
+  @doc "The closed list of error codes an adapter answers with."
+  @spec error_codes() :: [error_code()]
+  def error_codes, do: @error_numbers |> Map.keys() |> Enum.sort()
+
+  @doc "The JSON-RPC error number an error code is sent with."
+  @spec error_number(error_code()) :: integer()
+  def error_number(code), do: Map.fetch!(@error_numbers, code)
+
+  @doc "One request line, newline included."
+  @spec encode_request(integer(), method(), map()) :: binary()
+  def encode_request(id, method, params), do: Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}) <> "\n"
+
+  @doc """
+  Reads one line from the adapter: a result or an error for a request id. An error number
+  outside the closed list is an `adapter_fault` that names it; only `detail` and `grant` of an
+  error's data are kept.
+  """
+  @spec decode_frame(binary()) :: {:ok, frame()} | {:error, String.t()}
+  def decode_frame(line) do
+    case Jason.decode(line) do
+      {:ok, %{"jsonrpc" => "2.0", "id" => id, "result" => result}} when is_integer(id) and is_map(result) ->
+        {:ok, {:result, id, result}}
+
+      {:ok, %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => number, "message" => message} = error}}
+      when is_integer(id) and is_integer(number) and is_binary(message) ->
+        {:ok, {:error, id, read_error(number, message, Map.get(error, "data"))}}
+
+      {:ok, _other} ->
+        {:error, "not a JSON-RPC response: #{String.slice(line, 0, 200)}"}
+
+      {:error, _reason} ->
+        {:error, "not JSON: #{String.slice(line, 0, 200)}"}
+    end
+  end
+
+  defp read_error(number, message, data) do
+    data = if is_map(data), do: data, else: %{}
+    detail = if is_binary(data["detail"]), do: data["detail"], else: message
+
+    error =
+      case Map.fetch(@codes_by_number, number) do
+        {:ok, code} -> %{code: code, detail: detail}
+        :error -> %{code: :adapter_fault, detail: "unknown error number #{number}: #{detail}"}
+      end
+
+    if is_binary(data["grant"]), do: Map.put(error, :grant, data["grant"]), else: error
+  end
+
+  @doc "Checks a method's params against its definition."
+  @spec validate_params(method(), term()) :: :ok | {:error, [String.t()]}
+  def validate_params(method, params), do: validate(method, "params", params)
+
+  @doc "Checks a method's result against its definition."
+  @spec validate_result(method(), term()) :: :ok | {:error, [String.t()]}
+  def validate_result(method, result), do: validate(method, "result", result)
+
+  defp validate(method, part, data) do
+    if method == @handshake or Map.has_key?(@methods, method) do
+      case ExJsonSchema.Validator.validate_fragment(resolved(), "#/definitions/#{method}_#{part}", data) do
+        :ok -> :ok
+        {:error, errors} -> {:error, Enum.map(errors, fn {message, path} -> "#{path}: #{message}" end)}
+      end
+    else
+      {:error, ["#{method} is not a method of the protocol"]}
+    end
+  end
+
+  defp resolved do
+    case :persistent_term.get(@key, nil) do
+      nil ->
+        schema = ExJsonSchema.Schema.resolve(@document)
+        :persistent_term.put(@key, schema)
+        schema
+
+      schema ->
+        schema
+    end
+  end
+end

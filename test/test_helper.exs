@@ -11,6 +11,8 @@ Code.require_file("support/pr_watch_parity.exs", __DIR__)
 Code.require_file("support/qa_verification_support.exs", __DIR__)
 Code.require_file("support/agent_runner_progress_support.exs", __DIR__)
 Code.require_file("support/host_dispatch_double.exs", __DIR__)
+Code.require_file("support/fake_adapter.exs", __DIR__)
+Code.require_file("support/ui_adapter_conformance.exs", __DIR__)
 
 System.put_env(
   "SYMPHONY_SECRET_KEY_BASE",
@@ -96,6 +98,10 @@ end
 # The qa-dashboard end-to-end test fetches deps and builds this checkout; it runs only on
 # `mix test --include qa_dashboard_e2e`.
 ExUnit.configure(exclude: [:qa_dashboard_e2e | Keyword.get(ExUnit.configuration(), :exclude, [])])
+
+# The UI driver conformance suite runs against a real adapter, only through
+# `mix ui_adapters.conformance <adapter>`, which includes it.
+ExUnit.configure(exclude: [:ui_adapter_conformance | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # Tests never reach openrouter.ai: a test that needs the models API stubs this itself.
 offline_models_request = fn _url, _opts -> {:error, :network_disabled_in_tests} end

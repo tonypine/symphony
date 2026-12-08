@@ -1,0 +1,235 @@
+defmodule SymphonyElixir.UiDriver.Session do
+  @moduledoc """
+  The QA tools' client of one UI adapter: one process per adapter stream.
+
+  `open/2` calls `connect` inside the session, so the session owns the stream: a port (the
+  adapter process's stdio, or the host agent's relay of it) or a TCP socket. It then says
+  `hello`; an adapter answering with a protocol `SymphonyElixir.UiDriver.Protocol` doesn't accept
+  is closed and `open/2` returns `{:error, :protocol_mismatch}`, and the capabilities it sends must
+  be valid (`SymphonyElixir.UiDriver.Capabilities`).
+
+  `call/4` checks the params, sends one request, and waits at most `timeout_ms` for its answer:
+  past that the call is a `timeout` error and a late answer is dropped. Every error comes back as
+  `%{code, detail}` (with `grant` when the adapter names a missing OS grant) and is never retried
+  here: a `stale` handle is the caller's to look up again. A result that doesn't match the
+  protocol is an `adapter_fault`, so no field the protocol doesn't name reaches a tool.
+
+  The session ends with its stream: when the adapter exits or the socket closes, calls in flight
+  and every later call answer `adapter_gone`, and the process stops with
+  `{:shutdown, :adapter_gone}`. It also ends when its owner (the process that opened it) does.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias SymphonyElixir.UiDriver.{Capabilities, Protocol}
+
+  @hello_timeout_ms 30_000
+  # How long `call/4` waits past the call's own bound for the session to answer.
+  @call_margin_ms 5_000
+
+  @type stream :: port()
+  @type connect :: (-> {:ok, stream()} | {:error, term()})
+  @type call_error :: %{
+          required(:code) => Protocol.error_code() | :adapter_gone,
+          required(:detail) => String.t(),
+          optional(:grant) => String.t()
+        }
+  @type hello :: %{
+          protocol: non_neg_integer(),
+          adapter: String.t(),
+          version: String.t(),
+          capabilities: Capabilities.t()
+        }
+  @type open_error ::
+          :protocol_mismatch | {:hello_failed, call_error()} | {:invalid_capabilities, [String.t()]} | term()
+
+  @doc """
+  Connects and says `hello`. Options: `hello_timeout_ms` (30 s by default) and `owner` (the
+  process whose end closes the session, the caller by default).
+  """
+  @spec open(connect(), keyword()) ::
+          {:ok, pid()} | {:error, open_error()}
+  def open(connect, opts \\ []) do
+    owner = Keyword.get(opts, :owner, self())
+
+    with {:ok, session} <- GenServer.start(__MODULE__, {connect, owner}) do
+      case say_hello(session, Keyword.get(opts, :hello_timeout_ms, @hello_timeout_ms)) do
+        :ok ->
+          {:ok, session}
+
+        {:error, _reason} = error ->
+          close(session)
+          error
+      end
+    end
+  end
+
+  defp say_hello(session, timeout_ms) do
+    case call(session, Protocol.handshake(), %{"protocol" => Protocol.version()}, timeout_ms) do
+      {:ok, %{"protocol" => protocol} = result} ->
+        if Protocol.accepts?(protocol), do: accept(session, result), else: {:error, :protocol_mismatch}
+
+      {:error, error} ->
+        {:error, {:hello_failed, error}}
+    end
+  end
+
+  defp accept(session, %{"adapter" => adapter} = result) do
+    case Capabilities.parse(result["capabilities"]) do
+      {:ok, %Capabilities{adapter: ^adapter} = capabilities} ->
+        hello = %{protocol: result["protocol"], adapter: adapter, version: result["version"], capabilities: capabilities}
+        GenServer.call(session, {:hello, hello})
+
+      {:ok, %Capabilities{adapter: other}} ->
+        {:error, {:invalid_capabilities, ["the capabilities are #{other}'s, the adapter says it is #{adapter}"]}}
+
+      {:error, {:invalid, problems}} ->
+        {:error, {:invalid_capabilities, problems}}
+    end
+  end
+
+  @doc "What the adapter said in `hello`: its protocol, name, version and capabilities."
+  @spec hello(pid()) :: hello()
+  def hello(session), do: GenServer.call(session, :hello)
+
+  @doc "Calls one method and waits at most `timeout_ms` for its answer."
+  @spec call(pid(), Protocol.method(), map(), pos_integer()) :: {:ok, map()} | {:error, call_error()}
+  def call(session, method, params, timeout_ms) do
+    GenServer.call(session, {:call, method, params, timeout_ms}, timeout_ms + @call_margin_ms)
+  catch
+    :exit, _reason -> {:error, gone("the adapter's session has ended")}
+  end
+
+  @doc "Closes the stream and ends the session."
+  @spec close(pid()) :: :ok
+  def close(session) do
+    GenServer.stop(session, :normal)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @impl GenServer
+  def init({connect, owner}) do
+    Process.flag(:trap_exit, true)
+
+    case connect.() do
+      {:ok, stream} ->
+        transport = transport(stream)
+        if transport == :tcp, do: :ok = :inet.setopts(stream, active: true)
+        state = %{stream: stream, transport: transport, owner: Process.monitor(owner), buffer: ""}
+        {:ok, Map.merge(state, %{next_id: 1, pending: %{}, hello: nil})}
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @impl GenServer
+  def handle_call({:hello, hello}, _from, state), do: {:reply, :ok, %{state | hello: hello}}
+  def handle_call(:hello, _from, state), do: {:reply, state.hello, state}
+
+  def handle_call({:call, method, params, timeout_ms}, from, state) do
+    case Protocol.validate_params(method, params) do
+      :ok -> send_request(method, params, timeout_ms, from, state)
+      {:error, problems} -> {:reply, {:error, %{code: :invalid_params, detail: Enum.join(problems, "; ")}}, state}
+    end
+  end
+
+  # A write to a stream that has ended is lost; the stream's end then answers the call.
+  defp send_request(method, params, timeout_ms, from, %{next_id: id} = state) do
+    write(state, Protocol.encode_request(id, method, params))
+    timer = Process.send_after(self(), {:call_timeout, id}, timeout_ms)
+    pending = Map.put(state.pending, id, %{from: from, method: method, timer: timer, timeout_ms: timeout_ms})
+    {:noreply, %{state | next_id: id + 1, pending: pending}}
+  end
+
+  @impl GenServer
+  def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: {:noreply, read(state, data)}
+  def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: {:noreply, read(state, data)}
+  def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, "the adapter closed its stream")
+  def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter exited with status #{status}")
+  def handle_info({:EXIT, stream, reason}, %{stream: stream} = state), do: end_session(state, "the adapter's stream ended: #{inspect(reason)}")
+  def handle_info({:DOWN, owner, :process, _pid, _reason}, %{owner: owner} = state), do: {:stop, :normal, state}
+
+  def handle_info({:call_timeout, id}, state) do
+    case Map.pop(state.pending, id) do
+      {%{from: from, method: method, timeout_ms: timeout_ms}, pending} ->
+        GenServer.reply(from, {:error, %{code: :timeout, detail: "the adapter did not answer #{method} within #{timeout_ms} ms"}})
+        {:noreply, %{state | pending: pending}}
+
+      {nil, _pending} ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl GenServer
+  def terminate(_reason, %{stream: stream, transport: transport}) do
+    if transport == :tcp, do: :gen_tcp.close(stream), else: close_port(stream)
+    :ok
+  end
+
+  defp close_port(port) do
+    Port.close(port)
+  rescue
+    ArgumentError -> true
+  end
+
+  defp read(state, data) do
+    {lines, buffer} = split_lines(state.buffer <> data)
+    Enum.reduce(lines, %{state | buffer: buffer}, &answer/2)
+  end
+
+  defp split_lines(data) do
+    parts = String.split(data, "\n")
+    {Enum.reject(Enum.drop(parts, -1), &(&1 == "")), List.last(parts)}
+  end
+
+  defp answer(line, state) do
+    case Protocol.decode_frame(line) do
+      {:ok, {_kind, id, _body} = frame} ->
+        case Map.pop(state.pending, id) do
+          {nil, _pending} ->
+            state
+
+          {request, pending} ->
+            Process.cancel_timer(request.timer)
+            GenServer.reply(request.from, reply(frame, request.method))
+            %{state | pending: pending}
+        end
+
+      {:error, reason} ->
+        Logger.warning("UI adapter sent a line that is not a protocol answer: #{reason}")
+        state
+    end
+  end
+
+  defp reply({:error, _id, error}, _method), do: {:error, error}
+
+  defp reply({:result, _id, result}, method) do
+    case Protocol.validate_result(method, result) do
+      :ok -> {:ok, result}
+      {:error, problems} -> {:error, %{code: :adapter_fault, detail: "the #{method} result does not match the protocol: #{Enum.join(problems, "; ")}"}}
+    end
+  end
+
+  defp end_session(state, detail) do
+    Enum.each(state.pending, fn {_id, %{from: from, timer: timer}} ->
+      Process.cancel_timer(timer)
+      GenServer.reply(from, {:error, gone(detail)})
+    end)
+
+    {:stop, {:shutdown, :adapter_gone}, %{state | pending: %{}}}
+  end
+
+  defp gone(detail), do: %{code: :adapter_gone, detail: detail}
+
+  defp write(%{transport: :tcp, stream: socket}, line), do: :gen_tcp.send(socket, line)
+  defp write(%{transport: :port, stream: port}, line), do: Port.command(port, line)
+
+  # A TCP socket is a port too; its driver's name tells them apart.
+  defp transport(stream), do: if(Port.info(stream, :name) == {:name, ~c"tcp_inet"}, do: :tcp, else: :port)
+end

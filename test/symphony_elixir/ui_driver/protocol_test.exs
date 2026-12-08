@@ -1,0 +1,140 @@
+defmodule SymphonyElixir.UiDriver.ProtocolTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.QaAndroid
+  alias SymphonyElixir.QaDriver
+  alias SymphonyElixir.UiDriver.{Capabilities, Element, Protocol}
+
+  @priv Path.expand("../../../priv", __DIR__)
+
+  @element %{
+    "role" => "button",
+    "name" => "Save",
+    "states" => ["enabled"],
+    "frame" => %{"x" => 1, "y" => 2, "width" => 3, "height" => 4},
+    "handle" => "h1"
+  }
+
+  test "speaks version 1 and accepts it and the version before it" do
+    assert Protocol.version() == 1
+    assert Protocol.accepts?(1)
+    assert Protocol.accepts?(0)
+    refute Protocol.accepts?(3)
+    refute Protocol.accepts?("1")
+  end
+
+  test "names the methods, their tools and groups, and the variants" do
+    assert Protocol.handshake() == "hello"
+
+    assert Protocol.methods() ==
+             Enum.sort(
+               ~w(start stop status open look find click type key scroll read drag hover context_menu resize appearance) ++
+                 ~w(device catalog_list requests logs relaunch install menu_bar sample)
+             )
+
+    assert Protocol.tool("start") == "ui_start_app"
+    assert Protocol.group("click") == "core"
+    assert Protocol.group("drag") == "pointer"
+    assert hd(Protocol.groups()) == "core"
+    assert "capture" in Protocol.groups()
+    assert Protocol.variants()["ui_look.crop"] == %{method: "look", param: "crop", group: "capture"}
+    refute Enum.any?(Protocol.methods(), &(Protocol.tool(&1) in Capabilities.runner_tools()))
+  end
+
+  test "has a closed list of error codes, each with its number" do
+    assert Protocol.error_codes() == Enum.sort(~w(stale not_found timeout gap environment_fault app_crashed invalid_params adapter_fault)a)
+    assert Protocol.error_number(:stale) == -32_001
+    assert Protocol.error_number(:invalid_params) == -32_602
+  end
+
+  test "encodes a request as one JSON-RPC line" do
+    line = Protocol.encode_request(7, "find", %{"test_id" => "save"})
+    assert String.ends_with?(line, "\n")
+    assert Jason.decode!(line) == %{"jsonrpc" => "2.0", "id" => 7, "method" => "find", "params" => %{"test_id" => "save"}}
+  end
+
+  describe "decode_frame/1" do
+    test "reads a result" do
+      assert {:ok, {:result, 3, %{"state" => "running"}}} = Protocol.decode_frame(~s({"jsonrpc":"2.0","id":3,"result":{"state":"running"}}))
+    end
+
+    test "reads an error's code and detail, and the grant it names" do
+      line = frame(%{"code" => -32_005, "message" => "environment_fault", "data" => %{"detail" => "no Accessibility", "grant" => "accessibility-grant"}})
+      assert {:ok, {:error, 4, %{code: :environment_fault, detail: "no Accessibility", grant: "accessibility-grant"}}} = Protocol.decode_frame(line)
+    end
+
+    test "keeps the message when the data has no detail, and drops other data" do
+      line = frame(%{"code" => -32_001, "message" => "stale", "data" => %{"vendor_id" => "x"}})
+      assert {:ok, {:error, 4, error}} = Protocol.decode_frame(line)
+      assert error == %{code: :stale, detail: "stale"}
+      assert {:ok, {:error, 4, %{code: :gap}}} = Protocol.decode_frame(frame(%{"code" => -32_004, "message" => "gap"}))
+    end
+
+    test "makes an error number outside the list an adapter fault naming it" do
+      assert {:ok, {:error, 4, %{code: :adapter_fault, detail: "unknown error number -32601: Method not found"}}} =
+               Protocol.decode_frame(frame(%{"code" => -32_601, "message" => "Method not found"}))
+    end
+
+    test "refuses what is not a response" do
+      assert {:error, "not JSON: " <> _} = Protocol.decode_frame("oops")
+      assert {:error, "not a JSON-RPC response: " <> _} = Protocol.decode_frame(~s({"jsonrpc":"2.0","method":"log"}))
+    end
+  end
+
+  defp frame(error), do: Jason.encode!(%{"jsonrpc" => "2.0", "id" => 4, "error" => error})
+
+  describe "validation" do
+    test "accepts params and results that match their definitions" do
+      assert :ok = Protocol.validate_params("click", %{"target" => %{"handle" => "h1"}})
+      assert :ok = Protocol.validate_params("hello", %{"protocol" => 1})
+      assert :ok = Protocol.validate_result("find", %{"elements" => [@element]})
+      assert :ok = Protocol.validate_result("look", %{"picture" => "looks/1.png", "width" => 10, "height" => 10, "tree" => @element})
+    end
+
+    test "refuses a vendor field, a platform role, an empty find and a picture outside the evidence folder" do
+      assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "appium_id", "x")]})
+      assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "role", "AXButton")]})
+      assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => []})
+      look = %{"width" => 10, "height" => 10, "tree" => @element}
+      assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "/tmp/1.png"))
+      assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "../1.png"))
+    end
+
+    test "refuses a find with no locator and a method the protocol lacks" do
+      assert {:error, ["#: " <> _]} = Protocol.validate_params("find", %{"within" => "h1"})
+      assert {:error, ["ui_wait_for is not a method of the protocol"]} = Protocol.validate_params("ui_wait_for", %{})
+    end
+  end
+
+  test "the schema's roles and states are the element model's" do
+    schema = @priv |> Path.join("ui_driver/protocol.schema.json") |> File.read!() |> Jason.decode!()
+    assert schema["definitions"]["role"]["enum"] == Enum.map(Element.roles(), &Atom.to_string/1)
+    assert schema["definitions"]["state"]["enum"] == Enum.map(Element.states(), &Atom.to_string/1)
+  end
+
+  describe "tool mapping" do
+    setup do
+      %{"tools" => tools} = @priv |> Path.join("ui_driver/tool_mapping.json") |> File.read!() |> Jason.decode!()
+      %{mapping: Map.new(tools, &{&1["old"], &1})}
+    end
+
+    test "maps every tool of the old drivers and the web playbook to a ui_* tool", %{mapping: mapping} do
+      playbook_tools = Regex.scan(~r/`(browser_[a-z_]+)`/, File.read!(Path.join(@priv, "qa_playbooks/web.md")), capture: :all_but_first)
+      old_tools = QaDriver.tools() ++ QaAndroid.Driver.tools() ++ Enum.uniq(List.flatten(playbook_tools))
+      new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
+
+      for old <- old_tools do
+        assert %{"new" => new, "retires_with" => adapter} = mapping[old], "#{old} has no replacement in tool_mapping.json"
+        assert new in new_tools, "#{old} maps to #{inspect(new)}, not a ui_* tool"
+        assert adapter in ~w(web-playwright macos-appium android-appium)
+      end
+    end
+
+    test "names only variants the protocol has", %{mapping: mapping} do
+      for %{"with" => "ui_" <> _ = variant, "new" => new} <- Map.values(mapping) do
+        assert %{method: method} = Protocol.variants()[variant]
+        assert Protocol.tool(method) == new
+      end
+    end
+  end
+end

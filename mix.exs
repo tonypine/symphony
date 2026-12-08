@@ -137,10 +137,12 @@ defmodule SymphonyElixir.MixProject do
       ],
       test_ignore_filters: [
         "test/support/agent_runner_progress_support.exs",
+        "test/support/fake_adapter.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",
         "test/support/snapshot_support.exs",
         "test/support/test_support.exs",
+        "test/support/ui_adapter_conformance.exs",
         "test/support/workspace_test_support.exs"
       ],
       dialyzer: [
@@ -162,9 +164,10 @@ defmodule SymphonyElixir.MixProject do
     if System.get_env("SYMPHONY_COVER_MODULES"), do: SymphonyElixir.ChangedCoverage.Runner, else: Mix.Tasks.Test.Coverage
   end
 
-  # `mix cover.changed` runs the tests with --cover, so it needs the test build.
+  # `mix cover.changed` runs the tests with --cover, and `mix ui_adapters.conformance` runs the
+  # conformance suite, so both need the test build.
   def cli do
-    [preferred_envs: ["cover.changed": :test]]
+    [preferred_envs: ["cover.changed": :test, "ui_adapters.conformance": :test]]
   end
 
   # Run "mix help compile.app" to learn about applications.
