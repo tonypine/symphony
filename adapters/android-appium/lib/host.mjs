@@ -5,8 +5,9 @@
 // The SDK is found from adb on PATH (platform-tools), the emulator beside it and the one system
 // image the host installed under system-images/: the run's image on Linux, the host's provisioning
 // on a Mac. Nothing is downloaded. What is missing is an environment_fault naming android-emulator,
-// never a hang. The emulator and its adb server take ports of their own, so two sandboxes on one
-// host never meet.
+// never a hang. The emulator and its adb server take ports of their own, so they never clash with
+// another sandbox's; isolation from another sandbox's emulator is the host's (a container's own
+// loopback on Linux, one Android sandbox at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";

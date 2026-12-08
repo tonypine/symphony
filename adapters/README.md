@@ -95,25 +95,25 @@ runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
 sandbox as the sandbox's user, and boots the sandbox's own emulator there, kept warm for the
 sandbox's life (`$HOME/.symphony-android`), on its own ports and its own adb server. It finds the
 Android SDK from `adb` on `PATH` and uses the one system image installed under it; nothing is
-downloaded. A Linux host offers `android-emulator: kvm` when `/dev/kvm` opens (the run image carries
-the SDK, the Docker driver passes the device in); a Mac offers `hvf` when the Hypervisor framework
-is there and the SDK is provisioned at `/opt/symphony/android-sdk`. A run of an Android product
-tries, in order: a Windows host's Linux VM (Hyper-V), an OrbStack Linux VM, then a Mac
-(`RepoManifest.placement/2`, `RemoteRuns.Placement.pick_in_order/3`); with none, it is refused
-with "No host with android-emulator". Frames are in the screen's pixels, the picture's own.
+downloaded.
 
-## A desktop adapter on a host
+Two tickets' emulators never meet. An adb server attaches every emulator it finds on the loopback's
+ports 5555 to 5585, so isolation comes from the loopback, not the ports. On Linux each sandbox is a
+container with a loopback of its own. On a Mac every sandbox user shares one loopback, so a Mac
+holds one Android sandbox at a time: the first Android session marks its sandbox, a session in any
+other sandbox is refused while the mark stands, and the host stops offering `android-emulator` until
+that sandbox is removed (`host_agent/internal/sandbox/macuser/emulator.go`).
 
-An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as that desktop's user,
-`symphony-desktop`, in a long-lived desktop session (`host_agent/internal/desktop`): refused while
-anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
-pass's sessions) until its last session closes, crashes or the run stops. What it writes under
-`UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
-(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as given in
-`/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
-run only where its adapter's grants are. A grant provisioning could not read (the TCC database
-behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
-recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`.
+A Linux host offers `android-emulator: kvm` only when its sandboxes can use it: the run image of its
+architecture carries the emulator (amd64; arm64's is skipped while sdkmanager's linux-aarch64
+emulator is unverified) and `/dev/kvm` is read-write for its group or for everyone (the Docker
+driver gives each sandbox the device and its group). Why it offers none is logged. A Mac offers
+`hvf` when the Hypervisor framework is there and the SDK is provisioned at
+`/opt/symphony/android-sdk`. A run of an Android product tries, in order: a Windows host's Linux VM
+(Hyper-V), an OrbStack Linux VM, then a Mac (`RepoManifest.placement/2`,
+`RemoteRuns.Placement.pick_in_order/3`). With hosts but no emulator it is held as "No host with
+android-emulator"; with no host taking runs at all, as `no_host`. Frames are in the screen's
+pixels, the picture's own.
 
 ## Ship it
 

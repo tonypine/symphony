@@ -23,6 +23,13 @@ import (
 // of the user). It runs outside the sandbox's Seatbelt profile, which denies the hypervisor, with
 // the same allow-listed environment as a desktop session's adapter: no proxy and no credential,
 // its HOME the sandbox's home, where it keeps the emulator's state.
+//
+// Every sandbox user on a Mac shares its loopback, and an adb server attaches every emulator it finds
+// on 127.0.0.1:5555-5585, so two tickets' emulators would reach each other. A Mac therefore holds
+// one Android sandbox at a time: the first session of an adapter requiring the emulator marks its
+// sandbox (androidMarker, in the sandbox's root-only state folder, gone when Remove deletes it), a
+// session in any other sandbox is refused while the mark stands, and Capabilities stops offering
+// android-emulator, so placement sends the next Android run elsewhere.
 
 // DefaultAndroidSDK is where the host's provisioning installs the Android SDK: its emulator,
 // platform tools and one system image.
@@ -30,6 +37,9 @@ const DefaultAndroidSDK = "/opt/symphony/android-sdk"
 
 // stopGrace is how long an adapter whose stdin closed has to end before its process group is killed.
 const stopGrace = 5 * time.Second
+
+// androidMarker, in a sandbox's state folder, says the sandbox holds the Mac's Android emulator.
+const androidMarker = "android-emulator"
 
 // androidEmulatorProbe reads the Mac's Hypervisor.framework and the SDK's emulator (Capabilities).
 func androidEmulatorProbe(sdk string) capacity.AndroidEmulatorProbe {
@@ -53,35 +63,60 @@ func (l sessionLauncher) Launch(ctx context.Context, folder string, session uise
 	if filepath.Dir(folder) != filepath.Clean(l.driver.AdapterRoot) {
 		return nil, fmt.Errorf("%s is not an adapter in the cache", folder)
 	}
-	desktopAdapter, err := requiresDesktop(folder)
+	requires, err := adapterRequires(folder)
 	if err != nil {
 		return nil, err
 	}
-	if desktopAdapter {
+	if _, desktop := requires[CapabilityDesktop]; desktop {
 		return desktopLauncher(l).Launch(ctx, folder, session)
 	}
-	return l.launchAsSandboxUser(ctx, folder, session)
+	_, emulator := requires[capacity.CapabilityAndroidEmulator]
+	return l.launchAsSandboxUser(ctx, folder, session, emulator)
 }
 
-// requiresDesktop reads whether the adapter's capabilities.json requires the desktop.
-func requiresDesktop(folder string) (bool, error) {
+// adapterRequires reads the host capabilities the adapter's capabilities.json requires.
+func adapterRequires(folder string) (map[string]json.RawMessage, error) {
 	data, err := os.ReadFile(filepath.Join(folder, "capabilities.json"))
 	if err != nil {
-		return false, fmt.Errorf("the adapter's capabilities.json: %w", err)
+		return nil, fmt.Errorf("the adapter's capabilities.json: %w", err)
 	}
 	var declared struct {
 		Requires map[string]json.RawMessage `json:"requires"`
 	}
 	if err := json.Unmarshal(data, &declared); err != nil {
-		return false, fmt.Errorf("the adapter's capabilities.json: %w", err)
+		return nil, fmt.Errorf("the adapter's capabilities.json: %w", err)
 	}
-	_, desktop := declared.Requires[CapabilityDesktop]
-	return desktop, nil
+	return declared.Requires, nil
+}
+
+// androidHolder is the ticket whose sandbox holds the Mac's Android emulator, or "".
+func (d *Driver) androidHolder() string {
+	marks, _ := filepath.Glob(filepath.Join(d.StateRoot, "*", androidMarker))
+	if len(marks) == 0 {
+		return ""
+	}
+	return filepath.Base(filepath.Dir(marks[0]))
+}
+
+// holdAndroidEmulator marks ticket's sandbox as the one holding the Mac's emulator, or refuses
+// while another sandbox holds it.
+func (d *Driver) holdAndroidEmulator(ticket string) error {
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	switch holder := d.androidHolder(); holder {
+	case ticket:
+		return nil
+	case "":
+		return os.WriteFile(filepath.Join(d.stateDir(ticket), androidMarker), nil, 0o600)
+	default:
+		return fmt.Errorf("%s: sandbox %s holds this Mac's emulator; a Mac runs one Android sandbox at a time", capacity.CapabilityAndroidEmulator, holder)
+	}
 }
 
 // launchAsSandboxUser runs the adapter as the ticket's user, writing its evidence to
-// session.EvidenceDir on the host (its pass's folder, made the user's).
-func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
+// session.EvidenceDir on the host (its pass's folder, made the user's). An adapter that runs the
+// emulator first takes the Mac's one Android sandbox for the ticket.
+func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string, session uisession.Request, emulator bool) (uisession.Process, error) {
 	d := l.driver
 	lookupCtx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
@@ -91,6 +126,11 @@ func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string,
 	}
 	if !found {
 		return nil, fmt.Errorf("sandbox %s has no user", l.ticket)
+	}
+	if emulator {
+		if err := d.holdAndroidEmulator(l.ticket); err != nil {
+			return nil, err
+		}
 	}
 	if err := d.evidenceFolder(lookupCtx, session.EvidenceDir, user); err != nil {
 		return nil, fmt.Errorf("the session's evidence folder: %w", err)

@@ -75,29 +75,49 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   a host that meets it and has a free slot, the roomiest of them. A host meets an entry when it takes
   runs of the entry's kind and offers every capability the entry requires, its `vm_platform` (the
   machine's report: `hyperv`, `orbstack` or `none`) counted as one. `:no_free_slot` when hosts meet
-  an entry but every one is full; `{:missing, capabilities}` when no host meets any: the capabilities
-  every entry requires, by name, which `missing_status/1` reads ("No host with android-emulator").
+  an entry but every one is full; `:no_host` when no host takes runs of any entry's kind, or when
+  the entries share no requirement; else `{:missing, capabilities}` when no host meets any: the
+  capabilities every entry requires, by name, which `missing_status/1` reads ("No host with
+  android-emulator").
   Options are `pick/3`'s, `requires` aside.
   """
   @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
   def pick_in_order(%{issue_id: issue_id}, [_ | _] = entries, opts \\ []) do
     all_hosts = Infrastructure.list_hosts()
 
-    capable_by_entry =
+    taking_by_entry =
       for {host_kind, requirements} <- entries do
-        {host_kind, host_kind |> taking_hosts(all_hosts, opts) |> Enum.filter(&(lacking(&1, requirements) == []))}
+        {host_kind, requirements, taking_hosts(host_kind, all_hosts, opts)}
+      end
+
+    capable_by_entry =
+      for {host_kind, requirements, taking} <- taking_by_entry do
+        {host_kind, Enum.filter(taking, &(lacking(&1, requirements) == []))}
       end
 
     previous = previous_host(issue_id, opts)
 
     case Enum.find(capable_by_entry, fn {_host_kind, capable} -> Enum.any?(capable, &(&1.id == previous)) end) do
       {host_kind, _capable} -> {:ok, previous, host_kind}
-      nil -> first_with_room(capable_by_entry, entries)
+      nil -> first_with_room(capable_by_entry, unmet_refusal(taking_by_entry, entries))
     end
   end
 
-  defp first_with_room(capable_by_entry, entries) do
-    Enum.reduce_while(capable_by_entry, {:error, {:missing, required_by_all(entries)}}, fn
+  # The refusal when no host meets any entry: `:no_host` when no host takes runs of any entry's kind,
+  # or the entries require nothing in common (as `pick/3` refuses); else the capabilities they all
+  # require.
+  defp unmet_refusal(taking_by_entry, entries) do
+    no_taking_host = Enum.all?(taking_by_entry, fn {_host_kind, _requirements, taking} -> taking == [] end)
+
+    case required_by_all(entries) do
+      _required when no_taking_host -> {:error, :no_host}
+      [] -> {:error, :no_host}
+      required -> {:error, {:missing, required}}
+    end
+  end
+
+  defp first_with_room(capable_by_entry, unmet) do
+    Enum.reduce_while(capable_by_entry, unmet, fn
       {_host_kind, []}, refusal ->
         {:cont, refusal}
 

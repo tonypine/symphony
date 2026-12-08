@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -52,8 +53,13 @@ type Driver struct {
 	// KVMDevice is the host's KVM device: when it opens, every sandbox is given it, for the run
 	// image's Android emulator (adapters.go, Capabilities).
 	KVMDevice string
+	// Arch is the host's architecture, which picks its run image (runtime.GOARCH when empty).
+	Arch string
+	// Log gets why the host offers no Android emulator (kvmOffer), when that changes.
+	Log *log.Logger
 
 	agentMu        sync.Mutex
+	androidReason  string
 	agentServers   map[string]*uisession.Server
 	adapterFetcher *adapterFetcher
 }

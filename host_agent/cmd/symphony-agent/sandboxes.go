@@ -23,7 +23,9 @@ func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
 func sandboxes(proxy *egress.Proxy, logger *log.Logger) sandbox.Driver {
 	switch runtime.GOOS {
 	case "linux":
-		return docker.New(proxy)
+		driver := docker.New(proxy)
+		driver.Log = logger
+		return driver
 	case "darwin":
 		executable, err := os.Executable()
 		if err != nil {

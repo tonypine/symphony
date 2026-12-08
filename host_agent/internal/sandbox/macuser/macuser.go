@@ -120,6 +120,7 @@ type Driver struct {
 	desktops map[string]*http.Server
 
 	adaptersMu      sync.Mutex
+	androidMu       sync.Mutex
 	desktopSessions *desktop.Sessions
 	fetcher         *registryFetcher
 }

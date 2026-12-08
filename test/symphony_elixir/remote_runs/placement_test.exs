@@ -186,13 +186,26 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       assert Placement.pick_in_order(@ticket, order) == {:ok, mac, :macos}
     end
 
+    test "with no host taking any entry's kind the run is refused as no_host, as pick/3 refuses it", %{order: order} do
+      assert Placement.pick_in_order(@ticket, order) == {:error, :no_host}
+      assert Placement.pick_in_order(@ticket, [{:linux, %{}}]) == {:error, :no_host}
+    end
+
+    test "entries that share no requirement are refused as no_host, never as a nameless missing", %{order: order} do
+      _no_kvm = android_host!("windows-vm", "linux", nil, "hyperv")
+
+      assert Placement.pick_in_order(@ticket, [{:linux, %{"android-emulator" => "kvm"}}, {:linux, %{"xcode" => "16"}}]) == {:error, :no_host}
+      assert {:error, {:missing, ["android-emulator"]}} = Placement.pick_in_order(@ticket, order)
+    end
+
     test "with no emulator anywhere the run is held as No host with android-emulator", %{order: order} do
       _no_kvm = android_host!("windows-vm", "linux", nil, "hyperv")
       _no_hvf = android_host!("mac", "macos", nil, "none")
 
       assert {:error, {:missing, missing}} = Placement.pick_in_order(@ticket, order)
       assert Placement.missing_status(missing) == "No host with android-emulator"
-      assert Placement.pick_in_order(@ticket, order, now: DateTime.add(DateTime.utc_now(), 600, :second)) == {:error, {:missing, missing}}
+      # Once both have gone silent, no host takes runs at all.
+      assert Placement.pick_in_order(@ticket, order, now: DateTime.add(DateTime.utc_now(), 600, :second)) == {:error, :no_host}
     end
 
     test "the ticket's last host comes first while it still qualifies, even after an earlier entry", %{order: order} do

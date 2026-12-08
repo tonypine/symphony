@@ -204,7 +204,8 @@ func (d *Driver) Capabilities() map[string]string {
 	for _, grant := range d.grants() {
 		offered[grant+grantSuffix] = "true"
 	}
-	if emulator := d.Android.Offer("macos"); emulator != "" {
+	// One Android sandbox at a time (emulator.go): none offered while a sandbox holds the emulator.
+	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
 		offered[capacity.CapabilityAndroidEmulator] = emulator
 	}
 	return offered

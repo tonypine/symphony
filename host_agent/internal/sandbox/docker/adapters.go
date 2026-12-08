@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,11 +50,60 @@ func (d *Driver) Capabilities() map[string]string {
 }
 
 func (d *Driver) androidEmulator() string {
-	return capacity.AndroidEmulatorProbe{KVMDevice: d.KVMDevice}.Offer("linux")
+	offer, reason := d.kvmOffer()
+	d.noteAndroidEmulator(reason)
+	return offer
+}
+
+// ImageArchesWithEmulator are the architectures whose run image carries the Android emulator
+// (images/run/Dockerfile installs it on amd64; on arm64 only when sdkmanager has one, which is not
+// verified, so an arm64 host never offers it).
+var ImageArchesWithEmulator = map[string]bool{"amd64": true}
+
+// kvmOffer is the android-emulator a sandbox can really use, with why not when it is none: the
+// run image of the host's architecture carries the emulator, and the sandbox's user (the image's
+// runner, given the device's group with --group-add) can open the KVM device: it is read-write for
+// everyone, or for its group, whose id the agent reads.
+func (d *Driver) kvmOffer() (string, string) {
+	arch := d.Arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	if !ImageArchesWithEmulator[arch] {
+		return "", fmt.Sprintf("android-emulator not offered: the %s run image carries no Android emulator", arch)
+	}
+	if (capacity.AndroidEmulatorProbe{KVMDevice: d.KVMDevice}).Offer("linux") == "" {
+		return "", fmt.Sprintf("android-emulator not offered: %s does not open", d.KVMDevice)
+	}
+	info, err := os.Stat(d.KVMDevice)
+	if err != nil {
+		return "", fmt.Sprintf("android-emulator not offered: %v", err)
+	}
+	mode := info.Mode().Perm()
+	if mode&0o006 == 0o006 {
+		return capacity.AndroidEmulatorKVM, ""
+	}
+	if _, ok := fileGroup(info); ok && mode&0o060 == 0o060 {
+		return capacity.AndroidEmulatorKVM, ""
+	}
+	return "", fmt.Sprintf("android-emulator not offered: %s is %#o, which the sandbox's user cannot open (make it group or world read-write)", d.KVMDevice, mode)
+}
+
+// noteAndroidEmulator logs why the host offers no Android emulator, once each time the reason changes.
+func (d *Driver) noteAndroidEmulator(reason string) {
+	d.agentMu.Lock()
+	defer d.agentMu.Unlock()
+	if reason == d.androidReason {
+		return
+	}
+	d.androidReason = reason
+	if reason != "" && d.Log != nil {
+		d.Log.Print(reason)
+	}
 }
 
 // kvmArgs give a sandbox the host's KVM device, and its group, so the run image's user opens it:
-// none on a host without KVM.
+// none on a host whose sandboxes could not use it.
 func (d *Driver) kvmArgs() []string {
 	if d.androidEmulator() == "" {
 		return nil

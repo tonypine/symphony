@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -255,6 +256,50 @@ func TestAMacWithHypervisorFrameworkAndTheSDKOffersTheAndroidEmulator(t *testing
 	}
 	if probe := androidEmulatorProbe("/nonexistent/sdk"); probe.Emulator != "/nonexistent/sdk/emulator/emulator" || probe.Offer("macos") != "" {
 		t.Fatalf("the default probe offers %q for %s", probe.Offer("macos"), probe.Emulator)
+	}
+}
+
+func TestAMacHoldsOneAndroidSandboxAtATime(t *testing.T) {
+	f := newFixture(t)
+	emulator := filepath.Join(t.TempDir(), "emulator")
+	_ = os.WriteFile(emulator, nil, 0o755)
+	f.driver.Android = capacity.AndroidEmulatorProbe{HypervisorSupport: func() (string, error) { return "1\n", nil }, Emulator: emulator}
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	other := "formbricks-SY-2"
+	_ = os.MkdirAll(f.driver.stateDir(other), 0o700)
+	// The other ticket's user exists too.
+	_ = os.WriteFile(filepath.Join(f.state, "users", userName(other)), []byte("504\n"), 0o644)
+
+	if err := f.driver.holdAndroidEmulator(ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.holdAndroidEmulator(ticket); err != nil {
+		t.Fatalf("the holder's next session was refused: %v", err)
+	}
+	if got, offered := f.driver.Capabilities()["android-emulator"]; offered {
+		t.Fatalf("android-emulator %q offered while a sandbox holds the emulator", got)
+	}
+	// Another ticket's Android session never starts: its emulator would share the loopback.
+	launcher := sessionLauncher{driver: f.driver, ticket: other}
+	folder := cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true,"node":"22"}}`)
+	request := uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, other, "p")}
+	if _, err := launcher.Launch(context.Background(), folder, request); err == nil || !strings.Contains(err.Error(), "sandbox "+ticket+" holds this Mac's emulator") {
+		t.Fatalf("a second Android sandbox: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.stateDir(other), androidMarker)); !os.IsNotExist(err) {
+		t.Fatal("the refused sandbox was marked")
+	}
+
+	if err := f.driver.Remove(context.Background(), sandbox.Sandbox{Key: ticket}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the holder's sandbox was removed", got)
+	}
+	if err := f.driver.holdAndroidEmulator(other); err != nil {
+		t.Fatal(err)
 	}
 }
 
