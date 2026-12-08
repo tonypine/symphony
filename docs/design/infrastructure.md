@@ -290,15 +290,31 @@ across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the
 starts the runner with only the run token and the secrets the spec and the manifest name in its
 environment; `run.stop` stops the runner and keeps the sandbox; `run.remove` deletes it; an `answer` goes
 to the runner's control socket once per question. The runner is the release of the run's runner tree
-(`BuildInfo.runner_tree/0`), the same way on every host kind: `run.start` carries `runner` (`tree`, and
-the SHA-256 of each tarball of the host's kind), the agent downloads the tarball for its platform from
-Symphony (`GET /agent/runner/<tree>/<platform>`, its own credential), checks it, and unpacks it once per
-tree into its runner cache (`host_agent/internal/runnerrelease`); after each start it drops the trees and
+(`BuildInfo.runner_tree/0`), the same way on every host kind: `run.start` carries `runner` (`tree`,
+`platform`, and the SHA-256 of the one tarball of the host's reported `platform`), the agent downloads it
+from Symphony (`GET /agent/runner/<tree>/<platform>`, its own credential), checks it, and unpacks it once
+per tree into its runner cache (`host_agent/internal/runnerrelease`), checking the cache against the
+digest again at each use. Claude Code is fetched the same way, by the same code path: Symphony pins one
+version (`SymphonyElixir.ClaudeCode.Release`), `run.start` carries `claude_code` (`version`, `platform`,
+`sha256`), and the agent downloads Anthropic's native binary for its platform
+(`downloads.claude.ai/claude-code-releases/<version>/<platform>/claude`, the SHA-256 Anthropic publishes
+in that version's `manifest.json`), checks it and caches it by version beside the runners
+(`claude-code-<version>`), on the runner's `PATH` after the runner's own `bin`. Every download stops after
+60 s without a byte (`host_agent/internal/download`). A version the host could not fetch is reported in
+`capacity.claude_code_unavailable` at once, and Symphony holds the ticket (`No Claude Code`) until the
+agent restarts, never a retry loop. After each start the agent drops the trees, Claude Code versions and
 run images no sandbox's latest run names. Symphony holds a dispatch while it has no tarball of its build
-for the host's kind (`No runner build`): a release carries all three, a dev build those
+for the host's platform (`No runner build`): a release carries all three, a dev build those
 `scripts/build-runner.sh` put in `_build/runner-dist`. On Linux a sandbox is a Docker container
-`symphony-sbx-<ticket>` of the run image, base tools only (`images/run`, tagged by that folder's own git
-tree, `BuildInfo.run_image/0`), with the runner cache mounted read-only at `/opt/symphony/runners`, the
+`symphony-sbx-<ticket>` of the run image, base tools only, with neither the runner nor Claude Code in it
+(`images/run`, tagged by that folder's own git tree, `BuildInfo.run_image/0`, published for linux/amd64
+and linux/arm64 by `.github/workflows/run-image.yml` on any branch push whose tree is not published
+yet). The package `ghcr.io/tonypine/symphony-run` is private: the person sets one pull credential in the
+Mac app (Settings › Infrastructure › Run image, write-only), Symphony keeps it in its secret store, and a
+host without the image asks for it only for the run that needs the pull
+(`GET /agent/image_pull_credential?run_id=`), logs in with a throwaway `DOCKER_CONFIG` and removes it
+after the pull. Without the image and without a credential the dispatch holds (`No image pull
+credential`). The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
