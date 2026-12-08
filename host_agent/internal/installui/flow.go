@@ -210,7 +210,7 @@ func (f *Flow) Submit(ctx context.Context, text string) {
 	f.local.PairError = ""
 	install := f.agent == nil || f.local.AgentOutdated || f.local.AgentStuck
 	if install {
-		f.local = Local{Installing: true, Updating: f.agent != nil}
+		f.local = Local{Installing: true, Updating: f.agent != nil && f.local.AgentOutdated}
 	} else if f.agent.WaitingForPairing {
 		f.local.Pairing = true
 	}
@@ -304,6 +304,8 @@ func (f *Flow) view() View {
 		view.Action, view.CodeOpen = ActionRetry, true
 	case f.agent == nil && !f.local.AgentInstalled:
 		view.Action, view.CodeOpen = ActionInstall, true
+	case f.local.AgentStuck && f.local.InstallError != "":
+		view.Action = ActionRetry
 	case f.local.AgentStuck:
 		view.Action = ActionInstallAgain
 	case f.agent == nil || f.local.AgentSilent:

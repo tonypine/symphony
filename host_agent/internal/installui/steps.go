@@ -130,6 +130,10 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 		// What an out-of-date agent says of the rest is not read: it may lack what the steps need.
 		set(StepAgent, Waiting, AgentOutOfDate)
 		return steps
+	case local.AgentStuck && local.InstallError != "":
+		// The install over a silent agent failed: why, before "not running".
+		set(StepAgent, Failed, local.InstallError)
+		return steps
 	case agent == nil && local.InstallError != "":
 		set(StepAgent, Failed, local.InstallError)
 		return steps

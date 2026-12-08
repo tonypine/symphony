@@ -3,6 +3,7 @@ package installui
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -539,5 +540,70 @@ func TestTheInstallAgainRunsTheInstall(t *testing.T) {
 	defer agent.mu.Unlock()
 	if !agent.installed {
 		t.Fatal("the agent was not put in place")
+	}
+}
+
+func TestAFailedInstallAgainShowsItsErrorWithRetryForAnAgentThatAnsweredBefore(t *testing.T) {
+	agent := &fakeAgent{installed: true, paired: true}
+	flow, installs := flowFor(agent, errors.New("The agent did not start."))
+	flow.AgentInstalled = func() bool { return true }
+	clock := &manualClock{now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	flow.Now = clock.Now
+	flow.read(context.Background())
+	agent.mu.Lock()
+	agent.installed = false
+	agent.mu.Unlock()
+	readSilent(flow, clock, 31)
+	if view := flow.View(); view.Action != ActionInstallAgain {
+		t.Fatalf("view %+v", view)
+	}
+	flow.Submit(context.Background(), "")
+	waitFor(t, flow, "the install ended", func(v View) bool { return v.CanClose })
+	flow.read(context.Background())
+	view := flow.View()
+	if view.Action != ActionRetry || view.Steps[0].Detail != "The agent did not start." || *installs != 1 {
+		t.Fatalf("installs %d, view %+v", *installs, view)
+	}
+}
+
+func TestInstallingAgainASilentAgentIsNotCalledUpdating(t *testing.T) {
+	agent := &fakeAgent{installed: true, paired: true}
+	flow, _ := flowFor(agent, nil)
+	flow.AgentInstalled = func() bool { return true }
+	clock := &manualClock{now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	flow.Now = clock.Now
+	release := make(chan struct{})
+	install := flow.Install
+	flow.Install = func(ctx context.Context, report func(Event)) error {
+		<-release
+		return install(ctx, report)
+	}
+	flow.read(context.Background())
+	agent.mu.Lock()
+	agent.installed = false
+	agent.mu.Unlock()
+	readSilent(flow, clock, 31)
+	flow.Submit(context.Background(), "")
+	view := flow.View()
+	if view.Action != ActionNone || view.CanClose || view.Steps[0].State != Running || strings.Contains(view.Steps[0].Detail, AgentUpdating) {
+		t.Fatalf("view %+v", view)
+	}
+	// A read while the install runs does not bring the action back.
+	flow.read(context.Background())
+	if view := flow.View(); view.Action != ActionNone {
+		t.Fatalf("view %+v", view)
+	}
+	close(release)
+	waitFor(t, flow, "done", func(v View) bool { return v.CanClose })
+}
+
+func TestTheInstallAgainIsNotOfferedWhilePairing(t *testing.T) {
+	flow, _, clock, _ := silentFlow()
+	readSilent(flow, clock, 31)
+	flow.mu.Lock()
+	flow.local.Pairing = true
+	flow.mu.Unlock()
+	if view := flow.View(); view.Action != ActionNone || view.CanClose {
+		t.Fatalf("view %+v", view)
 	}
 }
