@@ -12,7 +12,8 @@
 # uncommitted changes to tracked files are refused. Linux releases build in Docker, in
 # $SYMPHONY_RUNNER_BUILDER (Debian bookworm, the run image's base, so ERTS links against the
 # libraries the image holds), for the platform asked; macOS's builds natively, on an Apple silicon Mac, with the
-# Erlang and Elixir mise pins. The out dir defaults to _build/runner-dist. Prints the tarball's path.
+# Erlang and Elixir mise pins. The BEAM's JIT maps its code twice, which QEMU's emulation of
+# another architecture refuses (Erlang stops at boot with `nouser`): `+JMsingle true` maps it once. The out dir defaults to _build/runner-dist. Prints the tarball's path.
 set -euo pipefail
 
 builder="${SYMPHONY_RUNNER_BUILDER:-hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim}"
@@ -56,6 +57,7 @@ case "$platform" in
         -e SYMPHONY_RUNNER_TREE="$tree" \
         -e SYMPHONY_BUILD_NUMBER="${SYMPHONY_BUILD_NUMBER:-}" \
         -e LANG=C.UTF-8 \
+        -e ERL_AFLAGS="+JMsingle true" \
         "$builder" sh -ec '
           mkdir -p /build && cd /build && tar -xf -
           {
