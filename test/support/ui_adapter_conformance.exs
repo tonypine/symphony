@@ -121,6 +121,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       call!(session, "scroll", %{"reveal" => last.handle})
       settle!(fn -> :visible in read!(session, last).states end, "Item 30 was not shown after scrolling to it")
       assert element!(call!(session, "look", %{"within" => items.handle})["tree"]).role == :list
+      assert find!(session, %{"name" => "Item 30", "within" => items.handle}).name == "Item 30"
+
+      assert {:error, %{code: :not_found}} = Session.call(session, "find", %{"name" => "Save", "within" => items.handle}, @call_timeout_ms),
+             "a find within the list matched Save, outside it"
 
       assert %{"state" => "running"} = call!(session, "status", %{})
       assert %{"state" => "stopped"} = call!(session, "stop", %{})

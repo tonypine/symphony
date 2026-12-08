@@ -14,7 +14,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     * key: the Director's menus (Settings… ⌘,, View › Inbox ⌘1 and Back ⌘[, Window › Close ⌘W) with
       a label `Shown: <command>`, a focused field, and a SwiftUI pane (Count, Details with a
       popover, a list of Row Alpha and Row Beta, a link "the report") with a label `Clicked: <what>`;
-      a second window, qa-key-deep, holds 1800 lines before a button Collapse deep;
+      a second window, qa-key-deep, holds 1800 lines, in 60 sections of 30, before a button
+      Collapse deep;
     * drag: a pad ("Drag pad") counting its mouse events in a label `Drag: down <n> moved <n> up
       <n> dx <points> dy <points>`;
     * appearance: the conformance pad, whose text `appearance` reads `appearance=<effective
@@ -165,9 +166,15 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     wait_text!(session, "Clicked: Closed")
   end
 
+  # The button is looked for in its own window, as a person looks at the pane it sits in.
   defp check("key: a click folds a control deep in a long pane", session) do
-    click!(session, find_one!(session, %{"role" => "button", "name" => "Collapse deep"}))
-    settle!(fn -> found(session, %{"role" => "button", "name" => "Expand deep"}) != [] end, "the button still reads Collapse deep")
+    pane = find_one!(session, %{"role" => "window", "name" => "qa-key-deep"})
+    click!(session, find_one!(session, %{"role" => "button", "name" => "Collapse deep", "within" => pane.handle}))
+
+    settle!(
+      fn -> found(session, %{"role" => "button", "name" => "Expand deep", "within" => pane.handle}) != [] end,
+      "the button still reads Collapse deep"
+    )
   end
 
   defp check("key: a click opens a link in text", session) do

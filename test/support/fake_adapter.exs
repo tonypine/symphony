@@ -287,10 +287,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("find", params, state) do
     locator = Map.take(params, ~w(role name test_id text))
 
-    case Enum.filter(flatten(elements(state)), &matches?(&1, locator)) do
-      [] -> {{:error, :not_found, "nothing matches #{inspect(locator)}"}, state}
-      found -> {{:result, %{"elements" => found}}, state}
+    with {:ok, scope} <- subtree(params, state) do
+      case Enum.filter(flatten([scope]), &matches?(&1, locator)) do
+        [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
+        found -> {{:result, %{"elements" => found}}, state}
+      end
     end
+    |> reply(state)
   end
 
   defp answer("click", %{"target" => target}, state) do
