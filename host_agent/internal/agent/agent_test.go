@@ -47,6 +47,8 @@ type symphony struct {
 	pairings   []map[string]any
 	vmSettings string
 	changes    []map[string]any
+	// claudeCode is the Claude Code pin Symphony answers a report with.
+	claudeCode string
 }
 
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +117,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
 		case s.vmSettings != "":
 			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
+		case s.claudeCode != "":
+			_, _ = w.Write([]byte(`{"claude_code":` + s.claudeCode + `}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}
@@ -369,26 +373,19 @@ func TestTheHeartbeatSaysWhatTheHostIsDoingWhenThePassIsQuiet(t *testing.T) {
 	}
 }
 
-func TestAClaudeCodeTheHostCouldNotFetchIsReportedAtOnce(t *testing.T) {
-	fake := &symphony{manifest: oneProject}
+func TestThePinnedClaudeCodeIsFetchedAheadAndReportedReadyAtOnce(t *testing.T) {
+	fake := &symphony{manifest: oneProject, claudeCode: `{"version":"2.1.337","platform":"linux-amd64","sha256":"` + strings.Repeat("0", 64) + `"}`}
 	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
 	a.Sandboxes = &sandboxes{}
 	a.Runners = cachedRunner(t)
 	a.Interval = time.Hour
-	if err := a.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		a.beat(ctx)
+		_ = a.Run(ctx)
 		close(done)
 	}()
-	a.runs.markClaudeCodeUnavailable("2.1.337")
-	// A second ask while one waits is covered by it.
-	a.askReport()
-	a.askReport()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		fake.mu.Lock()
 		var last manifest.Report
@@ -396,11 +393,11 @@ func TestAClaudeCodeTheHostCouldNotFetchIsReportedAtOnce(t *testing.T) {
 			last = fake.reports[len(fake.reports)-1]
 		}
 		fake.mu.Unlock()
-		if last.Capacity != nil && reflect.DeepEqual(last.Capacity.ClaudeCodeUnavailable, []string{"2.1.337"}) {
+		if last.Capacity != nil && last.Capacity.ClaudeCode != nil && *last.Capacity.ClaudeCode == (manifest.ClaudeCodeStatus{Version: "2.1.337", State: "ready"}) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no report of the unavailable Claude Code: %+v", last.Capacity)
+			t.Fatalf("no report of the ready Claude Code: %+v", last.Capacity)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

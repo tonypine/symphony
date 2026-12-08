@@ -21,7 +21,12 @@
     "slots_used": 1,
     "capabilities": {"node": "24", "android-emulator": "kvm"},
     "run_images": ["ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"],
-    "claude_code_unavailable": ["2.1.300"]
+    "claude_code": {
+      "version": "2.1.337",
+      "state": "retrying",
+      "error": "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
+      "next_attempt_at": "2026-12-08T10:00:30Z"
+    }
   },
   "runs": [
     {"run_id": "run-starting", "starting": true, "runner_gone": false},

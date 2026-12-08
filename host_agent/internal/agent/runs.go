@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -64,9 +63,9 @@ type Runs struct {
 	// DownloadClaudeCode fetches a Claude Code version from Anthropic into the same cache
 	// (runnerrelease.ClaudeCodeDownload).
 	DownloadClaudeCode runnerrelease.Download
-	// Changed, when set, is told when what the host reports changed outside a report (a Claude Code
-	// it could not fetch), so the agent reports it at once rather than at its next pass.
-	Changed func()
+	// PinnedClaudeCode, when set, is the cache folder of the Claude Code Symphony pins
+	// (ClaudeCodeKeeper.Folder), fetched ahead of the runs that will use it: the cache keeps it.
+	PinnedClaudeCode func() string
 	// PullCredential fetches from Symphony the credential of the pull a run's image needs, when
 	// the host does not hold it (a driver that pulls images: sandbox.ImagePuller).
 	PullCredential PullCredentialSource
@@ -80,13 +79,6 @@ type Runs struct {
 	// steered are the steers that reached their runner. It is held in memory only: after the agent
 	// restarts, a steer Symphony sends again because its ack was lost reaches the runner again.
 	steered map[string]bool
-
-	// unavailableMu guards unavailable apart from mu, as startingMu does starting.
-	unavailableMu sync.Mutex
-	// unavailable are the Claude Code versions the host could not fetch, reported until the agent
-	// restarts (UnavailableClaudeCode): Symphony holds the runs that need one rather than send them
-	// again, and the agent's restart is what tries again.
-	unavailable map[string]bool
 
 	// startingMu guards starting apart from mu, which a run.start holds while it works, so Reported
 	// reads it without waiting.
@@ -251,9 +243,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 }
 
 // fetchClaudeCode fetches into the cache the Claude Code version the spec names, for the host's
-// platform. A version the host could not fetch is marked unavailable and reported (Changed): the
-// run is declined, and a later run.start for it is declined at once, with no second download, until
-// the agent restarts.
+// platform: the keeper (ClaudeCodeKeeper) fetched the pinned one ahead, and Symphony sends a run
+// only once the host reports it ready, so this is a check of what the cache holds.
 func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields startCommand, platform string) error {
 	claudeCode := fields.ClaudeCode
 	if claudeCode.Version != spec.ClaudeCodeVersion {
@@ -262,46 +253,8 @@ func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields st
 	if claudeCode.Platform != platform {
 		return fmt.Errorf("run.start for run %s carries Claude Code for %q, this host runs %s", spec.RunID, claudeCode.Platform, platform)
 	}
-	if r.claudeCodeUnavailable(claudeCode.Version) {
-		return fmt.Errorf("Claude Code %s could not be fetched on this host since its agent started", claudeCode.Version)
-	}
 	_, err := r.Runners.FetchClaudeCode(ctx, claudeCode.Version, platform, claudeCode.SHA256, r.DownloadClaudeCode)
-	if err != nil && ctx.Err() == nil {
-		r.markClaudeCodeUnavailable(claudeCode.Version)
-	}
 	return err
-}
-
-func (r *Runs) claudeCodeUnavailable(version string) bool {
-	r.unavailableMu.Lock()
-	defer r.unavailableMu.Unlock()
-	return r.unavailable[version]
-}
-
-func (r *Runs) markClaudeCodeUnavailable(version string) {
-	r.unavailableMu.Lock()
-	if r.unavailable == nil {
-		r.unavailable = map[string]bool{}
-	}
-	r.unavailable[version] = true
-	r.unavailableMu.Unlock()
-	if r.Changed != nil {
-		r.Changed()
-	}
-}
-
-// UnavailableClaudeCode are the Claude Code versions the host could not fetch since the agent
-// started, sorted (manifest.Capacity.ClaudeCodeUnavailable). It does not wait on a command being
-// carried out.
-func (r *Runs) UnavailableClaudeCode() []string {
-	r.unavailableMu.Lock()
-	defer r.unavailableMu.Unlock()
-	versions := make([]string, 0, len(r.unavailable))
-	for version := range r.unavailable {
-		versions = append(versions, version)
-	}
-	sort.Strings(versions)
-	return versions
 }
 
 // HostPlatform is the platform of the host's sandboxes, as Symphony names a runner tarball: the
@@ -335,7 +288,7 @@ func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
 }
 
 // prune drops the runner trees, the Claude Code versions and the run images no sandbox's latest run
-// names: the one just started is the latest of its sandbox, so it stays. What it could not remove
+// names, keeping the pinned Claude Code too: the one just started is the latest of its sandbox, so it stays. What it could not remove
 // is logged and tried again at the next start.
 func (r *Runs) prune(ctx context.Context) {
 	var trees, images []string
@@ -352,6 +305,11 @@ func (r *Runs) prune(ctx context.Context) {
 		trees = append(trees, spec.RunnerTree, runnerrelease.ClaudeCodeFolder(spec.ClaudeCodeVersion))
 		if spec.Image != "" {
 			images = append(images, spec.Image)
+		}
+	}
+	if r.PinnedClaudeCode != nil {
+		if pinned := r.PinnedClaudeCode(); pinned != "" {
+			trees = append(trees, pinned)
 		}
 	}
 	if err := r.Runners.Prune(trees); err != nil {

@@ -226,6 +226,16 @@ func (c *Client) Runner(ctx context.Context, tree, platform string, out io.Write
 type ReportAnswer struct {
 	HostVM     *HostVMSummary `json:"host_vm"`
 	VMSettings *VMSettings    `json:"vm_settings"`
+	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
+	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
+	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+}
+
+// ClaudeCodePin is a Claude Code version, the platform it is for and its binary's SHA-256.
+type ClaudeCodePin struct {
+	Version  string `json:"version"`
+	Platform string `json:"platform"`
+	SHA256   string `json:"sha256"`
 }
 
 // HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its

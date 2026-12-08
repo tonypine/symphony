@@ -53,9 +53,12 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
 		Capacity: &Capacity{
 			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1,
-			Capabilities:          map[string]string{"node": "24", "android-emulator": "kvm"},
-			RunImages:             []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
-			ClaudeCodeUnavailable: []string{"2.1.300"},
+			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
+			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
+			ClaudeCode: &ClaudeCodeStatus{
+				Version: "2.1.337", State: ClaudeCodeRetrying, NextAttemptAt: "2026-12-08T10:00:30Z",
+				Error: "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
+			},
 		},
 		Runs:         []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true}},
 		AgentVersion: "0.1.0",

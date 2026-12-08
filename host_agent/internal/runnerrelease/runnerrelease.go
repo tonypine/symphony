@@ -43,6 +43,10 @@ const ClaudeCodeExecutable = "bin/claude"
 // maxReleaseBytes bounds a release's unpacked files: ERTS and Symphony's code, nothing else.
 var maxReleaseBytes int64 = 1 << 30
 
+// ErrDigestMismatch is a download whose SHA-256 is not the one given: a bad pin or a tampered
+// file, which fetching again does not mend.
+var ErrDigestMismatch = errors.New("the download's SHA-256 is not the one given")
+
 // maxDownloadBytes bounds a download: a runner tarball, a Claude Code binary (some 430 MB).
 var maxDownloadBytes int64 = 1 << 30
 
@@ -168,7 +172,7 @@ func (c *Cache) fetch(ctx context.Context, item artifact, name, key, platform, d
 		return "", fmt.Errorf("downloading %s for %s: %w", item.what, platform, err)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return "", fmt.Errorf("%s for %s: the download's SHA-256 is %s, Symphony gave %s", item.what, platform, got, want)
+		return "", fmt.Errorf("%s for %s: %w: it is %s, Symphony gave %s", item.what, platform, ErrDigestMismatch, got, want)
 	}
 	if _, err := downloaded.Seek(0, io.SeekStart); err != nil {
 		return "", err

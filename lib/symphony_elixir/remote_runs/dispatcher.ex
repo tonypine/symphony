@@ -20,9 +20,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes,
   a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
   are all full, a host that reports no platform (`:no_platform`), a runner tarball Symphony does
-  not hold for the host's platform (`{:no_runner, platforms}`), a Claude Code the host could not
-  fetch (`:no_claude_code`: the host reports the pinned version unavailable,
-  `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
+  not hold for the host's platform (`{:no_runner, platforms}`), a host that does not yet hold
+  the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
+  reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
   hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
   host pulls it with the credential Symphony hands over,
   `SymphonyElixir.Infrastructure.image_pull_credential/2`) hold the ticket (`hold/2` reads which,
@@ -63,6 +63,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @context_max_bytes 4 * 1024 * 1024
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
+  @typedoc "How the placed host reported it stands with the pinned Claude Code; nil when it reported nothing of it."
+  @type claude_code_status :: %{required(String.t()) => String.t()} | nil
   @type hold ::
           :no_manifest
           | {:no_host, Placement.host_kind()}
@@ -70,7 +72,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | :no_platform
           | {:no_runner, [String.t()]}
-          | :no_claude_code
+          | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
   @type held ::
           :no_manifest
@@ -79,7 +81,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | :no_platform
           | {:no_runner, [String.t()]}
-          | :no_claude_code
+          | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
 
   @doc """
@@ -141,7 +143,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
   `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platforms}` (the
   placed host's platform, whose runner tarball of this build Symphony does not hold),
-  `:no_claude_code` (the placed host could not fetch the pinned Claude Code) or
+  `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
+  it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
   it is set); nil when it can go, and when the repository cannot be read, which its dispatch
   then reports. Option `base_commit`: the base commit the caller read for this pass
@@ -381,18 +384,25 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   # What `run.start` names of Claude Code: the pinned version, the host's platform and that
-  # platform's binary's SHA-256 (`SymphonyElixir.ClaudeCode.Release`). The host downloads it from
-  # Anthropic and caches it beside the runner. A host that could not fetch this version reports it
-  # (`capacity.claude_code_unavailable`) until its agent restarts: the run waits rather than reach a
-  # host that would fail it again.
+  # platform's binary's SHA-256 (`SymphonyElixir.ClaudeCode.Release`). The host fetches the pin
+  # ahead of its runs (the report's answer names it, `Infrastructure.claude_code_pin/1`) and
+  # reports how it stands (`capacity.claude_code`): a run waits until the host reports it ready,
+  # with what the host said (fetching, retrying and when, a checksum mismatch) as the reason.
   defp claude_code(platform, capacity) do
-    with {:ok, claude_code} <- Release.for_platform(platform),
-         false <- claude_code.version in Map.get(capacity, "claude_code_unavailable", []) do
+    status = Map.get(capacity, "claude_code")
+
+    with %{"version" => version, "state" => "ready"} <- status,
+         true <- version == Release.version(),
+         {:ok, claude_code} <- Release.for_platform(platform) do
       {:ok, claude_code}
     else
-      _unavailable -> {:held, :no_claude_code}
+      _not_ready -> {:held, {:no_claude_code, pinned_status(status)}}
     end
   end
+
+  # What the host said of the pinned version; what it said of another one says nothing of it.
+  defp pinned_status(%{"version" => version} = status), do: if(version == Release.version(), do: status)
+  defp pinned_status(_nothing), do: nil
 
   # The run image is private: a host that does not hold it pulls it with the credential Symphony
   # hands over, so the run waits while none is set. A host that holds it needs none.

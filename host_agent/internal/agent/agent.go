@@ -80,6 +80,8 @@ type Agent struct {
 	heartbeat     heartbeat
 	// reportNow asks the heartbeat to report at once (askReport).
 	reportNow chan struct{}
+	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
+	claudeCode *ClaudeCodeKeeper
 }
 
 // heartbeat is what the host last said of its environments and when it last reported, so a pass
@@ -119,6 +121,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
+	if a.Sandboxes != nil && a.Runners != nil {
+		var keeping sync.WaitGroup
+		keeping.Add(1)
+		go func() {
+			defer keeping.Done()
+			a.claudeCode.Run(ctx)
+		}()
+		defer keeping.Wait()
+	}
 	for {
 		a.Pass(ctx)
 		select {
@@ -169,10 +180,11 @@ func (a *Agent) Start(ctx context.Context) error {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
 	}
 	a.reportNow = make(chan struct{}, 1)
+	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: a.askReport, Log: a.Log}
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
-		Changed: a.askReport,
+		PinnedClaudeCode: a.claudeCode.Folder,
 	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
@@ -370,13 +382,19 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
-	if _, err := a.client.Report(ctx, report); err != nil {
+	answer, err := a.client.Report(ctx, report)
+	if err != nil {
 		a.Log.Printf("report: %v", err)
+		return
+	}
+	if a.Sandboxes != nil {
+		a.claudeCode.Want(answer.ClaudeCode)
 	}
 }
 
-// reportImages adds to capacity the platform of the host's sandboxes, which picks the runner
-// Symphony sends, and the run images the host holds, whose runs need no pull. What the driver
+// reportImages adds to capacity the platform of the host's sandboxes, which picks the runner and
+// the Claude Code Symphony sends, the run images the host holds, whose runs need no pull, and how
+// it stands with the pinned Claude Code. What the driver
 // cannot tell is left out and logged.
 func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
 	platform, err := HostPlatform(ctx, a.Sandboxes)
@@ -391,7 +409,7 @@ func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
 		}
 		capacity.RunImages = images
 	}
-	capacity.ClaudeCodeUnavailable = a.runs.UnavailableClaudeCode()
+	capacity.ClaudeCode = a.claudeCode.Status()
 }
 
 func readText(path string) (string, error) {

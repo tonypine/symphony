@@ -10,12 +10,16 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_started_at?, host_vm?}
-                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?}
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
       GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token"}
+
+  A host's report is answered with the Claude Code Symphony pins for the platform it reported
+  (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
+  fetches ahead of its runs and reports how it stands with (`capacity.claude_code`).
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
@@ -126,7 +130,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
         })
 
       {:ok, host} ->
-        json(conn, %{host_id: host.id, reported_at: host.last_reported_at})
+        json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
 
       {:error, reason} ->
         refuse(conn, 422, reason)

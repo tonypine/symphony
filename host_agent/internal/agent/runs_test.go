@@ -851,45 +851,20 @@ func TestAStartedRunKeepsOnlyTheRunnerTreesAndImagesOfTheSandboxesLatestRuns(t *
 	}
 }
 
-func TestAClaudeCodeTheHostCannotFetchDeclinesTheRunOnceAndIsReportedUntilTheAgentRestarts(t *testing.T) {
+func TestARunWhoseClaudeCodeTheHostCannotFetchIsDeclinedAndThePinnedOneIsKept(t *testing.T) {
 	runs, driver, _, logs := newRuns(t, t.TempDir())
 	fetch := &downloads{t: t, failClaudeCode: true}
 	runs.DownloadRunner, runs.DownloadClaudeCode = fetch.download, fetch.claudeCode
-	changed := 0
-	runs.Changed = func() { changed++ }
 	ctx := context.Background()
 
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503") {
 		t.Fatalf("err %v", err)
 	}
-	if got := runs.UnavailableClaudeCode(); !reflect.DeepEqual(got, []string{"2.1.337"}) || changed != 1 {
-		t.Fatalf("unavailable %v, %d changes", got, changed)
-	}
-	// Sent again, the run is declined at once: no second download, no loop.
-	if err := runs.Handle(ctx, start(t, "run-2", strings.Replace(runSpec, `"run-1"`, `"run-2"`, 1))); !declined(err) || !strings.Contains(err.Error(), "could not be fetched on this host since its agent started") {
-		t.Fatalf("err %v", err)
-	}
-	claudeAsked := 0
-	for _, asked := range fetch.asked {
-		if strings.HasPrefix(asked, "claude ") {
-			claudeAsked++
-		}
-	}
-	if claudeAsked != 1 || len(driver.started) != 0 || !strings.Contains(logs.String(), "declined") {
-		t.Fatalf("asked %v, started %d", fetch.asked, len(driver.started))
+	if len(driver.started) != 0 || !strings.Contains(logs.String(), "declined") {
+		t.Fatalf("started %d", len(driver.started))
 	}
 
-	// The agent's restart (a new Runs) tries again.
-	again, _, _, _ := newRuns(t, t.TempDir())
-	if len(again.UnavailableClaudeCode()) != 0 {
-		t.Fatal("a restarted agent still reports the version unavailable")
-	}
-	if err := again.Handle(ctx, start(t, "run-3", strings.Replace(runSpec, `"run-1"`, `"run-3"`, 1))); err != nil {
-		t.Fatal(err)
-	}
-
-	// A run.start whose Claude Code is not its spec's, or not for this host, is declined and marks nothing.
-	runs, _, _, _ = newRuns(t, t.TempDir())
+	// A run.start whose Claude Code is not its spec's, or not for this host, is declined.
 	command := start(t, "run-1", runSpec)
 	for name, data := range map[string]string{
 		"another version":  strings.Replace(string(command.Data), `"version":"2.1.337"`, `"version":"2.1.300"`, 1),
@@ -901,8 +876,24 @@ func TestAClaudeCodeTheHostCannotFetchDeclinesTheRunOnceAndIsReportedUntilTheAge
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if len(runs.UnavailableClaudeCode()) != 0 {
-		t.Fatalf("a refused command marked %v", runs.UnavailableClaudeCode())
+
+	// The Claude Code Symphony pins is kept, though no sandbox's run names it yet.
+	fetch.failClaudeCode = false
+	pinned := runs.Runners.Folder(runnerrelease.ClaudeCodeFolder("2.1.400"))
+	if err := os.MkdirAll(pinned, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runs.PinnedClaudeCode = func() string { return runnerrelease.ClaudeCodeFolder("2.1.400") }
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pinned); err != nil {
+		t.Fatalf("the pinned Claude Code was pruned: %v", err)
+	}
+	runs.PinnedClaudeCode = func() string { return "" }
+	runs.prune(ctx)
+	if _, err := os.Stat(pinned); !os.IsNotExist(err) {
+		t.Fatalf("an unpinned, unused Claude Code was kept: %v", err)
 	}
 }
 

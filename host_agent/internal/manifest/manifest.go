@@ -113,8 +113,8 @@ type Machine struct {
 // node: "24", or a permission granted), which places the runs that require it. Platform is what
 // its sandboxes run, as Symphony names a runner tarball (linux-arm64): Symphony sends that
 // platform's runner. RunImages are the run images a host that pulls its own holds: a run on one of
-// them needs no image pull credential. ClaudeCodeUnavailable are the Claude Code versions the host
-// could not fetch since its agent started: a run that needs one waits rather than come again.
+// them needs no image pull credential. ClaudeCode is how the host stands with the Claude Code
+// version Symphony pins (ClaudeCodeStatus): a run waits until it is ready.
 type Capacity struct {
 	HostKind     string            `json:"host_kind"`
 	Platform     string            `json:"platform,omitempty"`
@@ -122,6 +122,28 @@ type Capacity struct {
 	SlotsUsed    int               `json:"slots_used"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
 	RunImages    []string          `json:"run_images,omitempty"`
-	// ClaudeCodeUnavailable: see Capacity.
-	ClaudeCodeUnavailable []string `json:"claude_code_unavailable,omitempty"`
+	ClaudeCode   *ClaudeCodeStatus `json:"claude_code,omitempty"`
+}
+
+// The states of the pinned Claude Code on a host (ClaudeCodeStatus.State).
+const (
+	// ClaudeCodeFetching: the host is fetching it for the first time.
+	ClaudeCodeFetching = "fetching"
+	// ClaudeCodeReady: the host holds it, checked.
+	ClaudeCodeReady = "ready"
+	// ClaudeCodeRetrying: the last fetch failed (the network, a stall, the disk) and the host tries
+	// again at NextAttemptAt.
+	ClaudeCodeRetrying = "retrying"
+	// ClaudeCodeMismatch: what Anthropic serves is not the SHA-256 Symphony pins; the host does not
+	// try again until the pin changes.
+	ClaudeCodeMismatch = "mismatch"
+)
+
+// ClaudeCodeStatus is how the host stands with the Claude Code version Symphony pins: its state,
+// why the last fetch failed, and when the host tries again (RFC 3339, while retrying).
+type ClaudeCodeStatus struct {
+	Version       string `json:"version"`
+	State         string `json:"state"`
+	Error         string `json:"error,omitempty"`
+	NextAttemptAt string `json:"next_attempt_at,omitempty"`
 }

@@ -301,8 +301,21 @@ defmodule SymphonyElixir.ManagedCloneTest do
 
       # A clone removed while Symphony runs is made again on the next dispatch.
       File.rm_rf!(clone)
+      kids = Supervisor.which_children(SymphonyElixir.Supervisor)
+      for {id, pid, _, _} <- kids, is_pid(pid), do: Process.monitor(pid) |> then(&{&1, id})
+      Process.monitor(Process.whereis(SymphonyElixir.Supervisor))
+      :ok = :logger.add_handler(:dbg_h, :logger_std_h, %{config: %{file: ~c"/private/tmp/claude-501/s/034078705316/scratchpad/dbg.log"}, level: :all})
+      :logger.set_primary_config(:level, :all)
+      Process.put(:dbg_kids, kids)
 
       assert {:ok, workspace} = Workspace.create_for_issue("TP-1", nil, "web")
+      Process.sleep(300)
+      kids = Process.get(:dbg_kids)
+      {:messages, msgs} = Process.info(self(), :messages)
+      for {:DOWN, _, :process, pid, reason} <- msgs do
+        id = Enum.find_value(kids, fn {id, p, _, _} -> if p == pid, do: id end)
+        IO.inspect({id, reason}, label: "DOWN", limit: 30, printable_limit: 2000)
+      end
       assert workspace == canonical(Path.join([root, "workspaces", "web", "TP-1"]))
       assert git!(workspace, ["rev-parse", "--git-common-dir"]) |> String.trim() |> Path.expand(workspace) == canonical(Path.join(clone, ".git"))
       git!(clone, ["rev-parse", "--verify", "refs/heads/auto/TP-1"])

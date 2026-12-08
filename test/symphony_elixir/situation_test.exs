@@ -705,7 +705,8 @@ defmodule SymphonyElixir.SituationTest do
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
       {:no_runner, "Symphony holds no runner of its build for linux-arm64", "waiting_for_build", "No runner build"},
-      {:no_claude_code, "its host could not fetch Claude Code #{SymphonyElixir.ClaudeCode.Release.version()}", "paused_by_rule", "No Claude Code"},
+      {:no_claude_code, "its host is fetching Claude Code #{SymphonyElixir.ClaudeCode.Release.version()}", "waiting_for_build", "No Claude Code"},
+      {:claude_code_mismatch, "Claude Code 2.1.337 from Anthropic does not match the checksum Symphony pins", "paused_by_rule", "Claude Code checksum mismatch"},
       {:no_pull_credential, "its host does not hold the run image, and no image pull credential is set", "paused_by_rule", "No image pull credential"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]

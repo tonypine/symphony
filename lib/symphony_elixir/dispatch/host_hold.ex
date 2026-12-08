@@ -7,17 +7,19 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
   full (`:no_free_slot`), while Symphony does not hold the runner tarball of its build for the
   host's platform, or the host reports none (`:no_runner`), which the host would fetch, while the
-  host could not fetch the pinned Claude Code (`:no_claude_code`, until its agent restarts), and while
+  host does not hold the pinned Claude Code yet (`:no_claude_code`: it is fetching it, or retrying
+  a failed fetch, at the time it says) or what Anthropic serves is not the pinned checksum
+  (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
   (`:no_pull_credential`). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "No runner build", "No Claude
-  Code", "No image pull credential". A run of any other kind starts
+  Code", "Claude Code checksum mismatch", "No image pull credential". A run of any other kind starts
   on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
   """
 
   alias SymphonyElixir.ClaudeCode.Release
-  alias SymphonyElixir.{Config, RunKind}
+  alias SymphonyElixir.{Config, RunKind, Situation}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{HostRun, Placement}
 
@@ -29,6 +31,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_free_slot
           | :no_runner
           | :no_claude_code
+          | :claude_code_mismatch
           | :no_pull_credential
 
   @doc """
@@ -61,6 +64,25 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_runner}
   defp line({:no_runner, platforms}), do: {"Symphony holds no runner of its build for #{Enum.join(platforms, ", ")}", :no_runner}
-  defp line(:no_claude_code), do: {"its host could not fetch Claude Code #{Release.version()}", :no_claude_code}
+  defp line({:no_claude_code, status}), do: claude_code_line(status)
   defp line(:no_pull_credential), do: {"its host does not hold the run image, and no image pull credential is set", :no_pull_credential}
+
+  # What the host said of the pinned Claude Code, as the reason line and the gate.
+  defp claude_code_line(%{"state" => "mismatch", "version" => version}),
+    do: {"Claude Code #{version} from Anthropic does not match the checksum Symphony pins", :claude_code_mismatch}
+
+  defp claude_code_line(%{"state" => "retrying", "version" => version} = status) do
+    because = if is_binary(status["error"]), do: " (#{status["error"]})", else: ""
+
+    again =
+      case DateTime.from_iso8601(status["next_attempt_at"] || "") do
+        {:ok, at, _offset} -> " and tries again at #{Situation.clock(at)}"
+        _unreadable -> " and tries again"
+      end
+
+    {"its host could not fetch Claude Code #{version}#{because}#{again}", :no_claude_code}
+  end
+
+  defp claude_code_line(%{"state" => "fetching", "version" => version}), do: {"its host is fetching Claude Code #{version}", :no_claude_code}
+  defp claude_code_line(_nothing), do: {"its host has not fetched Claude Code #{Release.version()} yet", :no_claude_code}
 end

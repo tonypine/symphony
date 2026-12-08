@@ -814,7 +814,8 @@ defmodule SymphonyElixir.Situation do
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
   # manifest, a kind no host takes, a capability no host has, every host of the kind full, a runner
-  # tarball of the build Symphony does not hold, a private run image the host cannot pull.
+  # tarball of the build Symphony does not hold, a Claude Code its host does not hold yet or whose
+  # checksum does not match, a private run image the host cannot pull.
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
   end
@@ -835,7 +836,11 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:no_claude_code, skip, _ctx) do
-    base("paused_by_rule", "No Claude Code", skip_cause(skip), "It starts once the host's agent restarts and fetches it again.", skip[:since])
+    base("waiting_for_build", "No Claude Code", skip_cause(skip), "It starts once its host has it.", skip[:since])
+  end
+
+  defp skipped(:claude_code_mismatch, skip, _ctx) do
+    base("paused_by_rule", "Claude Code checksum mismatch", skip_cause(skip), "It starts once Symphony pins a Claude Code whose checksum matches.", skip[:since])
   end
 
   defp skipped(:no_pull_credential, skip, _ctx) do

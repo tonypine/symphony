@@ -218,18 +218,39 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_runner}
     end
 
-    test "a run waits while its host could not fetch the pinned Claude Code, and goes once its agent no longer reports it" do
-      host_id = host!("linux", 2, 0, %{}, claude_code_unavailable: [Release.version(), "1.0.0"])
+    test "a run waits until its host reports the pinned Claude Code ready, with what the host said as the reason" do
+      version = Release.version()
+      host_id = host!("linux", 2, 0, %{}, claude_code: nil)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
-
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_claude_code}
-      assert Dispatcher.hold(@ticket) == :no_claude_code
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
-      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host could not fetch Claude Code #{Release.version()}", :no_claude_code}
+      reason = fn -> HostHold.reason(issue, "web", host_kinds: [:implementation]) end
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_claude_code, nil}}
+      assert Dispatcher.hold(@ticket) == {:no_claude_code, nil}
+      assert reason.() == {"its host has not fetched Claude Code #{version} yet", :no_claude_code}
+
+      # Another version, ready or not, is not the pinned one.
+      report_facts!(host_id, claude_code: %{version: "1.0.0", state: "ready"})
+      assert reason.() == {"its host has not fetched Claude Code #{version} yet", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "fetching"})
+      assert Dispatcher.hold(@ticket) == {:no_claude_code, %{"version" => version, "state" => "fetching"}}
+      assert reason.() == {"its host is fetching Claude Code #{version}", :no_claude_code}
+
+      retrying = %{version: version, state: "retrying", error: "GET claude: 503 Service Unavailable", next_attempt_at: "2026-12-08T10:00:30Z"}
+      report_facts!(host_id, claude_code: retrying)
+      at = SymphonyElixir.Situation.clock(~U[2026-12-08 10:00:30Z])
+      assert reason.() == {"its host could not fetch Claude Code #{version} (GET claude: 503 Service Unavailable) and tries again at #{at}", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "retrying", next_attempt_at: "soon"})
+      assert reason.() == {"its host could not fetch Claude Code #{version} and tries again", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "mismatch", error: "the download's SHA-256 is not the one given"})
+      assert reason.() == {"Claude Code #{version} from Anthropic does not match the checksum Symphony pins", :claude_code_mismatch}
       refute_received {CommandStream, :command, %{type: "run.start"}}
 
-      # Another version it could not fetch holds nothing: the run names the pinned one.
-      report_facts!(host_id, claude_code_unavailable: ["1.0.0"])
+      # The hold lifts at the report that says it is ready.
+      report_facts!(host_id, claude_code: %{version: version, state: "ready"})
       assert Dispatcher.hold(@ticket) == nil
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert_receive {CommandStream, :command, %{type: "run.start", claude_code: %{platform: "linux-arm64"}}}
@@ -654,7 +675,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       capabilities: Keyword.get(facts, :capabilities, %{}),
       platform: Keyword.get(facts, :platform, platform),
       run_images: Keyword.get(facts, :run_images, images),
-      claude_code_unavailable: Keyword.get(facts, :claude_code_unavailable, [])
+      claude_code: Keyword.get(facts, :claude_code, %{version: Release.version(), state: "ready"})
     }
 
     {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})

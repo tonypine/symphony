@@ -9,6 +9,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure}
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
@@ -127,8 +128,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "missing_name"}} = agent_get("/agent/secrets", credential) |> json_response(422)
 
       report = Map.put(contract("report.json"), "host_manifest_id", manifest["id"])
-      assert %{"host_id" => ^host_id, "reported_at" => reported_at} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert %{"host_id" => ^host_id, "reported_at" => reported_at, "claude_code" => pin} = post_json("/agent/report", report, credential) |> json_response(200)
       assert is_binary(reported_at)
+      # The answer names the Claude Code Symphony pins for the platform the host reported.
+      {:ok, pinned} = Release.for_platform("linux-amd64")
+      assert pin == %{"version" => pinned.version, "platform" => "linux-amd64", "sha256" => pinned.sha256}
 
       assert [%{applied_revision_id: applied, status: "live"}] = Store.read(fn -> Store.where(Environment, :host_id, host_id) end)
       assert is_binary(applied)
@@ -149,11 +153,29 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{last_report: %{"capacity" => capacity}} = Store.read(fn -> Store.get(Host, host_id) end)
       refute Map.has_key?(capacity, "platform")
       assert capacity["run_images"] == ["ghcr.io/tonypine/symphony-run:x"]
-      assert capacity["claude_code_unavailable"] == ["2.1.300"]
 
-      unavailable = put_in(report, ["capacity", "claude_code_unavailable"], ["2.1.337", 9])
-      assert %{"host_id" => ^host_id} = post_json("/agent/report", unavailable, credential) |> json_response(200)
-      assert %{last_report: %{"capacity" => %{"claude_code_unavailable" => ["2.1.337"]}}} = Store.read(fn -> Store.get(Host, host_id) end)
+      assert capacity["claude_code"] == %{
+               "version" => "2.1.337",
+               "state" => "retrying",
+               "error" => "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
+               "next_attempt_at" => "2026-12-08T10:00:30Z"
+             }
+
+      # A host with no platform Symphony pins Claude Code for is answered none.
+      assert %{"claude_code" => nil} = post_json("/agent/report", macos_platform, credential) |> json_response(200)
+
+      # A Claude Code status that is not one is left out; what is not text in one is dropped.
+      for odd <- [%{"version" => "2.1.337", "state" => "lost"}, %{"state" => "ready"}, "ready"] do
+        odd_status = put_in(report, ["capacity", "claude_code"], odd)
+        assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_status, credential) |> json_response(200)
+        assert %{last_report: %{"capacity" => capacity}} = Store.read(fn -> Store.get(Host, host_id) end)
+        refute Map.has_key?(capacity, "claude_code")
+      end
+
+      ready = put_in(report, ["capacity", "claude_code"], %{"version" => "2.1.337", "state" => "ready", "error" => 9})
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", ready, credential) |> json_response(200)
+      assert %{last_report: %{"capacity" => %{"claude_code" => %{"version" => "2.1.337", "state" => "ready"} = status}}} = Store.read(fn -> Store.get(Host, host_id) end)
+      refute Map.has_key?(status, "error")
 
       odd_capacity = Map.put(report, "capacity", %{"host_kind" => "windows", "slots_total" => 2, "slots_used" => 0})
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_capacity, credential) |> json_response(200)

@@ -28,6 +28,7 @@ defmodule SymphonyElixir.Infrastructure do
   """
 
   alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.ClaudeCode.Release
 
   alias SymphonyElixir.Infrastructure.{
     AgentUrl,
@@ -703,6 +704,21 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
+  @doc """
+  The Claude Code `host_id`'s agent keeps (`SymphonyElixir.ClaudeCode.Release`), for the platform
+  it last reported: the report's answer names it, and the agent fetches it ahead of its runs. Nil
+  for a host that reported no platform Symphony pins one for.
+  """
+  @spec claude_code_pin(String.t()) :: %{version: String.t(), platform: String.t(), sha256: String.t()} | nil
+  def claude_code_pin(host_id) when is_binary(host_id) do
+    with %{"platform" => platform} <- host_capacity(host_id),
+         {:ok, pin} <- Release.for_platform(platform) do
+      pin
+    else
+      _none -> nil
+    end
+  end
+
   @doc "Whether the image pull credential is set (`put_image_pull_credential/2`)."
   @spec image_pull_credential_set?() :: boolean()
   def image_pull_credential_set?, do: Store.read(fn -> application_secret(@image_pull_credential) end) != nil
@@ -1180,16 +1196,40 @@ defmodule SymphonyElixir.Infrastructure do
   defp capacity(_capacity), do: nil
 
   # What picks a run's runner and image on the host: the platform its sandboxes run, one of its
-  # kind's runner platforms (`RunnerTarball.platforms/1`), the run images it holds, and the Claude
-  # Code versions it could not fetch since its agent started. A platform that is not one is left
-  # out, and the host's runs wait for one.
+  # kind's runner platforms (`RunnerTarball.platforms/1`), the run images it holds, and how it
+  # stands with the pinned Claude Code (`claude_code`: `version`, `state`, and `error` and
+  # `next_attempt_at` when it reports them). A platform that is not one is left out, and the host's
+  # runs wait for one; so is a Claude Code status that does not read as one.
   defp runner_facts(kind, capacity) do
     platform = attr(capacity, :platform)
     images = for image <- List.wrap(attr(capacity, :run_images)), is_binary(image), do: image
-    unavailable = for version <- List.wrap(attr(capacity, :claude_code_unavailable)), is_binary(version), do: version
-    facts = %{"run_images" => images, "claude_code_unavailable" => unavailable}
-    if platform in RunnerTarball.platforms(kind), do: Map.put(facts, "platform", platform), else: facts
+    facts = %{"run_images" => images}
+    facts = if platform in RunnerTarball.platforms(kind), do: Map.put(facts, "platform", platform), else: facts
+
+    case claude_code_status(attr(capacity, :claude_code)) do
+      nil -> facts
+      status -> Map.put(facts, "claude_code", status)
+    end
   end
+
+  @claude_code_states ~w(fetching ready retrying mismatch)
+
+  defp claude_code_status(%{} = status) do
+    version = attr(status, :version)
+    state = attr(status, :state)
+
+    if is_binary(version) and state in @claude_code_states do
+      reported = [version: version, state: state, error: attr(status, :error)]
+      reported = reported ++ [next_attempt_at: attr(status, :next_attempt_at)]
+
+      for {key, value} <- reported,
+          is_binary(value),
+          into: %{},
+          do: {Atom.to_string(key), value}
+    end
+  end
+
+  defp claude_code_status(_status), do: nil
 
   # What the host offers runs beyond its kind (`node` => "24", `accessibility-grant` => "true"),
   # which placement checks a run's needs against; a value that is not text is dropped.

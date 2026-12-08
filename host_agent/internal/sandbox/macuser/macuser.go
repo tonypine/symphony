@@ -768,6 +768,8 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	env := append([]string{
 		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + claudeBin + ":" + searchPath,
 		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
+		// The version is Symphony's pin: Claude Code's own updater stays off.
+		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
