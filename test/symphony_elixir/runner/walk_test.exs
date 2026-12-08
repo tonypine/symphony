@@ -344,6 +344,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   test "a turn the harness fails, a branch that cannot be pushed, and a failed prepare fail the walk", context do
     failing = fn "code", _prompt, _session, _turn_options -> {:error, :port_exit} end
     assert {:failed, "code", "The agent's turn failed: :port_exit"} = run_walk(context, failing)
+    assert %{"type" => "run.finished", "payload" => finished} = List.last(ReportBuffer.journal(context.names.buffer))
+    refute Map.has_key?(finished, "usage_limit")
 
     steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "handoff"]))
     hook = Path.join([context.origin, "hooks", "pre-receive"])
@@ -356,6 +358,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
     File.rm_rf!(context.workspace)
     File.rm_rf!(context.origin)
     assert {:failed, "clone", _output} = run_walk(context, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
+  end
+
+  test "a turn a usage limit ended fails the walk, and run.finished carries the limit for Symphony to hold", context do
+    info = %{provider: "anthropic", scope: :all, source: :rate_limit_event, window: "seven_day", resets_at: ~U[2026-10-19 16:00:00Z], utilization: nil}
+    limited = fn "code", _prompt, _session, _turn_options -> {:error, {:usage_limited, info}} end
+    assert {:failed, "code", _reason} = run_walk(context, limited)
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "usage_limit" => reported}} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert reported == %{"provider" => "anthropic", "scope" => "all", "source" => "rate_limit_event", "window" => "seven_day", "resets_at" => "2026-10-19T16:00:00Z"}
   end
 
   test "a run whose reports Symphony refuses fails at the handoff, and nothing is pushed", context do

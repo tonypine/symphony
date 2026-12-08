@@ -302,6 +302,43 @@ defmodule SymphonyElixir.UsageLimitTest do
     end
   end
 
+  describe "a remote run's report of the limit that ended its turn" do
+    test "is the info as JSON values, read back as the harness gave it on this Mac" do
+      info = %{
+        provider: "anthropic",
+        scope: :all,
+        source: :rate_limit_event,
+        window: "seven_day",
+        resets_at: ~U[2026-10-19 16:00:00Z],
+        utilization: 0.97,
+        overage: "rejected"
+      }
+
+      sign_in = %{provider: "anthropic", scope: :all, source: :api_unreachable, cause: :sign_in, error: "403"}
+      sign_in = Map.merge(sign_in, %{window: nil, resets_at: nil, utilization: nil})
+
+      assert UsageLimit.to_report(info) == %{
+               provider: "anthropic",
+               scope: "all",
+               source: "rate_limit_event",
+               window: "seven_day",
+               resets_at: "2026-10-19T16:00:00Z",
+               utilization: 0.97,
+               overage: "rejected"
+             }
+
+      for held <- [info, sign_in], do: assert(held |> UsageLimit.to_report() |> Jason.encode!() |> Jason.decode!() |> UsageLimit.from_report() == held)
+    end
+
+    test "reads an unreadable reset as unknown, keeps a word it does not know as given, and drops fields it does not know" do
+      reported = %{"provider" => "anthropic", "resets_at" => "soon", "source" => "a_new_source", "scope" => "all", "secret" => "x"}
+
+      unknown = %{provider: nil, window: nil, resets_at: nil, utilization: nil}
+      assert UsageLimit.from_report(reported) == %{unknown | provider: "anthropic"} |> Map.merge(%{source: "a_new_source", scope: :all})
+      assert UsageLimit.from_report(%{scope: :all, cause: "sign_in"}) == Map.merge(unknown, %{scope: :all, cause: :sign_in})
+    end
+  end
+
   test "snapshot lists holds soonest first with the window's utilization" do
     later = put(nil, info(%{window: "seven_day", resets_at: ~U[2026-10-05 00:00:00Z]}))
     sooner = put(nil, info(), issue_identifier: "TP-248")

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -240,8 +241,9 @@ func (p *adapterProcess) Stop() error {
 	return nil
 }
 
-// serveAgentSocket has the ticket's agent socket answer UI sessions and app services, once.
-func (d *Driver) serveAgentSocket(ticket string) error {
+// serveAgentSocket has the ticket's agent socket answer UI sessions and app services, once; the
+// services are held to limits, the sandbox's.
+func (d *Driver) serveAgentSocket(ticket string, limits sandbox.Limits) error {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
 	if d.agentServers == nil {
@@ -253,7 +255,7 @@ func (d *Driver) serveAgentSocket(ticket string) error {
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
-		Services: appServices{ticket: ticket},
+		Services: appServices{ticket: ticket, limits: limits},
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
 		return fmt.Errorf("the agent socket: %w", err)

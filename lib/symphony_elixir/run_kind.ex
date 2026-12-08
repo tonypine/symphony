@@ -96,8 +96,9 @@ defmodule SymphonyElixir.RunKind do
   than running them on the Mac: the coding kinds (Implementation, Rework, CI Fix and Review
   Feedback), whose runner walks their step list there, and QA, whose pass goes to a host when its
   repository's manifest has a product with an app environment
-  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`): its guards run here first
-  (`SymphonyElixir.QaVerification`), and any other QA pass runs on the Mac.
+  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`): its guards run here first, on Symphony's
+  clone at the pull request's head (`SymphonyElixir.QaVerification.run_on_host/2`), and any other
+  QA pass runs on the Mac.
   """
   @spec host_kinds() :: [t()]
   def host_kinds, do: @coding_kinds ++ [:qa]

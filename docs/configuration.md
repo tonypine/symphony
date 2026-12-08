@@ -1489,13 +1489,19 @@ The block keeps its name from the retired `Auto Review` state, which bundled the
 and the acceptance gate; that state and the gate are gone.
 
 A repository whose manifest (`.symphony/manifest.yml`) has a product with an app environment
-(`products[].app`) has its QA pass run on a host: Symphony runs the pass's guards, then sends it
-to a host the manifest's placement allows, and applies the verdict when the run ends. These
-settings still shape the pass (its playbooks, its agent's turns). The products' `app.services`
-(names of the manifest's `services`, such as `postgres` or `redis`) start as containers beside the
-run's sandbox on a Linux host, each reachable at its name and port: `postgres:5432` with no
-password, its image the service's `version` as a tag (`latest` when none). A macOS host starts
-none, so a product that needs them is reported as an environment fault there.
+(`products[].app`) has its QA pass run on a host: Symphony runs the pass's guards on its own
+clone of the repository at the pull request's head (no workspace, `before_run` hook or dev server
+on the Mac), then sends it to a host the manifest's placement allows, and applies the verdict when
+the run ends. A usage limit that ended the run's agent holds the ticket as on the Mac, never as a
+block. These settings still shape the pass (its playbooks, its agent's turns). The products'
+`app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
+containers beside the run's sandbox on a Linux host, each reachable at its name and port:
+`postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
+Each gets the run's CPU and memory and a process limit; a missing image is pulled first (up to 10
+minutes) and the run waits up to 3 minutes for each to run and, when its image declares a
+healthcheck, to be healthy. A service past either bound, or one that exits, is reported as an
+environment fault naming it. A macOS host starts none, so a product that needs them is reported as
+an environment fault there.
 
 ```yaml
 auto_review:

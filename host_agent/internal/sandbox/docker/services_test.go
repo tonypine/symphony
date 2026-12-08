@@ -8,9 +8,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
+
+var slot = sandbox.Limits{CPUs: 2, MemoryMB: 4096}
+
+// shortBounds makes the start's bounds and its poll short for one test.
+func shortBounds(t *testing.T, pull, ready time.Duration) {
+	t.Helper()
+	oldPull, oldReady, oldPoll := servicePullTimeout, serviceReadyTimeout, serviceReadyPoll
+	servicePullTimeout, serviceReadyTimeout, serviceReadyPoll = pull, ready, 10*time.Millisecond
+	t.Cleanup(func() { servicePullTimeout, serviceReadyTimeout, serviceReadyPoll = oldPull, oldReady, oldPoll })
+}
 
 func (f fixture) runningServices(t *testing.T) []string {
 	t.Helper()
@@ -41,8 +53,9 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 
 	started := f.linesStarting(t, "run -d ")
 	want := "run -d --name symphony-svc-formbricks-SY-1-postgres --label symphony.ticket=formbricks-SY-1 --label symphony.service=postgres " +
-		"--network symphony-sbx-formbricks-SY-1-net --network-alias postgres --security-opt no-new-privileges -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
-	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges redis:latest") {
+		"--network symphony-sbx-formbricks-SY-1-net --network-alias postgres --security-opt no-new-privileges " +
+		"--cpus 2 --memory 4096m --pids-limit 2048 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
+	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 2 --memory 4096m --pids-limit 2048 redis:latest") {
 		t.Fatalf("started %q", started)
 	}
 	if got := f.runningServices(t); len(got) != 2 {
@@ -50,7 +63,7 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	}
 
 	// The next pass starts from fresh services.
-	if err := (appServices{ticket: box.Key}).Start(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
+	if err := (appServices{ticket: box.Key, limits: slot}).Start(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.runningServices(t); len(got) != 1 || got[0] != "symphony-svc-formbricks-SY-1-redis" {
@@ -68,7 +81,7 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 func TestAServiceThatDoesNotStartIsNamedAndStopWithNoneIsDone(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	services := appServices{ticket: "formbricks-SY-1"}
+	services := appServices{ticket: "formbricks-SY-1", limits: slot}
 	if err := services.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -83,5 +96,88 @@ func TestAServiceThatDoesNotStartIsNamedAndStopWithNoneIsDone(t *testing.T) {
 	}
 	if err := services.Start(ctx, []uisession.Service{{Name: "x", Image: "-x"}}); err == nil {
 		t.Fatal("a flag ran as an image")
+	}
+}
+
+func TestAnImageIsPulledOnceBeforeItsServiceRuns(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	postgres := []uisession.Service{{Name: "postgres", Image: "postgres:16"}}
+	for range 2 {
+		if err := services.Start(ctx, postgres); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := f.commandLines(t)
+	pull, run := -1, -1
+	for i, line := range lines {
+		if line == "pull postgres:16" && pull == -1 {
+			pull = i
+		}
+		if strings.HasPrefix(line, "run -d ") && run == -1 {
+			run = i
+		}
+	}
+	if pulls := f.linesStarting(t, "pull "); len(pulls) != 1 || pull > run {
+		t.Fatalf("pulls %v in %v", pulls, lines)
+	}
+}
+
+func TestAStartWaitsUntilItsServicesHealthcheckPasses(t *testing.T) {
+	f := setup(t)
+	shortBounds(t, time.Minute, 5*time.Second)
+	t.Setenv("FAKE_SERVICE_HEALTH", "starting")
+	health := filepath.Join(f.state, "health-symphony-svc-formbricks-SY-1-postgres")
+	go func() {
+		for {
+			if _, err := os.Stat(health); err == nil {
+				time.Sleep(50 * time.Millisecond)
+				_ = os.WriteFile(health, []byte("healthy\n"), 0o644)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspects := f.linesStarting(t, "container inspect symphony-svc-formbricks-SY-1-postgres"); len(inspects) < 2 {
+		t.Fatalf("ready before its healthcheck passed: %v", f.commandLines(t))
+	}
+}
+
+func TestAServiceNotReadyInTimeIsNamed(t *testing.T) {
+	for _, c := range []struct{ name, status, health, want string }{
+		{"healthcheck still starting", "running", "starting", "app service postgres (postgres:16) was not ready within 50ms: its healthcheck is starting"},
+		{"never running", "created", "", "app service postgres (postgres:16) was not ready within 50ms: it is created"},
+		{"exited", "exited", "", "app service postgres (postgres:16) stopped before it was ready: it is exited"},
+		{"unhealthy", "running", "unhealthy", "app service postgres (postgres:16) is unhealthy: its image's healthcheck fails"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup(t)
+			shortBounds(t, time.Minute, 50*time.Millisecond)
+			t.Setenv("FAKE_SERVICE_STATUS", c.status)
+			t.Setenv("FAKE_SERVICE_HEALTH", c.health)
+			err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+}
+
+func TestAPullPastItsOwnBoundIsNamed(t *testing.T) {
+	setup(t)
+	shortBounds(t, 100*time.Millisecond, time.Minute)
+	t.Setenv("FAKE_PULL_SECONDS", "5")
+	started := time.Now()
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "elastic", Image: "elasticsearch:8"}})
+	if err == nil || err.Error() != "app service elastic (elasticsearch:8): the image was not pulled within 100ms" {
+		t.Fatalf("error %v", err)
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("the pull outlived its bound: %s", time.Since(started))
 	}
 }

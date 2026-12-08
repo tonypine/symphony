@@ -9,7 +9,8 @@ defmodule SymphonyElixir.HostDispatchDouble do
   on `"host-1"` (its spec is kept, as the Dispatcher keeps it) and answered `{:ok, run_id}`;
   `place_on/1` and `answer/1` change that. The run's end comes from
   `SymphonyElixir.RemoteRuns.HostRun.notify_end/2`, as `SymphonyElixir.RemoteRuns.FinishedRun`
-  gives it. A QA pass stays on the Mac (`qa_on_host?/2`) until `qa_on_host/1` says otherwise.
+  gives it. A QA pass stays on the Mac (`qa_on_host?/2`) until `qa_on_host/1` says otherwise; the
+  head of its pull request (`qa_head/2`) is the one `qa_head_at/1` names, in the clone it names.
   """
 
   import ExUnit.Callbacks, only: [on_exit: 1]
@@ -46,6 +47,19 @@ defmodule SymphonyElixir.HostDispatchDouble do
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`: false unless `qa_on_host/1` said otherwise."
   def qa_on_host?(_ticket, _opts), do: Map.get(Application.fetch_env!(:symphony_elixir, @key), :qa_on_host, false)
+
+  @doc """
+  Answers the next QA heads (`qa_head/2`) with `answer`: `{:ok, %{clone: path, head: sha}}` or
+  `{:error, reason}`.
+  """
+  def qa_head_at(answer), do: update(:qa_head, answer)
+
+  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`: the answer `qa_head_at/1` gave, the branch sent to the test as `{:qa_head, pr_branch}`."
+  def qa_head(_ticket, pr_branch) do
+    config = Application.fetch_env!(:symphony_elixir, @key)
+    send(config.recipient, {:qa_head, pr_branch})
+    Map.get(config, :qa_head, {:error, {:qa_head_unreachable, pr_branch, "no head given"}})
+  end
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`."
   def dispatch(ticket, kind, opts) do

@@ -12,8 +12,13 @@ defmodule SymphonyElixir.Runner.AppServices do
   starts open to the app with no password (`POSTGRES_HOST_AUTH_METHOD=trust`, and the like), and
   `sqlite` is a file of the app's, so no container.
 
-  A host that cannot start them (a macOS host, a refused image) is an environment fault naming
-  why, which the products that need them answer at their start (`SymphonyElixir.Runner.UiTools`).
+  The agent answers the start once every service is running and, where its image declares a
+  healthcheck, healthy: it pulls the images it lacks within 10 minutes, then waits up to 3 minutes
+  for the services to be ready, so the start is waited for 14 minutes.
+
+  A host that cannot start them (a macOS host, a refused image, a pull or a service past its bound)
+  is an environment fault naming why, which the products that need them answer at their start
+  (`SymphonyElixir.Runner.UiTools`).
   """
 
   alias SymphonyElixir.RepoManifest
@@ -21,6 +26,8 @@ defmodule SymphonyElixir.Runner.AppServices do
   alias SymphonyElixir.Runner.AgentSocket
 
   @path "/run/app-services"
+  # The agent's bounds (a pull of 10 minutes, then 3 for the services to be ready) and a minute more.
+  @start_timeout_ms 14 * 60_000
   @images %{
     "postgres" => "postgres",
     "mysql" => "mysql",
@@ -83,7 +90,9 @@ defmodule SymphonyElixir.Runner.AppServices do
   def start(_socket, [], _pass_id), do: :ok
 
   def start(socket, services, pass_id) do
-    case AgentSocket.request(socket, "POST", @path, %{services: services, pass_id: pass_id}) do
+    body = %{services: services, pass_id: pass_id}
+
+    case AgentSocket.request(socket, "POST", @path, body, timeout_ms: @start_timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "the host could not start the app services #{names(services)} (#{status}): #{String.trim(body)}"}
       {:error, reason} -> {:error, "the app services #{names(services)} could not be asked for: #{describe(reason)}"}

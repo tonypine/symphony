@@ -1,12 +1,13 @@
 defmodule SymphonyElixir.RemoteRuns.QaPassTest do
-  # A QA pass that goes to a host (SymphonyElixir.RemoteRuns.QaPass): dispatched once the guards on
-  # this Mac let it go (SymphonyElixir.QaVerification), and its verdict applied from the run's end as
-  # a pass on this Mac is applied.
+  # A QA pass that goes to a host (SymphonyElixir.RemoteRuns.QaPass): dispatched once the guards,
+  # run on Symphony's clone at the pull request's head, let it go (SymphonyElixir.QaVerification),
+  # and its verdict applied from the run's end as a pass on this Mac is applied. The Mac verdict
+  # suite's twins on this path are in qa_pass_verdicts_test.exs.
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketEvents, TicketPullRequest}
-  alias SymphonyElixir.QaVerificationSupport.{FakeFixer, SkipPolicy}
+  alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.QaVerificationSupport.{FakeFixer, RunPolicy, SkipPolicy}
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, QaPass}
 
   @repo_key "repo-qa-verification"
@@ -41,26 +42,41 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
   @passed %{"verdict" => "pass", "summary" => "Every journey worked.", "steps" => [%{"name" => "Open the page", "status" => "pass"}]}
 
-  describe "the guards before dispatch" do
-    test "let a pass go to a host: it carries the job's prompt, the pass and its head's branch, and waits for its end" do
-      {workspace, head} = git_workspace!()
-      task = Task.async(fn -> run(workspace, qa_on_host: true, run_profile: @profile, qa_steps: []) end)
+  # The guards of a pass on a host, run on Symphony's clone at the pull request's head.
+  defp run_on_host(opts) do
+    guards = [settings: settings!(), repo_key: @repo_key, qa_policy: RunPolicy, fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+    QaVerification.run_on_host(issue(), opts ++ guards)
+  end
 
+  defp clone_at_head! do
+    {clone, head} = git_workspace!()
+    HostDispatchDouble.qa_head_at({:ok, %{clone: clone, head: head}})
+    {clone, head}
+  end
+
+  describe "the guards before dispatch" do
+    test "let a pass go to a host: they read its head in Symphony's clone, and it carries the job's prompt, the pass and its head's branch, and waits for its end" do
+      {clone, head} = clone_at_head!()
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: []) end)
+
+      assert_receive {:qa_head, "auto/TP-816"}, 10_000
       assert_receive {:host_dispatched, run_id, ticket, :qa, opts}, 10_000
       assert ticket == %{repo_key: @repo_key, issue_id: @issue_id, identifier: "TP-816"}
       assert %{head: ^head, pr_branch: "auto/TP-816", playbooks: ["cli"], checks: []} = opts[:qa]
       assert opts[:branch] == "qa/TP-816"
       assert opts[:qa_steps] == []
       assert opts[:prompt] =~ "## This pass runs on a host"
+      refute opts[:workspace]
+      assert File.ls!(clone) == [".git"]
 
       :ok = HostRun.notify_end(run_id, :decided)
       assert Task.await(task) == :ok
     end
 
     test "send the steps of phases.qa, and no branch when the pull request names none" do
-      {workspace, _head} = git_workspace!()
+      clone_at_head!()
       :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url})
-      task = Task.async(fn -> run(workspace, qa_on_host: true, run_profile: @profile) end)
+      task = Task.async(fn -> run_on_host(run_profile: @profile) end)
 
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
       assert %{pr_branch: nil} = opts[:qa]
@@ -70,11 +86,33 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert Task.await(task) == :ok
     end
 
-    test "that end the pass dispatch nothing" do
-      {workspace, _head} = git_workspace!()
+    test "that end the pass record their outcome and dispatch nothing" do
+      {_clone, head} = clone_at_head!()
 
-      assert :ok = run(workspace, qa_on_host: true, run_profile: @profile, qa_policy: SkipPolicy)
+      assert :ok = run_on_host(run_profile: @profile, qa_policy: SkipPolicy)
       refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+      assert [%{outcome: "skip", head_sha: ^head}] = verdicts()
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+    end
+
+    test "on a ticket with no open pull request pause it, reading no head" do
+      :ok = RunStore.clear()
+      :ok = put_ticket_record(@issue_id, @repo_key)
+
+      capture_log(fn -> assert :ok = run_on_host(run_profile: @profile) end)
+      refute_received {:qa_head, _branch}
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+      assert verdicts() == []
+      assert %{question: question} = deciding()
+      assert question =~ "has no open pull request"
+    end
+
+    test "on a head the clone cannot read end the run in its error, recording nothing" do
+      HostDispatchDouble.qa_head_at({:error, {:qa_head_unreachable, "auto/TP-816", "fatal: couldn't find remote ref"}})
+
+      assert run_on_host(run_profile: @profile) == {:error, {:qa_head_unreachable, "auto/TP-816", "fatal: couldn't find remote ref"}}
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+      assert verdicts() == []
     end
 
     test "ask the dispatcher whether the pass goes to a host; a ticket with no repository stays here" do
@@ -155,6 +193,63 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert report =~ "artifact-open"
       assert report =~ "`ui_drag` on web-playwright: no drag"
       assert [%{payload: %{result: "decided", run_id: "run-qa"}}] = TicketEvents.query(@issue_id, types: ["run.decided"])
+    end
+
+    test "keys the evidence by the path the tool answered and by its artifact, never by a file name two products share" do
+      await_end("run-qa")
+
+      for {product, artifact} <- [{"web", "artifact-web"}, {"admin", "artifact-admin"}] do
+        note = %{text: "QA picture: qa-evidence/#{product}/screenshot.png"}
+        {:ok, _note} = TicketEvents.record(@repo_key, @issue_id, "note", note, run_id: "run-qa", artifacts: [artifact])
+      end
+
+      steps = [
+        %{"name" => "Open the web page", "status" => "pass", "evidence" => ["qa-evidence/admin/screenshot.png"]},
+        %{"name" => "Open the admin page", "status" => "pass", "evidence" => ["artifact-web", "screenshot.png"]}
+      ]
+
+      payload = %{"outcome" => "passed", "qa" => %{"verdict" => %{@passed | "steps" => steps}, "app_started" => true}}
+      fetch_issue = fn @issue_id -> {:ok, issue()} end
+      assert QaPass.apply_end("run-qa", spec("d"), payload, fetch_issue: fetch_issue, settings: settings!()) == :decided
+
+      evidence = Map.new(TicketEvents.query(@issue_id, types: ["evidence"]), &{&1.payload.step, &1})
+      assert evidence["Open the web page"].artifacts == ["artifact-admin"]
+      assert evidence["Open the admin page"].artifacts == ["artifact-web"]
+      assert evidence["Open the admin page"].payload.links == ["screenshot.png"]
+    end
+
+    test "a usage limit that ended the run holds it as on the Mac: no verdict, no report, no decision, and the task ends on the limit" do
+      info = %{
+        provider: "anthropic",
+        scope: :all,
+        source: :rate_limit_event,
+        window: "seven_day",
+        resets_at: ~U[2026-10-19 16:00:00Z],
+        utilization: nil,
+        overage: "rejected"
+      }
+
+      unreachable = %{provider: "anthropic", scope: :all, source: :api_unreachable, error: "ENOTFOUND", window: nil, resets_at: nil}
+      unreachable = Map.put(unreachable, :utilization, nil)
+      sign_in = Map.put(unreachable, :cause, :sign_in)
+
+      for held <- [info, unreachable, sign_in] do
+        await_end("run-qa")
+        payload = %{"outcome" => "failed", "error" => "the agent hit its limit", "usage_limit" => held |> UsageLimit.to_report() |> Jason.encode!() |> Jason.decode!()}
+
+        log = capture_log(fn -> assert QaPass.apply_end("run-qa", spec("e"), payload, settings: settings!()) == :held end)
+        assert log =~ "could not run (provider usage limit or unreachable model API)"
+
+        assert_received {HostRun, "run-qa", {:held, {:usage_limited, ^held}}}
+        Registry.unregister(HostRun, "run-qa")
+      end
+
+      assert verdicts() == []
+      assert TicketEvents.query(@issue_id, types: ["run.decided"]) == []
+      refute_received {:memory_tracker_comment, _issue_id, _body}
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      refute blocked?(@issue_id)
+      refute deciding()
     end
 
     test "a ticket it cannot read fails the decision; a stopped run applies nothing" do

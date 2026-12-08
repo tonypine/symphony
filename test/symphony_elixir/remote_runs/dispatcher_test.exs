@@ -476,6 +476,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-2") == nil
     end
 
+    test "reads its pull request's head into the clone, where the guards before it run, and names a branch it cannot read",
+         %{root: root, clone: clone} do
+      head = pull_request_head!(root, "feature")
+
+      assert Dispatcher.qa_head(@ticket, "feature") == {:ok, %{clone: clone, head: head}}
+      assert rev_parse!(clone, "refs/remotes/origin/feature") == head
+
+      assert Dispatcher.qa_head(@ticket, nil) == {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
+      assert {:error, {:qa_head_unreachable, "gone", _output}} = Dispatcher.qa_head(@ticket, "gone")
+      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, {:no_clone, "nope"}}
+    end
+
     @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
     test "stays on the Mac when no product has an app environment: nothing holds it here" do
       assert Dispatcher.hold(@ticket) == {:no_host, :linux}

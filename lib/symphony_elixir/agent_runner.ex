@@ -45,6 +45,7 @@ defmodule SymphonyElixir.AgentRunner do
     QaVerification,
     Questions,
     RemoteRuns.HostRun,
+    RemoteRuns.QaPass,
     RunClaim,
     RunEnd,
     RunKind,
@@ -184,16 +185,37 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   # A coding run goes to a host's sandbox (`SymphonyElixir.RunKind.coding_kinds/0`), a ticket's and a
-  # pull request's (`prompt_mode: :pr`, whose sandbox is its own); every other kind runs here, in
-  # its workspace on this Mac. A QA pass runs its guards here and goes to a host from there
-  # (`SymphonyElixir.RemoteRuns.QaPass`).
+  # pull request's (`prompt_mode: :pr`, whose sandbox is its own), and so does a QA pass whose
+  # repository's products have an app environment (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`);
+  # every other kind runs here, in its workspace on this Mac.
   defp run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host) do
     profile = Keyword.get_lazy(opts, :run_profile, fn -> run_profile(issue, Keyword.fetch!(opts, :settings), opts) end)
     opts = Keyword.put(opts, :run_profile, profile)
 
-    if profile.kind in RunKind.coding_kinds(),
-      do: run_on_host(issue, codex_update_recipient, opts),
-      else: run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
+    cond do
+      profile.kind in RunKind.coding_kinds() -> run_on_host(issue, codex_update_recipient, opts)
+      qa_on_host?(issue, opts) -> run_qa_on_host(issue, codex_update_recipient, opts)
+      true -> run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
+    end
+  end
+
+  defp qa_on_host?(issue, opts), do: QaVerification.qa_run?(issue, Keyword.fetch!(opts, :settings)) and QaPass.on_host?(issue, opts)
+
+  # A QA pass that goes to a host claims its ticket as a run here does, then runs its guards on
+  # Symphony's clone at the pull request's head (`QaVerification.run_on_host/2`), which send the
+  # pass on and wait for its end: no workspace, hook or dev server is built on this Mac.
+  defp run_qa_on_host(issue, codex_update_recipient, opts) do
+    with {:ok, linear_comment_registry} <- CommentRegistry.start_link([]),
+         {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
+      qa_opts =
+        Keyword.merge(opts,
+          linear_comment_registry: linear_comment_registry,
+          on_message: codex_message_handler(codex_update_recipient, claimed_issue),
+          host_run_recipient: codex_update_recipient
+        )
+
+      Keyword.get(opts, :qa_verification, QaVerification).run_on_host(claimed_issue, qa_opts)
+    end
   end
 
   # A run on a host claims its ticket and passes the ticket summary's gate as a run here does, then
@@ -685,7 +707,6 @@ defmodule SymphonyElixir.AgentRunner do
       |> Keyword.put(:worker_host, worker_host)
       |> Keyword.put(:on_message, codex_message_handler(codex_update_recipient, issue))
       |> Keyword.put(:qa_boundary, QaSteps.boundary(codex_update_recipient, issue.id))
-      |> Keyword.put(:host_run_recipient, codex_update_recipient)
 
     case Keyword.get(opts, :code_review, CodeReview).run(issue, workspace, walkthrough_opts) do
       :skip -> run_non_review_issue(workspace, issue, codex_update_recipient, opts, walkthrough_opts, worker_host)

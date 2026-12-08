@@ -33,6 +33,10 @@ defmodule SymphonyElixir.Runner.Walk do
   the evidence ids, whether an app started), and its clone is left as it is: a QA run commits and
   pushes nothing.
 
+  A turn the provider's usage limit ended, or one whose agent could not reach the model API, ends
+  the walk failed, and its `run.finished` carries the limit as the harness read it (`usage_limit`,
+  `SymphonyElixir.UsageLimit.to_report/1`).
+
   The walk ends `{:done, :handed_off}` once the last step passed, `{:failed, step_id, reason}` when a
   step fails with nowhere to go, and reports `run.finished` either way. `stop/1` ends it
   `{:stopped, step_id}` at the step under way, with the workspace as it is: the next run of the
@@ -52,7 +56,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
-  alias SymphonyElixir.Workspace
+  alias SymphonyElixir.{UsageLimit, Workspace}
 
   @session_event_kind "session"
   @prepare_step "prepare"
@@ -119,6 +123,9 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :qa_pass, qa_pass} ->
         supervise(task, step_id, Map.put(context, :qa_pass, qa_pass))
 
+      {__MODULE__, :usage_limit, usage_limit} ->
+        supervise(task, step_id, Map.put(context, :usage_limit, usage_limit))
+
       {__MODULE__, :app_services_asked} ->
         supervise(task, step_id, Map.put(context, :app_services_asked, true))
 
@@ -167,7 +174,10 @@ defmodule SymphonyElixir.Runner.Walk do
     if ReportBuffer.reported?("run.finished", context.report_buffer) do
       :ok
     else
-      payload = %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max)} |> Map.merge(end_facts(context, outcome))
+      payload =
+        %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        |> Map.merge(end_facts(context, outcome))
+
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
       :ok
     end
@@ -406,9 +416,17 @@ defmodule SymphonyElixir.Runner.Walk do
         after_agent(outcome, steps, step, notes, context)
 
       {:error, reason} ->
+        tell_usage_limit(reason, context)
         {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
     end
   end
+
+  # A turn the provider's usage limit, or a model API it could not reach, ended: the run's end
+  # carries it (`usage_limit`), so Symphony holds the run as it holds one on the Mac.
+  defp tell_usage_limit({held, %{} = info}, %{walker: walker}) when held in [:usage_limited, :model_api_unreachable],
+    do: send(walker, {__MODULE__, :usage_limit, UsageLimit.to_report(info)})
+
+  defp tell_usage_limit(_reason, _context), do: :ok
 
   # A QA pass's agent ends its step with `qa_verdict`, not the step tool.
   defp with_qa_verdict(:none, %{ui_sessions: ui_sessions}) do

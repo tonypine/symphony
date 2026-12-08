@@ -67,7 +67,10 @@ func (r ServicesRequest) Check() error {
 
 // Services starts and removes the app services of the sandbox the server answers for.
 type Services interface {
-	// Start replaces the sandbox's services with these, started, and returns once they run.
+	// Start replaces the sandbox's services with these, started: it pulls the images the host
+	// lacks, runs each, and returns once every one is running and, where its image declares a
+	// healthcheck, healthy. Each step has its own bound; an error names the service that did not
+	// start or get ready in time.
 	Start(ctx context.Context, services []Service) error
 	// Stop removes the sandbox's services; with none it is done.
 	Stop(ctx context.Context) error

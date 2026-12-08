@@ -24,7 +24,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     * a run whose end waits (on GitHub, or a Linear that refused the decision) → `:ok` as well: the
       run ended, and its ticket is not dispatched again while it waits
       (`SymphonyElixir.Dispatch.HostRunHold`); the decision, once made, dispatches its next run;
-    * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`.
+    * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`;
+    * a QA run a provider's usage limit ended (`SymphonyElixir.RemoteRuns.QaPass`) → `{:error,
+      {:usage_limited, info}}`, which the orchestrator holds until the limit resets, as it holds
+      the same pass on the Mac.
 
   Once dispatched, the orchestrator is told the run's host (`{:host_run, issue_id, %{host_id: ...}}`),
   and the snapshot shows the question the run waits on (`waiting_step/3`).
@@ -43,6 +46,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:awaiting, head :: String.t() | nil, reason :: String.t()}
           | {:failed, error :: String.t() | nil}
           | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
+          | {:held, {:usage_limited, map()}}
 
   @doc "The registry the waiting tasks register in, one per run id: a child of the application."
   @spec child_spec(term()) :: Supervisor.child_spec()
@@ -186,4 +190,5 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp result({:awaiting, _head, _reason}), do: :ok
   defp result({:failed, error}), do: {:error, {:host_run_undecided, error}}
   defp result({:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
+  defp result({:held, reason}), do: {:error, reason}
 end

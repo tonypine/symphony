@@ -2314,9 +2314,13 @@ settings below, which kept their keys.
 
 A QA pass whose repository's manifest (`.symphony/manifest.yml`) has a product with an app
 environment (`app`) goes to a host (`SymphonyElixir.RemoteRuns.QaPass`). Its guards run in
-Symphony first, as for a pass on the Mac: the workspace synced to the PR head, the PR and CI
-checks, a carried pass, the skip policy, the empty-change check, the QA seed and fixtures gate and
-the pre-checks. A guard that ends the pass records its outcome and dispatches nothing. A pass
+Symphony first, as for a pass on the Mac, but on Symphony's clone of the repository at the PR
+head, fetched from the PR's branch (`QaVerification.run_on_host/2`): the PR and CI checks, a
+carried pass, the skip policy, the empty-change check, the QA seed and fixtures gate and the
+pre-checks. No workspace, `before_run` hook or verification dev server is built on the Mac for
+it, and no workspace is re-synced: a diff GitHub disagrees with pauses the ticket at once. A head
+the clone cannot fetch is the run's error, retried as a failed run. A guard that ends the pass
+records its outcome and dispatches nothing. A pass
 that goes is placed by the manifest (`RepoManifest.placement/2`): no host of the first place's kind holds
 it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
@@ -2324,12 +2328,20 @@ the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps 
 (one `qa_pass` step when it has none) and the pass's context. Its agent drives the products
 through the runner's `ui_*` tools and ends with one `qa_verdict` call, which the runner holds. The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
-its name, started before the walk and removed after it; a host that cannot start them (a macOS
-host) leaves the products that need them an environment fault. The run's `run.finished` carries
-`qa`: the verdict, the gaps (`tool`, `adapter`, `reason`: tools an adapter does not offer, never
-findings), the evidence and whether an app started. Symphony applies it as a pass on the Mac:
-pass, fail, blocked and inconclusive move the ticket the same way; a run that ended without a
-verdict is a block naming why. The QA report lists the gaps under `### Gaps (not failures)`.
+its name, started before the walk and removed after it. A missing image is pulled first, within
+10 minutes; each service then runs with the run's slot sizing (`--cpus`, `--memory`,
+`--pids-limit`) and the walk waits, within 3 minutes, until it is running and, where its image
+declares a healthcheck, healthy. A pull or a service past its bound, a service that exits, and a
+host that cannot start them (a macOS host) leave the products that need them an environment fault
+naming the service. The run's `run.finished` carries `qa`: the verdict, the gaps (`tool`,
+`adapter`, `reason`: tools an adapter does not offer, never findings), the evidence and whether an
+app started. The evidence is found by the path the tool answered and by its artifact id, never by
+a file name alone. Symphony applies it as a pass on the Mac: pass, fail, blocked and inconclusive
+move the ticket the same way; a run that ended without a verdict is a block naming why. A run
+whose agent turn a provider's usage limit ended, or whose agent could not reach or sign in to the
+model API, carries it in `run.finished` as `usage_limit` and is held exactly as on the Mac
+(Section 8.4.1): no verdict, no report, the ticket's state untouched, never a block and never a
+blocked attempt. The QA report lists the gaps under `### Gaps (not failures)`.
 
 Fields:
 

@@ -155,6 +155,32 @@ defmodule SymphonyElixir.QaVerification do
   def run(_issue, _workspace, _opts), do: :skip
 
   @doc """
+  Verifies `issue`, a `QA` ticket whose pass goes to a host (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`),
+  with the guards `run/3` runs, on Symphony's clone of its repository at the pull request's head
+  (`SymphonyElixir.RemoteRuns.QaPass.head/2`) in place of a workspace: no workspace, hook or dev
+  server is built on this Mac. A guard that ends the pass records its outcome as `run/3`'s does and
+  dispatches nothing; one that lets it go sends the pass to a host
+  (`SymphonyElixir.RemoteRuns.QaPass.dispatch/4`). A ticket with no open pull request pauses as in
+  `run/3`. A head the clone cannot fetch is the run's error, retried as a failed run, never a
+  verdict; nor is a workspace re-synced: a local diff GitHub disagrees with pauses the ticket at
+  once. `opts` are `run/3`'s.
+  """
+  @spec run_on_host(Issue.t(), keyword()) :: :ok | {:error, term()}
+  def run_on_host(%Issue{} = issue, opts) do
+    settings = Keyword.fetch!(opts, :settings)
+    opts = Keyword.merge(opts, qa_host_pass: true, qa_change_resynced: true)
+
+    case TicketPullRequest.current_url(issue, repo_key(issue, opts)) do
+      nil ->
+        hold(issue, opts, nil, ClosedPullRequest.missing_cause(issue, repo_key(issue, opts)))
+
+      pr_url ->
+        with {:ok, %{clone: clone, head: head}} <- QaPass.head(issue, repo_key(issue, opts)),
+             do: verify_change(issue, clone, opts, settings, head, pr_url)
+    end
+  end
+
+  @doc """
   Fails the QA of `issue` on `head` because its app did not build: the QA pre-build
   (`SymphonyElixir.QaBuild`) ran the playbook's build command for this commit and it exited
   non-zero. No agent ran. It is recorded and reported as a QA pass that failed, and the ticket moves
@@ -349,7 +375,7 @@ defmodule SymphonyElixir.QaVerification do
   defp decide(issue, workspace, opts, settings, head, pr_url) do
     policy = Keyword.get(opts, :qa_policy, QaPolicy)
 
-    case policy.decide(issue, settings, workspace: workspace, repo_key: repo_key(issue, opts)) do
+    case policy.decide(issue, settings, workspace: workspace, repo_key: repo_key(issue, opts), sha: head) do
       {:skip, reason} -> skip(issue, opts, settings, head, reason)
       {:nothing_to_verify, _reason} -> nothing_to_verify(issue, workspace, opts, settings, head, pr_url)
       {:run, playbooks, _reason} -> gate_state(issue, workspace, opts, settings, head, playbooks)
@@ -463,7 +489,7 @@ defmodule SymphonyElixir.QaVerification do
     job = agent_job(issue, workspace, opts, settings, head, playbooks, proofs)
     checks = QaPreCheck.report_checks(proofs)
 
-    if QaPass.on_host?(issue, opts),
+    if Keyword.get(opts, :qa_host_pass, false),
       do: QaPass.dispatch(issue, job, host_pass(job, playbooks, checks), opts),
       else: run_here(issue, job, opts, settings, head, playbooks, checks)
   end

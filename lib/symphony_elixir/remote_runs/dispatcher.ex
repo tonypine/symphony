@@ -146,6 +146,36 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   @doc """
+  The head of `ticket`'s pull request, on its branch `pr_branch`, in Symphony's clone of the
+  ticket's repository: the branch is fetched from origin into its remote-tracking ref
+  (`refs/remotes/origin/<pr_branch>`, never a branch a workspace on this Mac has checked out) and
+  read there. A QA pass that goes to a host runs its guards on that clone at that head
+  (`SymphonyElixir.QaVerification.run_on_host/2`). `{:error, {:qa_head_unreachable, pr_branch,
+  why}}` when the branch is unknown or cannot be fetched.
+  """
+  @spec qa_head(ticket(), String.t() | nil) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
+  def qa_head(%{repo_key: repo_key}, pr_branch) do
+    with {:ok, clone} <- clone(repo_key),
+         {:ok, head} <- fetch_qa_head(clone, pr_branch) do
+      {:ok, %{clone: clone, head: head}}
+    end
+  end
+
+  defp fetch_qa_head(_clone, nil), do: {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
+
+  defp fetch_qa_head(clone, pr_branch) do
+    ref = "refs/remotes/origin/#{pr_branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{pr_branch}:#{ref}"]) end
+
+    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
+         {head, 0} <- Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
+      {:ok, String.trim(head)}
+    else
+      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, pr_branch, String.trim(output)}}
+    end
+  end
+
+  @doc """
   The commit a run of `repo_key` starts from: its base branch as Symphony's clone last fetched it,
   else its local branch. The orchestrator reads it once per poll for every repository and hands it
   to the dispatch gate (`hold/2`).

@@ -208,6 +208,49 @@ defmodule SymphonyElixir.UsageLimit do
   @spec outage_memory_seconds(map()) :: pos_integer()
   def outage_memory_seconds(config), do: max(config.unknown_reset_retry_seconds, @api_outage_min_memory_seconds)
 
+  @reported_fields [:provider, :window, :scope, :resets_at, :utilization, :overage, :source, :error, :cause]
+  @reported_atoms %{
+    scope: %{"all" => :all},
+    source: %{"rate_limit_event" => :rate_limit_event, "result_text" => :result_text, "api_unreachable" => :api_unreachable},
+    cause: %{"sign_in" => :sign_in}
+  }
+
+  @doc """
+  The agent's info for a hold (a harness's `{:usage_limited, info}` or `{:model_api_unreachable,
+  info}`) as a remote run reports it in its `run.finished` (`usage_limit`): its fields as JSON
+  values, a reset time in ISO 8601. `from_report/1` reads it back.
+  """
+  @spec to_report(map()) :: %{optional(atom()) => String.t() | number() | boolean()}
+  def to_report(info) when is_map(info) do
+    for {field, value} <- Map.take(info, @reported_fields), not is_nil(value), into: %{}, do: {field, reported_value(value)}
+  end
+
+  defp reported_value(%DateTime{} = at), do: DateTime.to_iso8601(at)
+  defp reported_value(value) when is_atom(value) and not is_boolean(value), do: Atom.to_string(value)
+  defp reported_value(value), do: value
+
+  @doc """
+  The agent's info for a hold from what a remote run reported (`to_report/1`, string or atom keys),
+  as the harness gave it on this Mac: the reset time a `DateTime` (nil when unreadable), the known
+  scope, source and cause atoms. Fields it does not know are dropped.
+  """
+  @spec from_report(map()) :: map()
+  def from_report(reported) when is_map(reported) do
+    for field <- @reported_fields, value = Map.get(reported, field, Map.get(reported, Atom.to_string(field))), into: %{provider: nil, window: nil, resets_at: nil, utilization: nil} do
+      {field, read_reported(field, value)}
+    end
+  end
+
+  defp read_reported(:resets_at, value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> at
+      {:error, _unreadable} -> nil
+    end
+  end
+
+  defp read_reported(field, value) when is_binary(value), do: get_in(@reported_atoms, [field, value]) || value
+  defp read_reported(_field, value), do: value
+
   @doc """
   Whether `entry` (a hold, or the agent's info for one) is for a model API that could not be reached,
   or that refused the agent's sign-in: both are probed on a backoff.

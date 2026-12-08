@@ -23,7 +23,10 @@ import (
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
 // script), and the kill of its session is only recorded. An app service started with `run -d` is
-// kept by name in services, which `ps` lists and `rm` takes from; `run` of $FAKE_REFUSED_IMAGE fails.
+// kept by name in services, which `ps` lists and `rm` takes from, as a container whose status is
+// $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH. An
+// image is held once pulled; the pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS
+// every pull takes that long.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -32,7 +35,12 @@ case "$1 $2" in
 "container inspect")
   [ -f "$state/container-$last" ] || { echo "Error: No such container: $last" >&2; exit 1; }
   status=$(cat "$state/container-$last")
-  printf '[{"State":{"Status":"%s"},"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$last"
+  health=""
+  [ -f "$state/health-$last" ] && health=$(printf ',"Health":{"Status":"%s"}' "$(cat "$state/health-$last")")
+  printf '[{"State":{"Status":"%s"%s},"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$last"
+  exit 0 ;;
+"image inspect")
+  [ -f "$state/image-$last" ] || { echo "Error: No such image: $last" >&2; exit 1; }
   exit 0 ;;
 "network inspect")
   [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }
@@ -52,15 +60,21 @@ cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -
 start) echo running > "$state/container-$last"; exit 0 ;;
 rm)
   for argument; do
-    rm -f "$state/container-$argument"
+    rm -f "$state/container-$argument" "$state/health-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
 run)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  echo "$name" >> "$state/services"
+  echo "${FAKE_SERVICE_STATUS:-running}" > "$state/container-$name"
+  [ -n "$FAKE_SERVICE_HEALTH" ] && echo "$FAKE_SERVICE_HEALTH" > "$state/health-$name"
+  exit 0 ;;
+pull)
   [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
-  echo "$name" >> "$state/services"; exit 0 ;;
+  [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
+  touch "$state/image-$last"; exit 0 ;;
 ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
 exec)
   case "$*" in

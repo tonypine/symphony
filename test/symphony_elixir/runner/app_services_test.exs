@@ -141,4 +141,20 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     :ok = :gen_tcp.controlling_process(listener, acceptor)
     assert AgentSocket.request(context.socket, "GET", "/x", %{"a" => 1}) == {:ok, 400, "half"}
   end
+
+  test "a request waits for the agent as long as its own bound, past which it is unanswered", context do
+    File.rm(context.socket)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, context.socket}, active: false])
+
+    acceptor =
+      spawn_link(fn ->
+        {:ok, connection} = :gen_tcp.accept(listener)
+        {:ok, _request} = :gen_tcp.recv(connection, 0)
+        Process.sleep(200)
+        :gen_tcp.close(connection)
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+    assert AgentSocket.request(context.socket, "POST", "/x", %{}, timeout_ms: 20) == {:error, {:relay_unanswered, :timeout}}
+  end
 end

@@ -1,9 +1,12 @@
 defmodule SymphonyElixir.RemoteRuns.QaPass do
   @moduledoc """
-  A QA pass that goes to a host: the guards before it ran here (`SymphonyElixir.QaVerification`:
-  the head sync, the PR and CI checks, a carried pass, `QaPolicy`, `EmptyChange`, the `QaState`
-  gate, `QaPreCheck`), and they let it go, so its agent runs in a sandbox on a host whose
-  placement fits the manifest's products (`SymphonyElixir.RemoteRuns.Dispatcher`).
+  A QA pass that goes to a host (`on_host?/2`, which the agent run asks before it builds anything,
+  `SymphonyElixir.AgentRunner`): the guards before it run here, on Symphony's clone of the
+  repository at the pull request's head (`head/2`), with no workspace, hook or dev server on this
+  Mac (`SymphonyElixir.QaVerification.run_on_host/2`: the PR check, a carried pass, `QaPolicy`,
+  `EmptyChange`, the `QaState` gate, `QaPreCheck`). When they let it go, its agent runs in a
+  sandbox on a host whose placement fits the manifest's products
+  (`SymphonyElixir.RemoteRuns.Dispatcher`).
 
   `dispatch/4` sends it (`SymphonyElixir.RemoteRuns.HostRun`, kind `qa`): the QA prompt of the job
   the guards built (`SymphonyElixir.QaAgent.prompt/2`) with a section on the runner's `ui_*` tools,
@@ -15,8 +18,9 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   (`SymphonyElixir.RemoteRuns.FinishedRun`): the verdict the runner held (`qa_verdict`) moves the
   ticket as a pass on this Mac does (`QaVerification.apply_host_pass/4`), with the gaps, the
   evidence the run reported and whether an app started; a run that ended without a verdict is a
-  block. A stopped run applies nothing. The end is recorded (`run.decided`) and told to the task
-  waiting on the run.
+  block. A stopped run applies nothing, and a run a provider's usage limit ended is held as on the
+  Mac: nothing recorded, the ticket untouched, and the waiting task ends on the limit. The end is
+  recorded (`run.decided`) and told to the task waiting on the run.
   """
 
   require Logger
@@ -24,7 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   alias SymphonyElixir.{Config, Orchestrator, PhaseSteps, QaAgent, QaVerification, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.HostRun
-  alias SymphonyElixir.{TicketPullRequest, TicketRecord}
+  alias SymphonyElixir.{TicketPullRequest, TicketRecord, UsageLimit}
 
   @evidence_note ~r/\AQA (?:picture|element tree|gap list|report): (.+)\z/s
 
@@ -37,7 +41,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   have. A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
   and is never a finding. A tool that answers `environment_fault` names what the host lacks: block
   on it, naming it. The pictures and reports the tools keep are the pass's evidence: name their
-  paths in each step's `evidence`. End the pass with one `qa_verdict` call.
+  paths, as the tools answered them, in each step's `evidence`. End the pass with one `qa_verdict` call.
   """
 
   @doc """
@@ -52,6 +56,16 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       {:error, repo_key} when is_binary(repo_key) -> HostRun.dispatcher().qa_on_host?(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [])
       {:error, _none} -> false
     end
+  end
+
+  @doc """
+  The head of `issue`'s pull request in Symphony's clone of `repo_key`, which the guards of its pass
+  read (`SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`, through `HostRun.dispatcher/0`), on the
+  pull request's branch as `SymphonyElixir.TicketPullRequest` keeps it.
+  """
+  @spec head(Issue.t(), String.t()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
+  def head(%Issue{} = issue, repo_key) do
+    HostRun.dispatcher().qa_head(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, pr_branch(repo_key, issue.id))
   end
 
   @doc """
@@ -94,18 +108,42 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   `run.finished` `payload`. Options go to `QaVerification.apply_host_pass/4` (`settings`, the
   stand-ins of its tests) and `fetch_issue` reads the ticket (`TicketRecord.fetch/1` by default).
   """
-  @spec apply_end(String.t(), map(), map(), keyword()) :: :decided | :failed | :skipped
+  @spec apply_end(String.t(), map(), map(), keyword()) :: :decided | :failed | :skipped | :held
   def apply_end(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}} = spec, payload, opts \\ []) do
-    case field(payload, :outcome) do
-      "stopped" ->
+    case {field(payload, :outcome), usage_limit(payload)} do
+      {"stopped", _limit} ->
         :ok = HostRun.notify_end(run_id, {:ended, "stopped", field(payload, :error)})
         :skipped
 
-      _ended ->
+      {_ended, %{} = info} ->
+        hold(run_id, spec, info)
+
+      {_ended, nil} ->
         # One decision per ticket at a time, as a coding run's end (`FinishedRun.decide/2`).
         :global.trans({{SymphonyElixir.RemoteRuns.FinishedRun, issue_id}, self()}, fn ->
           apply_verdict(run_id, spec, payload, Keyword.merge([repo_key: repo_key, run_id: run_id], opts))
         end)
+    end
+  end
+
+  # A run whose turn a provider's usage limit ended, or whose agent could not reach the model API,
+  # is held as a pass on the Mac is (`QaVerification`'s agent error): no verdict, no report, no
+  # decision recorded and the ticket's state untouched; the task waiting on it ends on the limit
+  # (`{:usage_limited, info}`), which the orchestrator holds until it resets.
+  defp hold(run_id, spec, info) do
+    Logger.info(
+      "QA run #{run_id} of issue_id=#{spec.ticket.issue_id} could not run (provider usage limit or unreachable model API); " <>
+        "the ticket keeps its state and the run starts again once the hold lifts"
+    )
+
+    :ok = HostRun.notify_end(run_id, {:held, {:usage_limited, info}})
+    :held
+  end
+
+  defp usage_limit(payload) do
+    case field(payload, :usage_limit) do
+      %{} = reported -> QaAgent.usage_limit({:usage_limited, UsageLimit.from_report(reported)})
+      _none -> nil
     end
   end
 
@@ -115,7 +153,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
     with {:ok, %Issue{} = issue} <- fetch_issue.(spec.ticket.issue_id),
          pass_end = pass_end(run_id, spec.ticket.issue_id, payload),
-         :ok <- QaVerification.apply_host_pass(issue, spec.qa, pass_end, Keyword.put(opts, :settings, settings)) do
+         :ok <- QaVerification.apply_host_pass(issue, spec.qa, pass_end, Keyword.merge(opts, settings: settings, run_profile: run_profile(spec))) do
       decided(run_id, spec, %{result: "decided"}, :decided)
     else
       {:error, reason} ->
@@ -124,10 +162,21 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     end
   end
 
+  # The model the run's agent ran on, as its spec carries it, which a block records; nil leaves the
+  # QA profile's, as on the Mac.
+  defp run_profile(spec) do
+    case field(Map.get(spec, :agent) || %{}, :model) do
+      model when is_binary(model) -> %{model: model}
+      _none -> nil
+    end
+  end
+
   # What the run reported of its pass: the verdict it held (string keys, as the agent sent it), the
   # gaps, whether an app started, why it ended without a verdict, and the files of its evidence as
-  # this Mac keeps them: each note the runner recorded with a picture or report names its path,
-  # which a step's `evidence` names.
+  # this Mac keeps them: each note the runner recorded with a picture or report names its path as
+  # the tool answered it, which a step's `evidence` names, and carries its artifact. Each file is
+  # found by that whole path and by its artifact id, never by its file name alone: two products'
+  # `screenshot.png` are two files.
   defp pass_end(run_id, issue_id, payload) do
     qa = field(payload, :qa) || %{}
 
@@ -145,7 +194,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
     for %{payload: payload, artifacts: [id | _rest]} <- events,
         [_text, path] <- [Regex.run(@evidence_note, to_string(field(payload, :text)))],
-        name <- Enum.uniq([path, Path.basename(path), Path.join("qa-evidence", Path.basename(path))]),
+        name <- [path, id],
         into: %{},
         do: {name, id}
   end
