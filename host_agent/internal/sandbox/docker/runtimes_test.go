@@ -1,0 +1,221 @@
+package docker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// fills are the runtime fills' command lines: a helper container running mise install.
+func (f fixture) fills(t *testing.T) []string {
+	t.Helper()
+	var fills []string
+	for _, line := range f.linesStarting(t, "run ") {
+		if strings.Contains(line, " --entrypoint mise ") {
+			fills = append(fills, line)
+		}
+	}
+	return fills
+}
+
+func TestASandboxMountsTheRuntimeCacheReadOnlyWithMiseOffline(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := f.linesStarting(t, "create ")[0] + " "
+	for _, want := range []string{
+		"--mount type=bind,src=" + filepath.Join(f.driver.RuntimeRoot, "mise") + ",dst=/usr/local/share/mise,readonly ",
+		"--mount type=bind,src=" + filepath.Join(f.driver.RuntimeRoot, "config") + ",dst=/etc/mise,readonly ",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create lacks %q: %s", want, create)
+		}
+	}
+	config, err := os.ReadFile(filepath.Join(f.driver.RuntimeRoot, "config", "config.toml"))
+	if err != nil || !strings.Contains(string(config), "[settings]\nprefer_offline = true\n") {
+		t.Fatalf("mise's system config %q %v", config, err)
+	}
+
+	if err := f.driver.StartRunner(ctx, box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: runnerTree, ClaudeCodeVersion: "2.1.337"}); err != nil {
+		t.Fatal(err)
+	}
+	start := f.linesStarting(t, "exec -d ")[0]
+	if !strings.Contains(start, `mkdir -p "$HOME/.cache/mise" && cp -R /usr/local/share/mise/versions/. "$HOME/.cache/mise/"`) {
+		t.Fatalf("the runner's start does not copy the version lists into mise's cache: %s", start)
+	}
+}
+
+func TestAMissingRuntimeIsFilledOnceByAHelperOnTheDefaultNetwork(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	fills := f.fills(t)
+	if len(fills) != 1 {
+		t.Fatalf("fills %v", fills)
+	}
+	fill := fills[0] + " "
+	if strings.Contains(fill, "--network") {
+		t.Errorf("the fill is not on Docker's default network: %s", fill)
+	}
+	if strings.Count(fill, "--mount ") != 2 ||
+		!strings.Contains(fill, "--mount type=bind,src="+filepath.Join(f.driver.RuntimeRoot, "filling", "fill-")) ||
+		!strings.Contains(fill, ",dst=/usr/local/share/mise ") ||
+		!strings.Contains(fill, "--mount type=bind,src="+filepath.Join(f.driver.RuntimeRoot, "mise", "installs")+",dst=/opt/symphony/installed,readonly ") {
+		t.Errorf("the fill mounts more than the runtime cache: %s", fill)
+	}
+	if !strings.Contains(fill, " --entrypoint mise ghcr.io/tonypine/symphony-run:abc install --shared /usr/local/share/mise/installs node@24 ") {
+		t.Errorf("the fill does not install node@24 with the run's image: %s", fill)
+	}
+	for _, leak := range []string{"PROXY", "CLAUDE", "DATABASE_URL", "/work", "/run/symphony", "/cache/"} {
+		if strings.Contains(fill, leak) {
+			t.Errorf("the fill sees %q: %s", leak, fill)
+		}
+	}
+	if fills[0] != f.linesStarting(t, "run ")[0] || indexOf(f.commandLines(t), fills[0]) > indexOf(f.commandLines(t), f.linesStarting(t, "create ")[0]) {
+		t.Error("the fill ran after the sandbox was made")
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.RuntimeRoot, "mise", "installs", "node", "24.0")); err != nil {
+		t.Errorf("node 24 is not in the cache: %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(f.driver.RuntimeRoot, "mise", "installs", "node", "24")); err != nil || link != "./24.0" {
+		t.Errorf("node's 24 link %q %v", link, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.RuntimeRoot, "mise", "versions", "node", "remote_versions-fake.msgpack.z")); err != nil {
+		t.Errorf("node's version list is not in the cache: %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(f.driver.RuntimeRoot, "filling")); len(entries) != 0 {
+		t.Errorf("a fill's folder is left: %v", entries)
+	}
+
+	// A runtime in the cache costs no container.
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if fills := f.fills(t); len(fills) != 1 {
+		t.Fatalf("a cached runtime was filled again: %v", fills)
+	}
+}
+
+func indexOf(lines []string, line string) int {
+	for i, candidate := range lines {
+		if candidate == line {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestTwoStartsNeedingTheSameRuntimeFillItOnce(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_FILL_SECONDS", "0.3")
+	var wait sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			errs[i] = f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{"node": "24"})
+		}(i)
+	}
+	wait.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fills := f.fills(t); len(fills) != 1 {
+		t.Fatalf("fills %v", fills)
+	}
+}
+
+func TestAFailedFillFailsTheStartAndCountsNothingInstalled(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_FILL_FAILS", "mise ERROR Failed to install core:node@24: no such version")
+	_, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err == nil || err.Error() != "could not install node 24 for runs: mise ERROR Failed to install core:node@24: no such version" {
+		t.Fatalf("err %v", err)
+	}
+	if creates := f.linesStarting(t, "create "); len(creates) != 0 {
+		t.Fatalf("a sandbox was made without its runtimes: %v", creates)
+	}
+	for _, folder := range []string{"mise/installs", "filling", "filled"} {
+		if entries, _ := os.ReadDir(filepath.Join(f.driver.RuntimeRoot, folder)); len(entries) != 0 {
+			t.Errorf("%s holds %v after a failed fill", folder, entries)
+		}
+	}
+
+	// The next start tries again.
+	t.Setenv("FAKE_FILL_FAILS", "")
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if fills := f.fills(t); len(fills) != 2 {
+		t.Fatalf("fills %v", fills)
+	}
+}
+
+func TestAFailedFillsReasonIsTheEndOfItsOutput(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_FILL_FAILS", strings.Repeat("x", 5000)+"the end")
+	err := f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{"node": "24"})
+	if err == nil || !strings.HasSuffix(err.Error(), "the end") || len(err.Error()) > maxFillOutput+100 {
+		t.Fatalf("err of %d bytes: %.100v", len(err.Error()), err)
+	}
+}
+
+func TestAnotherVersionOfAToolIsFilledWithTheVersionsFilledBefore(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	image := "ghcr.io/tonypine/symphony-run:abc"
+	for _, version := range []string{"24", "22"} {
+		if err := f.driver.fillRuntimes(ctx, image, map[string]string{"node": version}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fills := f.fills(t)
+	if len(fills) != 2 || !strings.HasSuffix(fills[1], " node@24 node@22") {
+		t.Fatalf("fills %v", fills)
+	}
+	for _, version := range []string{"24.0", "22.0"} {
+		if _, err := os.Stat(filepath.Join(f.driver.RuntimeRoot, "mise", "installs", "node", version)); err != nil {
+			t.Errorf("node %s: %v", version, err)
+		}
+	}
+}
+
+func TestARuntimeThatIsNotOneArgumentIsRefused(t *testing.T) {
+	f := setup(t)
+	for _, runtime := range [][2]string{{"-node", "24"}, {"node", "--force"}, {"no de", "24"}, {"node", ""}, {"node", "24\n"}} {
+		name, version := runtime[0], runtime[1]
+		err := f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{name: version})
+		if err == nil || !strings.Contains(err.Error(), "is not a runtime mise installs") {
+			t.Errorf("%s@%s: %v", name, version, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); err == nil {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+}
+
+func TestCreateDeclinesASandboxMadeBeforeTheRuntimeCacheWasMounted(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "no-runtimes-mount-symphony-sbx-formbricks-SY-1"), nil, 0o644)
+	_, err := f.driver.Create(ctx, parsedSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "made before the runtime cache was mounted") {
+		t.Fatalf("err %v", err)
+	}
+}

@@ -10,7 +10,8 @@
 // The run image holds base tools only (images/run/Dockerfile), never the runner: the agent's runner
 // cache (runnerrelease), a release per tree fetched from Symphony, is mounted read-only at
 // /opt/symphony/runners, so a container made for one run starts the runner of the next run's tree
-// too. The run image is private: the host pulls it itself (images.go, with the credential Symphony
+// too. The repositories' runtimes are installed once per host into its runtime cache (runtimes.go),
+// before the sandbox starts, and mounted read-only as mise's shared installs. The run image is private: the host pulls it itself (images.go, with the credential Symphony
 // hands over for that pull) before it makes a container, which never pulls. The container's own
 // process only keeps it up; each run's runner is started in it with
 // `docker exec -d -e NAME …`, its tree's bin/ first on the PATH, the values in the docker client's
@@ -53,6 +54,9 @@ type Driver struct {
 	// RunnerRoot is the agent's runner cache (runnerrelease.Cache), mounted read-only at
 	// /opt/symphony/runners in every sandbox.
 	RunnerRoot string
+	// RuntimeRoot is the host's runtime cache (runtimes.go): the repositories' runtimes, installed
+	// once per host, mounted read-only in every sandbox as mise's shared installs.
+	RuntimeRoot string
 	// Firewall is the host's iptables, which fences each sandbox network in.
 	Firewall string
 	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
@@ -75,6 +79,9 @@ type Driver struct {
 
 	platformMu sync.Mutex
 	platform   string
+
+	runtimeMu    sync.Mutex
+	runtimeLocks map[string]chan struct{}
 
 	agentMu        sync.Mutex
 	androidReason  string
@@ -104,6 +111,7 @@ func New(proxy *egress.Proxy) *Driver {
 		CacheRoot:   "/var/cache/symphony",
 		ProxyPort:   3128,
 		RunnerRoot:  "/var/cache/symphony-runners",
+		RuntimeRoot: "/var/cache/symphony-runtimes",
 		Firewall:    "iptables",
 		AdapterRoot: "/var/cache/symphony-adapters",
 		KVMDevice:   "/dev/kvm",
@@ -136,6 +144,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if _, err := exec.LookPath(d.Firewall); err != nil {
 		return box, fmt.Errorf("no firewall (%s) to fence the sandbox's network in: %w", d.Firewall, err)
 	}
+	// The run's runtimes are in the host's cache before its sandbox starts: the sandbox cannot
+	// download them.
+	if err := d.fillRuntimes(ctx, spec.Image, spec.Manifest.Toolchain.Runtimes); err != nil {
+		return box, err
+	}
 	container, err := d.inspect(ctx, ticket)
 	if err != nil {
 		return box, err
@@ -143,6 +156,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	reused := container != nil
 	if reused && !container.mounts(runnersDir) {
 		return box, fmt.Errorf("sandbox %s was made before the runner cache was mounted in sandboxes: remove it, and its next run makes it again", ticket)
+	}
+	if reused && !container.mounts(miseSharedDir) {
+		return box, fmt.Errorf("sandbox %s was made before the runtime cache was mounted in sandboxes: remove it, and its next run makes it again", ticket)
 	}
 	proxyAddress, err := d.listen(ctx, ticket, container == nil)
 	if err != nil {
@@ -310,6 +326,11 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		return err
 	}
 	args = append(args, "--mount", "type=bind,src="+d.RunnerRoot+",dst="+runnersDir+",readonly")
+	runtimeCache, err := d.prepareRuntimeCache()
+	if err != nil {
+		return err
+	}
+	args = append(args, d.runtimeMountArgs(runtimeCache)...)
 	args = append(args, d.kvmArgs()...)
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
@@ -323,7 +344,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
-	_, err := run(ctx, nil, nil, args...)
+	_, err = run(ctx, nil, nil, args...)
 	return err
 }
 
@@ -384,11 +405,14 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	return nil
 }
 
-// runnerScript puts the release's bin/ ($1), then Claude Code's ($2), first on the image's PATH, so
+// runnerScript copies the runtime cache's version lists into the sandbox user's mise cache
+// (runtimes.go: mise then resolves the run's runtime versions to the ones the host installed,
+// offline), puts the release's bin/ ($1), then Claude Code's ($2), first on the image's PATH, so
 // symphony_runner and claude are on it for the runner and what it starts (the image holds no Claude
 // Code), turns Claude Code's own updater off (the version is Symphony's pin, read-only), and runs
 // the runner with the rest of the arguments.
-const runnerScript = `release="$1"; claude="$2"; shift 2; PATH="$release/bin:$claude/bin:$PATH"; DISABLE_AUTOUPDATER=1; export PATH DISABLE_AUTOUPDATER; exec symphony_runner "$@"`
+const runnerScript = `mkdir -p "$HOME/.cache/mise" && cp -R ` + miseSharedDir + `/versions/. "$HOME/.cache/mise/" 2>/dev/null; ` +
+	`release="$1"; claude="$2"; shift 2; PATH="$release/bin:$claude/bin:$PATH"; DISABLE_AUTOUPDATER=1; export PATH DISABLE_AUTOUPDATER; exec symphony_runner "$@"`
 
 // PruneImages removes the run images (RunImageRepository) no container uses and keep does not name:
 // a host keeps only the images its sandboxes run.

@@ -43,8 +43,9 @@ case "$1 $2" in
   status=$(cat "$state/container-$last")
   health=""
   [ -f "$state/health-$last" ] && health=$(printf ',"Health":{"Status":"%s"}' "$(cat "$state/health-$last")")
-  mounts='{"Destination":"/opt/symphony/runners"}'
-  [ -f "$state/no-runners-mount-$last" ] && mounts=''
+  mounts='{"Destination":"/opt/symphony/runners"},{"Destination":"/usr/local/share/mise"}'
+  [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
+  [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
   printf '[{"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
@@ -77,6 +78,26 @@ rm)
   done
   exit 0 ;;
 run)
+  case "$*" in *" install --shared "*)
+    # A runtime fill: with $FAKE_FILL_FAILS it fails saying so; else, after $FAKE_FILL_SECONDS, it
+    # installs each name@version as installs/<name>/<version>.0 (and the link <version>) in the
+    # folder mounted at /usr/local/share/mise and leaves a version list in its cache.
+    [ -n "$FAKE_FILL_SECONDS" ] && sleep "$FAKE_FILL_SECONDS"
+    fresh=""
+    for argument; do case "$argument" in *",dst=/usr/local/share/mise") fresh="${argument#type=bind,src=}"; fresh="${fresh%,dst=/usr/local/share/mise}" ;; esac; done
+    [ -n "$FAKE_FILL_FAILS" ] && { mkdir -p "$fresh/installs/half"; echo "$FAKE_FILL_FAILS" >&2; exit 1; }
+    after=""
+    for argument; do
+      if [ -n "$after" ]; then
+        name="${argument%@*}"; version="${argument##*@}"
+        mkdir -p "$fresh/installs/$name/$version.0" "$fresh/cache/$name"
+        ln -sfn "./$version.0" "$fresh/installs/$name/$version"
+        echo "$version.0" >> "$fresh/cache/$name/remote_versions-fake.msgpack.z"
+      fi
+      [ "$argument" = "/usr/local/share/mise/installs" ] && after=1
+    done
+    exit 0 ;;
+  esac
   [ -n "$FAKE_RUN_FAILS" ] && { echo "docker: Error response from daemon: $FAKE_RUN_FAILS" >&2; exit 125; }
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
@@ -172,6 +193,7 @@ func setup(t *testing.T) fixture {
 	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
 	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
 	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
+	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")

@@ -323,7 +323,7 @@ only, nothing written to disk. Without the image and without a credential the di
 credential`). When ghcr refuses the credential (unauthorized, denied) the agent tells Symphony
 (`POST /agent/image_pull_credential/refused`), which marks it refused, hands it out no more and holds
 the runs that need a pull (`Image pull credential refused`, shown as Refused in the Mac app) until a
-person replaces it; the replacement runs a dispatch cycle at once. The runner cache is mounted read-only at `/opt/symphony/runners`, the
+person replaces it; the replacement runs a dispatch cycle at once. The repository's runtimes (the manifest's toolchain `runtimes`) are installed once per host into its runtime cache before a sandbox starts, since the egress proxy reaches no runtime download host: a short-lived helper container from the run image, on Docker's default network with only the cache mounted, runs `mise install`, one fill per tool at a time, merged into the cache only when it succeeds; a failed fill fails the run's start (`could not install <name> <version> for runs: …`). Every sandbox mounts the cache read-only as mise's shared installs at `/usr/local/share/mise` and a mise system config at `/etc/mise` (`prefer_offline`), and the runner's start copies the cache's version lists into mise's cache, so `mise install` and `mise exec` find the versions offline (`host_agent/internal/sandbox/docker/runtimes.go`). The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
