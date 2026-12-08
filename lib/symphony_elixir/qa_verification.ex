@@ -117,7 +117,8 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.Report
+  alias SymphonyElixir.QaAgent.{Report, Verdict}
+  alias SymphonyElixir.RemoteRuns.QaPass
   alias SymphonyElixir.TicketEvents.VerdictFacts
 
   @verdict_kind "qa"
@@ -462,6 +463,24 @@ defmodule SymphonyElixir.QaVerification do
     job = agent_job(issue, workspace, opts, settings, head, playbooks, proofs)
     checks = QaPreCheck.report_checks(proofs)
 
+    if QaPass.on_host?(issue, opts),
+      do: QaPass.dispatch(issue, job, host_pass(job, playbooks, checks), opts),
+      else: run_here(issue, job, opts, settings, head, playbooks, checks)
+  end
+
+  # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec.
+  defp host_pass(job, playbooks, checks) do
+    %{
+      head: job.sha,
+      pr_url: job.pr_url,
+      playbooks: playbook_kinds(playbooks),
+      environments: environments(playbooks),
+      checks: checks,
+      unprovable: job.unprovable
+    }
+  end
+
+  defp run_here(issue, job, opts, settings, head, playbooks, checks) do
     case Keyword.get(opts, :qa_agent, QaAgent).run(job, settings, opts) do
       {:ok, %{result: result, tokens: tokens}} ->
         outcome = result |> run_outcome(tokens, playbooks) |> Map.put(:checks, checks) |> settle_unprovable(job.unprovable)
@@ -471,6 +490,46 @@ defmodule SymphonyElixir.QaVerification do
         agent_error(issue, opts, settings, head, reason, tokens, checks, playbooks)
     end
   end
+
+  @doc """
+  Applies the end of a QA pass that ran on a host (`SymphonyElixir.RemoteRuns.QaPass`) to `issue`,
+  as a pass on this Mac is applied: `pass` is the context the guards read before its dispatch
+  (`t:SymphonyElixir.RemoteRuns.RunSpec.qa/0`) and `pass_end` what the run reported: the `verdict`
+  its agent recorded with `qa_verdict` (string keys, as the tool took it; nil without one), the
+  `gaps` (tools its adapters do not offer, never findings), whether an app started
+  (`app_started`, which a `scope: none` pass rests on), the run's `error`, and the `files` of its
+  evidence (each evidence path its steps may name, to the artifact Symphony keeps). A run that
+  ended without a verdict, or with one the tool would refuse, is a block naming why. `opts` are
+  `run/3`'s, with `repo_key` and the run's `run_id`.
+  """
+  @spec apply_host_pass(Issue.t(), map(), map(), keyword()) :: :ok | {:error, term()}
+  def apply_host_pass(%Issue{} = issue, pass, pass_end, opts) do
+    settings = Keyword.fetch!(opts, :settings)
+    opts = Keyword.put(opts, :pr_url, pass.pr_url)
+    extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps}
+
+    case Verdict.from_map(pass_end.verdict) do
+      {:ok, result} ->
+        started = pass_end.app_started
+
+        outcome =
+          result
+          |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, app_check: %{built: started, launched: started, checked: started}})
+          |> run_outcome(nil, [])
+          |> Map.merge(extra)
+          |> settle_unprovable(pass.unprovable)
+
+        apply_outcome(issue, opts, settings, pass.head, outcome)
+
+      {:error, reason} ->
+        cause = "the QA run on its host ended without a verdict: #{host_pass_error(pass_end.verdict, reason, pass_end.error)}"
+        blocked(issue, opts, settings, pass.head, blocked_outcome(cause, extra))
+    end
+  end
+
+  defp host_pass_error(nil, _reason, error) when is_binary(error), do: error
+  defp host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"
+  defp host_pass_error(_verdict, reason, _error), do: "the recorded verdict is not one: " <> Verdict.describe_error(reason)
 
   # An agent that could not run at all: a usage limit, or a model API it could not reach, holds the
   # run instead of applying a verdict (SPEC §8.4.1). The QA run records no verdict, writes no report

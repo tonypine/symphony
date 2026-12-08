@@ -240,7 +240,7 @@ func (p *adapterProcess) Stop() error {
 	return nil
 }
 
-// serveAgentSocket has the ticket's agent socket answer UI sessions, once.
+// serveAgentSocket has the ticket's agent socket answer UI sessions and app services, once.
 func (d *Driver) serveAgentSocket(ticket string) error {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
@@ -253,6 +253,7 @@ func (d *Driver) serveAgentSocket(ticket string) error {
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
+		Services: appServices{ticket: ticket},
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
 		return fmt.Errorf("the agent socket: %w", err)

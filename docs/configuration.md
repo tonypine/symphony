@@ -1488,6 +1488,15 @@ The QA agent's settings: the agent the `QA` state runs on a green PR head (see
 The block keeps its name from the retired `Auto Review` state, which bundled the CI wait, a QA pass
 and the acceptance gate; that state and the gate are gone.
 
+A repository whose manifest (`.symphony/manifest.yml`) has a product with an app environment
+(`products[].app`) has its QA pass run on a host: Symphony runs the pass's guards, then sends it
+to a host the manifest's placement allows, and applies the verdict when the run ends. These
+settings still shape the pass (its playbooks, its agent's turns). The products' `app.services`
+(names of the manifest's `services`, such as `postgres` or `redis`) start as containers beside the
+run's sandbox on a Linux host, each reachable at its name and port: `postgres:5432` with no
+password, its image the service's `version` as a tag (`latest` when none). A macOS host starts
+none, so a product that needs them is reported as an environment fault there.
+
 ```yaml
 auto_review:
   max_turns: 20

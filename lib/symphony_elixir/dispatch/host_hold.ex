@@ -3,16 +3,19 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   The dispatch gate of a run that goes to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`):
   a ticket whose next run is of a kind Symphony sends to a host (`SymphonyElixir.RunKind.host_kinds/0`)
   is held while its repository has no manifest (`:no_manifest`), while no enrolled host takes the
-  manifest's kind (`:no_linux_host`, `:no_macos_host`) and while every such host is full
-  (`:no_free_slot`). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
-  "No host for linux", "Host full". A run of any other kind starts on the Mac and is never held here.
+  manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
+  needs (`:no_capable_host`, such as the Android emulator of a QA pass) and while every such host is
+  full (`:no_free_slot`). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
+  "No host for linux", "No host with android-emulator", "Host full". A run of any other kind starts
+  on the Mac and is never held here, and so does a QA pass that does not go to a host
+  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
   """
 
   alias SymphonyElixir.{Config, RunKind}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement}
 
-  @type gate :: :no_manifest | :no_linux_host | :no_macos_host | :no_free_slot
+  @type gate :: :no_manifest | :no_linux_host | :no_macos_host | :no_capable_host | :no_free_slot
 
   @doc """
   Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
@@ -28,8 +31,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
     with [_ | _] <- host_kinds,
          true <- is_binary(repo_key),
          settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0),
-         true <- RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings) in host_kinds,
-         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, Keyword.take(opts, [:base_commit])) do
+         kind = RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings),
+         true <- kind in host_kinds,
+         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [kind: kind] ++ Keyword.take(opts, [:base_commit])) do
       line(hold)
     else
       _goes -> nil
@@ -39,5 +43,6 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line(:no_manifest), do: {"its repository has no .symphony/manifest.yml", :no_manifest}
   defp line({:no_host, :linux}), do: {"no enrolled host takes linux runs", :no_linux_host}
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
+  defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
 end

@@ -39,10 +39,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   alias SymphonyElixir.{CiWait, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
-  alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun}
+  alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun, QaPass}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
 
   @handoff_step "handoff"
+  @qa_kinds [:qa, "qa"]
+
+  defguardp ticket?(repo_key, issue_id) when is_binary(repo_key) and is_binary(issue_id)
   @types ~w(run.dispatched run.finished run.awaiting run.decided)
   # A Linear failure that names no reset is tried again after this long.
   @linear_retry_ms 60_000
@@ -69,7 +72,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   The run `run_id` of `spec` (as kept, `SymphonyElixir.RemoteRuns.RunSpec.encode/1`) ended with the
   `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A pull
   request's run (its `subject`) has its end applied to the pull request, with no ticket move
-  (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`). A spec that names no ticket decides nothing.
+  (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`), and a QA run its verdict to its ticket
+  (`SymphonyElixir.RemoteRuns.QaPass.apply_end/4`). A spec that names no ticket decides nothing.
   """
   @spec start(String.t(), map() | nil, map(), keyword()) :: :ok
   def start(run_id, spec, payload, opts \\ []) do
@@ -77,7 +81,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       %{subject: %{type: "pull_request"}} ->
         in_task(fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
 
-      %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(repo_key) and is_binary(issue_id) ->
+      %{kind: kind, ticket: %{repo_key: repo, issue_id: issue}} when kind in @qa_kinds and ticket?(repo, issue) ->
+        in_task(fn -> QaPass.apply_end(run_id, spec, payload, Keyword.take(opts, [:settings, :fetch_issue])) end, opts)
+
+      %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when ticket?(repo_key, issue_id) ->
         handed_off = ends_on_handoff?(spec)
         finished = %{run_id: run_id, repo_key: repo_key, issue_id: issue_id, handed_off: handed_off, payload: payload}
 

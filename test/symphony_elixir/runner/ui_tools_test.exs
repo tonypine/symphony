@@ -461,10 +461,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert reason =~ "relay_gone"
   end
 
-  test "a product whose services the runner cannot start, or a desktop app with secrets, is refused with an environment fault", context do
+  test "a product whose services the host could not start, or a desktop app with secrets, is refused with an environment fault", context do
     database = web("Database", app: %App{services: ["postgres"]}, ui: nil)
-    state = new_state(context, [database, web("Web", app: %App{needs: ["Database"]})], %{"Web" => fixture(context)})
-    fault = %{"environment_fault" => %{"detail" => "app.services are not started by the runner yet: Database (postgres)"}}
+    products = [database, web("Web", app: %App{needs: ["Database"]})]
+
+    # The host started them: the products that need them start.
+    state = new_state(context, products, %{"Web" => fixture(context)})
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    assert_received {:opened, "Web"}
+
+    state = new_state(context, products, %{"Web" => fixture(context)}, services_fault: "app.services need a Linux host")
+    fault = %{"environment_fault" => %{"detail" => "Database (postgres) need app.services the host did not start: app.services need a Linux host"}}
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     {^fault, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
     refute_received {:opened, "Web"}

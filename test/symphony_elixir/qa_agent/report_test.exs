@@ -126,6 +126,14 @@ defmodule SymphonyElixir.QaAgent.ReportTest do
       assert headings(Report.render(given)) == ["## Symphony QA Report", "### Steps", "### Findings"]
     end
 
+    test "a host pass's gaps are listed apart from the findings, never as failures" do
+      gaps = [%{tool: "ui_drag", adapter: "web-playwright", reason: "no drag in this adapter"}]
+      body = Report.render(outcome(%{findings: [@description], gaps: gaps}))
+
+      assert body =~ "### Gaps (not failures)\n\n- `ui_drag` on web-playwright: no drag in this adapter\n"
+      assert headings(body) == ["## Symphony QA Report", "### Findings", "### Gaps (not failures)"]
+    end
+
     test "the report's findings and screenshots are the pass's finding events, as the Director's timeline reads them" do
       events = fixture()
       body = Report.render(Map.merge(outcome(), %{events: events, run_id: @second, links: links([@list_shot, @added_shot, @reopened_shot])}))

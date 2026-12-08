@@ -73,6 +73,27 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == pushed
   end
 
+  test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "change.txt"), "first\n")
+    commit!(seed, "first")
+    first = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    File.write!(Path.join(seed, "change.txt"), "second\n")
+    commit!(seed, "second")
+    second = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    runner = recording_runner(start_recording())
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+
+    assert Prepare.run(Map.put(spec, "qa", %{"head" => first}), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == first
+    assert workspace |> git!(["rev-parse", "--abbrev-ref", "HEAD"]) |> String.trim() == "tp-1-change"
+
+    # The sandbox already holds the branch, at another commit: the pass's head wins.
+    assert Prepare.run(Map.put(spec, "qa", %{"head" => second}), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == second
+  end
+
   test "a clone that fails answers the clone step and hides the run token", %{spec: spec, root: root, server: server} do
     spec = put_in(spec, ["repo", "git_url"], Path.join(root, "missing-#{@run_token}.git"))
 

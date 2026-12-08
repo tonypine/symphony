@@ -27,8 +27,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
-  why, before anything starts: `app.services` (not started by the runner yet), or `app.secrets` on
-  a desktop app (`symphony-desktop` holds no secret).
+  why, before anything starts: `app.services` the host could not start (`services_fault`, the
+  words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
+  (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
+  each at its name.
   """
 
   alias SymphonyElixir.RepoManifest
@@ -98,6 +100,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
+            services_fault: nil,
             head_tree: nil,
             call_timeout_ms: @call_timeout_ms,
             wait_poll_ms: @wait_poll_ms,
@@ -117,8 +120,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `wait_poll_ms` and `app_options` (more options for
-  `AppEnvironment.start/2`). The evidence directory is made here, before any adapter writes to it.
+  default), `call_timeout_ms`, `wait_poll_ms`, `app_options` (more options for
+  `AppEnvironment.start/2`) and `services_fault` (why the host could not start the run's
+  `app.services`, nil when it did or there were none). The evidence directory is made here, before any adapter writes to it.
   """
   @spec new(keyword()) :: t()
   def new(options) do
@@ -136,6 +140,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
+      services_fault: Keyword.get(options, :services_fault),
       head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms)
@@ -393,7 +398,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
-         :ok <- refusal(product, products),
+         :ok <- refusal(product, products, state.services_fault),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       {:ok, %{state | environments: Map.put(state.environments, product.name, environment)}}
     else
@@ -405,13 +410,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # What the pass cannot give a product, asked of the product and of those its app needs.
-  defp refusal(product, products) do
+  defp refusal(product, products, services_fault) do
     with_services = Enum.filter(products, &(&1.app && &1.app.services != []))
 
     cond do
-      with_services != [] ->
+      with_services != [] and services_fault != nil ->
         names = Enum.map_join(with_services, ", ", &"#{&1.name} (#{Enum.join(&1.app.services, ", ")})")
-        {:refused, "app.services are not started by the runner yet: #{names}"}
+        {:refused, "#{names} need app.services the host did not start: #{services_fault}"}
 
       (AppEnvironment.desktop_app?(product) and product.app) && product.app.secrets != [] ->
         {:refused, "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}

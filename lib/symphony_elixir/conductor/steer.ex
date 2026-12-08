@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Conductor.Steer do
   require Logger
 
   alias SymphonyElixir.Conductor.Tree
-  alias SymphonyElixir.{Config, PromptSafety, RunKind, TicketEvents}
+  alias SymphonyElixir.{Config, PromptSafety, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.Control
 
   @table :symphony_conductor_steer
@@ -89,10 +89,13 @@ defmodule SymphonyElixir.Conductor.Steer do
     end
   end
 
-  # A ticket's or a pull request's run of a coding kind runs on a host.
-  defp host_run?(run) do
-    kind = run |> Map.get(:run_profile) |> profile_field(:kind)
-    kind in Enum.map(RunKind.host_kinds(), &Atom.to_string/1)
+  # A ticket's or a pull request's run of a coding kind runs on a host; a QA run does once Symphony
+  # dispatched it to one, which kept its spec (`SymphonyElixir.RemoteRuns.Dispatcher`).
+  defp host_run?(%{run_id: run_id} = run) do
+    case run |> Map.get(:run_profile) |> profile_field(:kind) do
+      "qa" -> is_map(RunStore.get_run_spec(run_id))
+      kind -> kind in Enum.map(RunKind.coding_kinds(), &Atom.to_string/1)
+    end
   end
 
   defp claude_run?(run), do: run |> Map.get(:run_profile) |> profile_field(:harness) == "claude"

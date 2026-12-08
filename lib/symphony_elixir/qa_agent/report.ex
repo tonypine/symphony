@@ -56,6 +56,9 @@ defmodule SymphonyElixir.QaAgent.Report do
   (`SymphonyElixir.TicketEvents.findings/1`), each with its state and its files linked. Where the
   pass recorded none (a block, an older pass), `:steps` and `:findings` are rendered as given.
 
+  A pass on a host also passes `:gaps`, what its UI adapters could not do (`%{tool, adapter,
+  reason}`), rendered as a `### Gaps` section apart from the findings: a gap is never a failure.
+
   The epic review (`SymphonyElixir.EpicReview`) also passes `:checks`, its deterministic
   pre-checks as `%{name: atom, status: :ok | :attention, detail: String.t()}`, and so does the QA
   state's pass, with one `%{name: String.t(), status: :proved, detail: String.t()}` per
@@ -74,6 +77,7 @@ defmodule SymphonyElixir.QaAgent.Report do
       checks_block(Map.get(outcome, :checks, [])),
       steps_block(steps(outcome)),
       findings_block(findings(outcome)),
+      gaps_block(Map.get(outcome, :gaps, [])),
       filed_block(Map.get(outcome, :filed, [])),
       "_Symphony rewrites this comment on every QA pass._"
     ]
@@ -313,6 +317,15 @@ defmodule SymphonyElixir.QaAgent.Report do
 
   defp findings_block([]), do: nil
   defp findings_block(findings), do: Enum.join(["### Findings", "" | Enum.map(findings, &("- " <> &1))], "\n") <> "\n"
+
+  # What the pass's UI adapters could not do (`SymphonyElixir.Runner.UiTools`): never a finding and
+  # never a failure, so they are listed apart.
+  defp gaps_block([]), do: nil
+
+  defp gaps_block(gaps) do
+    lines = Enum.map(gaps, &"- `#{&1.tool}` on #{&1.adapter}: #{&1.reason}")
+    Enum.join(["### Gaps (not failures)", "" | lines], "\n") <> "\n"
+  end
 
   defp filed_block([]), do: nil
 

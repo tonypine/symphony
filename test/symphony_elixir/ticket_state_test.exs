@@ -990,7 +990,7 @@ defmodule SymphonyElixir.TicketStateTest do
       qa = event("run.ended", %{run_id: "run-1", run_kind: "qa", exit: "normal"}, at: at(1))
       note = event("note", %{text: "after"}, at: at(3))
 
-      for kind <- SymphonyElixir.RunKind.host_kinds() do
+      for kind <- SymphonyElixir.RunKind.coding_kinds() do
         coding = event("run.ended", %{run_id: "run-2", run_kind: Atom.to_string(kind), exit: "handoff"}, at: at(2))
         assert TicketState.events_since_coding_run_in([qa, coding, note]) == [note], "#{kind} ends the change"
       end

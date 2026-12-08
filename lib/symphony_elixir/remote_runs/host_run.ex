@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RemoteRuns.HostRun do
   @moduledoc """
-  A coding run (`SymphonyElixir.RunKind.host_kinds/0`) as the orchestrator's agent task holds it: the
+  A run of a kind that goes to a host (`SymphonyElixir.RunKind.host_kinds/0`) as the orchestrator's agent task holds it: the
   task sends the run to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`), under
   the run id the orchestrator recorded, and waits for the run's end, so the run keeps its place among
   the running while it works on its host. A Stop of the ticket ends the task and stops the run on its
@@ -9,6 +9,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   The spec carries the run's first-turn prompt (`SymphonyElixir.FirstTurnPrompt`), the one a run on
   this Mac would open with, and the ticket's plan as the Conductor last wrote it
   (`SymphonyElixir.TicketPlan.current/1`).
+
+  A QA pass (`SymphonyElixir.RemoteRuns.QaPass`) brings its own prompt (`host_prompt`), its pass
+  context (`qa`), its steps (`qa_steps`) and the branch the clone keeps its head on (`branch`).
 
   A pull request's run (`prompt_mode: :pr`, `SymphonyElixir.PrRun`) goes the same way with the pull
   request as its subject (`SymphonyElixir.RemoteRuns.RunSpec`): it works on the pull request's head
@@ -48,7 +51,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @doc """
   Sends `issue`'s run to a host and waits for its end (see the moduledoc). `opts` are the agent
   run's: `run_id`, `repo_key`, `settings` and `run_profile` are required, and so is `subject` for a
-  pull request's run (`pull_request_run?/1`); every other option goes to the prompt
+  pull request's run (`pull_request_run?/1`); `host_prompt`, `qa`, `qa_steps` and `branch` are a QA
+  pass's (see the moduledoc); every other option goes to the prompt
   (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
   `dispatcher/0`. `recipient` is the orchestrator, told of the run's
   host; the wait ends with it.
@@ -65,8 +69,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     # The run's messages are read now and recorded as read only once a host has the run: a dispatch
     # that fails leaves them for the next run.
     messages = messages(issue, run_id, opts)
-    prompt = prompt(issue, Keyword.put(opts, :messages, messages))
-    dispatch_opts = [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile)] ++ subject_opts(issue, opts)
+    prompt = Keyword.get_lazy(opts, :host_prompt, fn -> prompt(issue, Keyword.put(opts, :messages, messages)) end)
+    dispatch_opts = [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile)] ++ subject_opts(issue, opts) ++ qa_opts(opts)
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
@@ -136,6 +140,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     else
       [plan: TicketPlan.current(issue.id)]
     end
+  end
+
+  defp qa_opts(opts) do
+    if Keyword.has_key?(opts, :qa), do: Keyword.take(opts, [:qa, :qa_steps, :branch]), else: []
   end
 
   # The runner starts its agent as the kind's `runs.<kind>` entry says: harness, model and effort.

@@ -94,10 +94,13 @@ defmodule SymphonyElixir.RunKind do
   @doc """
   The run kinds Symphony sends to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`) rather
   than running them on the Mac: the coding kinds (Implementation, Rework, CI Fix and Review
-  Feedback), whose runner walks their step list there.
+  Feedback), whose runner walks their step list there, and QA, whose pass goes to a host when its
+  repository's manifest has a product with an app environment
+  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`): its guards run here first
+  (`SymphonyElixir.QaVerification`), and any other QA pass runs on the Mac.
   """
   @spec host_kinds() :: [t()]
-  def host_kinds, do: @coding_kinds
+  def host_kinds, do: @coding_kinds ++ [:qa]
 
   @doc """
   A one-line label for a run's profile, as the dashboards show it: `kind · model · effort`.

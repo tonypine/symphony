@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Runner.Prepare do
        (`SymphonyElixir.RemoteRuns.GitEndpoint`), or `git fetch` when the sandbox already holds
        the clone (a run of the ticket that was stopped);
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
-       kept), else origin's, else a new one at `repo.base_commit`;
+       kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
+       to the head its pass verifies (`qa.head`), whatever the sandbox held;
     3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
        tokens;
@@ -41,7 +42,7 @@ defmodule SymphonyElixir.Runner.Prepare do
     toolchain = toolchain(spec["manifest"])
 
     with :ok <- clone_or_fetch(git, spec["repo"], workspace),
-         :ok <- check_out(git, spec["repo"], workspace),
+         :ok <- check_out(git, spec["repo"], get_in(spec, ["qa", "head"]), workspace),
          :ok <- install_runtimes(toolchain, workspace, options),
          :ok <- run_commands("install", toolchain, workspace, options),
          :ok <- run_commands("prepare", toolchain, workspace, options) do
@@ -63,7 +64,10 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
-  defp check_out(git, %{"branch" => branch} = repo, workspace) do
+  defp check_out(git, %{"branch" => branch}, qa_head, workspace) when is_binary(qa_head),
+    do: git.(["checkout", "--force", "-B", branch, qa_head], workspace, "checkout")
+
+  defp check_out(git, %{"branch" => branch} = repo, nil, workspace) do
     cond do
       git.(["rev-parse", "--verify", "--quiet", "refs/heads/#{branch}"], workspace, "checkout") == :ok ->
         git.(["checkout", branch], workspace, "checkout")

@@ -5,6 +5,13 @@ defmodule SymphonyElixir.Runner.UiSessions do
   turns. Each call's evidence (pictures, trees, reports, the gap list, environment faults) is handed
   to `keep_evidence` as it is gathered. When the process ends, every app it started stops.
 
+  It also serves `qa_verdict` (`SymphonyElixir.QaAgent.Verdict`), the tool that ends the pass: a
+  verdict it can read is held, the last one the agent recorded winning, and one it cannot read
+  answers the agent why, so it fixes it in the same turn. `pass_result/1` reads what the pass came
+  to: the verdict held, the gaps the adapters met, the ids of the evidence `keep_evidence` kept and
+  whether an app was started; the runner reports it in the run's `run.finished`
+  (`SymphonyElixir.Runner.Walk`).
+
   `open_session/2` opens the session of one product's adapter, the one its manifest names
   (`ui.adapter`) or its platform's default (`SymphonyElixir.UiDriver.Registry`), at the tree the
   run spec carries (`adapters`). Both ways give the same `SymphonyElixir.UiDriver.Session`:
@@ -28,8 +35,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   use GenServer
 
+  alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.Runner.{AppEnvironment, UiTools}
+  alias SymphonyElixir.Runner.{AgentSocket, AppEnvironment, UiTools}
   alias SymphonyElixir.UiDriver.{Adapter, Registry, Session}
 
   @agent_socket "agent.sock"
@@ -37,12 +45,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @adapters_root "/opt/symphony/adapters"
   @relay_path "/run/ui-session"
   @evidence_path "/run/ui-session/evidence"
-  @relay_timeout_ms 120_000
 
   @doc """
   Starts the pass's sessions. Options: `UiTools.new/1`'s (`manifest`, `workspace`,
   `evidence_directory`, `secrets`, `toolchain`, ...), `keep_evidence` (called with each call's
-  evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root`,
+  evidence; the artifact ids it answers are the pass's evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root`,
   `agent_socket` and `pass_id` (the QA pass every relayed session request names, so the host can
   tell one pass's sessions from another's). `open_session` replaces `open_session/2` (tests).
   """
@@ -55,7 +62,21 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec call_tool(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
   def call_tool(server, name, arguments), do: GenServer.call(server, {:call_tool, name, arguments}, :infinity)
 
-  @doc "The pass's QA tools, as MCP tool specs naming its evidence directory (`UiTools.tools/1`)."
+  @typedoc """
+  What a pass came to (`pass_result/1`): the `qa_verdict` arguments it holds (nil while the agent
+  recorded none), its gaps as `%{tool, adapter, reason}`, the ids of the evidence it kept, and
+  whether an app was started.
+  """
+  @type pass_result :: %{verdict: map() | nil, gaps: [gap()], evidence: [String.t()], app_started: boolean()}
+
+  @typedoc "A tool the pass's adapter does not offer: never a finding."
+  @type gap :: %{tool: String.t(), adapter: String.t(), reason: String.t()}
+
+  @doc "What the pass came to so far (`t:pass_result/0`)."
+  @spec pass_result(GenServer.server()) :: pass_result()
+  def pass_result(server), do: GenServer.call(server, :pass_result)
+
+  @doc "The pass's QA tools and `qa_verdict`, as MCP tool specs naming its evidence directory (`UiTools.tools/1`)."
   @spec tools(GenServer.server()) :: [map()]
   def tools(server), do: GenServer.call(server, :tools)
 
@@ -75,17 +96,45 @@ defmodule SymphonyElixir.Runner.UiSessions do
     Process.flag(:trap_exit, true)
     open_session = Keyword.get(options, :open_session, &open_session(&1, options))
     tools = UiTools.new(Keyword.put(options, :open_session, open_session))
-    {:ok, %{tools: tools, keep_evidence: Keyword.get(options, :keep_evidence, fn _evidence -> :ok end)}}
+    keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
+    {:ok, %{tools: tools, keep_evidence: keep_evidence, verdict: nil, evidence: [], app_started: false}}
   end
 
   @impl true
-  def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory), state}
+  def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory) ++ [Verdict.tool_spec()], state}
+
+  def handle_call(:pass_result, _from, state) do
+    gaps = for gap <- UiTools.gaps(state.tools), do: %{tool: gap["gap"], adapter: gap["adapter"], reason: gap["reason"]}
+    {:reply, %{verdict: state.verdict, gaps: gaps, evidence: state.evidence, app_started: state.app_started}, state}
+  end
+
+  def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
+    case Verdict.from_map(arguments || %{}) do
+      {:ok, result} ->
+        next = "Symphony holds the verdict and applies it when the run ends. Stop every app you started, then end your turn."
+        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, %{state | verdict: arguments}}
+
+      {:error, reason} ->
+        detail = "The verdict was not recorded: " <> Verdict.describe_error(reason)
+        {:reply, %{"output" => Jason.encode!(%{"error" => %{"code" => "invalid_verdict", "detail" => detail}}), "success" => false}, state}
+    end
+  end
 
   def handle_call({:call_tool, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {evidence, tools} = UiTools.take_evidence(tools)
-    if evidence != [], do: state.keep_evidence.(evidence)
-    {:reply, result, %{state | tools: tools}}
+    kept = if evidence != [], do: List.wrap(state.keep_evidence.(evidence)), else: []
+    started = state.app_started or (name == "ui_start_app" and result["success"] == true and not refused?(result))
+    {:reply, result, %{state | tools: tools, evidence: state.evidence ++ kept, app_started: started}}
+  end
+
+  # A start answered with an environment fault or a gap started nothing.
+  defp refused?(%{"output" => output}) do
+    case Jason.decode(output) do
+      {:ok, %{"environment_fault" => _fault}} -> true
+      {:ok, %{"gap" => _gap}} -> true
+      _started -> false
+    end
   end
 
   @impl true
@@ -166,20 +215,12 @@ defmodule SymphonyElixir.Runner.UiSessions do
   """
   @spec fetch_evidence(Path.t(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
   def fetch_evidence(socket, pass_id, name) do
-    with {:ok, connection} <- connect_agent(socket) do
-      query = URI.encode_query(%{"pass" => pass_id, "name" => name})
-      head = "GET #{@evidence_path}?#{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    query = URI.encode_query(%{"pass" => pass_id, "name" => name})
 
-      answer =
-        with :ok <- :gen_tcp.send(connection, head), do: read_answer(connection, "")
-
-      :gen_tcp.close(connection)
-
-      case answer do
-        {:ok, 200, body} -> {:ok, body}
-        {:ok, status, body} -> {:error, {:evidence_refused, status, String.trim(body)}}
-        {:error, reason} -> {:error, reason}
-      end
+    case AgentSocket.request(socket, "GET", "#{@evidence_path}?#{query}", nil) do
+      {:ok, 200, body} -> {:ok, body}
+      {:ok, status, body} -> {:error, {:evidence_refused, status, String.trim(body)}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -194,7 +235,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec relay_connect(Path.t() | nil, map()) :: Session.connect()
   def relay_connect(socket, request) do
     fn ->
-      with {:ok, connection} <- connect_agent(socket), do: request_session(connection, request)
+      with {:ok, connection} <- AgentSocket.connect(socket), do: request_session(connection, request)
     end
   end
 
@@ -203,7 +244,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     head = "POST #{@relay_path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(body)}\r\n\r\n"
 
     with :ok <- :gen_tcp.send(connection, head <> body),
-         {:ok, 101, _rest} <- read_answer(connection, "") do
+         {:ok, 101, _rest} <- AgentSocket.read_answer(connection, "") do
       {:ok, connection}
     else
       other ->
@@ -212,48 +253,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
     end
   end
 
-  defp connect_agent(nil), do: {:error, {:agent_unreachable, "this sandbox has no host agent socket"}}
-
-  defp connect_agent(socket) do
-    case :gen_tcp.connect({:local, socket}, 0, [:binary, active: false], @relay_timeout_ms) do
-      {:ok, connection} -> {:ok, connection}
-      {:error, reason} -> {:error, {:agent_unreachable, "the host agent's socket #{socket} does not answer (#{:inet.format_error(reason)})"}}
-    end
-  end
-
   defp refusal({:ok, status, body}), do: {:error, {:relay_refused, status, String.trim(body)}}
   defp refusal({:error, reason}), do: {:error, reason}
-
-  # The status line and headers, then for a refusal its body (by Content-Length, else what came).
-  defp read_answer(connection, buffer) do
-    case :binary.split(buffer, "\r\n\r\n") do
-      [head, rest] ->
-        status = head |> String.split(" ", parts: 3) |> Enum.at(1, "0") |> Integer.parse() |> elem(0)
-        if status == 101, do: {:ok, 101, rest}, else: {:ok, status, read_body(connection, rest, content_length(head))}
-
-      [_incomplete] ->
-        case :gen_tcp.recv(connection, 0, @relay_timeout_ms) do
-          {:ok, data} -> read_answer(connection, buffer <> data)
-          {:error, reason} -> {:error, {:relay_unanswered, reason}}
-        end
-    end
-  end
-
-  defp content_length(head) do
-    case Regex.run(~r/\r\ncontent-length:\s*(\d+)/i, head) do
-      [_line, length] -> String.to_integer(length)
-      nil -> 0
-    end
-  end
-
-  defp read_body(_connection, body, length) when byte_size(body) >= length, do: body
-
-  defp read_body(connection, body, length) do
-    case :gen_tcp.recv(connection, 0, @relay_timeout_ms) do
-      {:ok, data} -> read_body(connection, body <> data, length)
-      {:error, _reason} -> body
-    end
-  end
 
   defp open_error({:environment_fault, _fault} = fault), do: fault
   defp open_error({:relay_refused, status, body}), do: {:environment_fault, %{detail: "the host could not start the adapter (#{status}): #{body}"}}

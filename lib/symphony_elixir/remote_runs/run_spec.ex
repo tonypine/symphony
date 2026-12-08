@@ -22,15 +22,29 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`). The run id, its token, its reports and its
   `run.finished` are keyed by the run, whatever its subject.
 
+  A QA run (`kind` `qa`) walks the agent steps of `phases.qa` (`SymphonyElixir.PhaseSteps.steps/2`),
+  or one delegated step, `qa_pass`, when it has none: its agent drives the products through the
+  runner's `ui_*` tools and ends the pass with `qa_verdict`. Its `qa` is the pass's context, read
+  when the guards before dispatch let it go (`SymphonyElixir.QaVerification`): the head the verdict
+  binds to, the playbooks, the steps tests proved, and the steps no playbook of the pass can prove.
+  Symphony applies the verdict with it once the run ends (`SymphonyElixir.RemoteRuns.QaPass`).
+
   The runner's reports (`SymphonyElixir.RemoteRuns.Report`) carry `protocol`; the engine accepts
   this one and the one before it (`accepted_protocols/0`).
   """
 
   alias SymphonyElixir.{BuildInfo, RepoManifest, RunKind, RunStore, StepList}
+  alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.StepList.Step
 
   @protocol 1
+  @qa_pass_step %Step{
+    id: "qa_pass",
+    title: "QA pass",
+    mode: "delegated",
+    prompt: "Verify the change through the ui_* tools as the pass's prompt says, then record the verdict with qa_verdict."
+  }
 
   @enforce_keys [:run_id, :subject, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]
   defstruct protocol: @protocol,
@@ -52,6 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             caches: [],
             adapters: [],
             session: %{resume_id: nil},
+            qa: nil,
             host_id: nil,
             api_url: nil,
             context: TicketContext.empty()
@@ -81,9 +96,25 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           caches: [%{path: String.t(), sha256: String.t()}],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
+          qa: qa() | nil,
           host_id: String.t() | nil,
           api_url: String.t() | nil,
           context: TicketContext.t()
+        }
+
+  @typedoc """
+  A QA run's pass context: the head its verdict binds to, the PR and its branch, the playbooks' kinds and what
+  their environments were, the report's pre-check lines (`SymphonyElixir.QaPreCheck.report_checks/1`)
+  and what no playbook of the pass can prove (`unprovable`).
+  """
+  @type qa :: %{
+          head: String.t(),
+          pr_url: String.t() | nil,
+          pr_branch: String.t() | nil,
+          playbooks: [String.t()],
+          environments: String.t() | nil,
+          checks: [map()],
+          unprovable: %{unselected: [String.t()], dev_server_ruled_out: String.t() | nil}
         }
 
   @doc "The protocol version this engine speaks and puts in a spec."
@@ -105,7 +136,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `resume_id`, `host_id` and `api_url` (the run's Run API address,
-  `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
+  `…/api/v1/runs/<run_id>`) are optional, and so are a QA run's `qa` (`t:qa/0`) and `qa_steps`
+  (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
   no ticket context.
@@ -125,7 +157,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       plan: Keyword.get(opts, :plan),
       agent: Map.merge(%{harness: nil, model: nil, effort: nil}, Map.take(Keyword.get(opts, :agent, %{}), [:harness, :model, :effort])),
       manifest: manifest.raw,
-      steps: kind |> StepList.steps(manifest) |> Enum.map(&encode_step/1),
+      steps: kind |> steps(manifest, opts) |> Enum.map(&encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
       egress: Keyword.get(opts, :egress, []),
       image: Keyword.get_lazy(opts, :image, fn -> BuildInfo.run_image(runner_tree) end),
@@ -134,10 +166,28 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       caches: Keyword.get(opts, :caches, []),
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
+      qa: Keyword.get(opts, :qa),
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
+  end
+
+  defp steps(:qa, _manifest, opts) do
+    case opts |> Keyword.get(:qa_steps, []) |> Enum.reject(&(&1.mode == "machine")) do
+      [] -> [@qa_pass_step]
+      agent_steps -> Enum.map(agent_steps, &qa_step(&1, Enum.map(agent_steps, fn agent_step -> agent_step.id end)))
+    end
+  end
+
+  defp steps(kind, manifest, _opts), do: StepList.steps(kind, manifest)
+
+  # An agent step of `phases.qa`, as the central list's steps are carried. Its `on_fail` stays only
+  # when it names another agent step of the pass.
+  defp qa_step(%Phases.Step{} = step, agent_step_ids) do
+    fields = step |> Map.from_struct() |> Map.take([:id, :title, :mode, :prompt, :answer, :timeout_ms, :no_result_limit, :model, :effort, :session, :repeat])
+    on_fail = if step.on_fail in agent_step_ids, do: step.on_fail
+    struct(Step, fields |> Map.put(:on_fail, on_fail) |> Map.reject(fn {_key, value} -> is_nil(value) end))
   end
 
   # A UI adapter the run drives an app with: the tree of its folder in this build and the artifact

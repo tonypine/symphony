@@ -24,6 +24,15 @@ defmodule SymphonyElixir.Runner.Walk do
       is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
       then opens the pull request.
 
+  A QA run's agent drives the products through the runner's `ui_*` tools and ends the pass with
+  `qa_verdict` (`SymphonyElixir.Runner.UiSessions`): an agent step it ends without recording how
+  passes once a verdict is held. The `app.services` its products name are started by the host
+  agent beside the sandbox before the walk, and removed once it ends, stopped or not
+  (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves the products that
+  need them an environment fault. Its `run.finished` carries the pass (`qa`: the verdict, the gaps,
+  the evidence ids, whether an app started), and its clone is left as it is: a QA run commits and
+  pushes nothing.
+
   The walk ends `{:done, :handed_off}` once the last step passed, `{:failed, step_id, reason}` when a
   step fails with nowhere to go, and reports `run.finished` either way. `stop/1` ends it
   `{:stopped, step_id}` at the step under way, with the workspace as it is: the next run of the
@@ -40,7 +49,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.Workspace
@@ -65,7 +74,9 @@ defmodule SymphonyElixir.Runner.Walk do
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
   exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs),
   `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
-  which relays a QA run's UI sessions the sandbox cannot open itself), and the runner's processes:
+  which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
+  `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
+  default), and the runner's processes:
   `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -81,8 +92,8 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
-          context = Map.merge(context, %{manifest: manifest, walker: walker})
-          walk_from(steps, entry(steps, context), start_ui_sessions(context, options))
+          context = context |> Map.merge(%{manifest: manifest, walker: walker}) |> start_ui_sessions()
+          steps |> walk_from(entry(steps, context), context) |> tell_qa_pass(context)
         end
       end)
 
@@ -105,9 +116,16 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :start_head, start_head} ->
         supervise(task, step_id, Map.put(context, :start_head, start_head))
 
+      {__MODULE__, :qa_pass, qa_pass} ->
+        supervise(task, step_id, Map.put(context, :qa_pass, qa_pass))
+
+      {__MODULE__, :app_services_asked} ->
+        supervise(task, step_id, Map.put(context, :app_services_asked, true))
+
       {__MODULE__, :stop} ->
         Task.shutdown(task, :brutal_kill)
         await_harness_exit(context)
+        stop_app_services(context)
         Logger.info("Runner walk of run #{context.run_id} stopped at step #{step_id}")
         report_finished(context, "stopped", nil)
         {:stopped, step_id}
@@ -115,6 +133,7 @@ defmodule SymphonyElixir.Runner.Walk do
       {^ref, result} ->
         # The reply is in: its monitor and the exit after it go (`Task.ignore/1`).
         _exited = Task.ignore(task)
+        stop_app_services(context)
         finish(result, context)
     end
   end
@@ -148,13 +167,29 @@ defmodule SymphonyElixir.Runner.Walk do
     if ReportBuffer.reported?("run.finished", context.report_buffer) do
       :ok
     else
-      clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
-      workspace = WorkspaceFacts.leave(clone, outcome, Map.get(context, :start_head))
-      payload = %{run_id: context.run_id, outcome: outcome, head: Map.get(workspace, :head), error: error && String.slice(error, 0, @error_max), workspace: workspace}
+      payload = %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max)} |> Map.merge(end_facts(context, outcome))
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
       :ok
     end
   end
+
+  # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
+  # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
+  defp end_facts(%{kind: "qa"} = context, _outcome), do: %{head: head(context), qa: Map.get(context, :qa_pass)}
+
+  defp end_facts(context, outcome) do
+    clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
+    workspace = WorkspaceFacts.leave(clone, outcome, Map.get(context, :start_head))
+    %{head: Map.get(workspace, :head), workspace: workspace}
+  end
+
+  # The pass a QA run came to is read before the walk's task ends, which ends the pass's sessions.
+  defp tell_qa_pass(result, %{ui_sessions: ui_sessions, walker: walker}) do
+    send(walker, {__MODULE__, :qa_pass, UiSessions.pass_result(ui_sessions)})
+    result
+  end
+
+  defp tell_qa_pass(result, _context), do: result
 
   defp decode_steps(encoded) when is_list(encoded) do
     Enum.reduce_while(encoded, {:ok, []}, fn step, {:ok, steps} ->
@@ -218,6 +253,8 @@ defmodule SymphonyElixir.Runner.Walk do
       prompt: spec["prompt"] || "",
       session_id: get_in(spec, ["session", "resume_id"]),
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
+      agent_socket: Keyword.get(options, :agent_socket),
+      app_services: Keyword.get(options, :app_services, AppServices),
       spec: spec
     }
   end
@@ -225,7 +262,9 @@ defmodule SymphonyElixir.Runner.Walk do
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. It ends with
   # the walk's task, and every app it started stops then.
-  defp start_ui_sessions(%{kind: "qa"} = context, options) do
+  defp start_ui_sessions(%{kind: "qa"} = context) do
+    services_fault = start_app_services(context)
+
     {:ok, ui_sessions} =
       UiSessions.start_link(
         manifest: context.manifest,
@@ -234,15 +273,44 @@ defmodule SymphonyElixir.Runner.Walk do
         adapters: List.wrap(context.spec["adapters"]),
         secrets: Mcp.secret_reader(context.spec),
         toolchain: Prepare.toolchain(context.spec["manifest"]),
-        agent_socket: Keyword.get(options, :agent_socket),
+        agent_socket: context.agent_socket,
         pass_id: context.run_id,
+        services_fault: services_fault,
         keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
       )
 
     Map.put(context, :ui_sessions, ui_sessions)
   end
 
-  defp start_ui_sessions(context, _options), do: context
+  defp start_ui_sessions(context), do: context
+
+  # The walker is told before the host is asked, so a stop during the start removes what started.
+  defp start_app_services(context) do
+    case AppServices.needed(context.manifest) do
+      [] ->
+        nil
+
+      services ->
+        send(context.walker, {__MODULE__, :app_services_asked})
+
+        case context.app_services.start(context.agent_socket, services, context.run_id) do
+          :ok ->
+            nil
+
+          {:error, detail} ->
+            Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
+            detail
+        end
+    end
+  end
+
+  defp stop_app_services(%{app_services_asked: true} = context) do
+    with {:error, detail} <- context.app_services.stop(context.agent_socket, context.run_id) do
+      Logger.warning("Runner walk of run #{context.run_id} could not remove its app services: #{detail}")
+    end
+  end
+
+  defp stop_app_services(_context), do: :ok
 
   # On a macOS host the agent serves the desktop socket, and the end-to-end suites that need the
   # desktop run as its desktop jobs.
@@ -333,7 +401,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case run_turn(step, carry, notes, context) do
       {:ok, context} ->
-        outcome = PhaseSteps.agent_outcome(step, context, started_at)
+        outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
         :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
         after_agent(outcome, steps, step, notes, context)
 
@@ -341,6 +409,13 @@ defmodule SymphonyElixir.Runner.Walk do
         {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
     end
   end
+
+  # A QA pass's agent ends its step with `qa_verdict`, not the step tool.
+  defp with_qa_verdict(:none, %{ui_sessions: ui_sessions}) do
+    if UiSessions.pass_result(ui_sessions).verdict, do: {:passed, nil}, else: :none
+  end
+
+  defp with_qa_verdict(outcome, _context), do: outcome
 
   defp after_agent({outcome, _reason}, steps, step, _notes, context) when outcome in [:passed, :skipped] do
     case PhaseSteps.next(steps, step, :passed) do

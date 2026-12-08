@@ -1,0 +1,107 @@
+defmodule SymphonyElixir.Runner.AppServices do
+  @moduledoc """
+  The `app.services` of a QA run's products, started by the host agent as containers beside the
+  sandbox, on its network, each reachable at its name (`postgres:5432`): `start/3` asks for them
+  before the walk (`POST /run/app-services` on the agent socket, `SymphonyElixir.Runner.AgentSocket`)
+  and `stop/2` removes them after it (`DELETE`).
+
+  A service is the manifest's `services` entry of that name: its `version` is the image's tag
+  (`latest` when it pins none). The names the manifest schema knows are images of their own
+  (`postgres`, `redis`, `mongo` for `mongodb`, ...); any other name is its image, and its last path
+  segment its address (`authzed/spicedb` at `spicedb`). A database
+  starts open to the app with no password (`POSTGRES_HOST_AUTH_METHOD=trust`, and the like), and
+  `sqlite` is a file of the app's, so no container.
+
+  A host that cannot start them (a macOS host, a refused image) is an environment fault naming
+  why, which the products that need them answer at their start (`SymphonyElixir.Runner.UiTools`).
+  """
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.Runner.AgentSocket
+
+  @path "/run/app-services"
+  @images %{
+    "postgres" => "postgres",
+    "mysql" => "mysql",
+    "mariadb" => "mariadb",
+    "redis" => "redis",
+    "valkey" => "valkey/valkey",
+    "memcached" => "memcached",
+    "clickhouse" => "clickhouse/clickhouse-server",
+    "mongodb" => "mongo",
+    "elasticsearch" => "elasticsearch",
+    "opensearch" => "opensearchproject/opensearch",
+    "rabbitmq" => "rabbitmq",
+    "kafka" => "apache/kafka",
+    "nats" => "nats",
+    "minio" => "minio/minio",
+    "mailpit" => "axllent/mailpit",
+    "mailhog" => "mailhog/mailhog",
+    "mailcatcher" => "sj26/mailcatcher",
+    "localstack" => "localstack/localstack"
+  }
+  @open_env %{
+    "postgres" => %{"POSTGRES_HOST_AUTH_METHOD" => "trust"},
+    "mysql" => %{"MYSQL_ALLOW_EMPTY_PASSWORD" => "yes"},
+    "mariadb" => %{"MARIADB_ALLOW_EMPTY_ROOT_PASSWORD" => "1"},
+    "elasticsearch" => %{"discovery.type" => "single-node", "xpack.security.enabled" => "false"},
+    "opensearch" => %{"discovery.type" => "single-node", "DISABLE_SECURITY_PLUGIN" => "true"}
+  }
+  @fileless ~w(sqlite)
+
+  @typedoc "One service to start: its name (its address on the network), its image and its environment."
+  @type service :: %{name: String.t(), image: String.t(), env: %{String.t() => String.t()}}
+
+  @doc """
+  The services the products of `manifest` with an app environment name in `app.services`, once
+  each, in the order they are named.
+  """
+  @spec needed(RepoManifest.t()) :: [service()]
+  def needed(%RepoManifest{products: products, raw: raw}) do
+    entries = raw |> Map.get("services", []) |> List.wrap() |> Map.new(&{&1["name"], &1})
+
+    products
+    |> Enum.flat_map(fn
+      %Product{app: %Product.App{services: names}} -> names
+      _product -> []
+    end)
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 in @fileless))
+    |> Enum.map(&service(&1, Map.get(entries, &1, %{})))
+  end
+
+  defp service(name, entry) do
+    %{name: name |> String.split("/") |> List.last(), image: Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest"), env: Map.get(@open_env, name, %{})}
+  end
+
+  @doc """
+  Asks the host agent at `socket` to start `services` for the pass `pass_id`. `:ok` when there are
+  none to start; `{:error, detail}`, the environment fault's words, when the agent cannot.
+  """
+  @spec start(Path.t() | nil, [service()], String.t()) :: :ok | {:error, String.t()}
+  def start(_socket, [], _pass_id), do: :ok
+
+  def start(socket, services, pass_id) do
+    case AgentSocket.request(socket, "POST", @path, %{services: services, pass_id: pass_id}) do
+      {:ok, 200, _body} -> :ok
+      {:ok, status, body} -> {:error, "the host could not start the app services #{names(services)} (#{status}): #{String.trim(body)}"}
+      {:error, reason} -> {:error, "the app services #{names(services)} could not be asked for: #{describe(reason)}"}
+    end
+  end
+
+  @doc "Asks the host agent at `socket` to remove the services of pass `pass_id`; `:ok` once it did, or had none."
+  @spec stop(Path.t() | nil, String.t()) :: :ok | {:error, String.t()}
+  def stop(socket, pass_id) do
+    case AgentSocket.request(socket, "DELETE", @path <> "?" <> URI.encode_query(%{"pass" => pass_id}), nil) do
+      {:ok, 200, _body} -> :ok
+      {:ok, status, body} -> {:error, "the host could not remove the app services (#{status}): #{String.trim(body)}"}
+      {:error, reason} -> {:error, "the app services could not be removed: #{describe(reason)}"}
+    end
+  end
+
+  defp names(services), do: Enum.map_join(services, ", ", & &1.name)
+
+  defp describe({:agent_unreachable, detail}), do: detail
+  defp describe(reason), do: inspect(reason)
+end

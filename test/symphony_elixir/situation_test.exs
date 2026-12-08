@@ -743,6 +743,13 @@ defmodule SymphonyElixir.SituationTest do
                compute(record(), [], gate_skip(:no_free_slot, "every host that takes its runs is full"))
     end
 
+    test "a run that needs a capability no host has is paused, its word naming the capability" do
+      assert %{kind: "paused_by_rule", word: "No host with android-emulator", cause: "No enrolled host has what its run needs.", since: @later} =
+               compute(record(), [], gate_skip(:no_capable_host, "No host with android-emulator"))
+
+      assert %{word: "No host with what it needs"} = compute(record(), [], gate_skip(:no_capable_host, nil))
+    end
+
     test "a ticket whose run lives on a host works there; one whose run's end waits waits on GitHub" do
       assert %{kind: "working", word: "Working on a host", cause: "Its run works on host h1.", since: @later} =
                compute(record(), [], gate_skip(:host_run, "its run works on host h1"))

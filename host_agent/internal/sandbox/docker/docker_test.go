@@ -22,7 +22,8 @@ import (
 // it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
-// script), and the kill of its session is only recorded.
+// script), and the kill of its session is only recorded. An app service started with `run -d` is
+// kept by name in services, which `ps` lists and `rm` takes from; `run` of $FAKE_REFUSED_IMAGE fails.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -49,7 +50,18 @@ create)
   echo created > "$state/container-$name"; exit 0 ;;
 cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start) echo running > "$state/container-$last"; exit 0 ;;
-rm) rm -f "$state/container-$last"; exit 0 ;;
+rm)
+  for argument; do
+    rm -f "$state/container-$argument"
+    [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
+  done
+  exit 0 ;;
+run)
+  name=""; previous=""
+  for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
+  echo "$name" >> "$state/services"; exit 0 ;;
+ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
 exec)
   case "$*" in
   *" setsid "*)

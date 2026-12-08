@@ -405,6 +405,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
                     took_base: :boolean
                   ]}
   @run_commit {:map, [sha: :string, subject: {:optional, :string}]}
+  # A QA run's pass as its runner ends it: the `qa_verdict` the agent recorded (its arguments, as
+  # `SymphonyElixir.QaAgent.Verdict.from_map/1` reads them), what the UI adapters could not do, the
+  # runner's ids of the evidence it kept and whether an app was started.
+  @run_qa {:map,
+           [
+             verdict: {:optional, :map},
+             gaps: {:list, {:map, [tool: {:string, 200}, adapter: {:string, 200}, reason: {:string, 2_000}]}, 200},
+             evidence: {:list, {:string, 100}, 1_000},
+             app_started: :boolean
+           ]}
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it
   # was recorded with.
@@ -610,7 +620,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled lost)}],
-      optional: [head: :string, error: {:string, 2_000}, workspace: @run_workspace] ++ @signal,
+      optional: [head: :string, error: {:string, 2_000}, workspace: @run_workspace, qa: @run_qa] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # A remote run's push through Symphony's git endpoint (`SymphonyElixir.RemoteRuns.GitEndpoint`):

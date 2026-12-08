@@ -1297,7 +1297,7 @@ defmodule SymphonyElixir.TicketState do
   end
 
   defp coding_run_ended?(%Event{type: "run.ended", payload: payload}),
-    do: map_string(payload, :run_kind) in Enum.map(SymphonyElixir.RunKind.host_kinds(), &Atom.to_string/1)
+    do: map_string(payload, :run_kind) in Enum.map(SymphonyElixir.RunKind.coding_kinds(), &Atom.to_string/1)
 
   defp coding_run_ended?(_event), do: false
 

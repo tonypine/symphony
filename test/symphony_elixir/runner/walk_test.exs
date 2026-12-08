@@ -445,6 +445,93 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, script) == {:done, :handed_off}
   end
 
+  # The host agent's app services, as the walk asks for them: each call told to the test.
+  defmodule FakeAppServices do
+    def start(socket, services, pass_id) do
+      send(:walk_test, {:services_started, socket, services, pass_id})
+      if Enum.any?(services, &(&1.name == "nosuch")), do: {:error, "the host could not start the app services nosuch (501): no Linux host"}, else: :ok
+    end
+
+    def stop(socket, pass_id) do
+      send(:walk_test, {:services_stopped, socket, pass_id})
+      if pass_id == "run-1", do: :ok, else: {:error, "gone"}
+    end
+  end
+
+  defp qa_spec(context, services) do
+    app = %{"services" => Enum.map(services, & &1["name"])}
+    web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "app" => app, "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+    manifest = Map.merge(context.spec["manifest"], %{"version" => 6, "status" => "empty", "products" => [web], "services" => services})
+    qa_pass = %{"id" => "qa_pass", "title" => "QA pass", "mode" => "delegated"}
+    %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => [hd(context.spec["steps"]), qa_pass]}
+  end
+
+  test "a QA run starts its products' app services before the walk, passes on the verdict it holds, and reports the pass", context do
+    Process.register(self(), :walk_test)
+    postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = qa_spec(context, [postgres])
+    verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Save", "status" => "pass"}]}
+
+    script = fn "qa_pass", prompt, session, _turn_options ->
+      assert prompt =~ "the `qa_pass` step"
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => true} = call.("qa_verdict", verdict)
+      {:ok, %{}}
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices, agent_socket: Path.join(context.root, "agent.sock"))
+    assert Walk.run(spec, options) == {:done, :handed_off}
+    socket = Path.join(context.root, "agent.sock")
+    assert_received {:services_started, ^socket, [%{name: "postgres", image: "postgres:16"}], "run-1"}
+    assert_received {:services_stopped, ^socket, "run-1"}
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false}
+    refute Map.has_key?(payload, "workspace")
+  end
+
+  test "app services the host cannot start leave the products a fault; a stop removes them; a QA run with none asks nothing", context do
+    Process.register(self(), :walk_test)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = %{qa_spec(context, [nosuch]) | "run_id" => "run-2"}
+    test = self()
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "need app.services the host did not start: the host could not start the app services nosuch"
+      send(test, :working)
+      Process.sleep(:infinity)
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices)
+
+    log =
+      capture_log(fn ->
+        task = Task.async(fn -> Walk.run(spec, options) end)
+        Agent.update(context.walker, fn _old -> task.pid end)
+        assert_receive :working, 10_000
+        send_line(context.control, %{type: "stop"})
+        assert Task.await(task, 10_000) == {:stopped, "qa_pass"}
+      end)
+
+    assert log =~ "could not start its app services"
+    assert_received {:services_started, nil, [%{name: "nosuch", image: "nosuch:latest"}], "run-2"}
+    assert log =~ "could not remove its app services: gone"
+    assert_received {:services_stopped, nil, "run-2"}
+    # A stopped pass reached no verdict: its end carries none.
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped"} = stopped} = List.last(ReportBuffer.journal(context.names.buffer))
+    refute Map.has_key?(stopped, "qa")
+
+    # A QA run whose products name none asks the host for nothing.
+    spec = qa_spec(context, [])
+
+    script = fn "qa_pass", _prompt, _session, _turn_options -> {:ok, %{}} end
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    refute_received {:services_started, _socket, _services, _pass}
+    refute_received {:services_stopped, _socket, _pass}
+  end
+
   test "a ticket whose last run stopped mid-step goes on at that step, resuming its session", context do
     started = %Event{id: "event-0", seq: 1, at: DateTime.utc_now(), type: "step.started", actor: %{kind: :machine}, run_id: "run-0"}
     started = %{started | payload: %{step_id: "code"}}

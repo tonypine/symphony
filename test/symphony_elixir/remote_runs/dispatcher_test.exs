@@ -424,19 +424,95 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
   end
 
+  # An Android product with an app environment, which a QA pass drives on an emulator, beside an iOS
+  # product (no default adapter) and a backend (no platform) with app environments of their own.
+  @android_app {:yaml,
+                """
+                version: 6
+                status: empty
+                products:
+                  - {name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, app: {foreground: true}}
+                  - {name: Phone, kind: frontend, platform: ios, path: ios, source: Package.swift, app: {foreground: true}}
+                  - {name: Api, kind: backend, roles: [api], path: api, source: package.json, app: {foreground: true}}
+                """}
+
+  describe "a QA run" do
+    @tag manifest: "formbricks"
+    test "goes to a host when a product has an app environment: its spec carries the adapters, the pass and its steps, and the clone keeps its head",
+         %{clone: clone, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      assert Dispatcher.qa_on_host?(@ticket)
+
+      unprovable = %{unselected: [], dev_server_ruled_out: nil}
+      qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1") == {:ok, "run-qa"}
+
+      spec = RunStore.get_run_spec("run-qa")
+      assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
+      assert [%{name: "web-playwright"}] = spec.adapters
+      assert [%{id: "qa_pass", mode: "delegated"}] = spec.steps
+      assert rev_parse!(clone, "refs/heads/qa/SY-1") == base_commit
+    end
+
+    @tag manifest: "formbricks"
+    test "fetches a head the clone does not hold from the pull request's branch, and is not sent when no branch holds it", %{root: root, clone: clone} do
+      _host_id = host!("linux", 2, 0)
+      head = pull_request_head!(root, "feature")
+      qa = %{head: head, pr_branch: "feature"}
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1") == {:ok, "run-qa"}
+      assert rev_parse!(clone, "refs/heads/qa/SY-1") == head
+
+      missing = String.duplicate("a", 40)
+      unreachable = {:error, {:qa_head_unreachable, missing, "origin's feature does not hold it"}}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-2", qa: %{qa | head: missing}, branch: "qa/SY-1") == unreachable
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-3", qa: %{head: missing}, branch: "qa/SY-1") ==
+               {:error, {:qa_head_unreachable, missing, "the clone does not hold it and the pull request's branch is unknown"}}
+
+      # A branch git cannot keep the head on.
+      kept_on_bad_branch = Dispatcher.dispatch(@ticket, :qa, run_id: "run-4", qa: %{head: head}, branch: "bad..branch")
+      assert {:error, {:qa_head_unreachable, ^head, _output}} = kept_on_bad_branch
+      assert RunStore.get_run_spec("run-2") == nil
+    end
+
+    @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
+    test "stays on the Mac when no product has an app environment: nothing holds it here" do
+      assert Dispatcher.hold(@ticket) == {:no_host, :linux}
+      assert Dispatcher.hold(@ticket, kind: :qa) == nil
+      refute Dispatcher.qa_on_host?(@ticket)
+      refute Dispatcher.qa_on_host?(%{@ticket | repo_key: "nope"})
+    end
+
+    @tag manifest: @android_app
+    test "of an Android product waits for a host with an emulator, and goes to the macOS host that has one" do
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:no_host, :linux}
+      _linux = host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa") == {:held, {:missing, ["android-emulator"]}}
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:missing, ["android-emulator"]}
+      assert HostHold.reason(issue("QA"), "web", host_kinds: [:qa]) == {"No host with android-emulator", :no_capable_host}
+
+      mac = host!("macos", 2, 0, %{"android-emulator" => "hvf"})
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa") == {:ok, "run-qa"}
+      assert %{host_id: ^mac, image: nil, adapters: [%{name: "android-appium"}]} = RunStore.get_run_spec("run-qa")
+    end
+  end
+
   defp restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
   defp restore_app_env(key, value), do: Application.put_env(:symphony_elixir, key, value)
 
-  defp host!(host_kind, slots_total, slots_used) do
+  defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
-    capacity = %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used}
+    capacity = %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}
     {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
     host.id
   end
 
   # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
-  # manifest of that name as `.symphony/manifest.yml`. Answers the commit.
+  # manifest of that name (or the YAML of `{:yaml, yaml}`) as `.symphony/manifest.yml`. Answers the
+  # commit.
   defp origin!(root, manifest) do
     origin = Path.join([root, "remotes", "acme/web.git"])
     seed = Path.join(root, "seed")
@@ -447,9 +523,17 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     File.write!(Path.join(seed, "yarn.lock"), "lock\n")
     File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
 
-    if manifest do
-      File.mkdir_p!(Path.join(seed, ".symphony"))
-      File.cp!(Path.join(@manifests, manifest <> ".yml"), Path.join(seed, ".symphony/manifest.yml"))
+    case manifest do
+      nil ->
+        :ok
+
+      {:yaml, yaml} ->
+        File.mkdir_p!(Path.join(seed, ".symphony"))
+        File.write!(Path.join(seed, ".symphony/manifest.yml"), yaml)
+
+      name ->
+        File.mkdir_p!(Path.join(seed, ".symphony"))
+        File.cp!(Path.join(@manifests, name <> ".yml"), Path.join(seed, ".symphony/manifest.yml"))
     end
 
     git!(seed, ["add", "."])

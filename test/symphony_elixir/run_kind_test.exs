@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RunKindTest do
 
   test "the phase kinds are every kind but the Conductor's, which takes no step list, and the coding kinds, which follow the central one" do
     assert RunKind.coding_kinds() == [:implementation, :rework, :ci_fix, :review_feedback]
-    assert RunKind.host_kinds() == RunKind.coding_kinds()
+    assert RunKind.host_kinds() == RunKind.coding_kinds() ++ [:qa]
     assert RunKind.phase_kinds() == RunKind.kinds() -- [:conductor | RunKind.coding_kinds()]
   end
 

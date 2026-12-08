@@ -813,7 +813,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # manifest, a kind no host takes, every host of the kind full.
+  # manifest, a kind no host takes, a capability no host has, every host of the kind full.
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
   end
@@ -821,6 +821,10 @@ defmodule SymphonyElixir.Situation do
   defp skipped(gate, skip, _ctx) when gate in [:no_linux_host, :no_macos_host] do
     host_kind = if gate == :no_linux_host, do: "linux", else: "macos"
     base("paused_by_rule", "No host for #{host_kind}", skip_cause(skip), "It starts once a #{host_kind} host is enrolled.", skip[:since])
+  end
+
+  defp skipped(:no_capable_host, skip, _ctx) do
+    base("paused_by_rule", skip[:reason] || "No host with what it needs", "No enrolled host has what its run needs.", "It starts once a host that has it reports.", skip[:since])
   end
 
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])

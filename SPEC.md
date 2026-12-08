@@ -2312,6 +2312,25 @@ acceptance gate is retired (`docs/design/state-machine.md` §Retired): QA runs i
 state (`SymphonyElixir.QaVerification`, Section 7.6) and its epic review, both with the
 settings below, which kept their keys.
 
+A QA pass whose repository's manifest (`.symphony/manifest.yml`) has a product with an app
+environment (`app`) goes to a host (`SymphonyElixir.RemoteRuns.QaPass`). Its guards run in
+Symphony first, as for a pass on the Mac: the workspace synced to the PR head, the PR and CI
+checks, a carried pass, the skip policy, the empty-change check, the QA seed and fixtures gate and
+the pre-checks. A guard that ends the pass records its outcome and dispatches nothing. A pass
+that goes is placed by the manifest (`RepoManifest.placement/2`): no host of the first place's kind holds
+it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
+with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
+the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
+(one `qa_pass` step when it has none) and the pass's context. Its agent drives the products
+through the runner's `ui_*` tools and ends with one `qa_verdict` call, which the runner holds. The
+products' `app.services` run as containers beside the sandbox, on its network, each reachable at
+its name, started before the walk and removed after it; a host that cannot start them (a macOS
+host) leaves the products that need them an environment fault. The run's `run.finished` carries
+`qa`: the verdict, the gaps (`tool`, `adapter`, `reason`: tools an adapter does not offer, never
+findings), the evidence and whether an app started. Symphony applies it as a pass on the Mac:
+pass, fail, blocked and inconclusive move the ticket the same way; a run that ended without a
+verdict is a block naming why. The QA report lists the gaps under `### Gaps (not failures)`.
+
 Fields:
 
 - `max_turns` (positive integer, default `20`), `timeout_ms` (positive integer, default

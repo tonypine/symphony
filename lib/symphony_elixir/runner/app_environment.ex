@@ -22,7 +22,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   What the commands print goes to one log file per product in `log_directory`
   (`app-<product>.log`), which `ui_logs` reads and `ui_app_status` names as a crash report when a
-  started app exits. `app.services` are the sandbox's: this module starts none.
+  started app exits. `app.services` are the host's, started beside the sandbox
+  (`SymphonyElixir.Runner.AppServices`): this module starts none.
   """
 
   alias SymphonyElixir.RepoManifest.Product

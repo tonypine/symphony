@@ -2,6 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
 
@@ -122,6 +123,26 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert spec.adapters == [%{name: "web-playwright", tree: BuildInfo.adapter_tree("web-playwright"), artifact: BuildInfo.adapter_artifact("web-playwright")}]
     assert RunSpec.build(@ticket, :implementation, manifest, options()).adapters == []
     assert %{"adapters" => [%{"name" => "web-playwright"}]} = spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+  end
+
+  test "a QA run walks the agent steps of phases.qa, or one qa_pass step, and carries its pass", %{manifest: manifest} do
+    unprovable = %{unselected: [], dev_server_ruled_out: nil}
+    head = String.duplicate("b", 40)
+    qa = %{head: head, pr_url: nil, pr_branch: "auto/SY-9", playbooks: ["web"], environments: nil, checks: []}
+    qa = Map.put(qa, :unprovable, unprovable)
+
+    qa_steps = [
+      %Step{id: "build", title: "Build", mode: "machine"},
+      %Step{id: "explore", title: "Explore", mode: "delegated", prompt: "Look around.", on_fail: "build"},
+      %Step{id: "verify", title: "Verify", mode: "delegated", prompt: "Walk it.", on_fail: "explore", model: "claude-test-model"}
+    ]
+
+    spec = RunSpec.build(@ticket, :qa, manifest, options(qa: qa, qa_steps: qa_steps))
+    assert spec.qa == qa
+    assert [%{id: "explore", on_fail: nil, prompt: "Look around."}, %{id: "verify", on_fail: "explore", model: "claude-test-model"}] = spec.steps
+
+    assert [%{id: "qa_pass", mode: "delegated", title: "QA pass"}] = RunSpec.build(@ticket, :qa, manifest, options(qa: qa, qa_steps: [hd(qa_steps)])).steps
+    assert [%{id: "qa_pass"}] = RunSpec.build(@ticket, :qa, manifest, options()).steps
   end
 
   test "this engine speaks protocol 1 and accepts the one before it" do

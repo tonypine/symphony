@@ -75,14 +75,18 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
   the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
   as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
-  with a warning, as `keep_artifact/3` does, and the note is still recorded.
+  with a warning, as `keep_artifact/3` does, and the note is still recorded. Answers the ids of the
+  artifacts it kept, in order.
   """
-  @spec keep_ui_evidence(map(), [map()]) :: :ok
-  def keep_ui_evidence(context, evidence), do: Enum.each(evidence, &keep_one_evidence(context, &1))
+  @spec keep_ui_evidence(map(), [map()]) :: [String.t()]
+  def keep_ui_evidence(context, evidence), do: Enum.flat_map(evidence, &keep_one_evidence(context, &1))
 
   @evidence_titles %{picture: {"screenshot", "QA picture"}, tree: {"report", "QA element tree"}, gaps: {"report", "QA gap list"}, report: {"log", "QA report"}}
 
-  defp keep_one_evidence(context, %{kind: :fault, label: label}), do: record_event(context, "note", %{text: note_text("QA environment fault: ", label)}, [])
+  defp keep_one_evidence(context, %{kind: :fault, label: label}) do
+    _recorded = record_event(context, "note", %{text: note_text("QA environment fault: ", label)}, [])
+    []
+  end
 
   defp keep_one_evidence(context, %{kind: kind, label: label} = evidence) do
     {artifact_kind, title} = Map.fetch!(@evidence_titles, kind)
@@ -97,7 +101,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
           []
       end
 
-    record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: artifacts)
+    _recorded = record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: artifacts)
+    artifacts
   end
 
   defp evidence_bytes(%{bytes: bytes}), do: {:ok, bytes}

@@ -6,13 +6,21 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   applied (`remove_pull_request_sandbox/1`).
 
   `dispatch/3` reads the repository's manifest (`.symphony/manifest.yml`) at the base commit of
-  Symphony's clone (`origin/<base branch>`), picks the host of the manifest's kind
-  (`SymphonyElixir.RemoteRuns.Placement`), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
+  Symphony's clone (`origin/<base branch>`), picks the host among the places the manifest gives a
+  run of its kind, in order (`SymphonyElixir.RepoManifest.placement/2`,
+  `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
+  an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
   before it mints the run's token (the Run API reads the spec to know the run), records
   `run.dispatched` with the host, and sends `run.start` with the spec, the token and the dependency
   caches down the host's command stream. When the event or the command fails, the spec and the
-  token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes and
-  a kind whose hosts are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
+  token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes,
+  a run that needs a capability no host has ("No host with android-emulator") and a kind whose hosts
+  are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
+
+  A QA run goes to a host only when the manifest has a product with an app environment
+  (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products and the pass's
+  context (`qa`), which Symphony applies the verdict with once the run ends
+  (`SymphonyElixir.RemoteRuns.QaPass`).
 
   The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
   the host in `run.start` and Symphony keeps only its digest. `finish/1`, once the run's
@@ -33,6 +41,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, RunSpec, RunToken, TicketContext}
   alias SymphonyElixir.Repo.Fetcher
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.UiDriver.Registry
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -40,14 +50,16 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @context_max_bytes 4 * 1024 * 1024
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
-  @type hold :: :no_manifest | {:no_host, Placement.host_kind()} | :no_free_slot
+  @type hold :: :no_manifest | {:no_host, Placement.host_kind()} | {:missing, [String.t()]} | :no_free_slot
+  @type held :: :no_manifest | :no_host | {:missing, [String.t()]} | :no_free_slot
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
   `egress`, `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, the run image of this
-  build's runner tree, `BuildInfo.run_image/1`; none for a macOS host) and
+  build's runner tree, `BuildInfo.run_image/1`; none for a macOS host), `qa` (a QA run's pass context,
+  `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
   `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
   or its manifest cannot be read or the command cannot be kept. A pull request's run (`subject`)
@@ -57,12 +69,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:error, :pull_request_head_unnamed}` say why it could not be.
   """
   @spec dispatch(ticket(), RunKind.t(), keyword()) ::
-          {:ok, String.t()} | {:held, :no_manifest | :no_host | :no_free_slot} | {:error, term()}
+          {:ok, String.t()} | {:held, held()} | {:error, term()}
   def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
-    with {:ok, place} <- place(ticket, Keyword.take(opts, [:subject])),
+    with {:ok, place} <- place(ticket, [kind: kind] ++ Keyword.take(opts, [:subject])),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
+         :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]),
          {:ok, symphony_url} <- symphony_url(opts) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
@@ -96,17 +109,39 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_manifest`,
-  `{:no_host, host_kind}` or `:no_free_slot`; nil when it can go, and when the repository cannot be
-  read, which its dispatch then reports. Option `base_commit`: the base commit the caller read for
-  this pass (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil
-  is a base it could not read. Without it the base commit is read here. Option `subject`: the run's
-  (`dispatch/3`), a ticket's by default.
+  `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`
+  or `:no_free_slot`; nil when it can go, and when the repository cannot be read, which its dispatch
+  then reports. Option `base_commit`: the base commit the caller read for this pass
+  (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
+  it could not read. Without it the base commit is read here. Option `subject`: the run's
+  (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
+  default); a QA run that does not go to a host (`qa_on_host?/2`) is held by nothing here.
   """
   @spec hold(ticket(), keyword()) :: hold() | nil
   def hold(ticket, opts \\ []) do
-    case place(ticket, opts) do
-      {:held, reason} -> reason
-      _placed_or_unreadable -> nil
+    if Keyword.get(opts, :kind) == :qa and not qa_on_host?(ticket, opts) do
+      nil
+    else
+      case place(ticket, opts) do
+        {:held, reason} -> reason
+        _placed_or_unreadable -> nil
+      end
+    end
+  end
+
+  @doc """
+  Whether `ticket`'s QA pass goes to a host: its repository's manifest, at the base commit, has a
+  product with an app environment (`app`) for the QA tools to start and drive. A repository with no
+  manifest, or one that cannot be read, keeps QA on the Mac. Option `base_commit`, as `hold/2`'s.
+  """
+  @spec qa_on_host?(ticket(), keyword()) :: boolean()
+  def qa_on_host?(%{repo_key: repo_key}, opts \\ []) do
+    with {:ok, clone} <- clone(repo_key),
+         {:ok, base_commit} <- given_base_commit(opts, clone, Config.base_branch(repo_key)),
+         {:ok, %RepoManifest{products: products}} <- manifest(clone, base_commit) do
+      Enum.any?(products, &match?(%Product{app: %Product.App{}}, &1))
+    else
+      _none -> false
     end
   end
 
@@ -233,8 +268,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     with {:ok, clone} <- clone(repo_key),
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
-         {:ok, host_id} <- placement(ticket, RepoManifest.host_kind(manifest), Keyword.get(opts, :subject)) do
-      {:ok, %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest, host_id: host_id}}
+         entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
+         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)) do
+      place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
+      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind})}
     end
   end
 
@@ -309,16 +346,52 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp fetch_pull_request_head(_clone, {:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
   defp fetch_pull_request_head(_clone, _ticket_subject, _branch), do: :ok
 
+  # A QA run verifies the head its guards read (`qa.head`): the clone keeps it as the run's own
+  # branch (`qa/<identifier>`), which the git endpoint serves and the runner checks out at that head
+  # (`SymphonyElixir.Runner.Prepare`). A head the clone does not hold yet is fetched with the pull
+  # request's branch (`qa.pr_branch`), into its remote-tracking ref: a branch a workspace on this Mac
+  # has checked out is never fetched into.
+  defp keep_qa_head(clone, %{head: head} = qa, branch) when is_binary(head) and is_binary(branch) do
+    with :ok <- hold_commit(clone, head, Map.get(qa, :pr_branch)),
+         {_output, 0} <- Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", head]) do
+      :ok
+    else
+      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, head, String.trim(output)}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp keep_qa_head(_clone, _qa, _branch), do: :ok
+
+  defp hold_commit(clone, head, pr_branch) do
+    cond do
+      commit?(clone, head) ->
+        :ok
+
+      is_binary(pr_branch) ->
+        refspec = "+refs/heads/#{pr_branch}:refs/remotes/origin/#{pr_branch}"
+        _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
+        if commit?(clone, head), do: :ok, else: {:error, {:qa_head_unreachable, head, "origin's #{pr_branch} does not hold it"}}
+
+      true ->
+        {:error, {:qa_head_unreachable, head, "the clone does not hold it and the pull request's branch is unknown"}}
+    end
+  end
+
+  defp commit?(clone, head), do: match?({_output, 0}, Workspace.safe_git(["-C", clone, "cat-file", "-e", "#{head}^{commit}"]))
+
   defp read_commit(clone, ref) do
     {sha, 0} = System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "#{ref}^{commit}"])], stderr_to_stdout: true)
     {:ok, String.trim(sha)}
   end
 
-  # A pull request's run has a sandbox of its own, so no host to go back to.
-  defp placement(ticket, host_kind, subject) do
-    case Placement.pick(ticket, host_kind, own_sandbox: match?({:pull_request, _pull_request}, subject)) do
-      {:ok, host_id} -> {:ok, host_id}
-      {:error, :no_host} -> {:held, {:no_host, host_kind}}
+  # A pull request's run has a sandbox of its own, so no host to go back to. No host at all names
+  # the kind of the first place the run may go.
+  defp placement(ticket, [{first_kind, _requirements} | _rest] = entries, subject) do
+    case Placement.pick_in_order(ticket, entries, own_sandbox: match?({:pull_request, _pull_request}, subject)) do
+      {:ok, host_id, host_kind} -> {:ok, host_id, host_kind}
+      {:error, :no_host} -> {:held, {:no_host, first_kind}}
+      {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
       {:error, :no_free_slot} -> {:held, :no_free_slot}
     end
   end
@@ -342,7 +415,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
       base_branch: place.base_branch,
       limits: Keyword.get(opts, :limits, @default_limits),
-      image: Keyword.get_lazy(opts, :image, fn -> image(place.manifest, runner_tree) end),
+      image: Keyword.get_lazy(opts, :image, fn -> image(place.host_kind, runner_tree) end),
       runner_tree: runner_tree,
       prompt: opts[:prompt],
       plan: opts[:plan],
@@ -353,6 +426,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       egress: Keyword.get(opts, :egress, []),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
+      adapters: adapters(kind, place.manifest),
+      qa: opts[:qa],
+      qa_steps: Keyword.get(opts, :qa_steps, []),
       host_id: place.host_id
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
@@ -360,9 +436,30 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # A Linux host runs the run in this build's run image; on a macOS host the host VM's image plays
   # its part, and the runner tarball is copied in.
-  defp image(manifest, runner_tree) do
-    if RepoManifest.host_kind(manifest) == :linux, do: BuildInfo.run_image(runner_tree)
+  defp image(:linux, runner_tree), do: BuildInfo.run_image(runner_tree)
+  defp image(:macos, _runner_tree), do: nil
+
+  # A QA run drives every product with an app environment through its UI adapter: the one its
+  # manifest names (`ui.adapter`), else its platform's default.
+  defp adapters(:qa, %RepoManifest{products: products}) do
+    products
+    |> Enum.filter(&match?(%Product{app: %Product.App{}}, &1))
+    |> Enum.flat_map(&List.wrap(adapter_name(&1)))
+    |> Enum.uniq()
   end
+
+  defp adapters(_kind, _manifest), do: []
+
+  defp adapter_name(%Product{ui: %Product.Ui{adapter: adapter}}) when is_binary(adapter), do: adapter
+
+  defp adapter_name(%Product{platform: platform}) when is_atom(platform) and not is_nil(platform) do
+    case Registry.default_for(Atom.to_string(platform)) do
+      {:ok, %{name: adapter}} -> adapter
+      _none -> nil
+    end
+  end
+
+  defp adapter_name(_product), do: nil
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

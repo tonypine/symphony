@@ -183,14 +183,16 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  # A coding run goes to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`), a ticket's and a
+  # A coding run goes to a host's sandbox (`SymphonyElixir.RunKind.coding_kinds/0`), a ticket's and a
   # pull request's (`prompt_mode: :pr`, whose sandbox is its own); every other kind runs here, in
-  # its workspace on this Mac.
+  # its workspace on this Mac. A QA pass runs its guards here and goes to a host from there
+  # (`SymphonyElixir.RemoteRuns.QaPass`).
   defp run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host) do
     profile = Keyword.get_lazy(opts, :run_profile, fn -> run_profile(issue, Keyword.fetch!(opts, :settings), opts) end)
+    opts = Keyword.put(opts, :run_profile, profile)
 
-    if profile.kind in RunKind.host_kinds(),
-      do: run_on_host(issue, codex_update_recipient, Keyword.put(opts, :run_profile, profile)),
+    if profile.kind in RunKind.coding_kinds(),
+      do: run_on_host(issue, codex_update_recipient, opts),
       else: run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
   end
 
@@ -683,6 +685,7 @@ defmodule SymphonyElixir.AgentRunner do
       |> Keyword.put(:worker_host, worker_host)
       |> Keyword.put(:on_message, codex_message_handler(codex_update_recipient, issue))
       |> Keyword.put(:qa_boundary, QaSteps.boundary(codex_update_recipient, issue.id))
+      |> Keyword.put(:host_run_recipient, codex_update_recipient)
 
     case Keyword.get(opts, :code_review, CodeReview).run(issue, workspace, walkthrough_opts) do
       :skip -> run_non_review_issue(workspace, issue, codex_update_recipient, opts, walkthrough_opts, worker_host)

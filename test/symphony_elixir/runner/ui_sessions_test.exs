@@ -196,6 +196,67 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     GenServer.stop(pass)
   end
 
+  test "qa_verdict holds the pass's verdict, refuses one it cannot read, and the pass result carries gaps, evidence and the start", context do
+    fake = FixtureApp.start(evidence_directory: context.evidence)
+
+    open_session = fn _product ->
+      {:ok, session} = Session.open(fake.connect)
+      {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+    end
+
+    {:ok, pass} =
+      UiSessions.start_link(
+        manifest: %RepoManifest{version: 6, products: [web_app()]},
+        workspace: context.root,
+        evidence_directory: context.evidence,
+        open_session: open_session,
+        keep_evidence: fn evidence -> Enum.map(evidence, &"runner-#{&1.kind}") end
+      )
+
+    assert "qa_verdict" in Enum.map(UiSessions.tools(pass), & &1["name"])
+    assert %{verdict: nil, gaps: [], evidence: [], app_started: false} = UiSessions.pass_result(pass)
+
+    assert %{"success" => false, "output" => refused} = UiSessions.call_tool(pass, "qa_verdict", %{"verdict" => "maybe"})
+    assert %{"error" => %{"code" => "invalid_verdict", "detail" => "The verdict was not recorded: " <> _why}} = Jason.decode!(refused)
+    assert %{"success" => false} = UiSessions.call_tool(pass, "qa_verdict", nil)
+
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{})
+
+    verdict = %{"verdict" => "pass", "summary" => "It works.", "steps" => [%{"name" => "Open", "status" => "pass"}]}
+    assert %{"success" => true, "output" => recorded} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    assert %{"recorded" => true, "verdict" => "pass"} = Jason.decode!(recorded)
+
+    assert %{verdict: ^verdict, evidence: ["runner-picture", "runner-tree"], app_started: true} = UiSessions.pass_result(pass)
+    GenServer.stop(pass)
+  end
+
+  test "a start the adapter answers with a gap started no app", context do
+    fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :gap, "this adapter launches no app"}}])
+
+    open_session = fn _product ->
+      {:ok, session} = Session.open(fake.connect)
+      {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+    end
+
+    {:ok, pass} = UiSessions.start_link(manifest: %RepoManifest{version: 6, products: [web_app()]}, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
+
+    assert %{"success" => true, "output" => output} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"gap" => "ui_start_app"} = Jason.decode!(output)
+    assert %{app_started: false, gaps: [%{tool: "ui_start_app", adapter: "web-fake"}]} = UiSessions.pass_result(pass)
+    GenServer.stop(pass)
+  end
+
+  test "a start answered with an environment fault started no app", context do
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+    open_session = fn _product -> {:error, {:environment_fault, %{detail: "no desktop", grant: "accessibility"}}} end
+    {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
+
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{app_started: false} = UiSessions.pass_result(pass)
+    GenServer.stop(pass)
+  end
+
   test "the agent's socket sits beside the runner's control socket: agent.sock where there is one, else the desktop socket", context do
     control = Path.join(context.root, "control.sock")
     assert UiSessions.agent_socket_path(control) == Path.join(context.root, "desktop.sock")

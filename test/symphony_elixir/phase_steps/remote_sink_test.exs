@@ -65,7 +65,12 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
       %{kind: :fault, label: "Symphony.app: no grant (missing accessibility-grant)"}
     ]
 
-    log = capture_log(fn -> assert :ok = RemoteSink.keep_ui_evidence(context, evidence ++ [%{kind: :report, label: "gone.ips", path: Path.join(directory, "gone.ips")}]) end)
+    log =
+      capture_log(fn ->
+        assert ["runner-" <> _picture, "runner-" <> _tree, "runner-" <> _gaps, "runner-" <> _report] =
+                 RemoteSink.keep_ui_evidence(context, evidence ++ [%{kind: :report, label: "gone.ips", path: Path.join(directory, "gone.ips")}])
+      end)
+
     assert log =~ "Runner could not read gone.ips"
 
     entries = ReportBuffer.unacked(buffer)

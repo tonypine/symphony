@@ -1,0 +1,170 @@
+defmodule SymphonyElixir.RemoteRuns.QaPass do
+  @moduledoc """
+  A QA pass that goes to a host: the guards before it ran here (`SymphonyElixir.QaVerification`:
+  the head sync, the PR and CI checks, a carried pass, `QaPolicy`, `EmptyChange`, the `QaState`
+  gate, `QaPreCheck`), and they let it go, so its agent runs in a sandbox on a host whose
+  placement fits the manifest's products (`SymphonyElixir.RemoteRuns.Dispatcher`).
+
+  `dispatch/4` sends it (`SymphonyElixir.RemoteRuns.HostRun`, kind `qa`): the QA prompt of the job
+  the guards built (`SymphonyElixir.QaAgent.prompt/2`) with a section on the runner's `ui_*` tools,
+  the steps of `phases.qa`, and the pass's context (`qa`), which the spec keeps: the head the
+  verdict binds to, which the clone keeps on the run's branch (`qa/<identifier>`), the PR, the
+  playbooks, the pre-checks and what no playbook of the pass can prove.
+
+  `apply_end/4` applies the run's end, once its `run.finished` arrived
+  (`SymphonyElixir.RemoteRuns.FinishedRun`): the verdict the runner held (`qa_verdict`) moves the
+  ticket as a pass on this Mac does (`QaVerification.apply_host_pass/4`), with the gaps, the
+  evidence the run reported and whether an app started; a run that ended without a verdict is a
+  block. A stopped run applies nothing. The end is recorded (`run.decided`) and told to the task
+  waiting on the run.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.{Config, Orchestrator, PhaseSteps, QaAgent, QaVerification, RunStore, TicketEvents}
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.{TicketPullRequest, TicketRecord}
+
+  @evidence_note ~r/\AQA (?:picture|element tree|gap list|report): (.+)\z/s
+
+  @host_section """
+  ## This pass runs on a host
+
+  This pass runs in a sandbox on a host, not on the Mac. Drive the products through the `ui_*` tools
+  (`ui_start_app` starts a product's app environment and its UI adapter; `ui_look`, `ui_find`,
+  `ui_click`, `ui_type` and the rest act on it), not the `qa_*` tools, which this sandbox does not
+  have. A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
+  and is never a finding. A tool that answers `environment_fault` names what the host lacks: block
+  on it, naming it. The pictures and reports the tools keep are the pass's evidence: name their
+  paths in each step's `evidence`. End the pass with one `qa_verdict` call.
+  """
+
+  @doc """
+  Whether the QA pass of `issue` goes to a host: `opts[:qa_on_host]` when given, else whether its
+  repository's manifest has a product with an app environment
+  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`, through `HostRun.dispatcher/0`). A ticket with no repository stays here.
+  """
+  @spec on_host?(Issue.t(), keyword()) :: boolean()
+  def on_host?(%Issue{} = issue, opts) do
+    case {Keyword.fetch(opts, :qa_on_host), Keyword.get(opts, :repo_key) || issue.repo_key} do
+      {{:ok, on_host?}, _repo_key} -> on_host? == true
+      {:error, repo_key} when is_binary(repo_key) -> HostRun.dispatcher().qa_on_host?(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [])
+      {:error, _none} -> false
+    end
+  end
+
+  @doc """
+  Sends the QA pass of `issue` to a host and waits for its end (`HostRun.run/3`). `job` is the QA
+  agent's job the guards built (`QaVerification`), `pass` the pass's context (`t:SymphonyElixir.RemoteRuns.RunSpec.qa/0`
+  without `pr_branch`, read here). `opts` are the run's: `run_profile`, `repo_key`, `settings`,
+  `host_run_recipient` (the orchestrator, told the run's host) and `qa_steps` (the steps of
+  `phases.qa`, `SymphonyElixir.PhaseSteps.steps/1` by default).
+  """
+  @spec dispatch(Issue.t(), map(), map(), keyword()) :: :ok | {:error, term()}
+  def dispatch(%Issue{} = issue, job, pass, opts) do
+    repo_key = Keyword.get(opts, :repo_key) || issue.repo_key
+    pass = Map.put(pass, :pr_branch, pr_branch(repo_key, issue.id))
+
+    run_opts =
+      opts
+      |> Keyword.merge(
+        run_id: job.run_id,
+        repo_key: repo_key,
+        run_profile: %{Keyword.fetch!(opts, :run_profile) | kind: :qa},
+        host_prompt: QaAgent.prompt(job, QaAgent.parent(issue)) <> "\n\n" <> @host_section,
+        qa: pass,
+        qa_steps: Keyword.get_lazy(opts, :qa_steps, fn -> PhaseSteps.steps(:qa) end),
+        branch: "qa/#{issue.identifier}"
+      )
+
+    Logger.info("QA for #{issue.identifier} head=#{pass.head} goes to a host run_id=#{job.run_id}")
+    HostRun.run(issue, Keyword.get(opts, :host_run_recipient), run_opts)
+  end
+
+  defp pr_branch(repo_key, issue_id) do
+    case TicketPullRequest.get(repo_key, issue_id) do
+      %{branch: branch} when is_binary(branch) -> branch
+      _none -> nil
+    end
+  end
+
+  @doc """
+  Applies the end of the QA run `run_id` of `spec` (as kept, `RunSpec.encode/1`) from its
+  `run.finished` `payload`. Options go to `QaVerification.apply_host_pass/4` (`settings`, the
+  stand-ins of its tests) and `fetch_issue` reads the ticket (`TicketRecord.fetch/1` by default).
+  """
+  @spec apply_end(String.t(), map(), map(), keyword()) :: :decided | :failed | :skipped
+  def apply_end(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}} = spec, payload, opts \\ []) do
+    case field(payload, :outcome) do
+      "stopped" ->
+        :ok = HostRun.notify_end(run_id, {:ended, "stopped", field(payload, :error)})
+        :skipped
+
+      _ended ->
+        # One decision per ticket at a time, as a coding run's end (`FinishedRun.decide/2`).
+        :global.trans({{SymphonyElixir.RemoteRuns.FinishedRun, issue_id}, self()}, fn ->
+          apply_verdict(run_id, spec, payload, Keyword.merge([repo_key: repo_key, run_id: run_id], opts))
+        end)
+    end
+  end
+
+  defp apply_verdict(run_id, spec, payload, opts) do
+    fetch_issue = Keyword.get(opts, :fetch_issue, &TicketRecord.fetch/1)
+    settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0)
+
+    with {:ok, %Issue{} = issue} <- fetch_issue.(spec.ticket.issue_id),
+         pass_end = pass_end(run_id, spec.ticket.issue_id, payload),
+         :ok <- QaVerification.apply_host_pass(issue, spec.qa, pass_end, Keyword.put(opts, :settings, settings)) do
+      decided(run_id, spec, %{result: "decided"}, :decided)
+    else
+      {:error, reason} ->
+        Logger.warning("The QA verdict of run #{run_id} could not be applied: #{inspect(reason)}")
+        decided(run_id, spec, %{result: "failed", error: String.slice(inspect(reason), 0, 2_000)}, :failed)
+    end
+  end
+
+  # What the run reported of its pass: the verdict it held (string keys, as the agent sent it), the
+  # gaps, whether an app started, why it ended without a verdict, and the files of its evidence as
+  # this Mac keeps them: each note the runner recorded with a picture or report names its path,
+  # which a step's `evidence` names.
+  defp pass_end(run_id, issue_id, payload) do
+    qa = field(payload, :qa) || %{}
+
+    %{
+      verdict: stringify(field(qa, :verdict)),
+      gaps: Enum.map(List.wrap(field(qa, :gaps)), &%{tool: field(&1, :tool), adapter: field(&1, :adapter), reason: field(&1, :reason)}),
+      app_started: field(qa, :app_started) == true,
+      error: field(payload, :error),
+      files: evidence_files(run_id, issue_id)
+    }
+  end
+
+  defp evidence_files(run_id, issue_id) do
+    events = with {:error, _unreadable} <- RunStore.list_ticket_events(issue_id, run_id: run_id, types: ["note"]), do: []
+
+    for %{payload: payload, artifacts: [id | _rest]} <- events,
+        [_text, path] <- [Regex.run(@evidence_note, to_string(field(payload, :text)))],
+        name <- Enum.uniq([path, Path.basename(path), Path.join("qa-evidence", Path.basename(path))]),
+        into: %{},
+        do: {name, id}
+  end
+
+  defp decided(run_id, spec, payload, answer) do
+    %{repo_key: repo_key, issue_id: issue_id} = spec.ticket
+
+    with {:error, reason} <- TicketEvents.record(repo_key, issue_id, "run.decided", Map.put(payload, :run_id, run_id), run_id: run_id) do
+      Logger.warning("The decision on QA run #{run_id} was not recorded reason=#{inspect(reason)}")
+    end
+
+    Orchestrator.request_refresh(repo_key, due: :now)
+    :ok = HostRun.notify_end(run_id, if(answer == :decided, do: :decided, else: {:failed, payload[:error]}))
+    answer
+  end
+
+  defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), stringify(value)} end)
+  defp stringify(list) when is_list(list), do: Enum.map(list, &stringify/1)
+  defp stringify(value), do: value
+
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+end

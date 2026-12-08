@@ -82,4 +82,17 @@ defmodule SymphonyElixir.Conductor.SteerTest do
     log = capture_log(fn -> Steer.record(%{ctx.steer | trigger: "whenever"}, ctx.run_id, nil) end)
     assert log =~ "Conductor could not record its steer"
   end
+
+  test "a QA run is steered on its host once Symphony dispatched it there, and queued here before", ctx do
+    qa_run = %{run_id: ctx.run_id, run_profile: %{kind: :qa, harness: "codex"}}
+
+    assert Steer.deliver(qa_run, ctx.steer) == :ok
+    # Queued here: the run's end drops it, recorded with no delivery.
+    assert Steer.drop(ctx.run_id) == :ok
+    assert [_queued] = steers(ctx.issue_id)
+
+    :ok = RunStore.put_run_spec(ctx.run_id, %{run_id: ctx.run_id, kind: "qa", host_id: nil})
+    assert Steer.deliver(qa_run, ctx.steer) == {:refused, "run #{ctx.run_id} is on no host yet"}
+    assert Steer.deliver(%{qa_run | run_profile: %{kind: :implementation}}, ctx.steer) == {:refused, "run #{ctx.run_id} is on no host yet"}
+  end
 end

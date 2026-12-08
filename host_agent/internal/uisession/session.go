@@ -10,6 +10,8 @@
 // pass's adapters write under <EvidenceRoot>/<pass>, the 101 answer names the pass
 // (EvidencePassHeader), and the runner reads each picture or report back with
 // GET EvidencePath?pass=<pass>&name=<relative path> on the same socket.
+//
+// The same socket starts a QA pass's app services beside the sandbox (ServicesPath, services.go).
 package uisession
 
 import (
@@ -115,7 +117,10 @@ type Server struct {
 	// EvidenceRoot, when set, is the host folder the adapters write their evidence under, a folder
 	// per pass, in place of the request's evidence_dir in the sandbox (see the package's doc).
 	EvidenceRoot string
-	Log          *log.Logger
+	// Services, when set, starts and removes the sandbox's app services (ServicesPath); a host
+	// without it answers that it starts none.
+	Services Services
+	Log      *log.Logger
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -126,6 +131,10 @@ type Server struct {
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.URL.Path == EvidencePath {
 		s.serveEvidence(writer, request)
+		return
+	}
+	if request.URL.Path == ServicesPath {
+		s.serveServices(writer, request)
 		return
 	}
 	if request.URL.Path != Path {

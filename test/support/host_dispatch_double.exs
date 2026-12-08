@@ -9,7 +9,7 @@ defmodule SymphonyElixir.HostDispatchDouble do
   on `"host-1"` (its spec is kept, as the Dispatcher keeps it) and answered `{:ok, run_id}`;
   `place_on/1` and `answer/1` change that. The run's end comes from
   `SymphonyElixir.RemoteRuns.HostRun.notify_end/2`, as `SymphonyElixir.RemoteRuns.FinishedRun`
-  gives it.
+  gives it. A QA pass stays on the Mac (`qa_on_host?/2`) until `qa_on_host/1` says otherwise.
   """
 
   import ExUnit.Callbacks, only: [on_exit: 1]
@@ -40,6 +40,12 @@ defmodule SymphonyElixir.HostDispatchDouble do
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.hold/2`: every run can go, unless `hold_for/1` said otherwise."
   def hold(_ticket, _opts), do: Map.get(Application.fetch_env!(:symphony_elixir, @key), :hold)
+
+  @doc "Sends the QA passes of the next tickets to a host (`true`) or keeps them on the Mac."
+  def qa_on_host(on_host?), do: update(:qa_on_host, on_host?)
+
+  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`: false unless `qa_on_host/1` said otherwise."
+  def qa_on_host?(_ticket, _opts), do: Map.get(Application.fetch_env!(:symphony_elixir, @key), :qa_on_host, false)
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`."
   def dispatch(ticket, kind, opts) do

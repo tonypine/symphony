@@ -386,8 +386,8 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 	return write(connection, sandbox.ControlMessage{Type: sandbox.ControlStop})
 }
 
-// Remove tells the runner to cancel, then deletes the container, its network, its volume and its
-// control folder, and takes its egress away. The caches stay: other tickets share them.
+// Remove tells the runner to cancel, then deletes the container, its app services, its network, its
+// volume and its control folder, and takes its egress away. The caches stay: other tickets share them.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -405,6 +405,9 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		if address := container.address(networkName(ticket)); address != "" {
 			d.Proxy.Forget(address)
 		}
+	}
+	if err := (appServices{ticket: ticket}).Stop(ctx); err != nil {
+		return err
 	}
 	for _, args := range [][]string{
 		{"rm", "-f", containerName(ticket)},
