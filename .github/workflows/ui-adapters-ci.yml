@@ -64,7 +64,7 @@ jobs:
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$" changed.txt; then
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build" changed.txt; then
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
@@ -201,16 +201,16 @@ jobs:
       - name: Install dependencies
         run: time mix deps.get
 
-      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad), registered with
-      # Launch Services so Mac2 launches it by its bundle id and its qa-fixture:// views open.
+      - name: Test the fixture registration script
+        run: sh scripts/ci/register-only-build-test.sh
+
+      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad).
       - name: Build the fixture app
         working-directory: macos
         run: |
           xcodegen generate --spec UITests/project.yml --quiet
           xcodebuild build -quiet -project UITests/SymphonyWindowTests.xcodeproj -target QaFixture -configuration Debug \
             SYMROOT="$RUNNER_TEMP/qa-fixture"
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-            -f "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
 
       # TMPDIR puts the suite's evidence directory, and the adapter's logs in it, under the runner's
       # temp folder, where the upload below finds it.
@@ -219,7 +219,12 @@ jobs:
         timeout-minutes: 40
         env:
           TMPDIR: ${{ runner.temp }}
-        run: mix ui_adapters.conformance macos-appium
+        # Under the lock, so no window test registers or opens its own QaFixture meanwhile: Mac2
+        # launches the app, and opens its qa-fixture:// views, by bundle id, so the build above must
+        # be the only one Launch Services knows.
+        run: |
+          sh scripts/ci/register-only-build.sh "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
+          mix ui_adapters.conformance macos-appium
 
       # The suite's pictures and the adapter's logs (adapter-logs/: its stages, xcodebuild's output
       # and WebDriverAgentMac's result bundle, the Appium server's log).

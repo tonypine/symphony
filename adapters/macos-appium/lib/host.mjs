@@ -202,11 +202,26 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   }
 }
 
-// The pid of the app with bundleId, as Launch Services knows it; null when it does not run.
+// Every running copy of the app with bundleId, {pid, path}, as Launch Services lists them
+// (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
+// copy per registered build can run at once, and the driver ends them all.
+export async function appInstances(bundleId, runTool = run) {
+  const answer = await runTool("/usr/bin/lsappinfo", ["list"]).catch(() => "");
+  return answer
+    .split(/^\s*\d+\) /m)
+    .filter((block) => block.includes(`bundleID="${bundleId}"`))
+    .map((block) => ({ pid: /\bpid = (\d+)/.exec(block)?.[1], path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null }))
+    .filter((instance) => instance.pid)
+    .map((instance) => ({ ...instance, pid: Number(instance.pid) }));
+}
+
+export async function appPids(bundleId, runTool = run) {
+  return (await appInstances(bundleId, runTool)).map((instance) => instance.pid);
+}
+
+// The pid of the app with bundleId, the copy launched last; null when it does not run.
 export async function appPid(bundleId, runTool = run) {
-  const answer = await runTool("/usr/bin/lsappinfo", ["info", "-only", "pid", bundleId]).catch(() => "");
-  const match = /"pid"\s*=\s*(\d+)/.exec(answer);
-  return match ? Number(match[1]) : null;
+  return (await appPids(bundleId, runTool)).at(-1) ?? null;
 }
 
 export function alive(pid) {

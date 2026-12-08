@@ -39,15 +39,18 @@ function fakeSession(world) {
 async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true } } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0 };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows, "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
+    appPids: async () => world.instances,
+    appInstances: async () => world.instances.map((pid) => ({ pid, path: "/Applications/QaFixture.app" })),
     processName: async () => "QaFixture",
     alive: () => world.alive,
     kill: (pid) => {
       world.killed.push(pid);
       world.alive = false;
+      world.instances = world.instances.filter((each) => each !== pid);
     },
     run: async (file, args) => world.ran.push([file, ...args]),
     grants: async () => recordedGrants,
@@ -83,6 +86,23 @@ test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching th
   assert.deepEqual(capabilities["appium:arguments"], target.launch_arguments);
   assert.ok(capabilities["appium:environment"].SYMPHONY_BAR_QA_ROOT, "the app is given a folder for its element report");
   assert.deepEqual(world.killed, [4242], "the second start ended the first app");
+});
+
+// On ci-macos a copy of the fixture another build registered, opened by a deep link, outlived the
+// session; the next start's launch then waited on it until the suite's 30 s ran out.
+test("start and stop end every running copy of the app, not only the one launched", async () => {
+  const { driver, world } = await fixture();
+  world.instances = [1467, 1501];
+
+  await driver.start({ target });
+  assert.deepEqual(world.killed, [1467, 1501], "copies left running are ended before the session launches the app");
+  assert.ok(world.sessions.length === 1);
+
+  world.instances = [4242, 1600];
+  world.alive = true;
+  await driver.stop();
+  assert.deepEqual(world.killed.slice(2).sort(), [1600, 4242]);
+  assert.deepEqual(world.instances, []);
 });
 
 test("a target without a bundle id is invalid", async () => {

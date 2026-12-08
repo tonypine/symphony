@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appPid, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appPid, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -36,7 +36,7 @@ test("the prebuilt WebDriverAgentMac's test run is found, and its absence is an 
 });
 
 test("the app's pid and program name come from Launch Services and ps", async () => {
-  assert.equal(await appPid("com.example", answering('"pid"=4242\n')), 4242);
+  assert.equal(await appPid("com.example", answering(' 1) "Fixture" ASN:0x0-0x1:\n    bundleID="com.example"\n    pid = 4242 type="Foreground"\n')), 4242);
   assert.equal(await appPid("com.example", answering("")), null);
   assert.equal(await processName(4242, answering("/Applications/Fixture.app/Contents/MacOS/QaFixture\n")), "QaFixture");
 });
@@ -121,4 +121,27 @@ test("the stage log keeps one timestamped line per stage", async () => {
   const lines = (await readFile(join(folder, "stage.log"), "utf8")).trim().split("\n");
   assert.equal(lines.length, 2);
   assert.match(lines[1], /^\d{4}-\d\d-\d\dT[\d:.]+Z start com\.example: waiting for the servers$/);
+});
+
+test("every running copy of an app is listed by Launch Services' pid", async () => {
+  const list = [
+    'ASN:0x0-0x1-"LaunchServices":',
+    ' 1) "QaFixture" ASN:0x0-0x1a01a:',
+    '    bundleID="com.tonypine.symphony.qa-fixture"',
+    '    bundle path="/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app"',
+    "    pid = 1464 type=\"Foreground\" flavor=3",
+    ' 2) "Finder" ASN:0x0-0x20020:',
+    '    bundleID="com.apple.finder"',
+    "    pid = 747 type=\"Foreground\"",
+    ' 3) "QaFixture" ASN:0x0-0x1b01b:',
+    '    bundleID="com.tonypine.symphony.qa-fixture"',
+    "    pid = 1467 type=\"Foreground\"",
+  ].join("\n");
+  assert.deepEqual(await appPids("com.tonypine.symphony.qa-fixture", answering(list)), [1464, 1467]);
+  assert.deepEqual(await appPids("com.example.none", answering(list)), []);
+  assert.deepEqual(await appPids("com.example.none", failing("")), []);
+  assert.deepEqual((await appInstances("com.tonypine.symphony.qa-fixture", answering(list))).map((instance) => instance.path), [
+    "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
+    null,
+  ]);
 });
