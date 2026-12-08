@@ -15,8 +15,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
       a label `Shown: <command>`, a focused field, and a SwiftUI pane (Count, Details with a
       popover, a list of Row Alpha and Row Beta, a link "the report") with a label `Clicked: <what>`;
       a second window, qa-key-deep, holds 1800 lines, in 60 sections of 30, before a button
-      Collapse deep, and the conformance suite's crowd (`crowd`, 1800 flat lines before a button
-      Collapse crowd);
+      Collapse deep, and the conformance suite's crowd (`crowd`, a group of 1800 flat lines beside a
+      button Collapse crowd);
     * drag: a pad ("Drag pad") counting its mouse events in a label `Drag: down <n> moved <n> up
       <n> dx <points> dy <points>`;
     * appearance: the conformance pad, whose text `appearance` reads `appearance=<effective

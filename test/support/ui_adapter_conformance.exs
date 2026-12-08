@@ -34,8 +34,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
   `Motion: full` otherwise.
 
-  Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, then a
-  button Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
+  Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, flat or
+  in a group of their own (macOS: XCTest keeps 1,000 children of one element), and a button
+  Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
   crowd is on one of its `window_pads` rather than its home view.
 
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.

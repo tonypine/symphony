@@ -56,9 +56,10 @@ struct ClickPane: View {
 // come in sections, as a timeline's events hold their own lines: 1800 siblings in one
 // element are no page's shape, and XCTest's snapshot keeps only 1000 children of one.
 //
-// Beside them, the crowd (`crowd`): 1800 flat lines in one container, then a button Collapse
-// crowd that reads Expand crowd once clicked. The conformance suite's crowd case finds that
-// button within the container through the platform's own query, past XCTest's 1000 children.
+// Beside them, the crowd (`crowd`): 1800 flat lines in one group of their own, beside a button
+// Collapse crowd that reads Expand crowd once clicked. The conformance suite's crowd case finds
+// that button within `crowd` through the platform's own query: the lines are children of their
+// group, not the button's siblings, so the button is not past XCTest's 1000 children of one.
 final class DeepState: ObservableObject {
     @Published var folded = false
     @Published var crowdFolded = false
@@ -88,6 +89,7 @@ struct DeepPane: View {
                     }
                 }
                 .frame(width: 2, height: 2)
+                .accessibilityElement(children: .contain)
                 Button(state.crowdFolded ? "Expand crowd" : "Collapse crowd") { state.crowdFolded.toggle() }
             }
             .accessibilityElement(children: .contain)
