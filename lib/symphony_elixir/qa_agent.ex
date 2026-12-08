@@ -209,18 +209,21 @@ defmodule SymphonyElixir.QaAgent do
   """
   @spec run(job(), Schema.t(), keyword()) :: {:ok, run_result()} | {:error, term(), map()}
   def run(job, %Schema{} = settings, opts \\ []) do
-    job = here_only(job)
-
     cond do
       is_binary(Map.get(job, :worker_host)) ->
         {:error, {:remote_worker_unsupported, job.worker_host}, empty_tokens()}
 
-      job.playbooks == [] ->
+      web_only?(job) ->
         {:ok, %{result: nothing_here(), tokens: empty_tokens(), session_id: nil}}
 
       true ->
-        run_in_new_worktree(job, settings, opts)
+        job |> here_only() |> run_in_new_worktree(settings, opts)
     end
+  end
+
+  defp web_only?(job) do
+    playbooks = Map.get(job, :playbooks, [])
+    playbooks != [] and Enum.all?(playbooks, &(Map.get(&1, :kind) == "web"))
   end
 
   # A web pass runs on a host: the `web-playwright` adapter drives the product's `app` there through
