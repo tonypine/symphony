@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -47,6 +48,23 @@ func TestCPUUseIsTheShareNotIdleBetweenTwoReadings(t *testing.T) {
 	if _, ok := ParseStat(strings.NewReader("intr 1\n")); ok {
 		t.Fatal("parsed no cpu line")
 	}
+}
+
+func TestReadIsSafeFromSeveralGoroutines(t *testing.T) {
+	proc := t.TempDir()
+	_ = os.WriteFile(filepath.Join(proc, "stat"), []byte(stat), 0o644)
+	sampler := &Sampler{Proc: proc, Disk: t.TempDir()}
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for range 20 {
+				_ = sampler.Read()
+			}
+		}()
+	}
+	readers.Wait()
 }
 
 func TestReadSamplesProcAndTheDisk(t *testing.T) {

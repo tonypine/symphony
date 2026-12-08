@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // CPUTimes is the cumulative idle and total jiffies of /proc/stat's first line.
@@ -19,11 +20,13 @@ type CPUTimes struct {
 	Total uint64
 }
 
-// Sampler keeps the last CPU reading, so each report's CPU use covers the time since the last.
+// Sampler keeps the last CPU reading, so each report's CPU use covers the time since the last. It
+// is safe to Read from several goroutines (a pass's report and the heartbeat).
 type Sampler struct {
 	Proc string
 	Sys  string
 	Disk string
+	mu   sync.Mutex
 	last *CPUTimes
 }
 
@@ -59,10 +62,12 @@ func (s *Sampler) Read() Figures {
 		now, ok := ParseStat(file)
 		file.Close()
 		if ok {
+			s.mu.Lock()
 			if s.last != nil {
 				figures.CPUPercent = CPUPercent(*s.last, now)
 			}
 			s.last = &now
+			s.mu.Unlock()
 		}
 	}
 	if total, used, ok := disk(s.Disk); ok {
