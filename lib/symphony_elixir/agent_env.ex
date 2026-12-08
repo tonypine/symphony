@@ -20,6 +20,12 @@ defmodule SymphonyElixir.AgentEnv do
   agent's `HEX_HOME` then points at a cache folder its sandbox may write (see
   `SymphonyElixir.AgentCaches`).
 
+  The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and their lowercase forms) pass
+  through too. In a remote run's sandbox the only way out is the host agent's CONNECT proxy
+  (`SymphonyElixir.Runner.EgressProxy`), so without them `mise install` and the agent's CLI
+  cannot resolve any name. They hold no credential: the runner refuses a credentialed proxy at
+  start. A local agent that has none set sees no change.
+
   A local agent in a Gradle project also gets its own Gradle daemon registry in
   its workspace (see `gradle_env/1`).
   """
@@ -46,6 +52,12 @@ defmodule SymphonyElixir.AgentEnv do
     MIX_HOME
     MIX_ARCHIVES
     HEX_HOME
+    HTTPS_PROXY
+    HTTP_PROXY
+    NO_PROXY
+    https_proxy
+    http_proxy
+    no_proxy
   )
 
   @doc """

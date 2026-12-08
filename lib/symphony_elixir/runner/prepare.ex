@@ -57,7 +57,10 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp clone_or_fetch(git, repo, workspace) do
     if File.dir?(Path.join(workspace, ".git")) do
-      git.(["fetch", "--prune", "origin"], workspace, "clone")
+      # `origin` is the first run's URL, which is per run: this run's token is refused there.
+      with :ok <- git.(["remote", "set-url", "origin", repo["git_url"]], workspace, "clone") do
+        git.(["fetch", "--prune", "origin"], workspace, "clone")
+      end
     else
       :ok = File.mkdir_p(Path.dirname(workspace))
       git.(["clone", repo["git_url"], workspace], Path.dirname(workspace), "clone")
