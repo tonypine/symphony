@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
+import { nodeAt, parseSource } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -21,6 +22,16 @@ function png(width, height) {
   return bytes;
 }
 
+// An XPath found as WebDriverAgentMac finds it: against the app's element, a leading "/" made
+// "./" (FBXPath's fb_toFixedXPathQuery). What it finds answers as the node's id, what it does not
+// as WebdriverIO answers a 404 of findElement: an error value, not a throw.
+function findByXPath(world, query) {
+  const app = parseSource(world.source);
+  const path = query === "." ? app.path : `${app.path}${query.replace(/^\./, "")}`;
+  const node = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
+  return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+}
+
 // A WebdriverIO session stand-in, recording the Mac2 methods the driver executes.
 function fakeSession(world) {
   return {
@@ -30,9 +41,14 @@ function fakeSession(world) {
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    performActions: async (actions) => world.executed.push(["actions", actions]),
+    // WebDriverAgentMac refuses a pointer move under 1 ms, as it refused the drag on ci-macos.
+    performActions: async (actions) => {
+      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration >= 1))))
+        throw new Error("Pointer move duration must be greater or equal to 1ms");
+      world.executed.push(["actions", actions]);
+    },
     releaseActions: async () => world.executed.push(["release actions"]),
-    findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
+    findElement: async (_using, query) => findByXPath(world, query),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
@@ -162,6 +178,22 @@ test("a handle whose place now holds another element is not_found", async () => 
   await assert.rejects(driver.find({ test_id: "save" }), (error) => error.code === "not_found");
 });
 
+test("a handle follows its element when elements before it come and go, and the click finds it below the app", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  const [first] = (await driver.find({ name: "Item 1" })).elements;
+  world.source = SOURCE.replace("<XCUIElementTypeButton ", '<XCUIElementTypeButton identifier="hang" title="Hang" x="1" y="1" width="9" height="9"/>\n    <XCUIElementTypeButton ').replace(
+    '<XCUIElementTypeStaticText identifier="" label="Item 1"',
+    '<XCUIElementTypeStaticText identifier="" label="Item 0" value="Item 0" x="120" y="200" width="200" height="20"/>\n      <XCUIElementTypeStaticText identifier="" label="Item 1"',
+  );
+
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]" }]);
+  await driver.click({ target: { handle: first.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${ITEMS}/XCUIElementTypeStaticText[2]` }]);
+});
+
 test("typing with replace selects all and deletes before typing", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
@@ -278,7 +310,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
-  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 0, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 1, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
   assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
   assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });

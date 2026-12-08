@@ -3,8 +3,10 @@
 // value, placeholderValue, enabled, selected, x, y, width and height).
 //
 // Each node has a path, its XPath from the root by position among siblings of its type, which is
-// how an action finds it again (`//` would find another of the same kind). The driver turns a path
-// into a handle of the view's generation (driver.mjs).
+// how an action finds it on the app (queryOf; `//` would find another of the same kind). A handle
+// keeps the node's signature (signatureOf), so a later source finds the same element wherever it
+// now is (nodeWithSignature); the driver turns it into a handle of the view's generation
+// (driver.mjs).
 
 // XCUIElementType names onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -168,4 +170,32 @@ export function flatten(node) {
 // The node at path in the tree, or null.
 export function nodeAt(root, path) {
   return flatten(root).find((node) => node.path === path) ?? null;
+}
+
+// What a handle keeps of the node it stands for, to find it again in a later page source.
+export function signatureOf(node) {
+  return { path: node.path, type: node.type, identifier: blank(node.attributes.identifier), name: describe(node).name, frame: frameOf(node) };
+}
+
+const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => one[key] === other[key]);
+
+// The node a signature stands for in root, or null. An element is the same by its type and
+// identifier, or, with no identifier, by its type and name; its place only tells apart several
+// such nodes, so elements added, removed or reordered before it never move a handle onto another.
+// Among several, the one at the signature's path, else the one at its frame.
+export function nodeWithSignature(root, signature) {
+  const candidates = flatten(root).filter((node) => {
+    if (node.type !== signature.type || blank(node.attributes.identifier) !== signature.identifier) return false;
+    return signature.identifier !== null || describe(node).name === signature.name;
+  });
+  if (candidates.length <= 1) return candidates[0] ?? null;
+  return candidates.find((node) => node.path === signature.path) ?? candidates.find((node) => sameFrame(frameOf(node), signature.frame)) ?? null;
+}
+
+// The XPath WebDriverAgentMac finds a node by. It evaluates a query against the app's element
+// with a leading "/" made "./" (FBXPath's fb_toFixedXPathQuery), so a path that names the app
+// itself finds nothing: the query is the path below the app, or "." for the app.
+export function queryOf(path) {
+  const below = path.replace(/^\/[^/]+/, "");
+  return below === "" ? "." : below;
 }

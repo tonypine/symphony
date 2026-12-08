@@ -3,10 +3,11 @@
 // the app by its bundle id, `stop` ends the app and the session. `servers` holds the servers
 // (host.mjs startedEarly), the same ones for the adapter's life; `close` stops them.
 //
-// Handles are "<generation>.<id>": the id stands for an element's path in the page source
-// (source_model.mjs), and the generation moves on whenever the view is replaced (start, open,
-// relaunch, appearance). A handle of an earlier generation is stale; one whose path now holds
-// another element is not_found. Handles of the app's own element report are "<generation>.r<n>"
+// Handles are "<generation>.<id>": the id stands for an element's signature in the page source
+// (source_model.mjs: its type and identifier, else its type and name), found again in a fresh
+// source at each use, and the generation moves on whenever the view is replaced (start, open,
+// relaunch, appearance). A handle of an earlier generation is stale; one whose element the fresh
+// source no longer holds is not_found. Handles of the app's own element report are "<generation>.r<n>"
 // and stand for the element's frame.
 //
 // `stop` and `status` go by the app's pid, never through WebDriverAgentMac, so they answer while a
@@ -31,7 +32,7 @@ import { keyPress } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
 import { startFeed } from "./feed.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, roleOf, scrollAreaOf } from "./source_model.mjs";
+import { describe, flatten, frameOf, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, roleOf, scrollAreaOf, signatureOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -56,6 +57,8 @@ const APPEARANCE_ARGUMENTS = {
 };
 const DRAG_STEPS = 30;
 const DRAG_MOVE_MS = 10;
+// The shortest pointer move WebDriverAgentMac takes: it refuses one of 0 ms.
+const SHORTEST_MOVE_MS = 1;
 // An edge scroll scrolls a page at a time until the content stays where it is twice running.
 const EDGE_ROUNDS = 40;
 const EDGE_STILL = 2;
@@ -147,7 +150,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   function handleOf(node) {
     if (!ids.has(node.path)) {
       ids.set(node.path, paths.length);
-      paths.push({ path: node.path, type: node.type, identifier: node.attributes.identifier });
+      paths.push(signatureOf(node));
     }
     return `${generation}.${ids.get(node.path)}`;
   }
@@ -175,13 +178,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     if (fromReport) throw new AdapterError("invalid_params", `${handle} is from the app's report: it has a frame, not an element; use it as a target`);
     const known = paths[index];
     if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
-    const node = nodeAt(root ?? (await source()), known.path);
-    if (!node || node.type !== known.type || node.attributes.identifier !== known.identifier) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    const node = nodeWithSignature(root ?? (await source()), known);
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
     return node;
   }
 
   async function elementIdOf(node) {
-    const found = await bounded(running().findElement("xpath", node.path));
+    const found = await bounded(running().findElement("xpath", queryOf(node.path)));
     const id = found?.[ELEMENT_KEY] ?? found?.ELEMENT;
     if (!id) throw new AdapterError("not_found", `${node.path} is no longer in the view`);
     return id;
@@ -620,7 +623,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const end = await pointOf(to);
       const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
       const actions = [
-        { type: "pointerMove", duration: 0, origin: "viewport", ...at(0) },
+        { type: "pointerMove", duration: SHORTEST_MOVE_MS, origin: "viewport", ...at(0) },
         { type: "pointerDown", button: 0 },
         { type: "pause", duration: holdMs },
         ...Array.from({ length: steps }, (_each, step) => ({ type: "pointerMove", duration: DRAG_MOVE_MS, origin: "viewport", ...at((step + 1) / steps) })),

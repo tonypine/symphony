@@ -149,10 +149,25 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp exercise_in_group(session, context, tool) do
-    if tool in @flow_tools and not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool)),
-      do: :ok,
-      else: conform(session, context, tool)
+    cond do
+      tool in @flow_tools and supported?(context, tool) ->
+        :ok
+
+      tool == "ui_context_menu" and supported?(context, tool) ->
+        conform(session, context, tool)
+        close_menu(session)
+
+      true ->
+        conform(session, context, tool)
+    end
   end
+
+  defp supported?(context, tool), do: not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool))
+
+  # The menu context_menu opens stays open for an item to be pressed; it is closed as a person
+  # closes it, so the group's next tool finds the view and not the menu, which on Android hides
+  # the window behind it.
+  defp close_menu(session), do: call!(session, "key", %{"key" => "Escape"})
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
@@ -374,11 +389,6 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert result["moves"] >= @drag_steps, "the drag sent #{inspect(result["moves"])} moves, not the #{@drag_steps} steps asked"
   end
 
-  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
-  # or an emulator also takes synthetic ones.
-  defp drag_events(%{platform: "macos"}), do: ["hid"]
-  defp drag_events(_context), do: ["hid", "synthetic"]
-
   defp check("ui_catalog_draw", _status, result, context), do: Enum.each(result["pictures"], &assert_file(context, &1))
   defp check("ui_appearance", _status, result, _context), do: assert(result["mode"] == "dark")
   defp check("ui_catalog_list", _status, result, _context), do: assert(result["entries"] != [], "the fixture's catalog is empty")
@@ -389,6 +399,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
   defp check(tool, _status, result, _context) when tool in ~w(ui_context_menu ui_menu_bar), do: Enum.each(result["items"], &element!/1)
   defp check(_tool, _status, _result, _context), do: :ok
+
+  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
+  # or an emulator also takes synthetic ones.
+  defp drag_events(%{platform: "macos"}), do: ["hid"]
+  defp drag_events(_context), do: ["hid", "synthetic"]
 
   defp assert_file(context, path), do: assert(File.regular?(Path.join(context.evidence_directory, path)), "#{path} is not under UI_EVIDENCE_DIR")
 

@@ -136,7 +136,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   Item 30 of which the first 10 are shown, and a button Hang (`hang`) that blocks the app for a
   moment. `/other` is a second view. It is a web fixture marked with `data-cy`: test ids are only
   found when the target names that attribute. Every open changes the view generation, so older
-  handles are stale.
+  handles are stale. Save's context menu (Copy) stays open until the key Escape or a view change,
+  and while it is open the view shows only the menu, as an Android app's does behind its modal
+  menu.
 
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
@@ -186,6 +188,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       name_value: "",
       attribute: "data-testid",
       revealed: MapSet.new(),
+      menu_open: false,
       hung_until: nil,
       files: 0,
       requests: @requests,
@@ -328,11 +331,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     targets = for key <- ~w(target from to), Map.has_key?(params, key), do: params[key]
 
     case Enum.find(Enum.map(targets, &target_key(&1, state)), &match?({:error, _code, _detail}, &1)) do
-      nil -> {{:result, if(method == "context_menu", do: %{"items" => [element(state, "copy", "menuitem", "Copy")]}, else: %{})}, state}
+      nil when method == "context_menu" -> {{:result, %{"items" => [menu_item(state)]}}, %{state | menu_open: true}}
+      nil -> {{:result, %{}}, state}
       error -> {error, state}
     end
   end
 
+  defp answer("key", %{"key" => "Escape"}, state), do: {{:result, %{}}, %{state | menu_open: false}}
   defp answer("key", _params, state), do: {{:result, %{}}, state}
   defp answer("device", _params, state), do: {{:result, %{}}, state}
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
@@ -399,7 +404,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp reply({{_kind, _body}, _state} = answer, _previous), do: answer
   defp reply({:error, code, detail}, state), do: {{:error, code, detail}, state}
 
-  defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new()}
+  defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
 
   defp write_file(state, prefix, extension) do
     name = "#{prefix}-#{System.unique_integer([:positive])}.#{extension}"
@@ -436,6 +441,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     end
   end
 
+  defp elements(%{menu_open: true} = state), do: [menu_item(state)]
+
   defp elements(%{view: "home"} = state) do
     items =
       for index <- 1..30 do
@@ -454,6 +461,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp elements(state), do: [element(state, "title", "heading", state.view)]
+
+  defp menu_item(state), do: element(state, "copy", "menuitem", "Copy")
 
   defp updater_elements(%{updater: nil}), do: []
 
