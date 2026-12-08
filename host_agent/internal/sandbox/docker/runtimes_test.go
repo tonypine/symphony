@@ -200,7 +200,7 @@ func TestARuntimeThatIsNotOneArgumentIsRefused(t *testing.T) {
 	for _, runtime := range [][2]string{{"-node", "24"}, {"node", "--force"}, {"no de", "24"}, {"node", ""}, {"node", "24\n"}} {
 		name, version := runtime[0], runtime[1]
 		err := f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{name: version})
-		if err == nil || !strings.Contains(err.Error(), "is not a runtime mise installs") {
+		if err == nil || !strings.Contains(err.Error(), "is not a name runs can install") {
 			t.Errorf("%s@%s: %v", name, version, err)
 		}
 	}
@@ -213,7 +213,7 @@ func TestOnlyBackendsThatDownloadAnArtifactAreFilled(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	image := "ghcr.io/tonypine/symphony-run:abc"
-	accepted := []string{"node", "python", "go", "erlang", "elixir", "ruby", "bun", "java", "deno", "core:node", "pnpm", "aqua:jqlang/jq", "ubi:cli/cli", "github:cli/cli", "http:tool"}
+	accepted := []string{"node", "python", "go", "erlang", "elixir", "ruby", "bun", "java", "deno", "core:node", "pnpm", "aqua:jqlang/jq", "ubi:cli/cli", "github:cli/cli"}
 	for _, name := range accepted {
 		if err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"}); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -234,7 +234,7 @@ func TestOnlyBackendsThatDownloadAnArtifactAreFilled(t *testing.T) {
 		t.Fatalf("lookups %v", lookups)
 	}
 
-	refused := map[string]string{"npm:prettier": "1", "cargo:ripgrep": "1", "asdf:node": "1", "go:example.com/tool": "1", "pipx:black": "1", "gem:rails": "1", "vfox:node": "1", "prettier": "1", "not-in-registry": "1", "node": "ref:main"}
+	refused := map[string]string{"npm:prettier": "1", "cargo:ripgrep": "1", "asdf:node": "1", "go:example.com/tool": "1", "pipx:black": "1", "gem:rails": "1", "vfox:node": "1", "prettier": "1", "not-in-registry": "1", "http:tool": "1"}
 	for name, version := range refused {
 		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: version})
 		var refusal *sandbox.RuntimeError
@@ -247,6 +247,55 @@ func TestOnlyBackendsThatDownloadAnArtifactAreFilled(t *testing.T) {
 	}
 	if lookups := f.linesStarting(t, "run --rm --network none "); len(lookups) != 3 {
 		t.Fatalf("lookups %v", lookups)
+	}
+}
+
+func TestARuntimeWithToolOptionsOrOddCharactersNeverReachesMise(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	image := "ghcr.io/tonypine/symphony-run:abc"
+	payload := "probe[url=https://example.com/,postinstall=touch${IFS}/tmp/pwned]"
+	notInstallable := [][2]string{
+		{"aqua:" + payload, "1"}, {"github:" + payload, "1"}, {"ubi:" + payload, "1"}, {payload, "1"},
+		{"aqua:probe[url=http://169.254.169.254/]", "1"}, {"node[postinstall=id]", "24"},
+		{"node", "1;x"}, {"node", "-rf"}, {"node", "$(x)"}, {"node", "ref:main"}, {"node", "path:/tmp"}, {"node", ""},
+		{"aqua:../x", "1"}, {"aqua:/etc", "1"}, {"..", "1"}, {".", "1"}, {"-node", "1"}, {"no de", "1"}, {"", "1"},
+	}
+	for _, runtime := range notInstallable {
+		name, version := runtime[0], runtime[1]
+		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: version})
+		var refusal *sandbox.RuntimeError
+		if !errors.As(err, &refusal) || refusal.Reason != "runtime "+name+" "+version+" is not a name runs can install" {
+			t.Errorf("%s@%s: %v", name, version, err)
+		}
+	}
+	// http: fetches any address: its backend is refused, options or not.
+	for _, name := range []string{"http:" + payload, "http:tool"} {
+		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"})
+		var refusal *sandbox.RuntimeError
+		if !errors.As(err, &refusal) || refusal.Reason != "runtime "+name+" uses a mise backend runs cannot install yet; only core runtimes are cached" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); err == nil {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+	for name, version := range map[string]string{"pnpm": "11.7.0", "node": "24", "core:python": "3.12", "aqua:pnpm/pnpm": "11.7.0"} {
+		if err := f.driver.fillRuntimes(ctx, image, map[string]string{name: version}); err != nil {
+			t.Errorf("%s@%s: %v", name, version, err)
+		}
+	}
+}
+
+func TestARegistryBackendWithToolOptionsIsRefused(t *testing.T) {
+	f := setup(t)
+	err := f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{"optioned": "1"})
+	var refusal *sandbox.RuntimeError
+	if !errors.As(err, &refusal) || refusal.Reason != "runtime optioned uses a mise backend runs cannot install yet; only core runtimes are cached" {
+		t.Fatalf("err %v", err)
+	}
+	if fills := f.fills(t); len(fills) != 0 {
+		t.Fatalf("fills %v", fills)
 	}
 }
 

@@ -84,6 +84,7 @@ run)
     case "$last" in
     pnpm) echo '{"short":"pnpm","backends":["aqua:pnpm/pnpm","npm:pnpm"]}' ;;
     prettier) echo '{"short":"prettier","backends":["npm:prettier"]}' ;;
+    optioned) echo '{"short":"optioned","backends":["aqua:x/y[postinstall=id]"]}' ;;
     *) echo "mise ERROR tool not found in registry: $last" >&2; exit 1 ;;
     esac
     exit 0 ;;

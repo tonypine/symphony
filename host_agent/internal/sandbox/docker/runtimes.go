@@ -10,10 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
@@ -40,7 +40,7 @@ import (
 // environment (SymphonyElixir.AgentEnv), which drops every MISE_ variable.
 //
 // A fill installs only with backends that download and unpack a published artifact (core, aqua, ubi,
-// github, http: installBackends); a runtime whose backend runs code at install is refused
+// github: installBackends); a runtime whose backend runs code at install is refused
 // (checkBackend), a registry name (pnpm) by the backend mise's own registry gives it first.
 //
 // A fill runs, for the tool asked, the versions asked of it before too (RuntimeRoot/filled), so the
@@ -140,7 +140,8 @@ func (d *Driver) fillRuntimes(ctx context.Context, image string, runtimes map[st
 // a published artifact. Every other backend (npm:, cargo:, go:, pipx:, gem:, asdf:, vfox:, spm:,
 // dotnet:, any backend unknown here) runs code at install, which a fill on Docker's default network
 // must not run.
-var installBackends = map[string]bool{"core": true, "aqua": true, "ubi": true, "github": true, "http": true}
+// http: is not one: it fetches whatever address the manifest names.
+var installBackends = map[string]bool{"core": true, "aqua": true, "ubi": true, "github": true}
 
 // codeBackends are the backends known to run code at install, which a fill's mise may not fall back
 // to (MISE_DISABLE_BACKENDS) when the backend a registry name was checked with is not usable.
@@ -153,18 +154,46 @@ var coreRuntimes = map[string]bool{
 	"node": true, "python": true, "ruby": true, "rust": true, "swift": true, "zig": true,
 }
 
-// checkRuntime refuses a runtime that cannot be one argument of `mise install`, or a version mise
-// builds from source or takes from a path (ref:, path:).
+// toolPattern and versionPattern are the characters a runtime's tool (after its backend) and version
+// may hold: an allow list, so none of mise's tool options (`tool[postinstall=…,url=…]`), version
+// prefixes (ref:, path:) or shell syntax reaches a fill.
+var (
+	backendPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
+	toolPattern    = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	versionPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+)
+
+// checkRuntime refuses, before any container runs, a runtime with a backend a fill may not install
+// with, and one whose name or version holds more than toolPattern and versionPattern allow.
 func checkRuntime(name, version string) error {
-	for _, value := range []string{name, version} {
-		if value == "" || strings.HasPrefix(value, "-") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-			return &sandbox.RuntimeError{Reason: fmt.Sprintf("the run spec's runtime %q@%q is not a runtime mise installs", name, version)}
-		}
-	}
-	if strings.HasPrefix(version, "ref:") || strings.HasPrefix(version, "path:") {
+	if backend, _, explicit := strings.Cut(name, ":"); explicit && backendPattern.MatchString(backend) && !installBackends[backend] {
 		return backendRefusal(name)
 	}
+	if !validToolName(name) || !versionPattern.MatchString(version) || strings.HasPrefix(version, "-") {
+		return &sandbox.RuntimeError{Reason: fmt.Sprintf("runtime %s %s is not a name runs can install", name, version)}
+	}
 	return nil
+}
+
+// validToolName says whether name is an optional backend of installBackends and a tool of
+// toolPattern that is not a path out (., .., a leading / or -, a .. segment).
+func validToolName(name string) bool {
+	tool := name
+	if backend, rest, explicit := strings.Cut(name, ":"); explicit {
+		if !installBackends[backend] {
+			return false
+		}
+		tool = rest
+	}
+	if !toolPattern.MatchString(tool) || strings.HasPrefix(tool, "/") || strings.HasPrefix(tool, "-") {
+		return false
+	}
+	for _, segment := range strings.Split(tool, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func backendRefusal(name string) error {
@@ -187,6 +216,11 @@ func checkBackend(ctx context.Context, image, name string) error {
 			Backends []string `json:"backends"`
 		}
 		if err != nil || json.Unmarshal(output, &entry) != nil || len(entry.Backends) == 0 {
+			return backendRefusal(name)
+		}
+		// The backend mise resolves the name to is held to the same rule as a name the manifest
+		// gives: an allowed backend, no tool options.
+		if !strings.Contains(entry.Backends[0], ":") || !validToolName(entry.Backends[0]) {
 			return backendRefusal(name)
 		}
 		backend, _, _ = strings.Cut(entry.Backends[0], ":")
