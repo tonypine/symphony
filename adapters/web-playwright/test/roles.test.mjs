@@ -15,6 +15,7 @@ const { chromium, selectors } = await import("playwright");
 
 const PAGE = `<!doctype html><html><head><title>Roles</title></head><body>
 <button data-cy="button">Go</button>
+<button data-cy="upper" style="text-transform: uppercase">Save upper</button>
 <a href="/x" data-cy="link">Link</a>
 <a data-cy="anchor-without-href">Anchor</a>
 <input data-cy="text-input" aria-label="Text">
@@ -87,11 +88,15 @@ test("find by role, and by role and name, agrees with look on every element of a
   const roleOf = new Map(looked.map((element) => [element.test_id, element.role]));
   const strays = [];
   for (const role of new Set(roleOf.values())) {
-    for (const element of (await driver.find({ role })).elements) {
+    const found = await driver.find({ role });
+    assert.ok(!found.more, `the page has more ${role} elements than a find describes, so strays past them go unseen`);
+    for (const element of found.elements) {
       if (element.role !== role) strays.push(`${element.test_id ?? element.text ?? element.name} found as ${role}, looks ${element.role}`);
     }
   }
   assert.deepEqual(strays, [], "find by role answers elements look gives another role");
   assert.equal(roleOf.get("hidden-button"), "button");
+  assert.equal(looked.find((element) => element.test_id === "upper").name, "Save upper", "a name is the text as written, not as CSS transforms it");
+  assert.equal(looked.find((element) => element.test_id === "row").name, "H C", "a row's cells are apart in its name");
   assert.equal(roleOf.get("header-in-main"), "group", "a header inside main is no banner, a group by its test id");
 });

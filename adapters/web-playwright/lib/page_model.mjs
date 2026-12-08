@@ -88,6 +88,26 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return ownText(node) ? "text" : null;
   }
 
+  function isRendered(node) {
+    const style = getComputedStyle(node);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }
+
+  // A name from content as Playwright's getByRole computes it (accname): the text as written, so
+  // CSS text-transform never shows; an element not displayed inline set apart by spaces, as a cell
+  // or a block is; a child's own label or alt in place of its content; hidden children left out,
+  // unless the element itself is hidden.
+  function contentName(node, rendered) {
+    return Array.from(node.childNodes, (child) => {
+      if (child.nodeType === Node.TEXT_NODE) return child.textContent;
+      if (child.nodeType !== Node.ELEMENT_NODE) return "";
+      if (child.getAttribute("aria-hidden") === "true" || (rendered && !isRendered(child))) return "";
+      const label = child.getAttribute("aria-label")?.trim() || (child.tagName === "IMG" ? child.getAttribute("alt") : null) || contentName(child, rendered);
+      const inline = child.tagName !== "BR" && (getComputedStyle(child).display || "inline") === "inline";
+      return inline ? label : ` ${label} `;
+    }).join("");
+  }
+
   function nameOf(node, role) {
     const label = node.getAttribute("aria-label");
     if (label) return squeeze(label);
@@ -98,9 +118,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     }
     if (node.labels?.length) return squeeze(Array.from(node.labels, (each) => each.textContent).join(" "));
     if (role === "image") return node.getAttribute("alt") || null;
-    // As ARIA names from content: the rendered text, its cells and blocks apart (innerText; an
-    // element not rendered answers its textContent).
-    if (namedFromContent.has(role)) return squeeze(node.innerText ?? node.textContent).slice(0, 200) || null;
+    if (namedFromContent.has(role)) return squeeze(contentName(node, isRendered(node))).slice(0, 200) || null;
     return node.getAttribute("title") || null;
   }
 
