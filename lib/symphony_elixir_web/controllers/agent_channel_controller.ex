@@ -225,6 +225,6 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
     conn
     |> put_status(status)
-    |> json(%{error: %{code: to_string(code), message: Infrastructure.refusal_message(reason) || "The agent channel refused the request (#{code})."}})
+    |> json(%{error: %{code: to_string(code), message: Infrastructure.refusal_message(reason)}})
   end
 end

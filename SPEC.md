@@ -744,6 +744,12 @@ enrolled, an environment saved as a new revision, a secret put) on a stream of i
 which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
 a secret's value.
 
+Its secrets are kept in one encrypted file whose key is in the macOS Keychain on a Mac and in a 0600
+file beside it on any other machine; `SYMPHONY_SECRETS_KEY_SOURCE` (`keychain` or `file`) overrides
+the choice at boot. A key is made only while no secrets file exists: a file whose key is gone is never
+given a new one, and every secret call answers that its key is missing. A refusal is always answered
+with a plain sentence, never the reason term behind it.
+
 A run's steps are `step.started` and `step.completed`, each naming the step (`step_id`, `title`)
 and its `mode`: `machine` (a `command` Symphony runs), `orchestrated` (an agent turn Symphony drives
 from a `prompt_ref`) or `delegated` (work the agent does and reports). Symphony records machine and

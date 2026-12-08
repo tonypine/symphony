@@ -276,7 +276,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
     conn
     |> put_status(status(reason))
-    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason) || "The infrastructure module refused the request (#{code}): #{inspect(reason)}."}})
+    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason)}})
   end
 
   defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)

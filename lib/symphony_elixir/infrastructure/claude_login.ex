@@ -77,8 +77,11 @@ defmodule SymphonyElixir.Infrastructure.ClaudeLogin do
     end
   end
 
-  @doc "The sentence a person reads for why a login could not start or ended; nil for another reason."
-  @spec reason_message(term()) :: String.t() | nil
+  @doc """
+  The sentence a person reads for why a login could not start or ended. A reason that is not a
+  login's gets one plain sentence, never the reason itself.
+  """
+  @spec reason_message(term()) :: String.t()
   def reason_message({:claude_login_failed, why}), do: why
   def reason_message(:claude_code_not_found), do: "Claude Code (claude) is not installed on Symphony's machine."
   def reason_message(:no_pseudo_terminal), do: "Symphony's machine has no script command to run Claude Code's login in."
@@ -90,7 +93,7 @@ defmodule SymphonyElixir.Infrastructure.ClaudeLogin do
   def reason_message({:missing_field, "code"}), do: "Paste the code the sign-in page shows."
   def reason_message({:unknown_login, _login_id}), do: "This sign-in has ended. Connect again."
   def reason_message({:claude_code_exited, status}), do: "Claude Code ended the sign-in before it finished (exit status #{status})."
-  def reason_message(_reason), do: nil
+  def reason_message(_reason), do: "Claude Code's sign-in failed. Connect again."
 
   @doc """
   The program and arguments that run `executable setup-token` in a pseudo-terminal of `script(1)`

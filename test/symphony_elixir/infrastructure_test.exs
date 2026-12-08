@@ -334,12 +334,13 @@ defmodule SymphonyElixir.InfrastructureTest do
       refute Map.has_key?(account, :require_accepted_check)
     end
 
-    test "refusal_message words a refused credential and an account in use, and nothing else" do
+    test "refusal_message words a refused credential and an account in use, and any other refusal plainly" do
       assert Infrastructure.refusal_message({:credential_refused, "The provider could not be reached."}) == "The provider could not be reached."
       assert Infrastructure.refusal_message({:account_in_use, ["br-se1-a", "sp-a"]}) == "br-se1-a, sp-a still use this account."
-      assert Infrastructure.refusal_message({:account_in_use, []}) == nil
-      assert Infrastructure.refusal_message({:credential_refused, nil}) == nil
-      assert Infrastructure.refusal_message(:not_yet) == nil
+      assert Infrastructure.refusal_message({:account_in_use, []}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message({:credential_refused, nil}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message(:not_yet) == "Symphony can't do that yet."
+      assert Infrastructure.refusal_message({:something_new, %{detail: 1}}) == "Symphony couldn't do that."
       assert Infrastructure.refusal_message(:no_machine_facts) =~ "has not said what it has"
       assert Infrastructure.refusal_message(:expired) =~ "expired"
       assert Infrastructure.refusal_message(:used) =~ "already used"
@@ -803,6 +804,55 @@ defmodule SymphonyElixir.InfrastructureTest do
 
     test "a login's refusal reads as Claude Code's own words" do
       assert Infrastructure.refusal_message(:no_code) == ClaudeLogin.reason_message(:no_code)
+    end
+
+    test "every refusal a Claude login can meet reads as a plain sentence, never a reason term" do
+      login_reasons = [
+        :claude_code_not_found,
+        :no_pseudo_terminal,
+        :no_authorization_url,
+        :no_code,
+        :finish_timeout,
+        :replaced,
+        :code_already_sent,
+        {:missing_field, "code"},
+        {:unknown_login, "cll_1"},
+        {:claude_code_exited, 1},
+        {:claude_login_failed, "That code wasn't accepted."}
+      ]
+
+      for reason <- login_reasons do
+        assert Infrastructure.refusal_message(reason) == ClaudeLogin.reason_message(reason)
+      end
+
+      store_sentences = [
+        {{:secret_store_unreadable, :decrypt_failed}, "Symphony can't read its saved secrets: the key it keeps them with has changed."},
+        {{:secret_store_unreadable, :not_a_store}, "Symphony can't read its saved secrets."},
+        {{:secret_store_unreadable, :eacces}, "Symphony can't read its saved secrets."},
+        {:key_missing, "Symphony's saved secrets were locked with a key it can no longer find."},
+        {{:secret_store_unavailable, {:keychain_read_failed, 1}}, "Symphony can't open its saved secrets: the key they are kept with could not be read."},
+        {:secret_store_not_started, "Symphony's secret store isn't running."},
+        {{:key_source_crashed, RuntimeError}, "Symphony couldn't read the key its saved secrets are kept with."}
+      ]
+
+      for {reason, sentence} <- store_sentences do
+        assert Infrastructure.refusal_message(reason) == sentence
+      end
+
+      for {reason, _sentence} <- store_sentences, reason <- login_reasons ++ [reason] do
+        message = Infrastructure.refusal_message(reason)
+        refute message =~ ~r/[{}:]\w|_/, "#{inspect(reason)} reads #{message}"
+      end
+    end
+
+    test "a refusal of a field or a credential field names it in words" do
+      assert Infrastructure.refusal_message({:missing_field, "provider_id"}) == "Enter the provider id."
+      assert Infrastructure.refusal_message({:invalid_field, "default_region"}) == "The default region isn't valid."
+      assert Infrastructure.refusal_message({:missing_credential_fields, ["api_key", :secret_key]}) == "Enter the api key, secret key."
+      assert Infrastructure.refusal_message({:unknown_credential_fields, ["token"]}) == "This provider takes no token."
+      assert Infrastructure.refusal_message({:unknown_services, ["cache"]}) == "An environment's services are site, api, worker, postgres, redis."
+      assert Infrastructure.refusal_message({:unknown_host, "hst_1"}) == "Symphony knows no such host."
+      assert Infrastructure.refusal_message(:not_found) == "Symphony has no such record."
     end
 
     test "a pull credential stored before a refusal was recorded reads as set" do

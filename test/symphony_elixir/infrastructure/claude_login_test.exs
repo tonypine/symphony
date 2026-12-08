@@ -183,7 +183,7 @@ defmodule SymphonyElixir.Infrastructure.ClaudeLoginTest do
       assert is_binary(ClaudeLogin.reason_message(reason))
     end
 
-    assert ClaudeLogin.reason_message(:something_else) == nil
+    assert ClaudeLogin.reason_message(:something_else) == "Claude Code's sign-in failed. Connect again."
   end
 
   test "the state and the messages are redacted from a status read", %{store: store} do

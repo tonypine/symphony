@@ -288,7 +288,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert "infrastructure.provider_account_removed" in types and "infrastructure.domain_provider_account_removed" in types
     end
 
-    test "refuses what the context refuses, as 404, 409 or 422 JSON naming why" do
+    test "refuses what the context refuses, as 404, 409 or 422 JSON naming why in a plain sentence" do
       s = scenario!()
 
       refusals = [
@@ -307,7 +307,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       for {route, body, status, code} <- refusals do
         assert %{"error" => %{"code" => ^code, "message" => message}} = route |> control(body) |> json_response(status), "#{route} #{inspect(body)}"
-        assert message =~ code
+        refute message =~ code
+        refute message =~ "_"
       end
     end
 

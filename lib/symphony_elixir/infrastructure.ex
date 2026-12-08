@@ -69,6 +69,49 @@ defmodule SymphonyElixir.Infrastructure do
   @claude_credential "CLAUDE_CODE_OAUTH_TOKEN"
   @claude_token "#{@symphony_scope}/#{@claude_credential}"
   @claude_token_life_days 365
+  # The ends of a Claude login `ClaudeLogin.reason_message/1` words.
+  @claude_login_reasons ~w(claude_code_not_found no_pseudo_terminal no_authorization_url no_code finish_timeout replaced
+                           code_already_sent)a
+  # The sentence of each refusal that needs no detail to be read, whether it comes bare or tagged.
+  @refusal_sentences %{
+    not_found: "Symphony has no such record.",
+    unknown_provider: "Symphony knows no such provider.",
+    unknown_owner: "Symphony knows no such account or host.",
+    unknown_host: "Symphony knows no such host.",
+    unknown_driver: "Symphony has no driver for that provider.",
+    unknown_domain_provider_account: "Symphony knows no such domain account.",
+    invalid_kind: "An account is a host account or a domain account.",
+    invalid_credentials: "The credentials must be named fields.",
+    invalid_enrolment_token: "That enrolment token isn't valid.",
+    enrolment_token_used: "That enrolment token was already used: mint another in Symphony.",
+    enrolment_token_expired: "That enrolment token has expired: mint another in Symphony.",
+    invalid_agent_url: "Symphony's address for hosts isn't a valid address.",
+    invalid_secret_name: "That secret name isn't valid.",
+    unknown_secret_kind: "Symphony keeps no such kind of secret.",
+    minted_only: "Only Symphony makes enrolment tokens.",
+    reserved_repository_id: "That repository name is reserved for Symphony.",
+    invalid_services: "The services aren't valid.",
+    invalid_domain: "That domain isn't valid.",
+    missing_owner: "Choose what it belongs to.",
+    missing_name: "Enter a name.",
+    exists: "That already exists.",
+    append_only: "That record can't be changed once written.",
+    not_yet: "Symphony can't do that yet.",
+    unreachable: "The provider could not be reached.",
+    unauthorized: "That isn't allowed.",
+    no_pull_credential: "Symphony has no credential to pull the run image.",
+    pull_credential_refused: "The registry refused Symphony's credential to pull the run image.",
+    not_built: "That build isn't available.",
+    unknown_arch: "Symphony has no build for that machine.",
+    unknown_platform: "Symphony has no build for that machine.",
+    unknown_tree: "Symphony has no build of that version.",
+    no_machine: "That host runs on no machine.",
+    not_a_machine: "That host isn't a machine.",
+    invalid_report: "The host's report isn't valid.",
+    invalid_command: "That command isn't valid.",
+    invalid_key: "Symphony's key for its saved secrets isn't valid.",
+    key_source_crashed: "Symphony couldn't read the key its saved secrets are kept with."
+  }
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
@@ -523,11 +566,13 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  The sentence a person reads for a refusal that has one: the driver's reason for a credential
-  refused on an add that required an accepted check, and what still uses an account a Remove
-  refuses, and a mint with no address for the agent channel. Nil for any other refusal.
+  The sentence a person reads for a refusal: the driver's reason for a credential refused on an add
+  that required an accepted check, what still uses an account a Remove refuses, a mint with no
+  address for the agent channel, the secret store's state, a Claude login's end
+  (`ClaudeLogin.reason_message/1`). Any other refusal gets one plain sentence: no reason term ever
+  reaches a person.
   """
-  @spec refusal_message(term()) :: String.t() | nil
+  @spec refusal_message(term()) :: String.t()
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
@@ -539,7 +584,32 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message(:used), do: "This code was already used: mint another in Symphony."
   def refusal_message(:unknown), do: "Symphony knows no such code."
   def refusal_message(:too_many_attempts), do: "Too many wrong codes: try again in 10 minutes."
-  def refusal_message(reason), do: ClaudeLogin.reason_message(reason)
+
+  def refusal_message({:secret_store_unreadable, :decrypt_failed}),
+    do: "Symphony can't read its saved secrets: the key it keeps them with has changed."
+
+  def refusal_message({:secret_store_unreadable, _reason}), do: "Symphony can't read its saved secrets."
+  def refusal_message(:key_missing), do: "Symphony's saved secrets were locked with a key it can no longer find."
+  def refusal_message({:secret_store_unavailable, _reason}), do: "Symphony can't open its saved secrets: the key they are kept with could not be read."
+  def refusal_message(:secret_store_not_started), do: "Symphony's secret store isn't running."
+  def refusal_message({:missing_field, "code"} = reason), do: ClaudeLogin.reason_message(reason)
+  def refusal_message({:missing_field, field}) when is_binary(field), do: "Enter the #{words(field)}."
+  def refusal_message({:invalid_field, field}) when is_binary(field), do: "The #{words(field)} isn't valid."
+  def refusal_message(reason) when reason in @claude_login_reasons, do: ClaudeLogin.reason_message(reason)
+
+  def refusal_message({tag, _detail} = reason) when tag in [:claude_login_failed, :claude_code_exited, :unknown_login],
+    do: ClaudeLogin.reason_message(reason)
+
+  def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
+  def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
+  def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
+  def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
+  def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
+  def refusal_message(_reason), do: "Symphony couldn't do that."
+
+  defp listed(fields), do: Enum.map_join(fields, ", ", &words(to_string(&1)))
+
+  defp words(field), do: String.replace(field, "_", " ")
 
   @doc """
   Trades an enrolment token for a host: a new host under the token's provider account (`attrs`
