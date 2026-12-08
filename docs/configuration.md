@@ -1841,7 +1841,7 @@ lets the agent's sandbox reach `localhost`; only a `web` pass also gets the `bro
 
 | `verification.dev_server.runs` | The server runs for | Needs |
 | --- | --- | --- |
-| `symphony_host` (default) | agent runs and `web` passes, on the Symphony host | `verification.enabled: true` and `verification.dev_server.start_cmd` |
+| `symphony_host` (default) | agent runs, on the Symphony host; turns on the `web` playbook, whose pass runs on a host | `verification.enabled: true` and `verification.dev_server.start_cmd` |
 | `every_qa_pass` | every `macos_app` pass, on the QA VM beside the app (see [macOS app QA](#macos-app-qa)) | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
 | `live_qa_pass` | a `macos_app` pass the ticket's plan marks live, on the QA VM beside the app (see [Two environments](#two-environments-fixtures-and-a-live-server)) | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
 
@@ -1976,62 +1976,25 @@ one-time host setup.
 
 #### Web app QA
 
-The built-in `web` playbook tests a web app in a headless browser against the project's dev
-server. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
+The built-in `web` playbook tests a web app in a headless browser on a host. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
 and its `runs` rule is `symphony_host`, the default (see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
 `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue` and
 `.svelte` files (override with `paths`, or force it with a `qa:web` label).
 
-For a `web` pass Symphony:
+A `web` pass runs on a host, never on the Mac. When the repository's `.symphony/manifest.yml`
+declares the product's `app` (how to build, start and check it), QA goes to a host
+(`SymphonyElixir.RemoteRuns.QaPass`): `ui_start_app` starts that app environment in the pass's
+sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses the `ui_*` tools
+(`ui_open`, `ui_look`, `ui_find`, `ui_click`, `ui_type`, `ui_wait_for`, `ui_resize`,
+`ui_appearance`, `ui_logs`). The agent follows the ticket's `## User walkthrough` (or the changed
+pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
+step. A console error from the changed page fails the step.
 
-1. takes a port from the verification port pool and, in a second worktree at the PR head (so its
-   build output stays out of the agent's worktree), runs `dev_server.build_cmd` when it is set,
-   then starts `dev_server.start_cmd` with `SYMPHONY_VERIFICATION_PORT` set (and on macOS
-   `SYMPHONY_VERIFICATION_SOCKET`, see [`verification`](#verification)) and waits for
-   `health_check_url`. A build that fails or times out, or a server that does not start or fails
-   its health check within `health_timeout_ms`, makes the pass `blocked` ("the dev server did not
-   start", "the dev server failed its health check"), not `fail`, and no agent runs;
-2. gives the QA agent the server's address and a `browser` MCP server that only this QA session
-   gets. By default that is [Playwright MCP](https://github.com/microsoft/playwright-mcp) with
-   headless Chromium and an in-memory profile, limited with `--allowed-origins` to the dev server
-   on `localhost` / `127.0.0.1`, and saving files into `qa-evidence/`. With
-   `execution.permissions.network.mode: allowlist` the QA session's sandbox also allows `localhost` and
-   `127.0.0.1`;
-3. stops the dev server, releases the port and removes its worktree when the pass ends.
-
-The agent follows the ticket's `## User walkthrough` (or the changed pages), takes a screenshot per
-step, saves the browser console to `qa-evidence/console.md`, and attaches both to the issue, so
-the QA report links each step's screenshot and the console output. A console error from the
-changed page fails the step.
-
-The default browser server runs on the Symphony host, outside the agent sandbox, so it is pinned
-to `@playwright/mcp@0.0.83` and started with `npx --no`, which never downloads a package during a
-pass. Install it and Chromium once on the host:
-
-```bash
-npx -y @playwright/mcp@0.0.83 --version
-npx playwright install chromium
-```
-
-Before the agent starts, Symphony checks that `npx` is on its `PATH` and that the pinned package is
-installed. When either is missing, the pass is `blocked` and the report says what to install. The
-version is `@playwright_mcp_package` in `lib/symphony_elixir/qa_agent.ex`; to bump it, change it
-there, check the flags above against that release, and update the install command here. The
-origin allowlist keeps the browser
-on the dev server; Playwright documents it as a guard rather than a security boundary. To use
-another browser server, such as Glance, set `browser_mcp` to its MCP server definition (the shape
-of an [`execution.mcp.servers`](#executionmcp) entry); Symphony then starts it as given:
-
-```yaml
-auto_review:
-  playbooks:
-    web:
-      browser_mcp:
-        command: glance-mcp      # stdio server; or transport: http with url: (claude harness only)
-        args: ["--headless"]
-```
-
-An invalid `browser_mcp` makes the pass `blocked` with the error.
+A repository with no manifest `app` keeps QA on the Mac, and there a pass that selects the `web`
+playbook is `blocked` with `needs_person` before any agent starts: the Mac starts no dev server and
+no browser for it. Declare the product's `app` in the manifest to run it. The old Playwright MCP
+server and the `auto_review.playbooks.web.browser_mcp` setting are gone; a file that still sets
+`browser_mcp` loads, and the key is ignored.
 
 Symphony's own `WORKFLOW.md` no longer runs a `web` pass: its `verification.dev_server` is the
 server a live `macos_app` pass runs beside the Director on the QA VM (`runs: live_qa_pass`, see

@@ -120,16 +120,29 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       %{mapping: Map.new(tools, &{&1["old"], &1})}
     end
 
-    test "maps every tool of the old drivers and the web playbook to a ui_* tool", %{mapping: mapping} do
-      playbook_tools = Regex.scan(~r/`(browser_[a-z_]+)`/, File.read!(Path.join(@priv, "qa_playbooks/web.md")), capture: :all_but_first)
-      old_tools = QaDriver.tools() ++ QaAndroid.Driver.tools() ++ Enum.uniq(List.flatten(playbook_tools))
+    test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping} do
+      browser_tools = for "browser_" <> _ = old <- Map.keys(mapping), do: old
+      old_tools = QaDriver.tools() ++ QaAndroid.Driver.tools() ++ browser_tools
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
+      assert browser_tools != []
 
       for old <- old_tools do
         assert %{"new" => new, "retires_with" => adapter} = mapping[old], "#{old} has no replacement in tool_mapping.json"
         assert new in new_tools, "#{old} maps to #{inspect(new)}, not a ui_* tool"
         assert adapter in ~w(web-playwright macos-appium android-appium)
       end
+    end
+
+    # The web playbook's pass runs on a host: it names the ui_* tools the runner serves, never the
+    # retired browser MCP's.
+    test "the web playbook names only ui_* tools" do
+      web = File.read!(Path.join(@priv, "qa_playbooks/web.md"))
+      new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
+      refute web =~ "browser_"
+
+      named = ~r/`(ui_[a-z_]+)`/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
+      assert "ui_start_app" in named
+      assert named -- new_tools == []
     end
 
     test "names only variants the protocol has", %{mapping: mapping} do

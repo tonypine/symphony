@@ -2397,8 +2397,7 @@ Fields:
   described once, in verification.dev_server, and its runs rule says when it runs"), and a file
   that still has them is migrated (the `macos_app` playbook's `live` block becomes
   `verification.dev_server` with `runs: live_qa_pass`, its `dev_server: true` becomes
-  `runs: every_qa_pass`). The built-in `web` kind also takes `browser_mcp` (an MCP server definition, the shape of
-  an `execution.mcp.servers` entry) and is off unless `verification.enabled` is true,
+  `runs: every_qa_pass`). The built-in `web` kind is off unless `verification.enabled` is true,
   `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
   `symphony_host`. The built-in `android_app` kind also takes `build`
   (shell command the QA agent runs in its own sandbox), `apk_paths` (list of the APKs it writes,
@@ -2493,18 +2492,11 @@ The QA agent:
   `lib/*_web/**`, `lib/*_web.ex`, `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`,
   `.scss`, `.jsx`, `.tsx`, `.vue` and `.svelte` files. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers
   none of them: the installed Symphony runs the pass, so it cannot show a change to itself.
-- A pass that runs the `web` playbook MUST start
-  `verification.dev_server` on a port from the
-  verification port pool, from its own worktree at the PR head (never the agent's), before the
-  agent starts, give the agent its URL, and stop it, release the port and remove that worktree
-  when the pass ends. A dev server that does not start or fails its health check MUST make the
-  pass `blocked`, not `fail`, without starting the agent. Only a `web` pass's session
-  gets a `browser` MCP server: `browser_mcp` when set, otherwise headless Playwright MCP limited
-  to the dev server's localhost origins and writing into `qa-evidence/`. The default server MUST
-  run an exact, pinned package version and MUST NOT download it during a pass; when `npx` or the
-  pinned package is missing the pass MUST be `blocked` without starting the agent. With
-  `execution.permissions.network.mode: allowlist` a session with a dev server also allows `localhost` and
-  `127.0.0.1`.
+- A pass that runs the `web` playbook MUST run on a host, through the `ui_*` tools the runner
+  serves (the `web-playwright` adapter driving the browser on the product's manifest `app`). On
+  the Mac, a pass that selects it MUST be `blocked` with `needs_person` before any worktree, dev
+  server or agent starts, its reason naming the manifest `app` that sends QA to a host. The Mac
+  MUST NOT start a dev server or a browser MCP server for a QA pass.
 - The QA agent MUST NOT judge a step against a stand-in it wrote for the system under test (the
   project's own server, API or CLI, or the database it stores in); a stand-in replaces only an
   outside service. When the project's server cannot build or start, the steps that need it are

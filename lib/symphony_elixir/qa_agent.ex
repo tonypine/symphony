@@ -38,11 +38,12 @@ defmodule SymphonyElixir.QaAgent do
   executable the playbook `requires` (`qa_host_missing_tool: <name>`). A pass that runs the
   `android_app` playbook gets the `qa_android_*` tools of a
   `SymphonyElixir.QaAndroid.Driver` in the same way, which uninstalls its apps and
-  gives the emulator back when the pass ends. A pass that runs the
-  `web` playbook starts `verification.dev_server` on a
-  pooled port from a second worktree at the PR head, outside the agent's sandbox (a server that
-  fails its health check makes the pass `blocked`). A `macos_app` pass runs it on the QA host
-  instead when the server's `runs` rule says so (`every_qa_pass`, or `live_qa_pass` for a pass the
+  gives the emulator back when the pass ends. A pass that selects the `web` playbook does not run
+  here: it runs on a host, through the `ui_*` tools the `web-playwright` adapter serves, once the
+  product's `app` is in `.symphony/manifest.yml` (`SymphonyElixir.RemoteRuns.QaPass`). On this Mac
+  such a pass is `blocked` before any agent starts, with `needs_person` and that reason. A `macos_app` pass runs
+  the project's server (`verification.dev_server`) on the QA host when the server's `runs` rule
+  says so (`every_qa_pass`, or `live_qa_pass` for a pass the
   plan marks live), beside the app, before the agent starts
   (`SymphonyElixir.QaDriver.start_dev_server/3`), and needs only `verification.dev_server`, not
   `verification.enabled`. It never runs it on this host: without a `worker_host` no server starts
@@ -53,9 +54,7 @@ defmodule SymphonyElixir.QaAgent do
   `live` runs the project's server (its `runs` rule `live_qa_pass`) the same way, with a control token of its own: the
   server gets it as `SYMPHONY_QA_CONTROL_TOKEN`, and every app the pass launches gets the server's
   URL and the token as `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN`; the agent is
-  told it may prove each step on the live server or on the fixtures, and to name which. A `web` pass's session alone gets a
-  `browser` MCP server: headless Playwright limited to the dev server's localhost origins, or
-  the playbook's `browser_mcp`.
+  told it may prove each step on the live server or on the fixtures, and to name which.
   Each pass also gets a private temp folder of its own (see `tmp_dirs/2`), which a Claude
   session gets as `CLAUDE_CODE_TMPDIR` and a Codex session as `TMPDIR`, so the agent's
   `$TMPDIR` is in it rather than in the `/tmp/claude-<uid>` every Claude session shares or
@@ -87,7 +86,6 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, Artifacts, LeftoverProcesses, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.Config.Schema.Execution.Mcp.Server, as: McpServer
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
@@ -114,19 +112,12 @@ defmodule SymphonyElixir.QaAgent do
   @max_follow_ups 1
   # The parse errors of a turn that ended without any verdict, as against one that gave a bad one.
   @missing_verdict [:no_verdict_object, :empty_response]
-  @browser_mcp_name "browser"
-  @localhost_domains ["localhost", "127.0.0.1"]
   @target_missing_reason PromptTerms.build!(
                            "lib/symphony_elixir/qa_agent.ex: the reason a pass missed the QA target",
                            "the app was not judged at the QA target: no `qa_resize_window` call set its window to the " <>
                              "target size, so the screens were not checked at the size QA judges them",
                            PromptTerms.terms()
                          )
-  # The default browser MCP server runs on the Symphony host, outside the agent sandbox, so it
-  # is pinned to an exact version and never fetched during a pass (`npx --no`). To bump it,
-  # change this version, check the flags in `default_browser_mcp/2` against that release, and
-  # update the install command in docs/configuration.md.
-  @playwright_mcp_package "@playwright/mcp@0.0.83"
 
   @type verdict :: :pass | :fail | :blocked | :inconclusive
   @type step :: %{
@@ -169,7 +160,6 @@ defmodule SymphonyElixir.QaAgent do
           optional(:pr_url) => String.t() | nil,
           optional(:token_limit) => pos_integer() | nil,
           optional(:run_profile) => SymphonyElixir.Config.Runs.Run.t(),
-          optional(:dev_server_url) => String.t() | nil,
           optional(:qa_host_dev_server_url) => String.t(),
           optional(:live_server_url) => String.t(),
           optional(:host_ports) => [pos_integer()],
@@ -211,30 +201,56 @@ defmodule SymphonyElixir.QaAgent do
   """
   @spec run(job(), Schema.t(), keyword()) :: {:ok, run_result()} | {:error, term(), map()}
   def run(job, %Schema{} = settings, opts \\ []) do
+    cond do
+      is_binary(Map.get(job, :worker_host)) ->
+        {:error, {:remote_worker_unsupported, job.worker_host}, empty_tokens()}
+
+      web_pass?(job) ->
+        {:ok, %{result: web_runs_on_a_host(), tokens: empty_tokens(), session_id: nil}}
+
+      true ->
+        run_in_new_worktree(job, settings, opts)
+    end
+  end
+
+  defp web_pass?(job), do: Enum.any?(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) == "web"))
+
+  # A web pass runs on a host: the `web-playwright` adapter drives the product's `app` there through
+  # the `ui_*` tools. This Mac starts no browser and no dev server for one, so the pass waits for a
+  # person to declare the app in `.symphony/manifest.yml`, which sends QA to a host.
+  @web_on_a_host_reason "a web pass runs on a host through the `ui_*` tools: declare the product's `app` in " <>
+                          "`.symphony/manifest.yml` so QA runs there; this Mac runs no browser for it"
+
+  defp web_runs_on_a_host do
+    %{
+      verdict: :blocked,
+      reason: @web_on_a_host_reason,
+      needs_person: true,
+      summary: "QA did not run: " <> @web_on_a_host_reason <> ".",
+      steps: [],
+      findings: []
+    }
+  end
+
+  defp run_in_new_worktree(job, settings, opts) do
     git = Keyword.get(opts, :git, &default_git/2)
 
-    case job do
-      %{worker_host: worker_host} when is_binary(worker_host) ->
-        {:error, {:remote_worker_unsupported, worker_host}, empty_tokens()}
+    case create_worktree(job, settings, git) do
+      {:ok, worktree} ->
+        tmp_dirs = tmp_dirs(worktree, Keyword.get_lazy(opts, :tmp_bases, &AgentTmpDir.default_bases/0))
 
-      _job ->
-        case create_worktree(job, settings, git) do
-          {:ok, worktree} ->
-            tmp_dirs = tmp_dirs(worktree, Keyword.get_lazy(opts, :tmp_bases, &AgentTmpDir.default_bases/0))
-
-            try do
-              job
-              |> run_with_tmp_dir(worktree, tmp_dirs, settings, opts)
-              |> keep_artifacts(job, worktree, settings)
-            after
-              stop_leftover_processes(job, [worktree | tmp_dirs], opts)
-              Enum.each(tmp_dirs, &File.rm_rf/1)
-              remove_worktree(job.workspace_path, worktree, git)
-            end
-
-          {:error, reason} ->
-            {:error, reason, empty_tokens()}
+        try do
+          job
+          |> run_with_tmp_dir(worktree, tmp_dirs, settings, opts)
+          |> keep_artifacts(job, worktree, settings)
+        after
+          stop_leftover_processes(job, [worktree | tmp_dirs], opts)
+          Enum.each(tmp_dirs, &File.rm_rf/1)
+          remove_worktree(job.workspace_path, worktree, git)
         end
+
+      {:error, reason} ->
+        {:error, reason, empty_tokens()}
     end
   end
 
@@ -1144,18 +1160,6 @@ defmodule SymphonyElixir.QaAgent do
     "\nNo HTML screens or image files are attached to this ticket or its parent: use the documents and the design docs above.\n"
   end
 
-  defp dev_server_section(%{dev_server_url: url} = job) when is_binary(url) do
-    reach = if web_playbook(job), do: "The `browser` MCP server and your shell can reach it.", else: "Your shell can reach it."
-
-    """
-
-    Dev server:
-    Symphony started the project's dev server for this PR head at #{url}, from its own worktree
-    and outside your sandbox, and stops it when the pass ends. #{reach} It is the real server
-    built from this PR: do not start a second one, and do not serve a stand-in for it.
-    """
-  end
-
   defp dev_server_section(%{qa_host_dev_server_url: url}) when is_binary(url) do
     """
 
@@ -1262,43 +1266,33 @@ defmodule SymphonyElixir.QaAgent do
     qa_settings = qa_settings(settings)
 
     agent_module = Keyword.get_lazy(opts, :qa_agent_module, fn -> Launcher.module!(qa_settings.execution.harness) end)
-
-    with_dev_server(job, worktree, settings, opts, fn dev_server ->
-      job = Map.put(job, :dev_server_url, dev_server && dev_server.url)
-      run_with_tools(agent_module, job, worktree, settings, qa_settings, dev_server, opts)
-    end)
+    run_with_tools(agent_module, job, worktree, settings, qa_settings, opts)
   end
 
-  defp run_with_tools(agent_module, job, worktree, settings, qa_settings, dev_server, opts) do
-    case put_browser_mcp(qa_settings, job, worktree, dev_server, opts) do
-      {:ok, qa_settings} ->
-        driver = start_driver(job, worktree, settings, opts)
-        android_driver = start_android_driver(job, worktree, opts)
-        opts = Keyword.merge(opts, qa_driver: driver, qa_android_driver: android_driver)
+  defp run_with_tools(agent_module, job, worktree, settings, qa_settings, opts) do
+    driver = start_driver(job, worktree, settings, opts)
+    android_driver = start_android_driver(job, worktree, opts)
+    opts = Keyword.merge(opts, qa_driver: driver, qa_android_driver: android_driver)
 
-        try do
-          with :ok <- QaDriver.host_check(driver),
-               :ok <- QaDriver.take_vm(driver, vm_lease_opts(job, opts)),
-               {:ok, host_ports} <- host_ports(driver),
-               {:ok, job} <- start_qa_host_dev_server(driver, job, settings, opts) do
-            job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, opts)})
-            parent = parent(job.issue)
+    try do
+      with :ok <- QaDriver.host_check(driver),
+           :ok <- QaDriver.take_vm(driver, vm_lease_opts(job, opts)),
+           {:ok, host_ports} <- host_ports(driver),
+           {:ok, job} <- start_qa_host_dev_server(driver, job, settings, opts) do
+        job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, opts)})
+        parent = parent(job.issue)
 
-            agent_module
-            |> run_pass(job, worktree, qa_settings, parent, opts)
-            |> unavailable_host(driver)
-            |> environment_fault(driver)
-            |> limit_target(driver, QaDriver.target_resize(driver), job)
-          else
-            {:error, cause} -> {:error, cause, empty_tokens()}
-          end
-        after
-          QaDriver.stop(driver)
-          AndroidDriver.stop(android_driver)
-        end
-
-      {:error, reason} ->
-        {:error, reason, empty_tokens()}
+        agent_module
+        |> run_pass(job, worktree, qa_settings, parent, opts)
+        |> unavailable_host(driver)
+        |> environment_fault(driver)
+        |> limit_target(driver, QaDriver.target_resize(driver), job)
+      else
+        {:error, cause} -> {:error, cause, empty_tokens()}
+      end
+    after
+      QaDriver.stop(driver)
+      AndroidDriver.stop(android_driver)
     end
   end
 
@@ -1324,7 +1318,7 @@ defmodule SymphonyElixir.QaAgent do
   # `worker_host` the driver starts none, and its tools say why (TP-1080). A server that does not
   # build, exits or fails its health check makes the pass `blocked` with its log, and costs no
   # tokens. It needs only `verification.dev_server`: `verification.enabled` turns on this host's
-  # dev server, for agent runs and `web` passes, which a Mac app repo's server must not start
+  # dev server, for agent runs, which a Mac app repo's server must not start
   # (TP-1115). A pass waits while another pass's server holds the QA host's port (TP-1125), with a
   # heartbeat to the orchestrator so its first-turn stall check does not stop it.
   defp start_qa_host_dev_server(driver, job, settings, opts) do
@@ -1494,148 +1488,6 @@ defmodule SymphonyElixir.QaAgent do
       "window, so the app's window reached only #{ww}×#{wh} pt and layouts wider than that were not checked. " <>
       "An operator enlarges the QA machine's display (for the tart VM, `tart set <vm> --display #{nw}x#{nh}pt`, then restart it) " <>
       "and QA runs again"
-  end
-
-  # Only a pass that runs the `web` playbook starts the dev server on this host (a server whose
-  # `runs` rule is `symphony_host`). It runs from its own worktree at the PR head, so its build output never
-  # lands in the agent's worktree (where `qa_build` refuses untracked files), and outside the
-  # agent's sandbox, which keeps a database such as Postgres from starting (TP-1092). It is
-  # stopped, with its port released, when the pass ends. A `macos_app` pass runs its server on the
-  # QA host instead (`start_qa_host_dev_server/4`).
-  defp with_dev_server(job, worktree, settings, opts, fun) do
-    if web_playbook(job) do
-      git = Keyword.get(opts, :git, &default_git/2)
-
-      case add_worktree(job, worktree <> "-dev-server", git) do
-        {:ok, server_worktree} ->
-          try do
-            run_dev_server(job, server_worktree, settings, opts, fun)
-          after
-            stop_leftover_processes(job, [server_worktree], opts)
-            remove_worktree(job.workspace_path, server_worktree, git)
-          end
-
-        {:error, reason} ->
-          {:error, {:qa_dev_server_failed, reason}, empty_tokens()}
-      end
-    else
-      fun.(nil)
-    end
-  end
-
-  defp run_dev_server(job, server_worktree, settings, opts, fun) do
-    verification = Keyword.get(opts, :verification, Verification)
-    run_id = Map.get(job, :run_id) || "qa-#{job.issue.identifier}-#{String.slice(job.sha, 0, 12)}"
-    start_opts = Enum.reject([settings: settings, repo_key: Map.get(job, :repo_key)], &is_nil(elem(&1, 1)))
-
-    case verification.start_qa_dev_server(job.issue, run_id, server_worktree, start_opts) do
-      {:ok, dev_server} ->
-        try do
-          fun.(dev_server)
-        after
-          verification.stop_qa_dev_server(dev_server)
-        end
-
-      {:error, reason} ->
-        {:error, {:qa_dev_server_failed, reason}, empty_tokens()}
-    end
-  end
-
-  defp web_playbook(job), do: Enum.find(job.playbooks, &(Map.get(&1, :kind) == "web"))
-
-  # The agent's own sandbox may reach the dev server: allowlist mode adds the localhost names.
-  # The `browser` MCP server exists only in a `web` pass's session settings.
-  defp put_browser_mcp(qa_settings, _job, _worktree, nil, _opts), do: {:ok, qa_settings}
-
-  # A dev server on this host runs only for a `web` pass (`with_dev_server/5`), so it has one.
-  defp put_browser_mcp(%Schema{execution: agent} = qa_settings, job, worktree, dev_server, opts) do
-    agent = %{agent | network_access: allow_localhost(agent.network_access)}
-    put_browser_mcp_server(%{qa_settings | execution: agent}, web_playbook(job), worktree, dev_server, opts)
-  end
-
-  defp put_browser_mcp_server(%Schema{execution: agent} = qa_settings, web, worktree, dev_server, opts) do
-    with {:ok, attrs} <- browser_mcp_attrs(web, worktree, dev_server, opts),
-         attrs = attrs |> Map.put("name", @browser_mcp_name) |> Map.put_new("harnesses", [agent.harness]),
-         {:ok, server} <- browser_mcp_server(attrs) do
-      servers = Map.put(agent.mcp.servers || %{}, @browser_mcp_name, server)
-      {:ok, %{qa_settings | execution: %{agent | mcp: %{agent.mcp | servers: servers}}}}
-    end
-  end
-
-  defp browser_mcp_attrs(web, worktree, dev_server, opts) do
-    case Map.get(web, :browser_mcp) do
-      nil ->
-        with :ok <- check_playwright_mcp(Keyword.get(opts, :npx, &npx/1)),
-             do: {:ok, default_browser_mcp(dev_server, worktree)}
-
-      attrs ->
-        {:ok, attrs}
-    end
-  end
-
-  defp browser_mcp_server(attrs) do
-    case McpServer.changeset(%McpServer{}, attrs) |> Ecto.Changeset.apply_action(:insert) do
-      {:ok, server} -> {:ok, server}
-      {:error, changeset} -> {:error, {:qa_browser_mcp_invalid, changeset_errors(changeset)}}
-    end
-  end
-
-  # Fails the pass as `blocked` when the pinned package is not installed, instead of letting
-  # the agent runtime fetch it.
-  defp check_playwright_mcp(npx) do
-    case npx.(["--no", @playwright_mcp_package, "--version"]) do
-      {_output, 0} -> :ok
-      {:error, :enoent} -> {:error, {:qa_browser_mcp_unavailable, :no_npx}}
-      {_output, _status} -> {:error, {:qa_browser_mcp_unavailable, @playwright_mcp_package}}
-    end
-  end
-
-  @doc false
-  @spec npx([String.t()], (String.t() -> String.t() | nil)) :: {String.t(), non_neg_integer()} | {:error, :enoent}
-  def npx(args, find_executable \\ &System.find_executable/1) do
-    case find_executable.("npx") do
-      nil -> {:error, :enoent}
-      npx -> System.cmd(npx, args, stderr_to_stdout: true)
-    end
-  end
-
-  @doc "The exact `@playwright/mcp` package the default browser MCP server runs."
-  @spec playwright_mcp_package() :: String.t()
-  def playwright_mcp_package, do: @playwright_mcp_package
-
-  @doc "The default `browser` MCP server: headless Playwright limited to the dev server's origins."
-  @spec default_browser_mcp(%{port: pos_integer(), url: String.t()}, Path.t()) :: map()
-  def default_browser_mcp(%{port: port, url: url}, worktree) do
-    origins =
-      [URI.parse(url), URI.parse("http://localhost:#{port}"), URI.parse("http://127.0.0.1:#{port}")]
-      |> Enum.map(&"#{&1.scheme}://#{&1.host}:#{&1.port}")
-      |> Enum.uniq()
-      |> Enum.join(";")
-
-    %{
-      "command" => "npx",
-      "args" => [
-        "--no",
-        @playwright_mcp_package,
-        "--browser",
-        "chromium",
-        "--headless",
-        "--isolated",
-        "--allowed-origins",
-        origins,
-        "--output-dir",
-        Path.join(worktree, @evidence_dir)
-      ]
-    }
-  end
-
-  defp allow_localhost(%{mode: "allowlist", allowed_domains: domains} = network_access),
-    do: %{network_access | allowed_domains: Enum.uniq(domains ++ @localhost_domains)}
-
-  defp allow_localhost(network_access), do: network_access
-
-  defp changeset_errors(changeset) do
-    Enum.map_join(changeset.errors, "; ", fn {field, {message, _opts}} -> "#{field} #{message}" end)
   end
 
   # A pass whose follow-up came back empty (the agent process exited, or its turn was finalised
@@ -1994,21 +1846,6 @@ defmodule SymphonyElixir.QaAgent do
 
   def blocked_reason({:remote_worker_unsupported, host}), do: "QA does not run on remote workers yet (#{host})"
 
-  def blocked_reason({:qa_dev_server_failed, {:verification_failed, :health_timeout}}),
-    do: "the dev server failed its health check, so the playbooks that drive it could not run"
-
-  def blocked_reason({:qa_dev_server_failed, {:verification_failed, {:dev_server_sandbox_unconfined, cause}}}),
-    do:
-      "the dev server did not start: Seatbelt on this Mac could not keep it from opening a TCP listener, " <>
-        "so Symphony did not run it unconfined (#{inspect(cause)})"
-
-  def blocked_reason({:qa_dev_server_failed, {:verification_failed, {:dev_server_not_on_socket, socket}}}),
-    do:
-      "the dev server never listened on $SYMPHONY_VERIFICATION_SOCKET (#{socket}): on macOS its sandbox allows " <>
-        "no TCP listener, so it must listen on that unix socket, which Symphony serves on 127.0.0.1:$SYMPHONY_VERIFICATION_PORT"
-
-  def blocked_reason({:qa_dev_server_failed, reason}), do: "the dev server did not start: #{inspect(reason)}"
-
   # Something listened on the port before the pass started its server: never a healthy server.
   def blocked_reason({:qa_dev_server_failed, {:dev_server_port_busy, port, pid, ticket}, _log}) do
     holder = if pid, do: "pid #{pid}", else: "a process lsof could not name"
@@ -2034,13 +1871,6 @@ defmodule SymphonyElixir.QaAgent do
   def blocked_reason({:qa_host_tool_check_failed, reason}),
     do: "qa_host_tool_check_failed: could not check the QA host for the tools the macos_app playbook `requires`: #{reason}"
 
-  def blocked_reason({:qa_browser_mcp_unavailable, :no_npx}),
-    do: "`npx` (Node.js) is not on Symphony's PATH, so the web playbook's browser could not start"
-
-  def blocked_reason({:qa_browser_mcp_unavailable, package}),
-    do: "`#{package}` is not installed on the Symphony host; run `npx -y #{package} --version` there once"
-
-  def blocked_reason({:qa_browser_mcp_invalid, errors}), do: "`auto_review.playbooks.web.browser_mcp` is invalid: #{errors}"
   def blocked_reason({:malformed_qa_response, reason}), do: "the QA agent's answer could not be read: #{inspect(reason)}"
   def blocked_reason({:changed_files_unlisted, reason}), do: "could not list the PR's changed files: #{inspect(reason)}"
   def blocked_reason(reason), do: "the QA agent could not finish: #{inspect(reason)}"

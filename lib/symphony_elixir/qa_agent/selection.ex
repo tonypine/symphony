@@ -23,11 +23,12 @@ defmodule SymphonyElixir.QaAgent.Selection do
   command and the `app` bundle (relative to the repo root) that the host-side
   `qa_*` tools of `SymphonyElixir.QaDriver` build and launch. The built-in `web`
   playbook is on only when `verification.enabled` is on and `verification.dev_server`
-  is configured (`dev_server?: true`), since its pass drives that server on this host
-  in a browser; its optional `browser_mcp` replaces the default Playwright MCP server.
+  is configured (`dev_server?: true`). Its pass runs on a host, where the product's `app` in
+  `.symphony/manifest.yml` starts the server and the `web-playwright` adapter drives it through the
+  `ui_*` tools, never on this Mac.
   The project's server is described once, in `verification.dev_server`, and its `runs` rule says
   when it runs (`dev_server_runs:`, TP-1663): `symphony_host` keeps it on this host, for agent
-  runs and `web` passes; `every_qa_pass` runs it on the QA host beside every `macos_app` pass
+  runs, and turns on the `web` playbook, whose pass runs on a host; `every_qa_pass` runs it on the QA host beside every `macos_app` pass
   (the playbook is carried with `dev_server: true`); `live_qa_pass` runs it there beside a
   `macos_app` pass `live/1` says is live (the playbook is carried with `live_server: true`). Both
   need only `verification.dev_server` (`dev_server_command?: true`), never `verification.enabled`,
@@ -153,7 +154,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
           optional(:appearance) => String.t(),
           optional(:apk_paths) => [String.t()],
           optional(:application_ids) => [String.t()],
-          optional(:browser_mcp) => map() | nil,
           optional(:dev_server) => true,
           optional(:requires) => [String.t()],
           optional(:scope) => :none,
@@ -424,13 +424,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
       apk_paths: apk_paths(override),
       application_ids: application_ids(override)
     })
-  end
-
-  defp put_host_settings(playbook, "web", override, _host) do
-    case Map.get(override, "browser_mcp") do
-      %{} = browser_mcp -> Map.put(playbook, :browser_mcp, stringify_keys(browser_mcp))
-      _default -> playbook
-    end
   end
 
   defp put_host_settings(playbook, _kind, _override, _host), do: playbook

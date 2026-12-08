@@ -24,7 +24,6 @@ defmodule SymphonyElixir.QaAgentTest do
     :qa_test_turn_result,
     :qa_test_turn_results,
     :qa_test_verdict_calls,
-    :qa_test_dev_server_result,
     :qa_test_evidence
   ]
 
@@ -180,25 +179,6 @@ defmodule SymphonyElixir.QaAgentTest do
       send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:put_file, tmp_dir, result})
       FakeSession.run_turn(session, prompt, issue, opts)
     end
-  end
-
-  # Stands in for `SymphonyElixir.Verification` in web passes.
-  defmodule FakeVerification do
-    def start_qa_dev_server(issue, run_id, worktree, opts) do
-      send(recipient(), {:dev_server_started, issue.identifier, run_id, worktree, opts})
-
-      case Application.get_env(:symphony_elixir, :qa_test_dev_server_result) do
-        nil -> {:ok, %{context: %{run_id: run_id}, pid: self(), port: 4321, url: "http://localhost:4321/"}}
-        result -> result
-      end
-    end
-
-    def stop_qa_dev_server(dev_server) do
-      send(recipient(), {:dev_server_stopped, dev_server.port})
-      :ok
-    end
-
-    defp recipient, do: Application.fetch_env!(:symphony_elixir, :qa_test_recipient)
   end
 
   # Starts `setsid nohup sleep` in the worktree, outside the agent's process group.
@@ -461,9 +441,6 @@ defmodule SymphonyElixir.QaAgentTest do
       send(recipient, {:git, args, cwd})
 
       case {args, overrides} do
-        {["worktree", "add", "--detach", path, _sha], %{add_dev_server: result}} ->
-          add_unless_dev_server(path, result)
-
         {["worktree", "add", "--detach", path, _sha], %{add: result}} ->
           File.mkdir_p!(path)
           result
@@ -484,15 +461,6 @@ defmodule SymphonyElixir.QaAgentTest do
         _other ->
           {"", 0}
       end
-    end
-  end
-
-  defp add_unless_dev_server(path, result) do
-    if String.ends_with?(path, "-dev-server") do
-      result
-    else
-      File.mkdir_p!(path)
-      {"", 0}
     end
   end
 
@@ -686,22 +654,16 @@ defmodule SymphonyElixir.QaAgentTest do
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "web"))
       assert {:skip, _reason} = Selection.decide(issue(), dashboard, %{playbooks: %{}})
 
-      assert {:run, [%{kind: "web", prompt: prompt} = web]} = Selection.decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
-      refute Map.has_key?(web, :browser_mcp)
+      assert {:run, [%{kind: "web", prompt: prompt}]} = Selection.decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
       assert prompt =~ "### Playbook: web"
-      assert prompt =~ "browser_console_messages"
-      assert prompt =~ "qa-evidence/console.md"
+      assert prompt =~ "`ui_start_app`"
+      assert prompt =~ "`ui_logs`"
 
       for path <- ["lib/my_app_web.ex", "assets/js/app.tsx", "src/components/Card.vue"] do
         assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), [path], %{}, dev_server?: true)
       end
 
       assert {:run, [%{kind: "web"}]} = Selection.decide(issue(%{labels: ["qa:web"]}), ["README.md"], %{}, dev_server?: true)
-
-      glance = %{playbooks: %{"web" => %{browser_mcp: %{command: "glance-mcp", args: ["--headless"]}}}}
-
-      assert [_cli, %{kind: "web", browser_mcp: %{"command" => "glance-mcp", "args" => ["--headless"]}}] =
-               Selection.playbooks(glance, dev_server?: true)
 
       assert [_cli] = Selection.playbooks(%{playbooks: %{"web" => %{"enabled" => false}}}, dev_server?: true)
     end
@@ -800,10 +762,6 @@ defmodule SymphonyElixir.QaAgentTest do
           [
             {:qa_token_limit, 9, 5},
             {:remote_worker_unsupported, "worker-1"},
-            {:qa_dev_server_failed, {:verification_failed, :health_timeout}},
-            {:qa_dev_server_failed, {:verification_failed, {:dev_server_sandbox_unconfined, :tcp_bind_allowed}}},
-            {:qa_dev_server_failed, {:verification_failed, {:dev_server_not_on_socket, "/tmp/serve.sock"}}},
-            {:qa_dev_server_failed, :eaddrinuse},
             {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "go: missing module"},
             {:qa_dev_server_failed, {:dev_server_build_failed, :timeout}, "build_cmd did not finish within 15 minutes"},
             {:qa_dev_server_failed, {:dev_server_exit, 1}, ""},
@@ -814,9 +772,6 @@ defmodule SymphonyElixir.QaAgentTest do
             {:qa_host_missing_tool, ["go", "pg_ctl"]},
             {:qa_host_tool_check_failed, "exit status 255: Connection refused"},
             {:qa_host_desktop_busy, "Desktop busy for 30 min"},
-            {:qa_browser_mcp_unavailable, :no_npx},
-            {:qa_browser_mcp_unavailable, "@playwright/mcp"},
-            {:qa_browser_mcp_invalid, "command is required"},
             {:malformed_qa_response, :no_json},
             {:changed_files_unlisted, {:git_failed, 128, "fatal: bad object"}},
             {:git_failed, 128}
@@ -827,10 +782,6 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [
                "the QA agent reached the per-issue token limit (9 of 5 tokens)",
                "QA does not run on remote workers yet (worker-1)",
-               "the dev server failed its health check" <> _,
-               "the dev server did not start: Seatbelt" <> _,
-               "the dev server never listened on $SYMPHONY_VERIFICATION_SOCKET (/tmp/serve.sock)" <> _,
-               "the dev server did not start: :eaddrinuse",
                "qa_dev_server_failed: the dev server on the QA host failed its build_cmd (exit 3); its last log lines:\ngo: missing module",
                "qa_dev_server_failed: the dev server on the QA host did not finish its build_cmd in time; its last log lines:\n" <> _,
                "qa_dev_server_failed: the dev server on the QA host exited (status 1) before its health check answered 200",
@@ -841,9 +792,6 @@ defmodule SymphonyElixir.QaAgentTest do
                "qa_host_missing_tool: go, pg_ctl: the QA host has no `go`, `pg_ctl` on the build's PATH" <> missing_tool,
                "qa_host_tool_check_failed: could not check the QA host" <> _,
                "qa_host_desktop_busy: the QA host's desktop stayed in use by a coding run's desktop job: Desktop busy for 30 min",
-               "`npx` (Node.js) is not on Symphony's PATH" <> _,
-               "`@playwright/mcp` is not installed on the Symphony host" <> _,
-               "`auto_review.playbooks.web.browser_mcp` is invalid: command is required",
                "the QA agent's answer could not be read: :no_json",
                "could not list the PR's changed files: " <> _,
                "the QA agent could not finish: {:git_failed, 128}"
@@ -1269,7 +1217,7 @@ defmodule SymphonyElixir.QaAgentTest do
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
       assert Map.fetch!(playbooks, "android_app") =~ "Dark: `qa_android_dark_mode` `on`"
-      assert Map.fetch!(playbooks, "web") =~ "await page.emulateMedia({ colorScheme: 'dark' })"
+      assert Map.fetch!(playbooks, "web") =~ "`ui_appearance` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"
     end
@@ -2089,7 +2037,6 @@ defmodule SymphonyElixir.QaAgentTest do
           QaAgent.run(job(%{playbooks: [qa_host_macos_app()]}), qa_host_settings(),
             git: fake_git(),
             qa_agent_module: FakeSession,
-            verification: FakeVerification,
             qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
           )
         end)
@@ -2128,7 +2075,6 @@ defmodule SymphonyElixir.QaAgentTest do
           QaAgent.run(job(%{playbooks: [Map.put(playbook, :live, true)]}), settings,
             git: fake_git(),
             qa_agent_module: FakeSession,
-            verification: FakeVerification,
             qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
           )
         end)
@@ -2150,7 +2096,6 @@ defmodule SymphonyElixir.QaAgentTest do
           QaAgent.run(job(%{playbooks: [playbook]}), settings,
             git: fake_git(),
             qa_agent_module: FakeSession,
-            verification: FakeVerification,
             qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
           )
         end)
@@ -2168,8 +2113,7 @@ defmodule SymphonyElixir.QaAgentTest do
         with_log(fn ->
           QaAgent.run(job(%{playbooks: [qa_host_macos_app(settings)]}), settings,
             git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification
+            qa_agent_module: FakeSession
           )
         end)
 
@@ -2187,7 +2131,6 @@ defmodule SymphonyElixir.QaAgentTest do
           QaAgent.run(job(%{playbooks: [qa_host_macos_app()]}), qa_host_settings(),
             git: fake_git(),
             qa_agent_module: FakeSession,
-            verification: FakeVerification,
             qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
           )
         end)
@@ -2218,7 +2161,6 @@ defmodule SymphonyElixir.QaAgentTest do
           [
             git: fake_git(),
             qa_agent_module: FakeSession,
-            verification: FakeVerification,
             qa_driver_opts: qa_vm_opts(host) ++ [dev_server_lease: lease]
           ] ++ opts
         )
@@ -2677,163 +2619,24 @@ defmodule SymphonyElixir.QaAgentTest do
       refute prompt =~ "### Playbook: android_app"
     end
 
-    test "gives a web pass the dev server and a browser MCP server limited to localhost, then stops the server" do
+    # A web pass runs on a host, where the `web-playwright` adapter drives the product's app through
+    # the `ui_*` tools: this Mac starts no worktree, dev server, browser or agent for one.
+    test "a web pass does not run on this Mac: it waits for a person to send QA to a host" do
       [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
 
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [web]}), settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification,
-                 npx: fake_npx({"Version 0.0.83\n", 0})
-               )
+      assert {:ok, %{result: result, tokens: %{total_tokens: 0}}} =
+               QaAgent.run(job(%{playbooks: [web]}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
 
-      assert_receive {:npx, ["--no", "@playwright/mcp@0.0.83", "--version"]}
-      server_worktree = worktree <> "-dev-server"
-      workspace = job().workspace_path
-      assert_receive {:git, ["worktree", "add", "--detach", ^server_worktree, @sha], ^workspace}
-      assert_receive {:dev_server_started, "TP-900", "qa-run-1", ^server_worktree, start_opts}
-      assert start_opts[:repo_key] == "default"
-      assert start_opts[:settings] == settings
-      assert_receive {:qa_session_started, ^worktree, session_opts}
-      assert %{servers: %{"browser" => browser}} = session_opts[:settings].execution.mcp
-      assert browser.command == "npx"
-      assert browser.harnesses == [Config.run(settings, :qa).harness]
-      assert browser.harnesses == ["codex"]
+      assert %{verdict: :blocked, needs_person: true, steps: [], findings: []} = result
+      assert result.reason =~ "declare the product's `app` in `.symphony/manifest.yml`"
+      refute_receive {:git, ["worktree", "add" | _args], _workspace}
+      refute_receive {:qa_session_started, _worktree, _opts}
 
-      assert ["--no", "@playwright/mcp@0.0.83", "--browser", "chromium", "--headless", "--isolated", "--allowed-origins", origins, "--output-dir", output] =
-               browser.args
-
-      assert origins == "http://localhost:4321;http://127.0.0.1:4321"
-      assert QaAgent.playwright_mcp_package() == "@playwright/mcp@0.0.83"
-      refute Enum.any?(browser.args, &String.contains?(&1, "@latest"))
-      assert output == Path.join(worktree, "qa-evidence")
-      assert settings.execution.network_access.mode == "allowlist"
-      assert ["localhost", "127.0.0.1"] -- session_opts[:settings].execution.network_access.allowed_domains == []
-      refute "localhost" in settings.execution.network_access.allowed_domains
-
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      assert prompt =~ "### Playbook: web"
-      assert prompt =~ "dev server for this PR head at http://localhost:4321/"
-      assert_receive {:dev_server_stopped, 4321}
-      assert_receive {:git, ["worktree", "remove", "--force", ^server_worktree], ^workspace}
-      refute File.exists?(server_worktree)
-
-      # Executor-style passes get neither the dev server nor the browser.
-      assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, verification: FakeVerification)
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
+      # A pass of another playbook runs here, with no browser server in its session.
+      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
       assert_receive {:qa_session_started, _worktree, cli_opts}
-      refute Map.has_key?(cli_opts[:settings].execution.mcp.servers, "browser")
+      refute Map.has_key?(cli_opts[:settings].execution.mcp.servers || %{}, "browser")
       refute QaAgent.prompt(job(), nil) =~ "Dev server:"
-    end
-
-    test "a pass of another playbook starts no server on this host: only the web one does, and the prompt names one when it runs" do
-      config = %{playbooks: %{"cli" => %{"enabled" => false}, "server" => %{"paths" => ["server/**"], "prompt" => "### Playbook: server"}}}
-      [web, server] = Selection.playbooks(config, dev_server?: true)
-      settings = Config.settings!()
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [server]}), settings, git: fake_git(), qa_agent_module: FakeSession, verification: FakeVerification)
-
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-
-      flat = job(%{playbooks: [server], dev_server_url: "http://localhost:4321/"}) |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
-      assert flat =~ "dev server for this PR head at http://localhost:4321/, from its own worktree and outside your sandbox"
-      assert flat =~ "Your shell can reach it. It is the real server built from this PR"
-      refute flat =~ "The `browser` MCP server and your shell can reach it."
-
-      web_prompt = QaAgent.prompt(job(%{playbooks: [web], dev_server_url: "http://localhost:4321/"}), nil)
-      assert String.replace(web_prompt, ~r/\s+/, " ") =~ "The `browser` MCP server and your shell can reach it."
-    end
-
-    test "uses the operator's browser MCP server and leaves other network modes alone" do
-      glance = %{playbooks: %{"cli" => %{"enabled" => false}, "web" => %{"browser_mcp" => %{"command" => "glance-mcp", "args" => ["--stdio"]}}}}
-      [web] = Selection.playbooks(glance, dev_server?: true)
-      settings = Config.settings!()
-      open_settings = put_in(settings.execution.network_access.mode, "open")
-
-      assert {:ok, _result} =
-               QaAgent.run(job(%{playbooks: [web], run_id: nil, repo_key: nil}), open_settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification
-               )
-
-      assert_receive {:dev_server_started, "TP-900", "qa-TP-900-0123456789ab", server_worktree, start_opts}
-      assert String.ends_with?(server_worktree, "-dev-server")
-      refute Keyword.has_key?(start_opts, :repo_key)
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert %{command: "glance-mcp", args: ["--stdio"]} = session_opts[:settings].execution.mcp.servers["browser"]
-      assert session_opts[:settings].execution.network_access == open_settings.execution.network_access
-      assert_receive {:dev_server_stopped, 4321}
-    end
-
-    test "a dev server that does not start, or an invalid browser server, ends the pass before the agent runs" do
-      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-      unhealthy = {:verification_failed, :health_timeout}
-      Application.put_env(:symphony_elixir, :qa_test_dev_server_result, {:error, unhealthy})
-
-      assert {:error, {:qa_dev_server_failed, ^unhealthy}, %{total_tokens: 0}} =
-               run_web(web)
-
-      assert_receive {:dev_server_started, "TP-900", _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-      refute_receive {:dev_server_stopped, _port}
-
-      Application.delete_env(:symphony_elixir, :qa_test_dev_server_result)
-      remote = %{"web" => %{"browser_mcp" => %{"transport" => "http", "url" => "http://glance.test/mcp", "harnesses" => ["codex"]}}}
-      [web] = Selection.playbooks(%{playbooks: Map.put(remote, "cli", %{"enabled" => false})}, dev_server?: true)
-
-      assert {:error, {:qa_browser_mcp_invalid, errors}, _tokens} =
-               run_web(web)
-
-      assert errors =~ "harnesses"
-      assert_receive {:dev_server_started, "TP-900", _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-      assert_receive {:dev_server_stopped, 4321}
-
-      assert {:error, {:qa_dev_server_failed, {:qa_worktree_failed, 128, "fatal: no space"}}, _tokens} =
-               QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-                 git: fake_git(%{add_dev_server: {"fatal: no space\n", 128}}),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification
-               )
-
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-    end
-
-    test "a missing npx or pinned Playwright MCP package ends the pass before the agent runs, without fetching it" do
-      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-
-      for {npx_result, reason} <- [
-            {{:error, :enoent}, :no_npx},
-            {{"npx canceled due to missing packages and no YES option\n", 1}, "@playwright/mcp@0.0.83"}
-          ] do
-        assert {:error, {:qa_browser_mcp_unavailable, ^reason}, %{total_tokens: 0}} =
-                 QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-                   git: fake_git(),
-                   qa_agent_module: FakeSession,
-                   verification: FakeVerification,
-                   npx: fake_npx(npx_result)
-                 )
-
-        assert_receive {:npx, ["--no", "@playwright/mcp@0.0.83", "--version"]}
-        refute_receive {:qa_session_started, _worktree, _opts}
-        assert_receive {:dev_server_stopped, 4321}
-      end
-    end
-
-    test "npx runs the npx found on PATH and reports when there is none" do
-      assert QaAgent.npx(["--version"], fn "npx" -> nil end) == {:error, :enoent}
-      assert {_output, 0} = QaAgent.npx(["--version"], fn "npx" -> System.find_executable("true") end)
-
-      case System.find_executable("npx") do
-        nil -> assert QaAgent.npx(["--version"]) == {:error, :enoent}
-        _npx -> assert {_output, 0} = QaAgent.npx(["--version"])
-      end
     end
 
     test "falls back to the streamed agent text when the turn result has no verdict" do
@@ -3185,24 +2988,6 @@ defmodule SymphonyElixir.QaAgentTest do
       tmp_dir = session_opts[:extra_env] |> Map.values() |> Enum.find(&String.contains?(&1, "symphony-qa-"))
       assert prompt =~ "- `#{Path.join([tmp_dir, "design", "TP-243-screens.html"])}` (attached to TP-243)"
       refute File.exists?(tmp_dir)
-    end
-  end
-
-  defp run_web(web) do
-    QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-      git: fake_git(),
-      qa_agent_module: FakeSession,
-      verification: FakeVerification,
-      npx: fake_npx({"Version 0.0.83\n", 0})
-    )
-  end
-
-  defp fake_npx(result) do
-    test_pid = self()
-
-    fn args ->
-      send(test_pid, {:npx, args})
-      result
     end
   end
 
