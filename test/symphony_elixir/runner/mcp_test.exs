@@ -116,6 +116,15 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add"]
   end
 
+  test "the runner answers runtime_add itself, asking the host agent its sandbox has" do
+    %{call: call} = Mcp.session_options(@spec_map, "code")[:runner_tools]
+
+    answer = call.("runtime_add", %{"tool" => "node", "version" => "24"})
+
+    assert answer["success"] == false
+    assert answer["output"] =~ "runtime_not_installed"
+  end
+
   test "session options name the manifest the workspace tools read, the host's sandbox and the run" do
     document = %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => %{"host" => "linux"}}
 

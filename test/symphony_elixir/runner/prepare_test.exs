@@ -156,6 +156,15 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert_received {:activated, %{"elixir" => "1.19", "erlang" => "28"}}
   end
 
+  test "runtimes the agent's shell cannot be given fail the runtimes step", %{spec: spec, workspace: workspace, server: server} do
+    ran = start_recording()
+    spec = Map.put(spec, "manifest", manifest(install: ["echo installed"], prepare: [], runtimes: %{"elixir" => "1.19"}))
+    activate = fn _runtimes -> {:error, "the agent's runtimes could not be written: eacces"} end
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran), activate_runtimes: activate) ==
+             {:error, "runtimes", "the agent's runtimes could not be written: eacces"}
+  end
+
   test "a runtime mise cannot install fails the runtimes step before any command runs", %{spec: spec, workspace: workspace, server: server} do
     spec = Map.put(spec, "manifest", manifest(install: ["touch installed.txt"], prepare: [], runtimes: %{"symphony-no-such-tool" => "0"}))
 

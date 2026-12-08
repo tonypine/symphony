@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Runner.Prepare do
        kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
        to the head its pass verifies (`qa.head`), whatever the sandbox held;
     3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then made the agent's
-       (`SymphonyElixir.Runner.Runtimes.activate/1`) so its shell has them, with the agent's
+       (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
        tokens;
     4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
@@ -90,7 +90,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace, options) when map_size(runtimes) > 0 do
     runner = Keyword.get(options, :command_runner, &run_command/3)
     command = install_command(tools(runtimes))
-    activate = Keyword.get(options, :activate_runtimes, &Runtimes.activate/1)
+    activate = Keyword.get(options, :activate_runtimes, &Runtimes.activate(&1, System.user_home!()))
 
     with {:ok, {_output, 0}} <- runner.(command, workspace, @command_timeout_ms),
          # The agent's own shell has them too (`SymphonyElixir.Runner.Runtimes`), as every check's command does.

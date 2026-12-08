@@ -179,12 +179,9 @@ defmodule SymphonyElixir.Infrastructure.RunnerBuild do
     close(port)
   end
 
-  # The killed group's end may close the port first (Linux does), and closing a closed port raises.
-  defp close(port) do
-    Port.close(port)
-  rescue
-    ArgumentError -> true
-  end
+  # The killed group's end may close the port first (Linux does), and `Port.close/1` on a closed
+  # port raises; sending the close command to it does not.
+  defp close(port), do: send(port, {self(), :close})
 
   # The known causes, read from the script's and Docker's own words.
   defp cause(output) do

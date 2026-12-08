@@ -44,16 +44,16 @@ defmodule SymphonyElixir.Runner.Runtimes do
   }
 
   @doc "The file Claude Code sources before each of the agent's commands (`CLAUDE_ENV_FILE`)."
-  @spec env_file() :: Path.t()
-  def env_file, do: Path.join([System.user_home!(), ".config", "symphony", "runtimes.sh"])
+  @spec env_file(Path.t()) :: Path.t()
+  def env_file(home \\ System.user_home!()), do: Path.join([home, ".config", "symphony", "runtimes.sh"])
 
   @doc """
   Adds `runtimes` (name -> version) to the agent's runtimes: its env file puts every one of them on
-  the PATH of each of its commands from the next.
+  the PATH of each of its commands from the next. `home` is the sandbox user's home, where the file lives.
   """
-  @spec activate(%{optional(String.t()) => String.t()}) :: :ok | {:error, String.t()}
-  def activate(runtimes) do
-    file = env_file()
+  @spec activate(%{optional(String.t()) => String.t()}, Path.t()) :: :ok | {:error, String.t()}
+  def activate(runtimes, home) do
+    file = env_file(home)
     known = Path.rootname(file) <> ".json"
     all = Map.merge(read_runtimes(known), runtimes)
     tools = all |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
@@ -85,16 +85,17 @@ defmodule SymphonyElixir.Runner.Runtimes do
   @doc """
   Answers `runtime_add` with `arguments` in the sandbox whose host agent answers `socket`, for the
   agent working in `workspace`. Option `command_runner` runs a shell command (the workspace's, with
-  the agent's environment, by default).
+  the agent's environment, by default); option `home` is the sandbox user's home.
   """
   @spec call(Path.t() | nil, Path.t(), map() | nil, keyword()) :: map()
   def call(socket, workspace, arguments, options \\ []) do
-    runner = Keyword.get(options, :command_runner, &run_command/3)
+    home = Keyword.get_lazy(options, :home, &System.user_home!/0)
+    runner = Keyword.get(options, :command_runner, &run_command(&1, &2, &3, home))
     tool = to_string((arguments || %{})["tool"] || "")
     version = to_string((arguments || %{})["version"] || "")
 
     with :ok <- fill(socket, tool, version),
-         :ok <- activate(runner, workspace, "#{tool}@#{version}") do
+         :ok <- activate(runner, workspace, "#{tool}@#{version}", home) do
       answer(true, %{
         "installed" => "#{tool}@#{version}",
         "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
@@ -112,14 +113,14 @@ defmodule SymphonyElixir.Runner.Runtimes do
     end
   end
 
-  defp activate(runner, workspace, tool) do
+  defp activate(runner, workspace, tool, home) do
     command =
       ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; ) <> Prepare.install_command([tool])
 
     case runner.(command, workspace, @fill_timeout_ms) do
       {:ok, {_output, 0}} ->
         [name, version] = String.split(tool, "@", parts: 2)
-        activate(%{name => version})
+        activate(%{name => version}, home)
 
       {:ok, {output, status}} ->
         {:error, "mise could not install #{tool} from the host's cache (exit #{status}): #{String.trim(output)}"}
@@ -134,5 +135,5 @@ defmodule SymphonyElixir.Runner.Runtimes do
 
   defp answer(success, body), do: %{"output" => Jason.encode!(body), "success" => success}
 
-  defp run_command(command, workspace, timeout_ms), do: Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms)
+  defp run_command(command, workspace, timeout_ms, home), do: Workspace.run_step_command(command, workspace, nil, %{"HOME" => home}, timeout_ms)
 end
