@@ -22,6 +22,7 @@ import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, scrollAreaO
 const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
+const INSTANCES_END_MS = 3_000;
 const SETTLE_MS = 300;
 const REVEAL_TRIES = 20;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -215,6 +216,22 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     pid = null;
   }
 
+  // Ends every running copy of bundleId, not only the one this driver launched, and waits until
+  // Launch Services lists none: XCTest launches an app by bundle id and waits for the copy it asked
+  // for, so one left running (another registered build, or one a deep link opened) holds the next
+  // launch until it times out.
+  async function endInstances(bundleId) {
+    const deadline = Date.now() + INSTANCES_END_MS;
+    let running = await host.appPids(bundleId);
+    while (running.length > 0) {
+      stage(`end ${bundleId}: ending pid ${running.join(", ")}`);
+      running.forEach((each) => host.kill(each));
+      if (Date.now() >= deadline) return;
+      await pause(SETTLE_MS / 3);
+      running = await host.appPids(bundleId);
+    }
+  }
+
   async function launch() {
     await bounded(session().execute("macos: launchApp", { bundleId: target.bundle_id, arguments: launchArguments(), environment: environment() }));
     await findPid();
@@ -281,6 +298,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await endSession();
       target = appTarget;
       dark = false;
+      await endInstances(target.bundle_id);
       stage(`start ${target.bundle_id}: waiting for the servers`);
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
@@ -316,7 +334,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await findPid();
       await checkAccessibility();
       newView();
-      stage(`start ${target.bundle_id}: running as pid ${pid}`);
+      const launched = (await host.appInstances(target.bundle_id)).find((instance) => instance.pid === pid);
+      stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
       return { state: "running" };
     },
 
@@ -324,6 +343,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       stops += 1;
       endApp();
       await endSession();
+      if (target) await endInstances(target.bundle_id);
       return { state: "stopped" };
     },
 

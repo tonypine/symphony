@@ -30,7 +30,7 @@ function fakeSession(world) {
     return null;
   };
   return {
-    getPageSource: async () => (world.hang ? new Promise(() => {}) : world.source),
+    getPageSource: async () => (world.hang ? new Promise(() => {}) : (world.sources?.shift() ?? world.source)),
     execute: async (method, args) => {
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
@@ -123,6 +123,25 @@ test("an element found is clicked by its id; after a view change its handle is s
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
   await assert.rejects(driver.read({ handle: "nonsense" }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ test_id: "missing" }), (error) => error.code === "not_found");
+});
+
+// On the CI emulator a source read right after the deep link held the home activity still opening:
+// no app window yet (find Save: not_found), or its window at the bounds it animates in from (Hang's
+// handle then named bounds the window left: "no longer in the view").
+test("a view change waits until the app's windows stop changing, so what is found there stays", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const opening = world.source.replace('package="com.tonypine.symphony.qafixture" resource-id="" bounds="[0,0][1080,2400]"', 'package="com.tonypine.symphony.qafixture" resource-id="" bounds="[0,1200][1080,3600]"');
+  assert.notEqual(opening, world.source);
+  const noApp = world.source.replaceAll('package="com.tonypine.symphony.qafixture"', 'package="com.android.launcher3"');
+  world.sources = [noApp, opening, opening.replace("[0,1200][1080,3600]", "[0,600][1080,3000]"), world.source, world.source];
+
+  await driver.open({ location: "qa-fixture://home" });
+
+  assert.deepEqual(world.sources, [], "open read the source until two reads agreed");
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
 });
 
 test("a handle whose path now holds another element is not_found", async () => {
