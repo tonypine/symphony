@@ -10,8 +10,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
-                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list ui_requests
-                 ui_logs ui_relaunch ui_install ui_menu_bar ui_put_state ui_device ui_sample)
+                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
+                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
+                 ui_device ui_sample)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
@@ -244,6 +245,91 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert File.read!(Path.join(context.workspace, "builds.log")) == "built\nbuilt\n"
   end
 
+  test "ui_install with a feed builds a release pair's line once and serves its feed; the update flow's tools reach the adapter", context do
+    pair = %{name: "pair", run: "echo built >> builds.log", artifact: "build/pair"}
+    feed = %{name: "feed", run: "echo built >> builds.log", artifact: "build/pair/feed"}
+    fake = fixture(context)
+    tree = fn _workspace -> {:ok, "tree"} end
+    state = new_state(context, [web("Web", app: %App{builds: [pair, feed]})], %{"Web" => fake}, head_tree: tree)
+    {_status, true, state} = call!(state, "ui_start_app")
+
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_install", %{"build" => "pair", "feed" => "nowhere"})
+    {%{"installed" => "pair", "feed" => %{"mode" => "publish"}}, true, state} = call!(state, "ui_install", %{"build" => "pair", "feed" => "feed"})
+    assert File.read!(Path.join(context.workspace, "builds.log")) == "built\n"
+    assert {"install", %{"build" => "pair", "feed" => "feed"}} in FakeAdapter.calls(fake)
+
+    {%{"mode" => "none"}, true, state} = call!(state, "ui_update_feed", %{"mode" => "none"})
+    {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_relaunch", %{"follow_update" => true, "wait_seconds" => 1})
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_relaunch")
+    assert {"relaunch", %{"follow_update" => true, "wait_seconds" => 1}} in FakeAdapter.calls(fake)
+
+    flow = Map.new(~w(ui_install.feed ui_relaunch.follow_update), &{&1, %{"status" => "unsupported", "reason" => "no updater"}})
+    options = [capabilities: FakeAdapter.capabilities(flow), honour_gaps: false]
+    {gapped, state} = started(context, web("Web", app: %App{builds: [pair, feed]}), options)
+    {%{"gap" => "ui_relaunch.follow_update"}, true, state} = call!(state, "ui_relaunch", %{"follow_update" => true})
+    {%{"gap" => "ui_install.feed"}, true, _state} = call!(state, "ui_install", %{"build" => "pair", "feed" => "feed"})
+    refute "relaunch" in methods(gapped) or "install" in methods(gapped)
+  end
+
+  test "a ui.target build is built once and started as app_path; artifacts stay inside the workspace", context do
+    File.mkdir_p!(Path.join(context.workspace, "fixtures/gallery"))
+    qa_app = %{name: "qa app", run: "echo built >> builds.log", artifact: "build/App.app"}
+    app = %App{builds: [qa_app, %{name: "outside", run: "true", artifact: "../elsewhere.app"}], env: %{"FIXTURES" => "fixtures/gallery", "MODE" => "qa"}}
+    product = desktop("Gallery", app: app, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
+    fake = fixture(context)
+    state = new_state(context, [product], %{"Gallery" => fake}, head_tree: fn _workspace -> {:ok, "tree"} end)
+    {_status, true, _state} = call!(state, "ui_start_app")
+
+    assert [{"hello", _}, {"start", %{"target" => target}}] = FakeAdapter.calls(fake)
+    assert target["app_path"] == Path.join(context.workspace, "build/App.app")
+    refute Map.has_key?(target, "build")
+    # A value naming a workspace path is made absolute; the build outside the workspace is not offered.
+    assert target["environment"] == %{"FIXTURES" => Path.join(context.workspace, "fixtures/gallery"), "MODE" => "qa"}
+    assert target["builds"] == %{"qa app" => Path.join(context.workspace, "build/App.app")}
+    assert File.read!(Path.join(context.workspace, "builds.log")) == "built\n"
+
+    for {build, detail} <- [{"outside", "outside the workspace"}, {"missing", ~s("missing" is not a build of Gallery)}] do
+      refused = desktop("Gallery", app: app, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: build}})
+      state = new_state(context, [refused], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end)
+      {%{"error" => %{"code" => "invalid_params", "detail" => message}}, false, _state} = call!(state, "ui_start_app")
+      assert message =~ detail
+    end
+
+    unbuilt = desktop("Gallery", app: %App{builds: [%{qa_app | artifact: nil}]}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
+    state = new_state(context, [unbuilt], %{"Gallery" => fixture(context)})
+    {%{"error" => %{"detail" => "qa app names no artifact: the session has no app to start"}}, false, _state} = call!(state, "ui_start_app")
+
+    failing = desktop("Gallery", app: %App{builds: [%{qa_app | run: "exit 3"}]}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
+    state = new_state(context, [failing], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end)
+    {%{"error" => %{"code" => "build_failed"}}, false, _state} = call!(state, "ui_start_app")
+  end
+
+  test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
+    catalog = %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--open"], draw_args: ["--shot", "{component}"]}
+    {app_fake, gallery_fake} = {fixture(context), fixture(context)}
+    state = new_state(context, [desktop("Symphony.app", catalog: catalog), desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
+
+    {%{"pictures" => [picture]}, true, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400})
+    assert state.current == "Symphony.app"
+    assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"draw_arguments" => ["--shot", "{component}"]}}}} | _calls] = FakeAdapter.calls(gallery_fake)
+    {evidence, state} = UiTools.take_evidence(state)
+    assert Enum.any?(evidence, &(&1.label == picture))
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "default"})
+
+    {_fake, state} = started(context)
+    {%{"gap" => "ui_catalog_draw", "reason" => "Web declares no catalog"}, true, _state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(new_state(context, [web("Web")], %{}), "ui_catalog_draw", %{"component" => "a", "state" => "b"})
+
+    capabilities = FakeAdapter.capabilities(%{"ui_scroll.edge" => %{"status" => "unsupported", "reason" => "no edge"}})
+    {fake, state} = started(context, web("Web"), capabilities: capabilities, honour_gaps: false)
+    {%{"elements" => [items | _rest]}, true, state} = call!(state, "ui_find", %{"test_id" => "items"})
+    {%{"gap" => "ui_scroll.edge"}, true, state} = call!(state, "ui_scroll", %{"target" => %{"handle" => items["handle"]}, "to" => "bottom"})
+    refute "scroll" in methods(fake)
+    {%{"moved" => %{"y" => 48}}, true, state} = call!(state, "ui_scroll", %{"target" => %{"handle" => items["handle"]}, "lines" => 3})
+    {%{"requests" => [%{"method" => "GET"}], "root" => 1}, true, _state} = call!(state, "ui_requests", %{"method" => "get", "path" => "/api/items"})
+  end
+
   test "ui_install of a product with no builds, a build that fails, and a tree that cannot be read", context do
     {_fake, state} = started(context)
     {%{"error" => %{"detail" => ~s("x" is not a build of Web; its builds: none)}}, false, _state} = call!(state, "ui_install", %{"build" => "x"})
@@ -466,7 +552,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     System.cmd("git", ["-C", context.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "start"])
     {_fake, state} = started(context, web("Web", app: %App{builds: [%{name: "debug", run: "true", artifact: nil}]}))
     {%{"installed" => "debug"}, true, state} = call!(state, "ui_install", %{"build" => "debug"})
-    assert [{"debug", tree}] = MapSet.to_list(state.built)
+    assert [{"true", tree}] = MapSet.to_list(state.built)
     assert tree =~ ~r/\A[0-9a-f]{40}\z/
   end
 

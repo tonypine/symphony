@@ -51,8 +51,19 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_requests") end
     assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_list") end
 
+    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_draw") end
+    assert_raise ExUnit.AssertionError, ~r/names no update/, fn -> Cases.tool_case(%{context | fixture: Map.delete(context.fixture, "update")}, "ui_update_feed") end
+
     unsupported = FakeAdapter.capabilities(%{"ui_install" => %{"status" => "unsupported", "reason" => "no builds"}})
     assert :ok = Cases.tool_case(context(capabilities: unsupported), "ui_install")
+  end
+
+  test "an adapter that declares the update flow unsupported answers gap for each of its tools" do
+    flow = Map.new(~w(ui_update_feed ui_install.feed ui_relaunch.follow_update), &{&1, %{"status" => "unsupported", "reason" => "no updater"}})
+    context = context(capabilities: FakeAdapter.capabilities(flow))
+    assert :ok = Cases.tool_case(context, "ui_update_feed")
+    Cases.group(context, "lifecycle")
+    Cases.declared_gaps(context)
   end
 
   test "the fixture app passes the error semantics" do

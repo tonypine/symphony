@@ -105,6 +105,20 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert %Product.Ui{adapter: "web-playwright", target: %{test_id_attribute: "data-cy", base_url: "http://localhost:3000"}} = web.ui
     end
 
+    test "a macOS target names the build it starts and its updater's variables; a gallery its draw arguments" do
+      mac =
+        @mac <>
+          ", ui: {target: {bundle_id: dev.app, build: qa app, update: {feed_url_env: APP_UPDATE_URL, relaunch_env: APP_UPDATE_OPEN}}}" <>
+          ", catalog: {kind: gallery, launch_args: [--open, '{component}'], draw_args: [--shot, '{component}', --out, '{out}']}}"
+
+      assert {:ok, %RepoManifest{products: [product]}} = RepoManifest.parse(v6([mac]))
+      assert product.ui.target == %{bundle_id: "dev.app", build: "qa app", update: %{"feed_url_env" => "APP_UPDATE_URL", "relaunch_env" => "APP_UPDATE_OPEN"}}
+      assert product.catalog.draw_args == ["--shot", "{component}", "--out", "{out}"]
+
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {update: {feed_url_env: X}}}}"]))
+      assert {:ok, %RepoManifest{products: [%Product{catalog: %Product.Catalog{draw_args: []}}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
+    end
+
     test "a test id attribute on a macOS or Android product is invalid, naming the key" do
       assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> "}", @mac <> ", ui: {target: {test_id_attribute: data-testid}}}"]))
       assert problem =~ "#/products/1/ui/target/test_id_attribute: only a web product names its test id attribute"

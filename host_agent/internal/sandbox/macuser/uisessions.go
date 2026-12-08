@@ -137,7 +137,7 @@ func (d *Driver) sessions() *desktop.Sessions {
 	d.adaptersMu.Lock()
 	defer d.adaptersMu.Unlock()
 	if d.desktopSessions == nil {
-		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: DesktopUser, Console: d.consoleName}
+		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: DesktopUser, Console: d.consoleName, Processes: d.DesktopProcesses}
 	}
 	return d.desktopSessions
 }

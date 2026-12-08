@@ -38,7 +38,7 @@ test("an update feed serves the zip its version.json names; a zip is unzipped wi
 });
 
 test("a logged line is the protocol's request; a line that is not one is skipped", () => {
-  assert.deepEqual(requestOf('{"at":"t","method":"GET","path":"/a","status":500,"fault":"x"}'), { method: "GET", url: "/a", status: 500, duration_ms: null, at: "t" });
+  assert.deepEqual(requestOf('{"at":"t","method":"GET","path":"/a","status":500,"fault":"x"}'), { path: "/a", request: { method: "GET", url: "/a", status: 500, duration_ms: null, at: "t" } });
   assert.equal(requestOf("{not json"), null);
   assert.equal(requestOf('{"method":"GET"}'), null);
 });

@@ -24,17 +24,23 @@
     "appearance": { "tool": "ui_appearance", "group": "window", "description": "Light or dark, on a desktop or a browser." },
     "device": { "tool": "ui_device", "group": "device", "description": "Rotation, font scale and appearance on a mobile device." },
     "catalog_list": { "tool": "ui_catalog_list", "group": "catalog", "description": "The catalog's components and their states." },
-    "requests": { "tool": "ui_requests", "group": "observe", "description": "The app's network requests to its API." },
+    "catalog_draw": { "tool": "ui_catalog_draw", "group": "catalog", "description": "Draw one catalog entry at a width and appearance, with no window, into pictures." },
+    "requests": { "tool": "ui_requests", "group": "observe", "description": "The app's network requests to its API that no earlier call returned, narrowed by method and path." },
     "logs": { "tool": "ui_logs", "group": "observe", "description": "The app's console and log entries." },
-    "relaunch": { "tool": "ui_relaunch", "group": "lifecycle", "description": "Quit and start the app again." },
-    "install": { "tool": "ui_install", "group": "lifecycle", "description": "Install one of the product's builds (app.builds)." },
+    "relaunch": { "tool": "ui_relaunch", "group": "lifecycle", "description": "Quit and start the app again, or start the app its own updater asks for (follow_update)." },
+    "install": { "tool": "ui_install", "group": "lifecycle", "description": "Install one of the product's builds (app.builds), and serve another build's update feed to the installed app's own updater (feed)." },
+    "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
     "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
     "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." }
   },
   "variants": {
     "ui_open.catalog": { "method": "open", "param": "component", "group": "catalog", "description": "open with component and state, on a product with a catalog." },
     "ui_look.crop": { "method": "look", "param": "crop", "group": "capture", "description": "look with crop: a region at full resolution." },
-    "ui_look.app_report": { "method": "look", "param": "app_report", "group": "app_report", "description": "look with app_report: the app's own element report merged into the tree." }
+    "ui_look.app_report": { "method": "look", "param": "app_report", "group": "app_report", "description": "look with app_report: the app's own element report merged into the tree." },
+    "ui_scroll.edge": { "method": "scroll", "param": "to", "group": "scroll", "description": "scroll with to: scroll a scroll area to its top or bottom edge, past what it loads there, answering whether it reached it." },
+    "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
+    "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
+    "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." }
   },
   "errors": {
     "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
@@ -112,6 +118,21 @@
         "test_id_attribute": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_:.-]*$" },
         "launch_arguments": { "type": "array", "items": { "type": "string" } },
         "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+        "app_path": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "The build of the app the session starts (the manifest's ui.target.build): the absolute path of its artifact, as builds gives one. Left out, the app the system knows by bundle_id or app_package."
+        },
+        "update": {
+          "type": "object",
+          "description": "The app's own updater, when QA drives it (install's feed): the variable the app reads its update feed's URL from, and the variable its update helper runs in place of `open` to start the app again. The adapter points the first at the feed it serves and the second at a stand-in that hands the app to start back to it (relaunch's follow_update).",
+          "required": ["feed_url_env", "relaunch_env"],
+          "additionalProperties": false,
+          "properties": {
+            "feed_url_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+            "relaunch_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+          }
+        },
         "builds": {
           "type": "object",
           "description": "The product's app.builds install can install, by name: the absolute path of what each leaves (its artifact). On macOS an .app bundle, a folder holding one, a .zip of one, or an update feed's folder (version.json beside the update's zip); on Android an .apk or a folder of them.",
@@ -119,12 +140,13 @@
         },
         "catalog": {
           "type": "object",
-          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), and opens one when the app is launched with launch_arguments, {component} and {state} filled in.",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component} and {state} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
           "required": ["kind", "launch_arguments"],
           "additionalProperties": false,
           "properties": {
             "kind": { "enum": ["gallery", "storybook", "url"] },
-            "launch_arguments": { "type": "array", "items": { "type": "string" } }
+            "launch_arguments": { "type": "array", "items": { "type": "string" } },
+            "draw_arguments": { "type": "array", "items": { "type": "string" } }
           }
         }
       }
@@ -279,13 +301,42 @@
         },
         {
           "type": "object",
+          "required": ["target", "lines"],
+          "additionalProperties": false,
+          "description": "Lines down (positive) or up (negative), as a mouse wheel's line steps scroll.",
+          "properties": { "target": { "$ref": "#/definitions/target" }, "lines": { "type": "integer", "minimum": -100, "maximum": 100, "not": { "const": 0 } } }
+        },
+        {
+          "type": "object",
+          "required": ["target", "to"],
+          "additionalProperties": false,
+          "description": "The scroll area at the target, scrolled to its edge, past every page it loads there.",
+          "properties": { "target": { "$ref": "#/definitions/target" }, "to": { "enum": ["top", "bottom"] } }
+        },
+        {
+          "type": "object",
           "required": ["reveal"],
           "additionalProperties": false,
           "properties": { "reveal": { "$ref": "#/definitions/handle" } }
         }
       ]
     },
-    "scroll_result": { "$ref": "#/definitions/acknowledgement" },
+    "scroll_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (points, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "properties": {
+        "moved": { "$ref": "#/definitions/point" },
+        "at_edge": { "type": "boolean" },
+        "rounds": { "type": "integer", "minimum": 0 },
+        "scroll_area": { "$ref": "#/definitions/frame" },
+        "visible": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "first": { "type": ["string", "null"] }, "last": { "type": ["string", "null"] } }
+        }
+      }
+    },
     "read_params": {
       "type": "object",
       "required": ["handle"],
@@ -309,7 +360,14 @@
         "steps": { "type": "integer", "minimum": 1, "maximum": 100 }
       }
     },
-    "drag_result": { "$ref": "#/definitions/acknowledgement" },
+    "drag_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "via": { "enum": ["hid", "synthetic"], "description": "hid: pointer events through the OS's input system, as a mouse sends them; synthetic: events the adapter dispatched into the app." },
+        "moves": { "type": "integer", "minimum": 0, "description": "The pointer moves sent between the press and the release." }
+      }
+    },
     "hover_params": {
       "type": "object",
       "required": ["target"],
@@ -390,7 +448,33 @@
         }
       }
     },
-    "requests_params": { "$ref": "#/definitions/no_params" },
+    "catalog_draw_params": {
+      "type": "object",
+      "required": ["component", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "component": { "type": "string", "minLength": 1 },
+        "state": { "type": "string", "minLength": 1 },
+        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in points; left out, the catalog's own." },
+        "appearance": { "enum": ["light", "dark"] }
+      }
+    },
+    "catalog_draw_result": {
+      "type": "object",
+      "required": ["pictures"],
+      "additionalProperties": false,
+      "properties": { "pictures": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } } }
+    },
+    "requests_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Narrowed by method (any case) and path (the URL's path without its query, compared whole); the requests they leave out are kept for a later call.",
+      "properties": {
+        "method": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "root": { "type": "integer", "minimum": 1, "description": "Which of the session's app roots (one per start, numbered from 1) to read; left out, the last start's." }
+      }
+    },
     "requests_result": {
       "type": "object",
       "required": ["requests"],
@@ -411,7 +495,9 @@
               "body": { "description": "What a move (POST, PUT, DELETE) sent, as the app logged it." }
             }
           }
-        }
+        },
+        "dropped": { "type": "integer", "minimum": 0, "description": "The oldest matching requests left out past the cap of 500." },
+        "root": { "type": "integer", "minimum": 1 }
       }
     },
     "logs_params": { "$ref": "#/definitions/no_params" },
@@ -435,19 +521,83 @@
         }
       }
     },
-    "relaunch_params": { "$ref": "#/definitions/no_params" },
-    "relaunch_result": { "$ref": "#/definitions/app_status" },
+    "relaunch_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "follow_update": { "type": "boolean", "description": "Start the app the app's own update helper asked for, after an install or a rollback, waiting for its ask; the session drives that app." },
+        "wait_seconds": { "type": "integer", "minimum": 1, "maximum": 300, "description": "How long follow_update waits for the ask; 60 by default." }
+      }
+    },
+    "relaunch_result": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["running", "not_responding", "crashed", "stopped"] },
+        "crash_reports": { "type": "array", "items": { "$ref": "#/definitions/relative_path" } },
+        "detail": { "type": "string" },
+        "app": { "type": "string", "description": "follow_update: the app the update helper asked to start." },
+        "version": { "type": ["string", "null"] },
+        "build": { "type": ["string", "null"] }
+      }
+    },
     "install_params": {
       "type": "object",
       "required": ["build"],
       "additionalProperties": false,
-      "properties": { "build": { "type": "string", "minLength": 1, "description": "A build's name in the product's app.builds." } }
+      "properties": {
+        "build": { "type": "string", "minLength": 1, "description": "A build's name in the product's app.builds." },
+        "feed": { "type": "string", "minLength": 1, "description": "Another build's name: an update feed folder (version.json beside the update's zip) the adapter serves to the installed app's updater (target.update) until the session ends." }
+      }
+    },
+    "feed_status": {
+      "type": "object",
+      "required": ["mode", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/definitions/feed_mode" },
+        "url": { "type": "string", "description": "The URL the app reads the latest release from." }
+      }
+    },
+    "feed_mode": {
+      "enum": ["publish", "none", "forbidden"],
+      "description": "publish: the feed's update is the latest release; none: the app's own release is, so it is up to date; forbidden: the latest release answers 403, as a rate limit does."
     },
     "install_result": {
       "type": "object",
       "required": ["installed"],
       "additionalProperties": false,
-      "properties": { "installed": { "type": "string" } }
+      "properties": { "installed": { "type": "string" }, "feed": { "$ref": "#/definitions/feed_status" } }
+    },
+    "update_feed_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "mode": { "$ref": "#/definitions/feed_mode" } }
+    },
+    "update_feed_result": {
+      "type": "object",
+      "required": ["mode", "url", "requests"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/definitions/feed_mode" },
+        "url": { "type": "string" },
+        "requests": {
+          "type": "array",
+          "description": "The last 200 requests the feed answered, oldest first.",
+          "items": {
+            "type": "object",
+            "required": ["method", "path", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "method": { "type": "string" },
+              "path": { "type": "string" },
+              "status": { "type": "integer" },
+              "at": { "type": "string" }
+            }
+          }
+        }
+      }
     },
     "menu_bar_params": { "$ref": "#/definitions/no_params" },
     "menu_bar_result": {

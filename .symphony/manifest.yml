@@ -12,6 +12,9 @@
 # - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
 #   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
 # - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
+# - QA drives Symphony.app's own updater (ui.target.update: the feed URL and relaunch variables the
+#   old QA driver set), and the gallery draws an entry with no window (catalog.draw_args). The gallery
+#   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place.
 version: 6
 status: mapped
 facts_hash: 390a0f77947812fe
@@ -74,10 +77,14 @@ products:
       adapter: macos-appium
       target:
         bundle_id: com.tonypine.symphony.bar
+        update:
+          feed_url_env: SYMPHONY_BAR_UPDATE_URL
+          relaunch_env: SYMPHONY_UPDATE_OPEN
     catalog:
       kind: gallery
       product: SymphonyGallery
       launch_args: ["--open", "{component}", "--variation", "{state}"]
+      draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
     e2e:
       tool: xcuitest
       run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests
@@ -90,6 +97,20 @@ products:
     build: make -C macos build-gallery
     artifact: macos/build/SymphonyGallery
     source: "macos/Makefile build-gallery"
+    app:
+      host: macos
+      env:
+        SYMPHONY_BAR_QA_API_FIXTURES: "macos/Tests/Fixtures/gallery"
+      builds:
+        - name: qa app
+          run: make -C macos qa-app
+          artifact: macos/build/Symphony.app
+          source: "macos/Makefile qa-app (the gallery at Contents/Helpers/SymphonyGallery)"
+    ui:
+      adapter: macos-appium
+      target:
+        bundle_id: com.tonypine.symphony.bar
+        build: qa app
 
 toolchain:
   host: linux

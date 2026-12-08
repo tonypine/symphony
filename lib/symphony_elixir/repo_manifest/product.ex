@@ -60,12 +60,18 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     defstruct adapter: nil, version: nil, target: %{}
 
-    @typedoc "What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id attribute."
+    @typedoc """
+    What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
+    attribute, the app.builds entry the session starts (`build`) and how QA drives the app's own
+    updater (`update`: `feed_url_env` and `relaunch_env`).
+    """
     @type target :: %{
             optional(:base_url) => String.t(),
             optional(:bundle_id) => String.t(),
             optional(:app_package) => String.t(),
-            optional(:test_id_attribute) => String.t()
+            optional(:test_id_attribute) => String.t(),
+            optional(:build) => String.t(),
+            optional(:update) => %{String.t() => String.t()}
           }
 
     @type t :: %__MODULE__{adapter: String.t() | nil, version: String.t() | nil, target: target()}
@@ -74,17 +80,19 @@ defmodule SymphonyElixir.RepoManifest.Product do
   defmodule Catalog do
     @moduledoc """
     Where QA opens one component in one state (`products[].catalog`): a Storybook, a gallery app or a
-    URL, drawn by this product or another (`product`).
+    URL, drawn by this product or another (`product`). A gallery opens an entry with `launch_args`
+    and draws one with no window with `draw_args`.
     """
 
     @enforce_keys [:kind]
-    defstruct kind: nil, product: nil, url_template: nil, launch_args: []
+    defstruct kind: nil, product: nil, url_template: nil, launch_args: [], draw_args: []
 
     @type t :: %__MODULE__{
             kind: :storybook | :gallery | :url,
             product: String.t() | nil,
             url_template: String.t() | nil,
-            launch_args: [String.t()]
+            launch_args: [String.t()],
+            draw_args: [String.t()]
           }
   end
 
@@ -121,7 +129,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
   @platforms Map.new(~w(web android ios macos windows linux)a, &{Atom.to_string(&1), &1})
   @catalog_kinds Map.new(~w(storybook gallery url)a, &{Atom.to_string(&1), &1})
   @needs %{"desktop" => :desktop, "emulator" => :emulator}
-  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute)a, &{Atom.to_string(&1), &1})
+  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build update)a, &{Atom.to_string(&1), &1})
 
   @doc "The test id attribute a web product's markup uses when its manifest names none."
   @spec default_test_id_attribute() :: String.t()
@@ -186,7 +194,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
       kind: Map.fetch!(@catalog_kinds, kind),
       product: catalog["product"],
       url_template: catalog["url_template"],
-      launch_args: catalog["launch_args"] || []
+      launch_args: catalog["launch_args"] || [],
+      draw_args: catalog["draw_args"] || []
     }
   end
 

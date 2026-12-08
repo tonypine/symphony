@@ -28,10 +28,12 @@ export const TOOLS = {
   appearance: "ui_appearance",
   device: "ui_device",
   catalog_list: "ui_catalog_list",
+  catalog_draw: "ui_catalog_draw",
   requests: "ui_requests",
   logs: "ui_logs",
   relaunch: "ui_relaunch",
   install: "ui_install",
+  update_feed: "ui_update_feed",
   menu_bar: "ui_menu_bar",
   sample: "ui_sample",
 };
@@ -42,6 +44,10 @@ export function toolsOf(method, params = {}) {
   if (method === "look" && "crop" in params) tools.push("ui_look.crop");
   if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
   if (method === "open" && "component" in params) tools.push("ui_open.catalog");
+  if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
+  if (method === "scroll" && "lines" in params) tools.push("ui_scroll.lines");
+  if (method === "install" && "feed" in params) tools.push("ui_install.feed");
+  if (method === "relaunch" && "follow_update" in params) tools.push("ui_relaunch.follow_update");
   return tools;
 }
 

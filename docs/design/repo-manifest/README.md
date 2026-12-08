@@ -34,8 +34,14 @@ the product itself:
   (`target`: `base_url`, `bundle_id`, `app_package`). A web product's `target.test_id_attribute`
   names the attribute its markup gives test ids with (left out: `data-testid`); macOS reads
   `accessibilityIdentifier` and Android `resource-id`, so the key is invalid there.
+  `target.build` names one of the product's `app.builds`: Symphony builds it once per tree and the
+  session starts that artifact, not the app the system knows by its id. `target.update` says how QA
+  drives the app's own updater: the variable the app reads its update feed's URL from
+  (`feed_url_env`) and the one its update helper runs in place of `open` (`relaunch_env`).
 - `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
-  `url`; the catalog's `product`, a `url_template` or `launch_args`).
+  `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
+  draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an
+  argument with no value left out with the flag before it), for `ui_catalog_draw`.
 - `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
   `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
   product's `path`, and what it needs (`desktop`: a desktop job on a macOS host; `emulator`). One

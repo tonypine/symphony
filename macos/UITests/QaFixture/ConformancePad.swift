@@ -8,9 +8,12 @@ import AppKit
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
 // SymphonyBarCore's QAElementReport has), as a QA-mode Symphony app does, and logs its API requests there as
 // SymphonyBarCore's APIFixtures does: a read of GET /api/items at launch (api-reads.jsonl) and a POST /api/items at
-// each Save (api-requests.jsonl). A text (`appearance`) reads the app's effective appearance and the
-// AppleInterfaceStyle its launch arguments gave, or none. Launched on a gallery entry (`--open <component>
-// --variation <state>`, GalleryEntries), a text (`catalog-entry`) names it.
+// each Save (api-requests.jsonl). A text (`appearance`) reads the app's effective appearance, the
+// AppleInterfaceStyle its launch arguments gave, or none, and the system's own appearance (Dark or Light, read from
+// the global domain, past any argument). A text (`version`) reads the bundle's version and build, a button
+// (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
+// Launched on a gallery entry (`--open <component> --variation <state>`, GalleryEntries), a text (`catalog-entry`)
+// names it.
 final class ConformancePad: NSObject {
     let window: NSWindow
     let status = NSTextField(labelWithString: "Ready")
@@ -19,6 +22,10 @@ final class ConformancePad: NSObject {
     let hang = NSButton(title: "Hang", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
+    let version = NSTextField(labelWithString: "version \(FixtureUpdater.ownVersion) build \(FixtureUpdater.ownBuild)")
+    let checkUpdate = NSButton(title: "Check for updates", target: nil, action: nil)
+    let updateStatus = NSTextField(labelWithString: "Update: idle")
+    var updater: FixtureUpdater?
     let catalogEntry: NSTextField?
     var home: NSView!
     var other: NSView!
@@ -85,8 +92,14 @@ final class ConformancePad: NSObject {
 
         appearance.setAccessibilityIdentifier("appearance")
         catalogEntry?.setAccessibilityIdentifier("catalog-entry")
+        version.setAccessibilityIdentifier("version")
+        checkUpdate.target = self
+        checkUpdate.action = #selector(checkForUpdates(_:))
+        checkUpdate.setAccessibilityIdentifier("check-update")
+        updateStatus.setAccessibilityIdentifier("update-status")
+        updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, hang, items, appearance] + (catalogEntry.map { [$0] } ?? []))
+        let view = NSStackView(views: [save, status, name, hang, items, appearance, version, checkUpdate, updateStatus] + (catalogEntry.map { [$0] } ?? []))
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -100,6 +113,8 @@ final class ConformancePad: NSObject {
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         return view
     }
+
+    @objc func checkForUpdates(_ sender: Any?) { updater?.check() }
 
     @objc func saved(_ sender: Any?) {
         status.stringValue = "Saved"
@@ -131,7 +146,9 @@ final class ConformancePad: NSObject {
         let given = arguments.firstIndex(of: "-AppleInterfaceStyle").flatMap { index in
             arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
         }
-        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none")"
+        // The global domain's value, which a launch argument does not reach: the system's own appearance.
+        let system = CFPreferencesCopyValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
+        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none") system=\(system == "Dark" ? "Dark" : "Light")"
     }
 
     // Blocks the main thread longer than the suite's two-second bound, as a hung app does.

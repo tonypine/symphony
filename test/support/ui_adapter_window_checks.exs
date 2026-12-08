@@ -18,7 +18,14 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     * drag: a pad ("Drag pad") counting its mouse events in a label `Drag: down <n> moved <n> up
       <n> dx <points> dy <points>`;
     * appearance: the conformance pad, whose text `appearance` reads `appearance=<effective
-      appearance> argument=<AppleInterfaceStyle given at launch, or none>`.
+      appearance> argument=<AppleInterfaceStyle given at launch, or none> system=<the system's own
+      appearance, Dark or Light>`.
+
+  The scroll cases scroll as the old QA driver's edge and delta scrolls did, with `scroll`'s `to`
+  and `lines`, and check its answer (`at_edge`, `scroll_area`, `visible`, `moved`) against the pad.
+  The drag cases ask for 30 steps and check, as the old drag tests did, that the pad got at least
+  30 moves, ended within a point of where it was aimed, and that the drag went through the OS's
+  input system (`via: hid`).
   """
 
   import ExUnit.Assertions
@@ -27,8 +34,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   @call_timeout_ms 30_000
   @settle_ms 5_000
-  @edge_scrolls 30
-  @edge_scroll_points 2_000
+  @drag_steps 30
   @mapping Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
 
   @doc "The window tests and their cases, as `priv/ui_driver/window_test_mapping.json` maps them."
@@ -73,30 +79,36 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp check("scroll: an edge scroll reaches the end of a ScrollView past the pages it loads", session) do
     first = shown!(session, "Page row 1")
     refute text_shown?(session, "Page row 180"), "Page row 180 shows before any scroll: the pad shows too much"
-    scroll_until!(session, centre(first), @edge_scroll_points, "Page row 180")
+    edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
+    assert_edge!(session, edge, "Page row 180", :last)
   end
 
   defp check("scroll: an edge scroll reaches the last row of a List", session) do
     first = shown!(session, "List row 1")
-    scroll_until!(session, centre(first), @edge_scroll_points, "List row 200")
+    edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
+    assert_edge!(session, edge, "List row 200", :last)
   end
 
   defp check("scroll: an edge scroll at a point scrolls the List back to its first row", session) do
     point = centre(shown!(session, "List row 1"))
-    scroll_until!(session, point, @edge_scroll_points, "List row 200")
-    scroll_until!(session, point, -@edge_scroll_points, "List row 1")
+    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "bottom"}), "List row 200", :last)
+    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "top"}), "List row 1", :first)
   end
 
   defp check("scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down", session) do
     point = centre(shown!(session, "List row 1"))
     {_x, before, _width, _height} = shown!(session, "List row 5").frame
-    call!(session, "scroll", %{"target" => %{"point" => point}, "y" => 120})
+    scrolled = call!(session, "scroll", %{"target" => %{"point" => point}, "y" => 120})
     {_x, after_delta, _width, _height} = text_element!(session, "List row 5").frame
     assert (before - after_delta) in 90..150, "List row 5 moved #{before - after_delta} points for a 120 point scroll"
+    assert %{"moved" => %{"y" => moved}} = scrolled, "the delta scroll did not answer how far the List moved: #{inspect(scrolled)}"
+    assert moved >= 90 and moved <= 150, "the delta scroll answered it moved #{moved} points for 120"
 
-    call!(session, "scroll", %{"target" => %{"point" => point}, "y" => 30})
-    {_x, after_small, _width, _height} = text_element!(session, "List row 5").frame
-    assert after_small < after_delta, "a 30 point scroll down did not move the List down"
+    lines = call!(session, "scroll", %{"target" => %{"point" => point}, "lines" => 3})
+    {_x, after_lines, _width, _height} = text_element!(session, "List row 5").frame
+    assert after_lines < after_delta, "a 3 line scroll down did not move the List down"
+    assert %{"moved" => %{"y" => line_moved}} = lines
+    assert line_moved > 0, "a 3 line scroll down answered it moved #{line_moved} points"
   end
 
   ## Key and click
@@ -167,14 +179,16 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp check("drag: from an element to a point, one mouse drag ending where it was aimed", session) do
     pad = drag_pad!(session)
     %{"x" => x, "y" => y} = centre(pad)
-    call!(session, "drag", %{"from" => %{"handle" => pad.handle}, "to" => %{"point" => %{"x" => x + 150, "y" => y + 60}}, "hold_ms" => 150})
+    dragged = call!(session, "drag", %{"from" => %{"handle" => pad.handle}, "to" => %{"point" => %{"x" => x + 150, "y" => y + 60}}, "hold_ms" => 150, "steps" => @drag_steps})
+    assert_hid!(dragged)
     wait_drag!(session, 150, 60)
   end
 
   defp check("drag: from a point to an element, ending at the element's centre", session) do
     pad = drag_pad!(session)
     %{"x" => x, "y" => y} = centre(pad)
-    call!(session, "drag", %{"from" => %{"point" => %{"x" => x - 120, "y" => y - 50}}, "to" => %{"handle" => pad.handle}, "hold_ms" => 150})
+    dragged = call!(session, "drag", %{"from" => %{"point" => %{"x" => x - 120, "y" => y - 50}}, "to" => %{"handle" => pad.handle}, "hold_ms" => 150, "steps" => @drag_steps})
+    assert_hid!(dragged)
     wait_drag!(session, 120, 50)
   end
 
@@ -189,17 +203,29 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   defp check("appearance: dark sets the dark appearance", session) do
     assert %{"mode" => "dark"} = call!(session, "appearance", %{"mode" => "dark"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua argument=Dark" end, "the app is not dark: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua argument=Dark " end, "the app is not dark: #{appearance(session)}")
   end
 
+  # Light is forced, not left to the system: the app reads the light argument and is light even on
+  # a dark system.
   defp check("appearance: light sets the light appearance", session) do
     call!(session, "appearance", %{"mode" => "dark"})
     assert %{"mode" => "light"} = call!(session, "appearance", %{"mode" => "light"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua argument=none" end, "the app is not light: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua argument=Light " end, "the app is not forced light: #{appearance(session)}")
   end
 
+  # No appearance asked for: the app is given none and follows the system's own.
   defp check("appearance: none asked for sets none", session) do
-    settle!(fn -> appearance(session) =~ "argument=none" end, "the app was given an appearance no one asked for: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ " system=" end, "the pad shows no system appearance: #{appearance(session)}")
+
+    expected =
+      case Regex.run(~r/ system=(Dark|Light)$/, appearance(session), capture: :all_but_first) do
+        ["Dark"] -> "appearance=NSAppearanceNameDarkAqua argument=none "
+        ["Light"] -> "appearance=NSAppearanceNameAqua argument=none "
+        nil -> flunk("the pad's system appearance is unreadable: #{appearance(session)}")
+      end
+
+    assert appearance(session) =~ expected, "the app does not follow the system's appearance with no argument: #{appearance(session)}"
   end
 
   ## Helpers
@@ -271,19 +297,24 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   defp centre(%Element{frame: {x, y, width, height}}), do: %{"x" => x + width / 2, "y" => y + height / 2}
 
-  # Scrolls at point, `points` at a time, until `wanted` shows, at most @edge_scrolls times.
-  defp scroll_until!(session, point, points, wanted, scrolls \\ 0) do
-    cond do
-      text_shown?(session, wanted) ->
-        :ok
+  # An edge scroll's answer: it reached the edge, the row at that edge shows inside the scroll area
+  # it names, and the answer's first or last text is that row.
+  defp assert_edge!(session, edge, row, which) do
+    assert edge["at_edge"] == true, "the edge scroll did not reach the edge: #{inspect(edge)}"
+    assert get_in(edge, ["visible", Atom.to_string(which)]) == row, "the edge scroll's #{which} row is not #{row}: #{inspect(edge["visible"])}"
+    %{"x" => area_x, "y" => area_y, "width" => area_width, "height" => area_height} = edge["scroll_area"]
+    {x, y, width, height} = shown!(session, row).frame
 
-      scrolls >= @edge_scrolls ->
-        flunk("#{inspect(wanted)} never showed after #{scrolls} scrolls of #{points} points")
+    inside? = x >= area_x - 1 and y >= area_y - 1
+    inside? = inside? and x + width <= area_x + area_width + 1 and y + height <= area_y + area_height + 1
 
-      true ->
-        call!(session, "scroll", %{"target" => %{"point" => point}, "y" => points})
-        scroll_until!(session, point, points, wanted, scrolls + 1)
-    end
+    assert inside?,
+           "#{row} at #{inspect({x, y, width, height})} is not inside the scroll area #{inspect(edge["scroll_area"])}"
+  end
+
+  defp assert_hid!(dragged) do
+    assert dragged["via"] == "hid", "the drag did not go through the OS's input system: #{inspect(dragged)}"
+    assert dragged["moves"] >= @drag_steps, "the drag sent #{inspect(dragged["moves"])} moves for #{@drag_steps} steps"
   end
 
   defp drag_pad!(session) do
@@ -298,7 +329,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     )
   end
 
-  # The pad's label after one press, at least one move and one release, ending dx and dy away.
+  # The pad's label after one press, at least @drag_steps moves and one release, ending within a
+  # point of dx and dy away.
   defp one_drag?(label, dx, dy) do
     case Regex.run(~r/^Drag: down (\d+) moved (\d+) up (\d+) dx (-?\d+) dy (-?\d+)$/, label, capture: :all_but_first) do
       nil ->
@@ -306,7 +338,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
       counts ->
         [down, moved, up, got_dx, got_dy] = Enum.map(counts, &String.to_integer/1)
-        down == 1 and up == 1 and moved >= 1 and abs(got_dx - dx) <= 2 and abs(got_dy - dy) <= 2
+        down == 1 and up == 1 and moved >= @drag_steps and abs(got_dx - dx) <= 1 and abs(got_dy - dy) <= 1
     end
   end
 

@@ -8,6 +8,7 @@ import AppKit
 //   -QaFixturePad conformance  the UI adapters' conformance app (ConformancePad, adapters/macos-appium)
 //   --entries              prints the gallery's entries as JSON and exits (GalleryEntries)
 //   --open <c> --variation <s>  the conformance pad, naming the gallery entry it opens
+//   --shot <c> --variation <s> --out <folder>  draws the gallery entry with no window and exits
 //   --appearance-probe     finishes launching, prints its appearance and whether
 //                          DYLD_INSERT_LIBRARIES is still set, and exits (QaAppearanceTests)
 //
@@ -18,6 +19,9 @@ if CommandLine.arguments.contains("--appearance-probe") {
 }
 if CommandLine.arguments.contains("--entries") {
     GalleryEntries.printEntries()
+}
+if CommandLine.arguments.contains("--shot") {
+    GalleryEntries.drawShot()
 }
 
 let app = NSApplication.shared

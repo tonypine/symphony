@@ -64,7 +64,7 @@ jobs:
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$" changed.txt; then
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^test/ui_adapters/fixtures/macos/" changed.txt; then
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
@@ -203,7 +203,8 @@ jobs:
 
       # The fixture app (conformance.json's bundle id, QaFixture's conformance pad and window pads),
       # registered with Launch Services so Mac2 launches it by its bundle id and its qa-fixture://
-      # views open. A copy at conformance.json's build path is what ui_install installs.
+      # views open. A copy at conformance.json's build path is what ui_install installs, and its
+      # release pair (1.0 to install, a feed serving 2.0) what the update flow case installs.
       - name: Build the fixture app
         working-directory: macos
         run: |
@@ -214,6 +215,7 @@ jobs:
             -f "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
           rm -rf /tmp/symphony-qa-fixture && mkdir -p /tmp/symphony-qa-fixture
           ditto "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app" /tmp/symphony-qa-fixture/QaFixture.app
+          sh ../test/ui_adapters/fixtures/macos/release-pair.sh /tmp/symphony-qa-fixture/QaFixture.app /tmp/symphony-qa-fixture/pair
 
       - name: Run the conformance suite
         shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}

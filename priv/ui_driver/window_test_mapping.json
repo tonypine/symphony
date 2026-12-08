@@ -19,5 +19,18 @@
     { "window_test": "QaAppearanceTests.testDarkSetsTheDarkAppearance", "pad": "appearance", "conformance_case": "appearance: dark sets the dark appearance" },
     { "window_test": "QaAppearanceTests.testLightSetsTheLightAppearance", "pad": "appearance", "conformance_case": "appearance: light sets the light appearance" },
     { "window_test": "QaAppearanceTests.testNoAppearanceAskedForSetsNone", "pad": "appearance", "conformance_case": "appearance: none asked for sets none" }
+  ],
+  "tool_cases_description": "Each conformance tool case (test/support/ui_adapter_conformance.exs, run by test/ui_adapters/conformance/conformance_test.exs as \"tool <name>\") and the old QA tools whose job it proves the adapters keep.",
+  "tool_cases": [
+    { "tool_case": "ui_install", "old_tools": ["qa_build_release_pair", "qa_android_install"], "conformance_case": "tool ui_install" },
+    { "tool_case": "ui_update_feed", "old_tools": ["qa_build_release_pair", "qa_update_feed", "qa_relaunched_app"], "conformance_case": "tool ui_update_feed" },
+    { "tool_case": "ui_requests", "old_tools": ["qa_api_requests"], "conformance_case": "tool ui_requests" },
+    { "tool_case": "ui_catalog_list", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_list" },
+    { "tool_case": "ui_catalog_draw", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_draw" },
+    { "tool_case": "ui_open.catalog", "old_tools": ["qa_gallery_open"], "conformance_case": "tool ui_open.catalog" },
+    { "tool_case": "ui_look.crop", "old_tools": ["qa_crop"], "conformance_case": "tool ui_look.crop" },
+    { "tool_case": "ui_scroll.edge", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.edge" },
+    { "tool_case": "ui_scroll.lines", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.lines" },
+    { "tool_case": "ui_drag", "old_tools": ["qa_drag"], "conformance_case": "tool ui_drag" }
   ]
 }

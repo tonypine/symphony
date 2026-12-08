@@ -147,6 +147,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   @marked_with "data-cy"
   @hang_ms 2_500
+  @requests [
+    %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
+    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201}
+  ]
 
   @doc "The fixture, as a `conformance.json` fixture."
   def fixture do
@@ -155,7 +159,16 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "views" => %{"home" => "/", "other" => "/other"},
       "build" => "main",
       "request" => %{"method" => "GET", "path" => "/api/items"},
-      "catalog_entry" => %{"component" => "Button", "state" => "default"}
+      "catalog_entry" => %{"component" => "Button", "state" => "default"},
+      "update" => %{
+        "build" => "pair",
+        "feed" => "feed",
+        "check" => "check-update",
+        "status" => "update-status",
+        "version" => "version",
+        "from" => "1.0",
+        "to" => "2.0"
+      }
     }
   end
 
@@ -174,7 +187,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       attribute: "data-testid",
       revealed: MapSet.new(),
       hung_until: nil,
-      files: 0
+      files: 0,
+      requests: @requests,
+      updater: nil
     }
 
     FakeAdapter.start(&handle/3, state)
@@ -207,12 +222,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp tool(method, _params), do: SymphonyElixir.UiDriver.Protocol.tool(method)
 
-  defp variants("look", params) do
-    for {param, variant} <- [{"crop", "ui_look.crop"}, {"app_report", "ui_look.app_report"}], Map.has_key?(params, param), do: variant
+  defp variants(method, params) do
+    for {name, %{method: ^method, param: param}} <- SymphonyElixir.UiDriver.Protocol.variants(),
+        params[param] not in [nil, false],
+        do: name
   end
-
-  defp variants("open", %{"component" => _component}), do: ["ui_open.catalog"]
-  defp variants(_method, _params), do: []
 
   defp answer("start", %{"target" => target}, state) do
     {{:result, %{"state" => "running"}}, %{state | running: true, attribute: Map.get(target, "test_id_attribute", "data-testid")}}
@@ -220,6 +234,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
   defp answer("status", _params, state), do: {{:result, %{"state" => if(state.running, do: "running", else: "stopped")}}, state}
+
+  defp answer("relaunch", %{"follow_update" => true}, %{updater: %{pending: version} = updater} = state) when is_binary(version) do
+    result = %{"state" => "running", "app" => "/fixture/Fixture.app", "version" => version, "build" => "2"}
+    {{:result, result}, next_view(%{state | updater: %{updater | version: version, pending: nil, status: nil}}, "home")}
+  end
+
+  defp answer("relaunch", %{"follow_update" => true}, state), do: {{:error, :timeout, "the app's updater asked for no relaunch"}, state}
   defp answer("relaunch", _params, state), do: {{:result, %{"state" => "running"}}, next_view(state, "home")}
 
   defp answer("open", %{"location" => "/"}, state), do: {{:result, %{}}, next_view(state, "home")}
@@ -249,6 +270,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, key} <- target_key(target, state) do
       case key do
         "save" -> {{:result, %{}}, %{state | status_text: "Saved"}}
+        "check-update" -> {{:result, %{}}, check_update(state)}
         "hang" -> {{:result, %{}}, %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}}
         _other -> {{:result, %{}}, state}
       end
@@ -278,7 +300,31 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     |> reply(state)
   end
 
-  defp answer(method, params, state) when method in ~w(scroll hover context_menu drag) do
+  defp answer("scroll", %{"to" => edge} = params, state) do
+    with {:ok, _key} <- target_key(params["target"], state) do
+      {first, last} = if edge == "bottom", do: {"Item 21", "Item 30"}, else: {"Item 1", "Item 10"}
+      revealed = Enum.reduce(21..30, state.revealed, &MapSet.put(&2, "item-#{&1}"))
+      area = %{"x" => 0, "y" => 0, "width" => 100, "height" => 200}
+      {{:result, %{"at_edge" => true, "rounds" => 2, "scroll_area" => area, "visible" => %{"first" => first, "last" => last}}}, %{state | revealed: revealed}}
+    end
+    |> reply(state)
+  end
+
+  defp answer("scroll", %{"lines" => lines} = params, state) do
+    with {:ok, _key} <- target_key(params["target"], state) do
+      {{:result, %{"moved" => %{"x" => 0, "y" => lines * 16}}}, state}
+    end
+    |> reply(state)
+  end
+
+  defp answer("drag", params, state) do
+    case Enum.find([target_key(params["from"], state), target_key(params["to"], state)], &match?({:error, _code, _detail}, &1)) do
+      nil -> {{:result, %{"via" => "hid", "moves" => Map.get(params, "steps", 10)}}, state}
+      error -> {error, state}
+    end
+  end
+
+  defp answer(method, params, state) when method in ~w(scroll hover context_menu) do
     targets = for key <- ~w(target from to), Map.has_key?(params, key), do: params[key]
 
     case Enum.find(Enum.map(targets, &target_key(&1, state)), &match?({:error, _code, _detail}, &1)) do
@@ -292,7 +338,32 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
   defp answer("appearance", %{"mode" => mode}, state), do: {{:result, %{"mode" => mode}}, state}
   defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
-  defp answer("requests", _params, state), do: {{:result, %{"requests" => [%{"method" => "GET", "url" => "http://fixture.test/api/items", "status" => 200}]}}, state}
+  defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
+
+  defp answer("requests", params, state) do
+    {taken, held} = Enum.split_with(state.requests, &request_matches?(&1, params))
+    {{:result, %{"requests" => taken, "dropped" => 0, "root" => 1}}, %{state | requests: held}}
+  end
+
+  defp answer("catalog_draw", %{"component" => "Button", "state" => entry} = params, state) when entry in ~w(default pressed) do
+    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png")
+    {{:result, %{"pictures" => [picture]}}, state}
+  end
+
+  defp answer("catalog_draw", %{"component" => component, "state" => entry}, state), do: {{:error, :not_found, "the catalog has no #{component} in #{entry}"}, state}
+
+  defp answer("install", %{"build" => build, "feed" => feed}, state) do
+    updater = %{version: "1.0", mode: "publish", requests: [], pending: nil, status: nil}
+    {{:result, %{"installed" => build, "feed" => feed_status(updater, feed)}}, next_view(%{state | updater: updater}, "home")}
+  end
+
+  defp answer("update_feed", _params, %{updater: nil} = state), do: {{:error, :invalid_params, "no update feed is served: install with a feed first"}, state}
+
+  defp answer("update_feed", params, %{updater: updater} = state) do
+    updater = %{updater | mode: Map.get(params, "mode", updater.mode)}
+    {{:result, Map.put(feed_status(updater, "feed"), "requests", Enum.reverse(updater.requests))}, %{state | updater: updater}}
+  end
+
   defp answer("logs", _params, state), do: {{:result, %{"entries" => [%{"level" => "info", "text" => "fixture ready", "source" => "console"}]}}, state}
   defp answer("install", %{"build" => build}, state), do: {{:result, %{"installed" => build}}, state}
   defp answer("menu_bar", _params, state), do: {{:result, %{"items" => [element(state, "status-item", "menuitem", "Fixture")]}}, state}
@@ -300,6 +371,29 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("sample", _params, state) do
     {report, state} = write_file(state, "sample", "txt")
     {{:result, %{"report" => report}}, state}
+  end
+
+  defp request_matches?(request, params) do
+    String.upcase(Map.get(params, "method", request["method"])) == request["method"] and
+      Map.get(params, "path", URI.parse(request["url"]).path) == URI.parse(request["url"]).path
+  end
+
+  defp feed_status(updater, _feed), do: %{"mode" => updater.mode, "url" => "http://127.0.0.1:1/releases/latest"}
+
+  # The fixture app's own updater: it asks the feed for the latest release and, offered a newer
+  # one, installs it and asks for a relaunch.
+  defp check_update(%{updater: nil} = state), do: state
+
+  defp check_update(%{updater: updater} = state) do
+    {code, status, pending} =
+      case updater.mode do
+        "forbidden" -> {403, "Update: forbidden", nil}
+        "none" -> {200, "Update: up to date", nil}
+        "publish" -> {200, "Update: installing 2.0", "2.0"}
+      end
+
+    request = %{"method" => "GET", "path" => "/releases/latest", "status" => code, "at" => "2026-12-08T00:00:00Z"}
+    %{state | updater: %{updater | requests: [request | updater.requests], status: status, pending: pending}}
   end
 
   defp reply({{_kind, _body}, _state} = answer, _previous), do: answer
@@ -356,10 +450,20 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "status", "text", nil, text: state.status_text),
       state |> element("items", "list", "Items") |> Map.put("children", items),
       element(state, "hang", "button", "Hang")
-    ]
+    ] ++ updater_elements(state)
   end
 
   defp elements(state), do: [element(state, "title", "heading", state.view)]
+
+  defp updater_elements(%{updater: nil}), do: []
+
+  defp updater_elements(%{updater: updater} = state) do
+    [
+      element(state, "version", "text", nil, text: "version #{updater.version} build #{if updater.version == "1.0", do: 1, else: 2}"),
+      element(state, "check-update", "button", "Check for updates"),
+      element(state, "update-status", "text", nil, text: updater.status)
+    ]
+  end
 
   defp element(state, key, role, name, opts \\ []) do
     states = if Keyword.get(opts, :visible, true), do: ["enabled", "visible"], else: ["enabled"]

@@ -45,6 +45,13 @@ type Sessions struct {
 	User string
 	// Console answers who is logged in at the desktop, "" when no one is.
 	Console func(ctx context.Context) (string, error)
+	// Processes lists User's processes (UserProcesses). When set, a pass ends every one outside
+	// the login session when it takes the desktop and when it gives it back (sweep). Signal sends
+	// them a signal; syscall.Kill when unset. LeftoverGrace is how long they have between TERM and
+	// KILL; 2 s when unset.
+	Processes     func(ctx context.Context) ([]Process, error)
+	Signal        func(pid int, signal syscall.Signal) error
+	LeftoverGrace time.Duration
 
 	mu     sync.Mutex
 	passes map[string]*passHold
@@ -114,6 +121,9 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 
 	if first {
 		release, err := s.Lock.Take(ctx)
+		if err == nil {
+			s.sweep()
+		}
 		var closed func()
 		if err == nil && open != nil {
 			if closed, err = open(); err != nil {
@@ -141,22 +151,24 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 	return func() { once.Do(func() { s.leave(pass, held) }) }, nil
 }
 
-// leave takes one session off pass's hold; the last one gives the lock back, or forgets a hold
-// whose take failed.
+// leave takes one session off pass's hold; the last one closes what the pass opened, ends the
+// desktop user's leftover processes and gives the lock back, or forgets a hold whose take failed.
 func (s *Sessions) leave(pass string, held *passHold) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	held.sessions--
-	if held.sessions > 0 {
-		return
-	}
-	if s.passes[pass] == held {
+	last := held.sessions == 0
+	if last && s.passes[pass] == held {
 		delete(s.passes, pass)
+	}
+	s.mu.Unlock()
+	if !last {
+		return
 	}
 	if held.closed != nil {
 		held.closed()
 	}
 	if held.release != nil {
+		s.sweep()
 		held.release()
 	}
 }

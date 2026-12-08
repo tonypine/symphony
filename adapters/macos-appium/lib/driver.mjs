@@ -13,19 +13,26 @@
 // call waits on an app that does not respond.
 //
 // `install` copies a build's app (install.mjs) and every later launch opens that copy by its path;
-// `open {component, state}` relaunches the app on a catalog entry (catalog.mjs); `requests` reads
-// what the app logged under its QA root since it started (requests.mjs); `look {crop}` cuts the
-// region out of the screenshot (png.mjs).
+// with a feed it also serves that feed to the app's own updater (feed.mjs, update.mjs), and
+// `relaunch {follow_update}` starts the app the updater asks for. `open {component, state}`
+// relaunches the app on a catalog entry and `catalog_draw` has the gallery draw one with no window
+// (catalog.mjs); `requests` reads what the app logged under its QA root that no earlier call
+// returned (requests.mjs); `look {crop}` cuts the region out of a new screenshot (png.mjs).
+//
+// Pointer input is the OS's: clicks, scrolls and drags go through XCTest's event synthesis, which
+// posts HID events as a mouse does, so a drag answers via "hid".
 import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { catalogOf, entryArguments, listEntries } from "./catalog.mjs";
+import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { installBuild } from "./install.mjs";
 import { keyPress } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
-import { logEnds, requestsSince } from "./requests.mjs";
-import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, scrollAreaOf } from "./source_model.mjs";
+import { startFeed } from "./feed.mjs";
+import { rootReading, takeRequests } from "./requests.mjs";
+import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, roleOf, scrollAreaOf } from "./source_model.mjs";
+import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -40,6 +47,21 @@ const WINDOW_TYPES = new Set(["Window"]);
 // The variable a QA-mode Symphony app (and the fixture) writes its element report under.
 const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
+// The launch arguments that force an appearance on the app whatever the system's: the argument
+// domain comes before the global one, so the system's own appearance is never read.
+const APPEARANCE_ARGUMENTS = {
+  dark: ["-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
+  light: ["-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
+};
+const DRAG_STEPS = 30;
+const DRAG_MOVE_MS = 10;
+// An edge scroll scrolls a page at a time until the content stays where it is twice running.
+const EDGE_ROUNDS = 40;
+const EDGE_STILL = 2;
+const LINE_POINTS = 16;
+const FOLLOW_WAIT_SECONDS = 60;
+const QUIT_WAIT_MS = 10_000;
+const CLIPPING_TYPES = new Set(["ScrollView", "Table", "Outline", "CollectionView"]);
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -68,7 +90,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let processName = null;
   let launchedAt = 0;
   let reportRoot = null;
-  let dark = false;
+  let appearanceMode = null;
   let stops = 0;
   let generation = 0;
   let ids = new Map();
@@ -78,7 +100,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let installedApp = null;
   let installs = null;
   let catalogEntry = null;
-  let requestLogEnds = {};
+  let roots = [];
+  let feed = null;
+  let relaunchStandIn = null;
   let screenScale = null;
 
   function session() {
@@ -206,16 +230,28 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
   function launchArguments() {
     const given = [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
-    return dark ? [...given, "-AppleInterfaceStyle", "Dark"] : given;
+    return appearanceMode ? [...given, ...APPEARANCE_ARGUMENTS[appearanceMode]] : given;
   }
 
-  // The app's copy to launch: the installed build's, or the one Launch Services knows by bundle id.
+  // The app's copy to launch: the installed build's, the target's built app, or the one Launch
+  // Services knows by bundle id.
+  function appPath() {
+    return installedApp ?? target.app_path ?? null;
+  }
+
   function whichApp() {
-    return installedApp ? { path: installedApp } : { bundleId: target.bundle_id };
+    return appPath() ? { path: appPath() } : { bundleId: target.bundle_id };
   }
 
   function environment() {
-    return { ...(target.environment ?? {}), [REPORT_ROOT]: reportRoot };
+    const updater = feed ? { [target.update.feed_url_env]: feed.latestUrl, [target.update.relaunch_env]: relaunchStandIn } : {};
+    return { ...(target.environment ?? {}), ...updater, [REPORT_ROOT]: reportRoot };
+  }
+
+  async function stopFeed() {
+    const stopping = feed;
+    feed = null;
+    if (stopping) await stopping.stop();
   }
 
   async function findPid() {
@@ -256,6 +292,97 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     endApp();
     await launch();
     return { state: "running" };
+  }
+
+  // Starts the app the app's own update helper asked for, once the app it replaces has quit.
+  async function followUpdate(waitSeconds) {
+    session();
+    if (!feed) throw new AdapterError("invalid_params", "no update feed is served: install a build with a feed first");
+    const app = await awaitRelaunch(reportRoot, waitSeconds);
+    const info = await bundleInfo(app, host.run);
+    if (info.bundleId !== target.bundle_id) throw new AdapterError("not_found", `the update helper asked to start ${app}, which is not ${target.bundle_id}`);
+    const until = Date.now() + QUIT_WAIT_MS;
+    while (pid && host.alive(pid) && Date.now() < until) await pause(SETTLE_MS);
+    endApp();
+    installedApp = app;
+    await launch();
+    return { state: "running", app, version: info.version, build: info.build };
+  }
+
+  // The scroll area a scroll acts on: the element's own, or the innermost one under the point.
+  async function scrollAreaAt(where, root) {
+    if (where.handle) {
+      const node = await nodeOf(where.handle, root);
+      const area = CLIPPING_TYPES.has(node.type) ? node : scrollAreaOf(node);
+      if (!area) throw new AdapterError("not_found", `${where.handle} is not in a scroll area`);
+      return area;
+    }
+    const { x, y } = where.point;
+    const under = flatten(root).filter((node) => {
+      const frame = frameOf(node);
+      return CLIPPING_TYPES.has(node.type) && isVisible(node) && x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
+    });
+    if (under.length === 0) throw new AdapterError("not_found", `no scroll area is under (${x}, ${y})`);
+    return under[under.length - 1];
+  }
+
+  // The texts a scroll area shows, top to bottom: where each is, by its text.
+  function shownTexts(area) {
+    return flatten(area)
+      .filter((node) => node !== area && roleOf(node) === "text" && isVisible(node))
+      .map((node) => ({ text: describe(node).text ?? describe(node).name, frame: frameOf(node) }))
+      .filter((each) => each.text)
+      .sort((first, second) => first.frame.y - second.frame.y || first.frame.x - second.frame.x);
+  }
+
+  // The area at where, as a fresh page source shows it: its frame, its path and its texts.
+  async function areaNow(where, known = null) {
+    const root = await source();
+    const area = known ? nodeAt(root, known) : await scrollAreaAt(where, root);
+    if (!area) throw new AdapterError("not_found", "the scroll area is no longer in the view");
+    return { path: area.path, frame: frameOf(area), texts: shownTexts(area) };
+  }
+
+  // How far the content moved between two looks at the area: by the first text both show once.
+  function movedBetween(before, after) {
+    const once = (texts) => new Map(texts.filter((each) => texts.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
+    const earlier = once(before.texts);
+    for (const [text, frame] of once(after.texts)) {
+      if (earlier.has(text)) return { x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y };
+    }
+    return null;
+  }
+
+  const signature = (look) => JSON.stringify(look.texts.map((each) => [each.text, Math.round(each.frame.x), Math.round(each.frame.y)]));
+
+  async function scrollBy(where, area, x, y) {
+    const at = where.point ? where.point : center(area.frame);
+    await execute("macos: scroll", { x: at.x, y: at.y, deltaX: -x, deltaY: -y });
+    await pause(SETTLE_MS / 3);
+  }
+
+  async function scrollDelta(where, x, y) {
+    const before = await areaNow(where);
+    await scrollBy(where, before, x, y);
+    const moved = movedBetween(before, await areaNow(where, before.path));
+    return moved ? { moved } : {};
+  }
+
+  async function scrollToEdge(where, edge) {
+    let look = await areaNow(where);
+    const step = Math.max(look.frame.height * 0.9, 50) * (edge === "bottom" ? 1 : -1);
+    let still = 0;
+    let rounds = 0;
+    while (still < EDGE_STILL && rounds < EDGE_ROUNDS) {
+      await scrollBy(where, look, 0, step);
+      await pause(SETTLE_MS);
+      rounds += 1;
+      const next = await areaNow(where, look.path);
+      still = signature(next) === signature(look) ? still + 1 : 0;
+      look = next;
+    }
+    const visible = { first: look.texts[0]?.text ?? null, last: look.texts[look.texts.length - 1]?.text ?? null };
+    return { at_edge: still >= EDGE_STILL, rounds, scroll_area: look.frame, visible };
   }
 
   // Crash reports of the app written since it launched, copied under the evidence directory.
@@ -318,13 +445,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       const stopsBefore = stops;
       endApp();
       await endSession();
-      if (appTarget.bundle_id !== target?.bundle_id) installedApp = null;
+      if (appTarget.bundle_id !== target?.bundle_id) {
+        installedApp = null;
+        await stopFeed();
+      }
       target = appTarget;
-      dark = false;
+      appearanceMode = null;
       catalogEntry = null;
       const { appiumPort, wdaUrl } = await servers.get();
       reportRoot = target.environment?.[REPORT_ROOT] ?? (await mkdtemp(join(tmpdir(), "macos-appium-report-")));
-      requestLogEnds = await logEnds(reportRoot);
+      roots.push(await rootReading(reportRoot));
       let session;
       try {
         session = await remote({
@@ -337,7 +467,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             platformName: "mac",
             "appium:automationName": "Mac2",
             "appium:bundleId": target.bundle_id,
-            ...(installedApp ? { "appium:appPath": installedApp } : {}),
+            ...(appPath() ? { "appium:appPath": appPath() } : {}),
             "appium:arguments": launchArguments(),
             "appium:environment": environment(),
             "appium:webDriverAgentMacUrl": wdaUrl,
@@ -375,7 +505,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return answered ? { state: "running" } : { state: "not_responding", detail: `the app did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
     },
 
-    relaunch: relaunchApp,
+    async relaunch({ follow_update: follow = false, wait_seconds: waitSeconds = FOLLOW_WAIT_SECONDS } = {}) {
+      return follow ? followUpdate(waitSeconds) : relaunchApp();
+    },
 
     async open({ location, component, state }) {
       if (component !== undefined) {
@@ -437,28 +569,38 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return {};
     },
 
-    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
-      if (reveal) await revealed(reveal);
-      else await execute("macos: scroll", { ...(await located(scrollTarget)), deltaX: -x, deltaY: -y });
-      await pause(SETTLE_MS / 3);
-      return {};
+    // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
+    // scrolls a page at a time until the content stops moving, past every page the area loads.
+    async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
+      if (reveal) {
+        await revealed(reveal);
+        await pause(SETTLE_MS / 3);
+        return {};
+      }
+      if (to) return scrollToEdge(scrollTarget, to);
+      return lines === undefined ? scrollDelta(scrollTarget, x, y) : scrollDelta(scrollTarget, 0, lines * LINE_POINTS);
     },
 
-    // XCTest's click-and-drag: pressed for hold_ms, then dragged; between two elements when both
-    // are, between their points otherwise.
-    async drag({ from, to, hold_ms: holdMs = 0 }) {
-      const duration = Math.max(holdMs, 100) / 1000;
+    // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,
+    // held for hold_ms, moved to to in `steps` moves, released there. Points are the screen's; the
+    // actions take them from the app's frame.
+    async drag({ from, to, hold_ms: holdMs = 0, steps = DRAG_STEPS }) {
       await checkOnApp([from.point, to.point].filter(Boolean));
-      const source = await located(from);
-      const destination = await located(to);
-      if (source.elementId && destination.elementId) {
-        await execute("macos: clickAndDrag", { sourceElementId: source.elementId, destinationElementId: destination.elementId, duration });
-      } else {
-        const start = await pointOf(from);
-        const end = await pointOf(to);
-        await execute("macos: clickAndDrag", { startX: start.x, startY: start.y, endX: end.x, endY: end.y, duration });
-      }
-      return {};
+      const root = await source();
+      const origin = frameOf(root);
+      const start = await pointOf(from);
+      const end = await pointOf(to);
+      const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
+      const actions = [
+        { type: "pointerMove", duration: 0, origin: "viewport", ...at(0) },
+        { type: "pointerDown", button: 0 },
+        { type: "pause", duration: holdMs },
+        ...Array.from({ length: steps }, (_each, step) => ({ type: "pointerMove", duration: DRAG_MOVE_MS, origin: "viewport", ...at((step + 1) / steps) })),
+        { type: "pointerUp", button: 0 },
+      ];
+      await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
+      await bounded(running().releaseActions()).catch(() => {});
+      return { via: "hid", moves: steps };
     },
 
     async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
@@ -484,9 +626,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     },
 
     // The app follows the system's appearance; the adapter relaunches it with the appearance
-    // given as its argument, so the change never reaches another app or the next session.
+    // forced by its arguments, light as well as dark, so the change never reaches another app or
+    // the next session, and the system's own appearance never shows through.
     async appearance({ mode }) {
-      dark = mode === "dark";
+      appearanceMode = mode;
       await relaunchApp();
       return { mode };
     },
@@ -499,19 +642,52 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return { entries: await listEntries({ catalog, executable, environment: environment(), runTool: host.run }) };
     },
 
-    async requests() {
+    // The gallery draws the entry with no window: its program, the running app's, run with the
+    // catalog's draw_arguments into a new folder under the evidence directory.
+    async catalog_draw({ component, state, width, appearance }) {
+      const catalog = catalogOf(target);
+      running();
+      const executable = await host.executablePath(pid);
+      if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
+      await mkdir(evidenceDirectory, { recursive: true });
+      const pictures = await drawEntry({ catalog, executable, environment: environment(), runTool: host.run, evidenceDirectory, entry: { component, state, width, appearance } });
+      return { pictures };
+    },
+
+    // What the app logged that no earlier call returned, from one of the session's roots (one per
+    // start, numbered from 1; the last start's by default).
+    async requests({ method, path, root } = {}) {
       session();
-      return { requests: await requestsSince(reportRoot, requestLogEnds) };
+      const number = root ?? roots.length;
+      const reading = roots[number - 1];
+      if (!reading) throw new AdapterError("invalid_params", `the session has no root ${number}: its roots are 1 to ${roots.length}`);
+      return { ...(await takeRequests(reading, { method, path })), root: number };
     },
 
     // The build's app replaces the session's app: copied, registered, and relaunched when the app
-    // runs, so the next look sees the installed build.
-    async install({ build }) {
+    // runs, so the next look sees the installed build. With a feed, the feed build's folder is
+    // served to the app's own updater (target.update) from then on.
+    async install({ build, feed: feedBuild }) {
       session();
+      if (feedBuild !== undefined && !target.update) throw new AdapterError("invalid_params", `${target.bundle_id}'s target names no update (feed_url_env, relaunch_env): its updater cannot be pointed at a feed`);
+      const feedFolder = feedBuild === undefined ? null : target.builds?.[feedBuild];
+      if (feedBuild !== undefined && !feedFolder) throw new AdapterError("invalid_params", `the target gives no artifact for the build ${feedBuild}: its builds are ${Object.keys(target.builds ?? {}).join(", ") || "none"}`);
       installs ??= await mkdtemp(join(tmpdir(), "macos-appium-installs-"));
       installedApp = await installBuild({ builds: target.builds, build, installs, runTool: host.run });
-      if (host.alive(pid)) await relaunchApp();
-      return { installed: build };
+      if (feedFolder) {
+        await stopFeed();
+        feed = await startFeed(feedFolder);
+        relaunchStandIn = await writeRelaunchStandIn(join(installs, "bin"));
+      }
+      if (feedFolder || host.alive(pid)) await relaunchApp();
+      return feed && feedFolder ? { installed: build, feed: { mode: feed.mode(), url: feed.latestUrl } } : { installed: build };
+    },
+
+    // The feed install serves: its mode, switched when asked, and the requests it answered.
+    async update_feed({ mode } = {}) {
+      if (!feed) throw new AdapterError("invalid_params", "no update feed is served: install a build with a feed first");
+      if (mode !== undefined) feed.setMode(mode);
+      return { mode: feed.mode(), url: feed.latestUrl, requests: feed.requests() };
     },
 
     async sample({ seconds }) {
@@ -524,6 +700,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     async close() {
       endApp();
       await endSession();
+      await stopFeed();
       await servers.stop();
     },
   };

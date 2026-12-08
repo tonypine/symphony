@@ -30,6 +30,8 @@ function fakeSession(world) {
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
+    performActions: async (actions) => world.executed.push(["actions", actions]),
+    releaseActions: async () => world.executed.push(["release actions"]),
     findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
     findElements: async () => (world.hang ? new Promise(() => {}) : []),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
@@ -230,28 +232,70 @@ test("an app that went away is crashed, with its crash reports kept", async () =
   await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
 });
 
-test("resize answers the window's new size; appearance relaunches the app dark", async () => {
+test("resize answers the window's new size; appearance forces dark or light whatever the system's, and none sets nothing", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
+  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
 
   assert.deepEqual(await driver.resize({ width: 800, height: 600 }), { width: 800, height: 600 });
+  assert.deepEqual(world.sessions[0].capabilities["appium:arguments"], target.launch_arguments, "no appearance asked for: none given");
   assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
 
-  const [, launched] = world.executed.find(([method]) => method === "macos: launchApp");
-  assert.deepEqual(launched.arguments, [...target.launch_arguments, "-AppleInterfaceStyle", "Dark"]);
+  assert.deepEqual(launches(), [
+    [...target.launch_arguments, "-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
+    [...target.launch_arguments, "-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
+  ]);
+  await driver.start({ target });
+  assert.deepEqual(world.sessions[1].capabilities["appium:arguments"], target.launch_arguments, "a new start forgets the appearance");
 });
 
-test("drag between two elements is XCTest's click and drag between them", async () => {
+test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in steps, released", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
   const [items] = (await driver.find({ test_id: "items" })).elements;
 
-  await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 });
-  assert.deepEqual(world.executed.at(-1), ["macos: clickAndDrag", { sourceElementId: `id:${BUTTON}`, destinationElementId: `id:${ITEMS}`, duration: 0.5 }]);
+  assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
+  const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
+  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 0, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
+  assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
+  assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });
 
-  await driver.drag({ from: { handle: save.handle }, to: { point: { x: 150, y: 200 } } });
-  assert.deepEqual(world.executed.at(-1), ["macos: clickAndDrag", { startX: 160, startY: 135, endX: 150, endY: 200, duration: 0.1 }]);
+  assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { point: { x: 150, y: 200 } }, steps: 4 }), { via: "hid", moves: 4 });
+  const [, [{ actions: stepped }]] = world.executed.findLast(([method]) => method === "actions");
+  assert.deepEqual(stepped.filter((action) => action.type === "pointerMove").map(({ x, y }) => [x, y]), [[160, 135], [158, 151], [155, 168], [153, 184], [150, 200]]);
+});
+
+test("a scroll by points or lines answers how far the content moved; an edge scroll scrolls until it stops", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  // The content: rows 1 to 10 at 20 points each, offset by how far it was scrolled, bounded.
+  let offset = 0;
+  const rows = () =>
+    Array.from({ length: 10 }, (_each, index) => `<XCUIElementTypeStaticText identifier="" value="Row ${index + 1}" enabled="true" x="120" y="${220 + index * 20 - offset}" width="200" height="20"/>`).join("");
+  const render = () => {
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1>${rows()}</XCUIElementTypeScrollView>`);
+  };
+  render();
+  world.answers["macos: scroll"] = ({ deltaY }) => {
+    offset = Math.min(Math.max(offset - deltaY, 0), 100);
+    render();
+  };
+
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 30 }), { moved: { x: 0, y: 30 } });
+  assert.deepEqual(world.executed.findLast(([method]) => method === "macos: scroll")[1], { x: 220, y: 270, deltaX: -0, deltaY: -30 });
+  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, lines: 2 }), { moved: { x: 0, y: 32 } });
+
+  const bottom = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([bottom.at_edge, bottom.scroll_area, bottom.visible], [true, { x: 120, y: 220, width: 200, height: 100 }, { first: "Row 6", last: "Row 10" }]);
+  assert.ok(bottom.rounds >= 2 && bottom.rounds < 40);
+  const top = await driver.scroll({ target: { handle: items.handle }, to: "top" });
+  assert.deepEqual([top.at_edge, top.visible.first], [true, "Row 1"]);
+
+  await assert.rejects(driver.scroll({ target: { point: { x: 5, y: 5 } }, to: "top" }), (error) => error.code === "not_found");
 });
 
 test("a drag to a point off the app's windows is refused and sends nothing", async () => {
@@ -276,7 +320,7 @@ test("look with crop keeps the region at full resolution, its frame in screen po
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
 });
 
-test("requests answers what the app logged under its QA root since it started, oldest first", async () => {
+test("requests answers what the app logged under its QA root that no earlier call returned, oldest first", async () => {
   const { driver } = await fixture();
   const root = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
   await writeFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:00Z", method: "POST", path: "/old", body: {} }) + "\n");
@@ -285,10 +329,28 @@ test("requests answers what the app logged under its QA root since it started, o
   await writeFile(join(root, "api-reads.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:02Z", method: "GET", path: "/api/items", query: "page=1", status: 200 }) + "\n");
   await appendFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:01Z", method: "POST", path: "/api/items", body: { name: "a" } }) + "\n");
 
-  assert.deepEqual((await driver.requests({})).requests, [
-    { method: "POST", url: "/api/items", status: null, duration_ms: null, at: "2026-01-01T00:00:01Z", body: { name: "a" } },
-    { method: "GET", url: "/api/items?page=1", status: 200, duration_ms: null, at: "2026-01-01T00:00:02Z" },
-  ]);
+  assert.deepEqual(await driver.requests({ method: "get" }), {
+    requests: [{ method: "GET", url: "/api/items?page=1", status: 200, duration_ms: null, at: "2026-01-01T00:00:02Z" }],
+    dropped: 0,
+    root: 1,
+  });
+  assert.deepEqual((await driver.requests({ path: "/api/other" })).requests, [], "a path matches the logged path whole");
+  assert.deepEqual((await driver.requests({})).requests, [{ method: "POST", url: "/api/items", status: null, duration_ms: null, at: "2026-01-01T00:00:01Z", body: { name: "a" } }]);
+  assert.deepEqual((await driver.requests({})).requests, [], "each request is returned once");
+});
+
+test("requests keeps the last 500 that match, counting the older ones dropped, and reads the root asked for", async () => {
+  const { driver } = await fixture();
+  const first = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
+  await driver.start({ target: { ...target, environment: { SYMPHONY_BAR_QA_ROOT: first } } });
+  const lines = Array.from({ length: 503 }, (_each, index) => JSON.stringify({ at: `2026-01-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`, method: "POST", path: `/n/${index}`, body: {} }));
+  await writeFile(join(first, "api-requests.jsonl"), lines.join("\n") + "\n");
+  await driver.start({ target });
+
+  assert.deepEqual(await driver.requests({}), { requests: [], dropped: 0, root: 2 }, "the last start's root by default");
+  const { requests, dropped, root } = await driver.requests({ root: 1 });
+  assert.deepEqual([requests.length, dropped, root, requests[0].url, requests.at(-1).url], [500, 3, 1, "/n/3", "/n/502"]);
+  await assert.rejects(driver.requests({ root: 3 }), (error) => error.code === "invalid_params");
 });
 
 test("install copies the build's app, registers it, and relaunches the app from that copy", async () => {
@@ -306,6 +368,47 @@ test("install copies the build's app, registers it, and relaunches the app from 
   assert.equal(launched.bundleId, undefined);
 
   await assert.rejects(driver.install({ build: "other" }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.install({ build: "main", feed: "feed" }), (error) => error.code === "invalid_params", "a target without update names no updater to feed");
+});
+
+test("install with a feed serves the update to the app's updater; relaunch follows the update helper's ask", async () => {
+  const { driver, world } = await fixture();
+  const builds = await mkdtemp(join(tmpdir(), "macos-appium-builds-"));
+  await mkdir(join(builds, "pair", "1", "QaFixture.app"), { recursive: true });
+  await mkdir(join(builds, "pair", "feed"), { recursive: true });
+  await writeFile(join(builds, "pair", "manifest.json"), JSON.stringify({ n: { version: "1.0", build: "1" } }));
+  await writeFile(join(builds, "pair", "feed", "version.json"), JSON.stringify({ version: "2.0", build: 2 }));
+  await writeFile(join(builds, "pair", "feed", "QaFixture-2.0.zip"), "zip");
+  const root = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
+  const update = { feed_url_env: "QA_FIXTURE_UPDATE_URL", relaunch_env: "QA_FIXTURE_UPDATE_OPEN" };
+  await driver.start({ target: { ...target, update, builds: { pair: join(builds, "pair"), feed: join(builds, "pair", "feed") }, environment: { SYMPHONY_BAR_QA_ROOT: root } } });
+
+  const installed = await driver.install({ build: "pair", feed: "feed" });
+  assert.equal(installed.feed.mode, "publish");
+  const [, launched] = world.executed.findLast(([method]) => method === "macos: launchApp");
+  assert.equal(launched.environment.QA_FIXTURE_UPDATE_URL, installed.feed.url);
+  const standIn = launched.environment.QA_FIXTURE_UPDATE_OPEN;
+
+  const latest = await (await fetch(installed.feed.url)).json();
+  assert.equal(latest.tag_name, "v2.0");
+  assert.equal(await (await fetch(latest.assets.find((asset) => asset.name === "QaFixture-2.0.zip").browser_download_url)).text(), "zip");
+  assert.equal((await driver.update_feed({ mode: "none" })).mode, "none");
+  assert.equal((await (await fetch(installed.feed.url)).json()).tag_name, "v1.0");
+  await driver.update_feed({ mode: "forbidden" });
+  assert.equal((await fetch(installed.feed.url)).status, 403);
+  const { requests } = await driver.update_feed({});
+  assert.deepEqual(requests.map(({ path, status }) => [path, status]), [["/releases/latest", 200], ["/QaFixture-2.0.zip", 200], ["/releases/latest", 200], ["/releases/latest", 403]]);
+
+  await assert.rejects(driver.relaunch({ follow_update: true, wait_seconds: 1 }), (error) => error.code === "timeout");
+  const { execFile } = await import("node:child_process");
+  await new Promise((resolve, reject) => execFile(standIn, ["/tmp/updated/QaFixture.app"], { env: { SYMPHONY_BAR_QA_ROOT: root } }, (error) => (error ? reject(error) : resolve())));
+  world.toolAnswers = { "/usr/bin/plutil": (args) => ({ CFBundleIdentifier: target.bundle_id, CFBundleShortVersionString: "2.0", CFBundleVersion: "2" })[args[1]] };
+  world.alive = false;
+  assert.deepEqual(await driver.relaunch({ follow_update: true, wait_seconds: 2 }), { state: "running", app: "/tmp/updated/QaFixture.app", version: "2.0", build: "2" });
+  assert.equal(world.executed.findLast(([method]) => method === "macos: launchApp")[1].path, "/tmp/updated/QaFixture.app");
+
+  await driver.close();
+  await assert.rejects(fetch(installed.feed.url), "the feed stops with the session");
 });
 
 test("a catalog entry relaunches the app with the catalog's arguments filled; catalog_list runs the gallery", async () => {
@@ -320,6 +423,28 @@ test("a catalog entry relaunches the app with the catalog's arguments filled; ca
 
   assert.deepEqual(await driver.catalog_list({}), { entries: [{ component: "Button", states: ["pressed", "idle"] }] });
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
+});
+
+test("catalog_draw runs the gallery with the draw arguments into a new folder and answers its pictures", async () => {
+  const { driver, world, evidenceDirectory } = await fixture();
+  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"] };
+  await driver.start({ target: { ...target, catalog } });
+  world.toolAnswers = {
+    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async (args) => {
+      const out = args[args.indexOf("--out") + 1];
+      await writeFile(join(out, "Button-pressed-light.png"), "png");
+      return "";
+    },
+  };
+
+  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", appearance: "dark" });
+  assert.equal(pictures.length, 1);
+  assert.equal(await readFile(join(evidenceDirectory, pictures[0]), "utf8"), "png");
+  const ran = world.ran.at(-1);
+  assert.deepEqual(ran.slice(1, 7), ["--shot", "Button", "--variation", "pressed", "--appearance", "dark"], "no width given: --width is left out");
+
+  world.toolAnswers = {};
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
 });
 
 test("a target without a catalog has none to list or open", async () => {
