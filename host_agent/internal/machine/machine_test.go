@@ -90,8 +90,9 @@ func TestReadSamplesProcAndTheDisk(t *testing.T) {
 	}
 
 	none := (&Sampler{Proc: filepath.Join(proc, "none"), Disk: filepath.Join(proc, "none")}).Read()
-	// Without /proc a Mac still has its memory, from the kernel.
-	if (none.RAMGB != 0) != (runtime.GOOS == "darwin") || none.DiskGB != 0 || none.CPUPercent != 0 {
+	// Without /proc a Mac or a Windows machine still has its memory, from the kernel.
+	kernelSays := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	if (none.RAMGB != 0) != kernelSays || none.DiskGB != 0 || none.CPUPercent != 0 {
 		t.Fatalf("none = %+v", none)
 	}
 }

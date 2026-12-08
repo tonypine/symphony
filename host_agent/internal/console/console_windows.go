@@ -16,3 +16,8 @@ func HideWindow(command *exec.Cmd) {
 	command.SysProcAttr.HideWindow = true
 	command.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 }
+
+// Hidden is whether command went through HideWindow: it starts with no console window.
+func Hidden(command *exec.Cmd) bool {
+	return command.SysProcAttr != nil && command.SysProcAttr.HideWindow && command.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0
+}

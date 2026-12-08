@@ -10,8 +10,11 @@ import (
 
 func TestHideWindowStartsTheProgramWithNoWindow(t *testing.T) {
 	command := exec.Command("powershell.exe")
+	if Hidden(command) {
+		t.Fatal("a command is not hidden before HideWindow")
+	}
 	HideWindow(command)
-	if command.SysProcAttr == nil || !command.SysProcAttr.HideWindow || command.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+	if !Hidden(command) || command.SysProcAttr == nil || !command.SysProcAttr.HideWindow || command.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
 		t.Fatalf("SysProcAttr = %+v", command.SysProcAttr)
 	}
 

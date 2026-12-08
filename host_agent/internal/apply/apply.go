@@ -21,10 +21,15 @@ type Runner func(ctx context.Context, dir string, args ...string) ([]byte, error
 
 // Docker is the Runner of the machine's docker CLI.
 func Docker(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return dockerCommand(ctx, dir, args...).CombinedOutput()
+}
+
+// dockerCommand is the docker CLI with args in dir, with no window.
+func dockerCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, "docker", args...)
 	command.Dir = dir
 	console.HideWindow(command)
-	return command.CombinedOutput()
+	return command
 }
 
 // SecretSource answers a secret's value by its name.

@@ -34,6 +34,15 @@ func arguments() []string {
 
 // Run runs script and answers its output; a script that fails answers its output's last lines.
 func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
+	output, err := p.command(ctx, script).CombinedOutput()
+	if err != nil {
+		return string(output), fmt.Errorf("%w: %s", err, tail(string(output), 2000))
+	}
+	return string(output), nil
+}
+
+// command is PowerShell running script, with no window.
+func (p PowerShell) command(ctx context.Context, script string) *exec.Cmd {
 	path := p.Path
 	if path == "" {
 		path = "powershell.exe"
@@ -41,11 +50,7 @@ func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
 	command := exec.CommandContext(ctx, path, arguments()...)
 	command.Stdin = strings.NewReader(script)
 	console.HideWindow(command)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return string(output), fmt.Errorf("%w: %s", err, tail(string(output), 2000))
-	}
-	return string(output), nil
+	return command
 }
 
 // counting tells progress the bytes read so far through it.

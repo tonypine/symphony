@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.code.outputs.code }}
+      host_agent: ${{ steps.host_agent.outputs.host_agent }}
 
     steps:
       - name: Checkout
@@ -34,6 +35,15 @@ jobs:
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
           sh scripts/ci/map-only.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
+
+      - name: Tell a change to the host agent
+        id: host_agent
+        run: |
+          if grep -qE '^(host_agent/|\.github/workflows/backend-ci\.yml$)' changed.txt; then
+            echo "host_agent=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "host_agent=false" | tee -a "$GITHUB_OUTPUT"
+          fi
 
   format:
     name: format
@@ -142,6 +152,34 @@ jobs:
 
       - name: Build the host agent
         run: time make host-agent
+
+  # The host agent on Windows: vetted whole (its Windows-only tests compile nowhere else), and the
+  # tests of what runs on a Windows machine (the installer's, the hidden console windows', a
+  # machine's CPU and memory figures, its status and setup pages) run. The other packages' tests
+  # fake Linux and macOS programs. Only when the change touches host_agent/ (or this workflow).
+  host-agent-windows:
+    name: host agent (Windows)
+    needs: changes
+    if: ${{ needs.changes.outputs.host_agent == 'true' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: host_agent
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Go
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          install_args: go
+          cache: true
+
+      - name: Test the host agent on Windows
+        run: go vet ./... && go test ./internal/console ./internal/machine ./internal/installui/... ./internal/status ./internal/setup ./internal/webui ./cmd/symphony-agent-installer
 
   lint:
     name: lint
@@ -470,6 +508,7 @@ jobs:
       - format
       - audit
       - host-agent
+      - host-agent-windows
       - lint
       - build
       - coverage-report
@@ -489,6 +528,7 @@ jobs:
           FORMAT_RESULT: ${{ needs.format.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
           HOST_AGENT_RESULT: ${{ needs.host-agent.result }}
+          HOST_AGENT_WINDOWS_RESULT: ${{ needs.host-agent-windows.result }}
           LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           COVERAGE_RESULT: ${{ needs.coverage-report.result }}
@@ -502,6 +542,7 @@ jobs:
           echo "format: $FORMAT_RESULT"
           echo "audit: $AUDIT_RESULT"
           echo "host agent: $HOST_AGENT_RESULT"
+          echo "host agent (Windows): $HOST_AGENT_WINDOWS_RESULT"
           echo "lint: $LINT_RESULT"
           echo "build: $BUILD_RESULT"
           echo "coverage report: $COVERAGE_RESULT"
@@ -509,7 +550,7 @@ jobs:
 
           # A job that never finished (cancelled, or abandoned while queued) in a run that is
           # not cancelled: cancel the run so the check reads cancelled, not failed.
-          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$HOST_AGENT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
+          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$HOST_AGENT_RESULT" "$HOST_AGENT_WINDOWS_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
             if [ "$result" = "cancelled" ] || [ "$result" = "abandoned" ]; then
               gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
               sleep 60
@@ -518,6 +559,10 @@ jobs:
           done
 
           failed=0
+          # Skipped when the change leaves the host agent alone.
+          if [ "$HOST_AGENT_WINDOWS_RESULT" != "success" ] && [ "$HOST_AGENT_WINDOWS_RESULT" != "skipped" ]; then
+            failed=1
+          fi
           for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$HOST_AGENT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
             if [ "$result" != "success" ]; then
               failed=1
