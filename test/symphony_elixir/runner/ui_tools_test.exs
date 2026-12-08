@@ -475,6 +475,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {[%{kind: :fault, label: "Web: the desktop session is locked (missing desktop-session)"}], _state} = UiTools.take_evidence(state)
   end
 
+  test "the pass reports every kind of fault a product met, so an app failure never hides a grant" do
+    grant = %{"kind" => "grant", "detail" => "no Accessibility grant", "grant" => "accessibility-grant"}
+    app = %{"kind" => "app", "detail" => "Web: prepare `make` exited with status 2: "}
+    state = %UiTools{faults: %{"Web" => [grant]}, app_failures: %{"Web" => app, "Api" => %{"kind" => "secret", "detail" => "Api: no", "secrets" => ["KEY"]}}}
+
+    assert UiTools.faults(state) == [
+             %{kind: "secret", product: "Api", detail: "Api: no", secrets: ["KEY"]},
+             %{kind: "grant", product: "Web", detail: "no Accessibility grant", grant: "accessibility-grant"},
+             %{kind: "app", product: "Web", detail: "Web: prepare `make` exited with status 2: "}
+           ]
+  end
+
   test "a session that cannot open for want of a grant is a fault, asked once; other open failures are errors", context do
     refused = {:error, {:environment_fault, %{code: :environment_fault, detail: "no Accessibility grant", grant: "accessibility-grant"}}}
     state = new_state(context, [web("Web")], %{"Web" => refused})
@@ -565,7 +577,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   test "an app whose secret the run lacks, an adapter that cannot start the app, a catalog that cannot start, a log the adapter cannot give", context do
     keyed = web("Web", app: %App{secrets: ["API_KEY"]})
     state = new_state(context, [keyed], %{"Web" => fixture(context)})
-    {%{"error" => %{"code" => "app_not_started", "detail" => "Web: the run holds no value for the secrets API_KEY"}}, false, _state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "app_not_started", "detail" => "Web: the run holds no value for the secrets API_KEY"}}, false, state} = call!(state, "ui_start_app")
+    # Only a person gives a secret: the pass keeps it by name, apart from an app that failed.
+    assert UiTools.faults(state) == [%{kind: "secret", product: "Web", detail: "Web: the run holds no value for the secrets API_KEY", secrets: ["API_KEY"]}]
 
     refusing = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :app_crashed, "the app quit at launch"}}])
     state = new_state(context, [web("Web")], %{"Web" => refusing})

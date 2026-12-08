@@ -107,6 +107,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
   defp app_fault(log), do: %{"kind" => "app", "product" => "Web", "detail" => "Web: build `make app` exited with status 3: " <> log}
   defp adapter_fault(detail), do: %{"kind" => "adapter", "product" => "Web", "detail" => detail}
 
+  # The lines the ticket's pause shows.
+  defp pause_lines do
+    {:ok, %{reasons: reasons}} = SymphonyElixir.Pauses.get({:ticket, @repo_key, @issue_id})
+    Enum.map(reasons, & &1.text)
+  end
+
   defp lift_fix_ticket_hold do
     fix_ticket_record!("Done")
     assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, build: %{sha: nil})
@@ -436,8 +442,33 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
 
       assert blocked?(@issue_id)
       assert log =~ "the QA host lacks the Screen Recording grant Desk needs"
+      assert pause_lines() == ["The QA machine lacks the Screen Recording grant"]
       refute_received {:fixer_create, _}
       assert Enum.map(verdicts(), & &1.outcome) == ["blocked"]
+    end
+
+    test "secrets the run holds no value for ask a person at once, naming them, and file nothing" do
+      clone!()
+      detail = "Web: the run holds no value for the secrets API_KEY, DB_URL"
+      secret = %{"kind" => "secret", "product" => "Web", "detail" => detail, "secrets" => ["API_KEY", "DB_URL"]}
+
+      log = capture_log(fn -> assert :ok = host_run(faulted([app_fault("make: *** [app] Error 3"), secret])) end)
+
+      assert blocked?(@issue_id)
+      assert log =~ "the QA run holds no value for the secrets API_KEY, DB_URL that Web needs"
+      assert pause_lines() == ["The QA run holds no value for the secrets API_KEY, DB_URL"]
+      refute_received {:fixer_create, _}
+      assert Enum.map(verdicts(), & &1.outcome) == ["blocked"]
+    end
+
+    test "a host fault behind an agent's block keeps the agent's words beside its own" do
+      clone!()
+      blocked = blocked_verdict(["Open the board"], "the page never loaded")
+
+      assert :ok = host_run(ended(blocked, %{"faults" => [adapter_fault("the browser did not start")]}))
+
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "the QA host could not give Web what it needs (adapter): the browser did not start (the QA agent: the page never loaded)"
     end
 
     test "a block only a person can clear takes the hold immediately" do
@@ -593,7 +624,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       # out.
       causes = [
         {%{needs_person: true, reason: "the QA screen is too small for the QA target window"}, %{}},
-        {%{covered_by: "TP-716"}, %{}},
+        {%{covered_by: "TP-716"}, %{"faults" => [adapter_fault("the browser did not start")]}},
         {%{}, %{"faults" => [adapter_fault("the adapter web-playwright is not installed")]}},
         {%{needs_dev_server: true}, %{}}
       ]

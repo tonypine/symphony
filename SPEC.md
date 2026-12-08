@@ -2332,24 +2332,30 @@ through the runner's `ui_*` tools and ends with one `qa_verdict` call, which the
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
 its name, started before the walk and removed after it. A missing image is pulled first, within
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
-`--memory`, and `--pids-limit`), and the sandbox is held to the other half while they run. The
-walk waits, within 3 minutes, until each is running, healthy where its image declares a
-healthcheck, and answering a TCP connect from the sandbox on its port (the manifest entry's
-`port`, else the one its image listens on: `5432` for `postgres`, `6379` for `redis`, ...). A pull
-or a service past its bound (naming the service and the port that did not answer), a service that
-exits, and a host that cannot start them (a macOS host) leave the products that need them an
-environment fault naming the service. The run's `run.finished` carries `qa`: the verdict, the gaps
+`--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
+services starts none, naming why), and the sandbox is held to the other half while they run. Once
+they are removed, and whenever the host agent finds a sandbox it made before, the sandbox gets its
+whole slot back, even when no service ever ran. The walk waits, within 3 minutes, until each is
+running, healthy where its image declares a healthcheck, and answering a TCP connect from the
+sandbox on the port it listens on inside its container (for a service the schema names, its
+image's own: `5432` for `postgres`, `6379` for `redis`, ...; for any other image, the manifest
+entry's `port`, never read as a host mapping). A pull or a service past its bound (naming the
+service and the port that did not answer), a sandbox that cannot run the probe (named at once), a
+service that exits, and a host that cannot start them (a macOS host) leave the products that need
+them an environment fault naming the service. The run's `run.finished` carries `qa`: the verdict, the gaps
 (`tool`, `adapter`, `reason`: tools an adapter does not offer, never findings), the evidence,
 whether an app started, and the faults: what the host could not give a product, each of a `kind`
-(`app`, its app did not build or start, with its log; `grant`, naming it; `adapter`, `services`,
-`host`). The evidence is found by the path the tool answered and by its artifact id, never by
+(`app`, its app did not build or start, with its log; `secret`, the run holds no value for
+secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`), every kind a
+product met. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it as a pass on the Mac: pass, fail, blocked and inconclusive
 move the ticket the same way; a run that ended without a verdict is a block naming why. A block
 the agent gave no cause of takes the run's fault as its cause, for the self-heal lane as the Mac's
 own QA tools' failures are: an app that did not build or start files a `dev_server` fix ticket in
 the project's repository, with its log, and holds the ticket on it; an adapter, service or host
-fault files a `qa_environment` fix ticket in Symphony; a missing grant takes the access hold at
-once, naming the grant. A run
+fault files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
+hold at once, its pause line naming the grant or the secrets, and files nothing. A block the agent
+gave without a cause keeps its own words beside the fault's. A run
 whose agent turn a provider's usage limit ended, or whose agent could not reach or sign in to the
 model API, carries it in `run.finished` as `usage_limit` and is held exactly as on the Mac
 (Section 8.4.1): no verdict, no report, the ticket's state untouched, never a block and never a

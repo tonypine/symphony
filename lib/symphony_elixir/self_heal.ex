@@ -81,6 +81,8 @@ defmodule SymphonyElixir.SelfHeal do
 
   @default_component "qa_environment"
   @ci_prefix "ci:"
+  @grant_prefix "qa_grant:"
+  @secrets_prefix "qa_secrets:"
   @dev_server "dev_server"
   @worker_host "worker_host"
   @playbook "qa_playbook"
@@ -277,6 +279,8 @@ defmodule SymphonyElixir.SelfHeal do
   defp environment_text(@dev_server), do: "The QA machine cannot start the project's dev server"
   defp environment_text(@playbook), do: "The QA environment has no playbook for this change"
   defp environment_text(@ci_prefix <> check), do: "The QA environment cannot run the #{String.slice(check, 0, 120)} check"
+  defp environment_text(@grant_prefix <> grant), do: "The QA machine lacks the #{String.slice(grant, 0, 120)} grant"
+  defp environment_text(@secrets_prefix <> secrets), do: "The QA run holds no value for the secrets #{String.slice(secrets, 0, 200)}"
   defp environment_text(_component), do: "The QA environment is not ready"
 
   defp reconcile(issue, repo_key, attempts, outcome, opts) do
@@ -789,6 +793,9 @@ defmodule SymphonyElixir.SelfHeal do
   # project's app is its own to fix; the adapter, the services and the host are Symphony's.
   defp component_for({:qa_host_app_failed, _product, _detail}), do: @dev_server
   defp component_for({:qa_host_fault, _kind, _product, _detail}), do: @default_component
+  # Only a person gives a grant or a secret: the pause line names what it waits for.
+  defp component_for({:qa_host_grant, grant, _product, _detail}), do: @grant_prefix <> grant
+  defp component_for({:qa_host_secrets, secrets, _product}), do: @secrets_prefix <> Enum.join(secrets, ", ")
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 

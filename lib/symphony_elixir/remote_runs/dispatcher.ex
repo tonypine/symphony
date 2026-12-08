@@ -145,22 +145,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  @typedoc "Where a QA pass reads a pull request's head from: its branch, else `{:pull, number}`."
+  @type head_source :: String.t() | {:pull, pos_integer()} | nil
+
   @doc """
   The head of `ticket`'s pull request in Symphony's clone of the ticket's repository, from
-  `pull_request`: its branch, fetched from origin into its remote-tracking ref
+  `head_source`: its branch, fetched from origin into its remote-tracking ref
   (`refs/remotes/origin/<branch>`, never a branch a workspace on this Mac has checked out), or, when
   the branch is not known, `{:pull, number}`, the pull request's own head (`refs/pull/<number>/head`,
   into `refs/remotes/origin/pull/<number>`). A QA pass that goes to a host runs its guards on that
   clone at that head (`SymphonyElixir.QaVerification.run_on_host/2`). `{:error,
-  {:qa_head_unreachable, pull_request, why}}` when neither is known or the head cannot be fetched.
+  {:qa_head_unreachable, head_source, why}}` when neither is known or the head cannot be fetched.
   """
-  @typedoc "A pull request whose head a QA pass reads: its branch, else `{:pull, number}`."
-  @type pull_request :: String.t() | {:pull, pos_integer()} | nil
-
-  @spec qa_head(ticket(), pull_request()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
-  def qa_head(%{repo_key: repo_key}, pull_request) do
+  @spec qa_head(ticket(), head_source()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
+  def qa_head(%{repo_key: repo_key}, head_source) do
     with {:ok, clone} <- clone(repo_key),
-         {:ok, head} <- fetch_qa_head(clone, pull_request) do
+         {:ok, head} <- fetch_qa_head(clone, head_source) do
       {:ok, %{clone: clone, head: head}}
     end
   end
@@ -169,14 +169,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp fetch_qa_head(clone, {:pull, number} = pull), do: fetch_head(clone, pull, "refs/pull/#{number}/head", "refs/remotes/origin/pull/#{number}")
   defp fetch_qa_head(clone, branch), do: fetch_head(clone, branch, "refs/heads/#{branch}", "refs/remotes/origin/#{branch}")
 
-  defp fetch_head(clone, pull_request, source, ref) do
+  defp fetch_head(clone, head_source, source, ref) do
     fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+#{source}:#{ref}"]) end
 
     with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
          {head, 0} <- Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
       {:ok, String.trim(head)}
     else
-      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, pull_request, String.trim(output)}}
+      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, head_source, String.trim(output)}}
     end
   end
 

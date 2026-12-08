@@ -31,8 +31,10 @@ const (
 	// serviceShare is the part of the run's slot its services hold together while they run; the
 	// sandbox keeps the rest, so the sandbox and its services never hold more than the slot.
 	serviceShare = 0.5
-	// serviceMinMemoryMB is docker's least memory limit.
-	serviceMinMemoryMB = 6
+	// serviceMinCPUs and serviceMinMemoryMB are the least part of the slot one service is given: a
+	// slot whose services' share cannot give each of them that much starts none.
+	serviceMinCPUs     = 0.1
+	serviceMinMemoryMB = 64
 )
 
 // appServices are a ticket's app services (uisession.Services): each a container
@@ -66,8 +68,11 @@ func (s appServices) Start(ctx context.Context, services []uisession.Service) er
 	if err := pullImages(ctx, services); err != nil {
 		return err
 	}
-	share := s.serviceLimits(len(services))
-	if err := s.holdSandbox(ctx, sandbox.Limits{CPUs: s.limits.CPUs - share.CPUs*float64(len(services)), MemoryMB: s.limits.MemoryMB - share.MemoryMB*len(services)}); err != nil {
+	share, err := s.serviceLimits(len(services))
+	if err != nil {
+		return err
+	}
+	if err := s.limitSandbox(ctx, sandbox.Limits{CPUs: s.limits.CPUs - share.CPUs*float64(len(services)), MemoryMB: s.limits.MemoryMB - share.MemoryMB*len(services)}); err != nil {
 		return err
 	}
 	for _, service := range services {
@@ -86,15 +91,20 @@ func (s appServices) Start(ctx context.Context, services []uisession.Service) er
 }
 
 // serviceLimits is each of count services' part of the slot: serviceShare of it, split evenly,
-// in hundredths of a CPU and whole megabytes.
-func (s appServices) serviceLimits(count int) sandbox.Limits {
-	cpus := math.Max(math.Floor(s.limits.CPUs*serviceShare/float64(count)*100)/100, 0.01)
-	memory := max(int(float64(s.limits.MemoryMB)*serviceShare)/count, serviceMinMemoryMB)
-	return sandbox.Limits{CPUs: cpus, MemoryMB: memory}
+// in hundredths of a CPU and whole megabytes, so the sandbox keeps at least the rest. A part below
+// serviceMinCPUs or serviceMinMemoryMB is an error naming the slot.
+func (s appServices) serviceLimits(count int) (sandbox.Limits, error) {
+	cpus := math.Floor(s.limits.CPUs*serviceShare/float64(count)*100) / 100
+	memory := int(float64(s.limits.MemoryMB)*serviceShare) / count
+	if cpus < serviceMinCPUs || memory < serviceMinMemoryMB {
+		return sandbox.Limits{}, fmt.Errorf("the run's slot (%s CPUs, %d MB) cannot hold %d app services: each needs at least %s CPUs and %d MB of its half",
+			strconv.FormatFloat(s.limits.CPUs, 'f', -1, 64), s.limits.MemoryMB, count, strconv.FormatFloat(serviceMinCPUs, 'f', -1, 64), serviceMinMemoryMB)
+	}
+	return sandbox.Limits{CPUs: cpus, MemoryMB: memory}, nil
 }
 
-// holdSandbox sets the running sandbox's CPUs and memory to limits.
-func (s appServices) holdSandbox(ctx context.Context, limits sandbox.Limits) error {
+// limitSandbox sets the running sandbox's CPUs and memory to limits.
+func (s appServices) limitSandbox(ctx context.Context, limits sandbox.Limits) error {
 	if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(limits), containerName(s.ticket))...)...); err != nil {
 		return fmt.Errorf("sizing the sandbox beside its app services: %w", err)
 	}
@@ -176,7 +186,11 @@ func (s appServices) awaitReady(ready context.Context, service uisession.Service
 			}
 			switch {
 			case status == "running" && (health == "" || health == "healthy"):
-				if service.Port == 0 || s.answers(ready, service) {
+				answered, err := s.answers(ready, service)
+				if err != nil {
+					return fmt.Errorf("app service %s (%s): the sandbox cannot probe port %d: %w", service.Name, service.Image, service.Port, err)
+				}
+				if answered {
 					return nil
 				}
 				last = "nothing answers on port " + strconv.Itoa(service.Port)
@@ -199,14 +213,27 @@ func (s appServices) awaitReady(ready context.Context, service uisession.Service
 }
 
 // answers is whether a connect from the sandbox to the service's port succeeds, within
-// servicePortProbe: the sandbox's bash opens /dev/tcp/<name>/<port>. A port answers only once the
-// service listens on it, past any start its image runs first (Postgres's init listens on no TCP
-// address).
-func (s appServices) answers(ready context.Context, service uisession.Service) bool {
+// servicePortProbe: the sandbox's bash opens /dev/tcp/<name>/<port>. A service with no port answers
+// at once. A port answers only once the service listens on it, past any start its image runs first
+// (Postgres's init listens on no TCP address). A probe that bash itself refused (its words name
+// /dev/tcp) or that ran out of time is a port not answering yet; any other failure (no bash, a
+// sandbox that is not running) is the error, so the start does not wait its bound on it.
+func (s appServices) answers(ready context.Context, service uisession.Service) (bool, error) {
+	if service.Port == 0 {
+		return true, nil
+	}
 	probe, cancel := context.WithTimeout(ready, servicePortProbe)
 	defer cancel()
 	_, err := run(probe, nil, nil, "exec", containerName(s.ticket), "bash", "-c", `exec 3<>"/dev/tcp/$0/$1"`, service.Name, strconv.Itoa(service.Port))
-	return err == nil
+	var failed *commandError
+	switch {
+	case err == nil:
+		return true, nil
+	case probe.Err() != nil, errors.As(err, &failed) && strings.Contains(failed.stderr, "/dev/tcp/"):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 func inspectService(ctx context.Context, name string) (serviceState, error) {
@@ -221,20 +248,20 @@ func inspectService(ctx context.Context, name string) (serviceState, error) {
 	return states[0], nil
 }
 
-// Stop removes every service container of the ticket and gives the sandbox its whole slot back.
+// Stop removes every service container of the ticket and gives the sandbox its whole slot back,
+// whether or not any service was found: a start that failed before its first service ran, or a
+// service removed by hand, has left the sandbox on the rest of the slot all the same.
 func (s appServices) Stop(ctx context.Context) error {
 	output, err := run(ctx, nil, nil, "ps", "-aq", "--filter", "label=symphony.service", "--filter", "label=symphony.ticket="+s.ticket)
 	if err != nil {
 		return fmt.Errorf("listing the app services: %w", err)
 	}
-	ids := strings.Fields(string(output))
-	if len(ids) == 0 {
-		return nil
+	if ids := strings.Fields(string(output)); len(ids) > 0 {
+		if _, err := run(ctx, nil, nil, append([]string{"rm", "-f"}, ids...)...); err != nil && !isMissing(err) {
+			return fmt.Errorf("removing the app services: %w", err)
+		}
 	}
-	if _, err := run(ctx, nil, nil, append([]string{"rm", "-f"}, ids...)...); err != nil && !isMissing(err) {
-		return fmt.Errorf("removing the app services: %w", err)
-	}
-	if err := s.holdSandbox(ctx, s.limits); err != nil && !isMissing(err) {
+	if err := s.limitSandbox(ctx, s.limits); err != nil && !isMissing(err) {
 		return err
 	}
 	return nil

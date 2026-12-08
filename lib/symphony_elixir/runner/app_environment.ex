@@ -59,14 +59,18 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @spec desktop_app?(Product.t()) :: boolean()
   def desktop_app?(%Product{platform: platform}), do: platform == :macos
 
+  @typedoc "Secrets the run holds no value for: the product whose app names them, and their names."
+  @type missing_secrets :: {:missing_secrets, String.t(), [String.t()]}
+
   @doc """
   Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
   (required), `secrets` (the run's secret reader, `name -> value | nil`), `toolchain` (its
   runtimes wrap each command), `ready_timeout_ms` and `command_timeout_ms`. On a failure the
   products already started are stopped and the answer says which step failed, with the end of
-  what it printed.
+  what it printed; or, when the run holds no value for secrets a product's app names,
+  `{:missing_secrets, product, names}`, since only a person can give them.
   """
-  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t()}
+  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets()}
   def start(products, options) do
     environment = %__MODULE__{products: Enum.map(products, & &1.name), options: options}
 
@@ -111,6 +115,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
         stop_started(started, options)
         {:error, "#{name}: #{reason}"}
 
+      {:error, {:missing_secrets, secrets}} ->
+        {:error, {:missing_secrets, name, secrets}}
+
       {:error, reason} ->
         {:error, "#{name}: #{reason}"}
     end
@@ -121,7 +128,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   def log_path(log_directory, name), do: Path.join(log_directory, "app-#{String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")}.log")
 
   # The app's variables: the allow-listed ones of the runner, then app.env, then its secrets. A
-  # secret the reader does not hold stops the start, naming it (never its value). The secrets'
+  # secret the reader does not hold stops the start, naming them (never a value). The secrets'
   # values come back too, to redact what the app prints.
   defp environment(%App{env: env, secrets: secrets}, read_secret) do
     missing = Enum.reject(secrets, &read_secret.(&1))
@@ -132,9 +139,13 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       variables = Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
       {:ok, unset_variables(Map.keys(values)) ++ variables, secret_values |> Map.values() |> Enum.reject(&(&1 == ""))}
     else
-      {:error, "the run holds no value for the secrets #{Enum.join(missing, ", ")}"}
+      {:error, {:missing_secrets, missing}}
     end
   end
+
+  @doc "The words for secrets the run holds no value for, as an error names them."
+  @spec missing_secrets_text([String.t()]) :: String.t()
+  def missing_secrets_text(secrets), do: "the run holds no value for the secrets #{Enum.join(secrets, ", ")}"
 
   defp unset_variables(set) do
     for {name, _value} <- System.get_env(), not kept?(name), name not in set, do: {String.to_charlist(name), false}
@@ -248,8 +259,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     log = log_path(Keyword.fetch!(options, :log_directory), name)
     File.mkdir_p!(Path.dirname(log))
 
-    with {:ok, environment, _secret_values} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
-      run_command(step, %{log: log, environment: environment, directory: Keyword.fetch!(options, :workspace)}, options)
+    case environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
+      {:ok, environment, _secret_values} -> run_command(step, %{log: log, environment: environment, directory: Keyword.fetch!(options, :workspace)}, options)
+      {:error, {:missing_secrets, secrets}} -> {:error, missing_secrets_text(secrets)}
     end
   end
 
@@ -348,8 +360,12 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       Process.flag(:trap_exit, true)
       if notify, do: Process.monitor(notify)
       port = Port.open({:spawn_executable, "/bin/sh"}, port_options)
-      {:ok, %{port: port, process_group: port |> Port.info(:os_pid) |> elem(1), log: log, notify: notify, state: :running}}
+      {:ok, %{port: port, process_group: process_group(port), log: log, notify: notify, state: :running}}
     end
+
+    # A command that ends at once can close its port before the pid is read: it has no group left
+    # to stop.
+    defp process_group(port), do: with({:os_pid, pid} <- Port.info(port, :os_pid), do: pid)
 
     @impl true
     def handle_call(:state, _from, keeper), do: {:reply, keeper.state, keeper}
@@ -372,6 +388,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     # The whole group goes, the background processes the command left included, even when the
     # command itself has already exited.
     @impl true
+    def terminate(_reason, %{process_group: nil}), do: :ok
+
     def terminate(_reason, %{process_group: process_group}) do
       group = "-#{process_group}"
 

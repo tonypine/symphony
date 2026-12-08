@@ -414,7 +414,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
                    kind: {:string, 20},
                    product: {:string, 200},
                    detail: {:string, 8_000},
-                   grant: {:optional, {:string, 200}}
+                   grant: {:optional, {:string, 200}},
+                   secrets: {:optional, {:list, {:string, 200}, 50}}
                  ]}
   @run_qa {:map,
            [

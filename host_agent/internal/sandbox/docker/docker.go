@@ -94,7 +94,8 @@ func networkName(ticket string) string   { return containerName(ticket) + "-net"
 func volumeName(ticket string) string    { return containerName(ticket) + "-work" }
 
 // Create makes the ticket's container, its volume and its network, or finds them; starts the
-// container when it is not running, and sets its egress to spec's allowlist.
+// container when it is not running, and sets its egress to spec's allowlist. A container it finds
+// is given its slot again (spec.Limits) and loses any app services an earlier run left.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	ticket := spec.SandboxKey()
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -112,6 +113,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err != nil {
 		return box, err
 	}
+	reused := container != nil
 	proxyAddress, err := d.listen(ctx, ticket, container == nil)
 	if err != nil {
 		return box, err
@@ -130,6 +132,13 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		}
 		if container == nil {
 			return box, fmt.Errorf("container %s is gone", containerName(ticket))
+		}
+	}
+	// A container found, not made, may still be on the part of its slot an earlier run's app
+	// services left it, or have services of its own left over: they go, and it has its slot back.
+	if reused {
+		if err := (appServices{ticket: ticket, limits: spec.Limits}).Stop(ctx); err != nil {
+			return box, err
 		}
 	}
 	address := container.address(networkName(ticket))

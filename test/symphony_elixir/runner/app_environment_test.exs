@@ -107,7 +107,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert {:error, "Broken: prepare `echo oops; exit 3` exited with status 3: oops\n"} =
              AppEnvironment.start([product("Broken", %App{prepare: [step("echo oops; exit 3")]})], context.options)
 
-    assert {:error, "Secretive: the run holds no value for the secrets TOKEN"} =
+    assert {:error, {:missing_secrets, "Secretive", ["TOKEN"]}} =
              AppEnvironment.start([product("Secretive", %App{secrets: ["TOKEN"]})], context.options)
 
     assert {:error, "Quitter: start `exit 4` exited with status 4: "} = AppEnvironment.start([product("Quitter", %App{start: step("exit 4")})], context.options)
@@ -165,6 +165,10 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     assert {:error, "could not run: :killed"} = Task.await(runner)
     assert AppEnvironment.Keeper.stop(keeper) == :ok
+  end
+
+  test "a command that ended before its pid was read leaves no group to stop" do
+    assert AppEnvironment.Keeper.terminate(:normal, %{process_group: nil}) == :ok
   end
 
   test "a command run for a caller ends when its caller does", context do

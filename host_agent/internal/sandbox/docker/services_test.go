@@ -59,7 +59,8 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 1024m --pids-limit 2048 redis:latest") {
 		t.Fatalf("started %q", started)
 	}
-	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+	// Start first clears what an earlier pass left, which gives the sandbox its whole slot.
+	if updates := f.linesStarting(t, "update "); len(updates) != 2 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[1] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
 	}
 	if got := f.runningServices(t); len(got) != 2 {
@@ -75,7 +76,7 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	}
 	// The old services gone, the sandbox has its slot back; then gives up the one service's half.
 	updates := f.linesStarting(t, "update ")
-	if len(updates) != 3 || updates[1] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+	if len(updates) != 4 || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[3] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
 	}
 
@@ -224,13 +225,52 @@ func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
 	}
 }
 
-func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlot(t *testing.T) {
-	three := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(3)
-	if three != (sandbox.Limits{CPUs: 0.33, MemoryMB: 682}) {
-		t.Fatalf("limits %+v", three)
+func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlotAndASlotTooSmallStartsNone(t *testing.T) {
+	three, err := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(3)
+	if err != nil || three != (sandbox.Limits{CPUs: 0.33, MemoryMB: 682}) {
+		t.Fatalf("limits %+v %v", three, err)
 	}
-	tiny := appServices{limits: sandbox.Limits{CPUs: 0.01, MemoryMB: 8}}.serviceLimits(4)
-	if tiny != (sandbox.Limits{CPUs: 0.01, MemoryMB: serviceMinMemoryMB}) {
-		t.Fatalf("limits %+v", tiny)
+
+	f := setup(t)
+	tiny := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.5, MemoryMB: 4096}}
+	err = tiny.Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}, {Name: "redis", Image: "redis:7"}, {Name: "nats", Image: "nats:2"}})
+	if err == nil || err.Error() != "the run's slot (0.5 CPUs, 4096 MB) cannot hold 3 app services: each needs at least 0.1 CPUs and 64 MB of its half" {
+		t.Fatalf("error %v", err)
+	}
+	if runs := f.linesStarting(t, "run -d "); len(runs) != 0 {
+		t.Fatalf("ran %q", runs)
+	}
+}
+
+func TestAStartThatFailsBeforeItsFirstServiceRunsGivesTheSandboxItsSlotBackOnStop(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	t.Setenv("FAKE_RUN_FAILS", "no space left on device")
+	if err := services.Start(ctx, []uisession.Service{{Name: "postgres", Image: "postgres:16"}}); err == nil {
+		t.Fatal("a service that never ran started")
+	}
+	if err := services.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	updates := f.linesStarting(t, "update ")
+	if len(updates) != 3 || updates[1] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sandbox sized %q", updates)
+	}
+}
+
+func TestAProbeTheSandboxCannotRunIsNamedAtOnce(t *testing.T) {
+	f := setup(t)
+	shortBounds(t, time.Minute, time.Minute)
+	if err := os.WriteFile(filepath.Join(f.state, "no-bash"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}})
+	if err == nil || !strings.Contains(err.Error(), "app service redis (redis:7): the sandbox cannot probe port 6379: ") || !strings.Contains(err.Error(), `"bash": executable file not found`) {
+		t.Fatalf("error %v", err)
+	}
+	if time.Since(started) > 10*time.Second {
+		t.Fatal("waited its bound on a probe that cannot run")
 	}
 }

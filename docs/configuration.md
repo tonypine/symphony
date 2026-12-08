@@ -1497,16 +1497,20 @@ block. These settings still shape the pass (its playbooks, its agent's turns). T
 `app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
-The services share half the run's CPU and memory, evenly, and a process limit each; the sandbox
-keeps the other half while they run. A missing image is pulled first (up to 10 minutes) and the
-run waits up to 3 minutes for each to run, to be healthy when its image declares a healthcheck,
-and to answer on its port: the service's `port` in the manifest, else its image's own (`5432`,
-`6379`, ...). A service past either bound, or one that exits, is reported as an environment fault
-naming it (and the port that did not answer). A macOS host starts none, so a product that needs
+The services share half the run's CPU and memory, evenly, and a process limit each, each at
+least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
+while they run and gets its whole slot back after, even when a service never started. A missing
+image is pulled first (up to 10 minutes) and the run waits up to 3 minutes for each to run, to be
+healthy when its image declares a healthcheck, and to answer on the port it listens on inside its
+container: its image's own for a service Symphony names (`5432`, `6379`, ...), else the service's
+`port` in the manifest, which is the container's port, not a host port mapping. A service past
+either bound, or one that exits, is reported as an environment fault naming it (and the port that
+did not answer). A macOS host starts none, so a product that needs
 them is reported as an environment fault there. A pass that ends blocked on what the host could
 not give it self-heals as on the Mac: an app that did not build or start files a `dev_server` fix
 ticket in the repository, an adapter, service or host fault a `qa_environment` one in Symphony,
-and a missing grant asks a person once.
+and a missing grant or secret (`app.secrets` the run holds no value for) asks a person once,
+naming it.
 
 ```yaml
 auto_review:

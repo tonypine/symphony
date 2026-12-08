@@ -36,12 +36,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
   each at its name.
 
-  The pass keeps what its host could not give it (`faults/1`), one per product, each of a `kind`
-  that says whose it is: `app` (the product's own app did not build or start, its log in the
-  detail; the project's to fix, and cleared once the app starts), `grant` (an OS grant only a
-  person gives, named), `adapter` (the adapter's own environment), `services` (the app services
-  the host did not start) or `host` (what the host never gives, such as secrets on a desktop app).
-  The run reports them when it ends, so Symphony can name the fix.
+  The pass keeps what its host could not give it (`faults/1`), every kind a product met, each
+  `kind` saying whose it is: `app` (the product's own app did not build or start, its log in the
+  detail; the project's to fix, and cleared once the app starts), `secret` (the run holds no value
+  for secrets its app names, listed in `secrets`; only a person gives them, and cleared once the
+  app starts), `grant` (an OS grant only a person gives, named), `adapter` (the adapter's own
+  environment), `services` (the app services the host did not start) or `host` (what the host
+  never gives, such as secrets on a desktop app). The run reports them when it ends, so Symphony
+  can name the fix.
   """
 
   alias SymphonyElixir.RepoManifest
@@ -215,15 +217,18 @@ defmodule SymphonyElixir.Runner.UiTools do
           required(:kind) => String.t(),
           required(:product) => String.t(),
           required(:detail) => String.t(),
-          optional(:grant) => String.t()
+          optional(:grant) => String.t(),
+          optional(:secrets) => [String.t()]
         }
 
-  @doc "What the pass's host could not give its products (`t:fault/0`), by product name."
+  @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
   @spec faults(t()) :: [fault()]
   def faults(%__MODULE__{faults: faults, app_failures: app_failures}) do
-    for {product, fault} <- Enum.sort(Map.merge(faults, app_failures)) do
-      grant = if fault["grant"], do: %{grant: fault["grant"]}, else: %{}
-      Map.merge(%{kind: fault["kind"], product: product, detail: fault["detail"]}, grant)
+    products = (Map.keys(faults) ++ Map.keys(app_failures)) |> Enum.uniq() |> Enum.sort()
+
+    for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) do
+      named = fault |> Map.take(["grant", "secrets"]) |> Map.new(fn {key, value} -> {String.to_existing_atom(key), value} end)
+      Map.merge(%{kind: fault["kind"], product: product, detail: fault["detail"]}, named)
     end
   end
 
@@ -370,7 +375,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A product with a fault answers it; a declared gap is answered without calling the adapter.
   defp on_session(state, entry, tool, variants, action) do
     cond do
-      fault = state.faults[entry.product.name] -> {{:fault, Map.delete(fault, "kind")}, state}
+      fault = answered_fault(state, entry.product.name) -> {{:fault, fault}, state}
       gap = declared_gap(entry, [tool | variants]) -> add_gap(state, gap)
       true -> action.(entry, state)
     end
@@ -403,12 +408,22 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # The fault the adapter answers to the agent; the pass keeps it with its kind.
+  # The fault the adapter answers to the agent; the pass keeps it with its kind, beside the
+  # product's faults of other kinds.
   defp add_fault(state, product, kind, error) do
     fault = error |> Map.take([:detail, :grant]) |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
     label = "#{product}: #{fault["detail"]}" <> if(fault["grant"], do: " (missing #{fault["grant"]})", else: "")
-    state = %{state | faults: Map.put(state.faults, product, Map.put(fault, "kind", kind))}
+    kept = state.faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] == kind))
+    state = %{state | faults: Map.put(state.faults, product, kept ++ [Map.put(fault, "kind", kind)])}
     {{:fault, fault}, keep(state, %{kind: :fault, label: label})}
+  end
+
+  # The fault a product's tools answer from then on: the first the pass met.
+  defp answered_fault(state, product) do
+    case state.faults[product] do
+      [fault | _later] -> Map.delete(fault, "kind")
+      _none -> nil
+    end
   end
 
   defp adapter_fault_kind(%{grant: grant}) when is_binary(grant) and grant != "", do: "grant"
@@ -475,13 +490,19 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:environment, _started} -> {:ok, state}
       {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
-      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, reason)}
+      {:error, {:missing_secrets, name, secrets}} -> secrets_missing(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
+      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
     end
   end
 
   # An app that did not build or start stays the agent's error to answer (it may start it again),
   # and the pass keeps it, with the log its words end with, until the app starts.
-  defp app_failed(state, product, reason), do: %{state | app_failures: Map.put(state.app_failures, product, %{"kind" => "app", "detail" => reason})}
+  defp app_failed(state, product, fault), do: %{state | app_failures: Map.put(state.app_failures, product, fault)}
+
+  # Secrets the run holds no value for: the agent's error too, kept by their names for a person.
+  defp secrets_missing(state, product, reason, secrets) do
+    {:halt, {:error, "app_not_started", reason}, app_failed(state, product, %{"kind" => "secret", "detail" => reason, "secrets" => secrets})}
+  end
 
   # What the pass cannot give a product, asked of the product and of those its app needs.
   defp refusal(product, products, services_fault) do
@@ -501,8 +522,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp open_entry(state, product) do
-    if fault = state.faults[product.name] do
-      {:halt, {:fault, Map.delete(fault, "kind")}, state}
+    if fault = answered_fault(state, product.name) do
+      {:halt, {:fault, fault}, state}
     else
       case state.open_session.(product) do
         {:ok, opened} ->

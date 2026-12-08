@@ -66,7 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   """
   @spec head(Issue.t(), String.t()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
   def head(%Issue{} = issue, repo_key) do
-    HostRun.dispatcher().qa_head(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, pull_request(repo_key, issue.id))
+    HostRun.dispatcher().qa_head(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, head_source(repo_key, issue.id))
   end
 
   @doc """
@@ -105,7 +105,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   # The pull request's branch, else its number (`{:pull, number}`), which names its own head.
-  defp pull_request(repo_key, issue_id) do
+  defp head_source(repo_key, issue_id) do
     with nil <- pr_branch(repo_key, issue_id),
          %{pr_url: pr_url} when is_binary(pr_url) <- TicketPullRequest.get(repo_key, issue_id),
          [_url, number] <- Regex.run(~r{/pull/(\d+)}, pr_url) do

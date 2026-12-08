@@ -608,7 +608,8 @@
           "description": "As the repository pins it: an image tag, a version in CI."
         },
         "port": {
-          "type": "integer"
+          "type": "integer",
+          "description": "The port the service listens on inside its own container, not a host port mapping. Symphony knows it for the services it names (postgres 5432, ...); give it for any other image, or a probe waits on nothing."
         },
         "required_by": {
           "type": "array",

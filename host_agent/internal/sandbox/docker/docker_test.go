@@ -26,8 +26,9 @@ import (
 // kept by name in services, which `ps` lists and `rm` takes from, as a container whose status is
 // $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
 // connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
-// exists, and `update` is only recorded. An image is held once pulled; the pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS
-// every pull takes that long.
+// exists, and the sandbox has no bash while $FAKE_DOCKER_STATE/no-bash does; a `run -d` fails
+// while $FAKE_RUN_FAILS is set, and `update` is only recorded. An image is held once pulled; the
+// pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -66,6 +67,7 @@ rm)
   done
   exit 0 ;;
 run)
+  [ -n "$FAKE_RUN_FAILS" ] && { echo "docker: Error response from daemon: $FAKE_RUN_FAILS" >&2; exit 125; }
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
   echo "$name" >> "$state/services"
@@ -84,7 +86,8 @@ exec)
     # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
     name=""; previous=""
     for argument; do name="$previous"; previous="$argument"; done
-    [ -f "$state/closed-$name" ] && { echo "bash: connect: Connection refused" >&2; exit 1; }
+    [ -f "$state/no-bash" ] && { echo 'OCI runtime exec failed: exec: "bash": executable file not found in $PATH' >&2; exit 127; }
+    [ -f "$state/closed-$name" ] && { printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
     exit 0 ;;
   *" setsid "*)
     # The adapter's script runs here in an environment like a container's, with a secret in it;
@@ -285,6 +288,30 @@ func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
 	}
 	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
 		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+}
+
+func TestCreateGivesASandboxItFindsItsSlotBackAndRemovesLeftOverServices(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier run's services were left up, the sandbox on the other half of its slot.
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("a new sandbox was sized again: %q", updates)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if removed := f.linesStarting(t, "rm -f "); len(removed) != 1 || removed[0] != "rm -f symphony-svc-formbricks-SY-1-postgres" {
+		t.Fatalf("removed %q", removed)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sandbox sized %q", updates)
 	}
 }
 

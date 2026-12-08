@@ -5,7 +5,8 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   fields `SymphonyElixir.QaVerification` merges into the blocked outcome, so the self-heal lane
   (`SymphonyElixir.SelfHeal`) takes it as it takes a block of the Mac's own QA tools.
 
-    * A missing grant is a person's (`needs_person`), named, and asked once.
+    * A missing grant or secret is a person's (`needs_person`, `{:qa_host_grant, grant, product,
+      detail}` or `{:qa_host_secrets, secrets, product}`), named, and asked once: no fix ticket.
     * An app that did not build or start is the project's own (`{:qa_host_app_failed, product,
       detail}`, the `dev_server` component, fixed in its repo), its log in the detail.
     * The adapter's environment, the app services the host did not start and what the host never
@@ -15,9 +16,9 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   When a pass met several, the one a person must clear comes first, then the app's.
   """
 
-  @order %{"grant" => 0, "app" => 1}
+  @order %{"grant" => 0, "secret" => 0, "app" => 1}
 
-  @typedoc "One fault as the run reported it: `kind`, `product`, `detail` and, for a grant, `grant`."
+  @typedoc "One fault as the run reported it: `kind`, `product`, `detail`; for a grant `grant`, for missing secrets `secrets`."
   @type fault :: map()
 
   @doc "The block `faults` make (`reason`, `cause`, `needs_person`), or nil when there are none."
@@ -36,12 +37,18 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
 
   defp read(fault) do
     product = field(fault, :product) || "the app"
-    %{kind: field(fault, :kind), product: product, detail: field(fault, :detail), grant: field(fault, :grant)}
+    named = %{grant: field(fault, :grant), secrets: field(fault, :secrets)}
+    Map.merge(%{kind: field(fault, :kind), product: product, detail: field(fault, :detail)}, named)
   end
 
   defp fault_block(%{kind: "grant", grant: grant} = fault) when is_binary(grant) do
     reason = "the QA host lacks the #{grant} grant #{fault.product} needs: #{fault.detail}"
-    %{reason: reason, cause: {:qa_host_fault, "grant", fault.product, fault.detail}, needs_person: true}
+    %{reason: reason, cause: {:qa_host_grant, grant, fault.product, fault.detail}, needs_person: true}
+  end
+
+  defp fault_block(%{kind: "secret", secrets: [_ | _] = secrets} = fault) do
+    reason = "the QA run holds no value for the secrets #{Enum.join(secrets, ", ")} that #{fault.product} needs"
+    %{reason: reason, cause: {:qa_host_secrets, secrets, fault.product}, needs_person: true}
   end
 
   defp fault_block(%{kind: "app"} = fault) do

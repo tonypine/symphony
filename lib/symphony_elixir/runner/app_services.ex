@@ -12,8 +12,10 @@ defmodule SymphonyElixir.Runner.AppServices do
   starts open to the app with no password (`POSTGRES_HOST_AUTH_METHOD=trust`, and the like), and
   `sqlite` is a file of the app's, so no container.
 
-  A service's `port` is the manifest entry's, else the one its image listens on (`5432` for
-  `postgres`, ...); a name the schema does not know and an entry with no port have none.
+  A service's `port` is the one it listens on inside its container: for a service the schema
+  names, the one its image listens on (`5432` for `postgres`, ...), whatever the entry says, since
+  a repository's `port` is often its CI's host mapping; for any other image, the entry's `port`.
+  An unknown image with no port has none.
 
   The agent answers the start once every service is running, healthy where its image declares a
   healthcheck, and answering on its port where it has one: it pulls the images it lacks within 10
@@ -114,7 +116,7 @@ defmodule SymphonyElixir.Runner.AppServices do
     image = Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest")
     service = %{name: name |> String.split("/") |> List.last(), image: image, env: Map.get(@open_env, name, %{})}
 
-    case entry["port"] || Map.get(@ports, name) do
+    case Map.get(@ports, name) || entry["port"] do
       port when is_integer(port) and port > 0 -> Map.put(service, :port, port)
       _none -> service
     end

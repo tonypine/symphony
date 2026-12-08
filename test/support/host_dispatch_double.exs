@@ -54,11 +54,11 @@ defmodule SymphonyElixir.HostDispatchDouble do
   """
   def qa_head_at(answer), do: update(:qa_head, answer)
 
-  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`: the answer `qa_head_at/1` gave, the pull request (`qa_head/2`'s) sent to the test as `{:qa_head, pull_request}`."
-  def qa_head(_ticket, pr_branch) do
+  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`: the answer `qa_head_at/1` gave, the head source (`qa_head/2`'s) sent to the test as `{:qa_head, head_source}`."
+  def qa_head(_ticket, head_source) do
     config = Application.fetch_env!(:symphony_elixir, @key)
-    send(config.recipient, {:qa_head, pr_branch})
-    Map.get(config, :qa_head, {:error, {:qa_head_unreachable, pr_branch, "no head given"}})
+    send(config.recipient, {:qa_head, head_source})
+    Map.get(config, :qa_head, {:error, {:qa_head_unreachable, head_source, "no head given"}})
   end
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`."

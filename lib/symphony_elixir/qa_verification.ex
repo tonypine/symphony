@@ -583,11 +583,14 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   # A block the agent gave no cause of takes the host's fault as its cause.
+  # The fault's reason leads; the agent's own account of the block stays beside it.
   defp with_host_fault(%{verdict: :blocked} = outcome, %{} = fault) do
-    if own_block?(outcome), do: outcome, else: Map.merge(outcome, fault)
+    if own_block?(outcome), do: outcome, else: Map.merge(outcome, %{fault | reason: beside_agent_reason(fault.reason, Map.get(outcome, :reason))})
   end
 
   defp with_host_fault(outcome, _fault), do: outcome
+
+  defp beside_agent_reason(reason, agent), do: if(is_binary(agent) and String.trim(agent) not in ["", reason], do: "#{reason} (the QA agent: #{agent})", else: reason)
 
   defp host_pass_error(nil, _reason, error) when is_binary(error), do: error
   defp host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"

@@ -54,6 +54,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
       raw: %{
         "services" => [
           %{"name" => "postgres", "version" => "16"},
+          # A port the repository maps on its CI host is not the container's: a known image keeps its own.
           %{"name" => "mongodb", "version" => "7", "port" => 27_018},
           %{"name" => "acme/search", "port" => 7700}
         ]
@@ -63,7 +64,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.needed(manifest) == [
              %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432},
              %{name: "redis", image: "redis:latest", env: %{}, port: 6379},
-             %{name: "mongodb", image: "mongo:7", env: %{}, port: 27_018},
+             %{name: "mongodb", image: "mongo:7", env: %{}, port: 27_017},
              %{name: "search", image: "acme/search:latest", env: %{}, port: 7700}
            ]
 
