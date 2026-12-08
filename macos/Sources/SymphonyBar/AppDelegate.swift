@@ -269,7 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             copy: { text in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
-            }
+            },
+            open: { url in NSWorkspace.shared.open(url) }
         )
         symphonyWindow.settingsPage = settingsPage
         symphonyWindow.reposPage = reposPage

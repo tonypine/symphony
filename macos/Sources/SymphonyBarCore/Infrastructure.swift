@@ -446,6 +446,12 @@ public enum InfrastructureControl: Equatable {
     case recreateHost(hostID: String)
     /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
     case setImagePullCredential(username: String, token: String)
+    /// Starts Connect Claude: Symphony runs Claude Code's own login and answers its id and the sign-in address.
+    case startClaudeLogin
+    /// Sends the code the sign-in page showed to the login `loginID`; Symphony keeps the token Claude Code prints.
+    case submitClaudeLoginCode(loginID: String, code: String)
+    /// Deletes the Claude token Symphony keeps; runs on hosts are held until Claude is connected again.
+    case disconnectClaude
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -461,6 +467,9 @@ public enum InfrastructureControl: Equatable {
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
+        case .startClaudeLogin: Self.prefix + "claude/login"
+        case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
+        case .disconnectClaude: Self.prefix + "claude/disconnect"
         }
     }
 
@@ -480,10 +489,12 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
-        case .restartHost, .recreateHost:
+        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
+        case let .submitClaudeLoginCode(_, code):
+            return ["code": code]
         }
     }
 
@@ -506,6 +517,9 @@ public enum InfrastructureControl: Equatable {
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
         case .setImagePullCredential: "Couldn't set the pull credential"
+        case .startClaudeLogin: "Couldn't connect Claude"
+        case .submitClaudeLoginCode: "Couldn't finish connecting Claude"
+        case .disconnectClaude: "Couldn't disconnect Claude"
         }
     }
 }

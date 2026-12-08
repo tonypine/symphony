@@ -22,13 +22,20 @@ public struct InfrastructurePageActions {
     public var vmSettings: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
+    /// Connect or Reconnect on the Claude account, the code typed during its login, Finish, and Disconnect once confirmed.
+    public var connectClaude: () -> Void
+    public var editClaudeCode: (String) -> Void
+    public var finishClaudeLogin: () -> Void
+    public var disconnectClaude: () -> Void
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
         recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in },
-        setPullCredential: @escaping () -> Void = {}
+        setPullCredential: @escaping () -> Void = {}, connectClaude: @escaping () -> Void = {},
+        editClaudeCode: @escaping (String) -> Void = { _ in }, finishClaudeLogin: @escaping () -> Void = {},
+        disconnectClaude: @escaping () -> Void = {}
     ) {
         self.select = select
         self.add = add
@@ -39,6 +46,10 @@ public struct InfrastructurePageActions {
         self.recreateHost = recreateHost
         self.vmSettings = vmSettings
         self.setPullCredential = setPullCredential
+        self.connectClaude = connectClaude
+        self.editClaudeCode = editClaudeCode
+        self.finishClaudeLogin = finishClaudeLogin
+        self.disconnectClaude = disconnectClaude
     }
 
     /// Actions that do nothing, for a still picture.
@@ -58,15 +69,18 @@ public struct InfrastructurePageView: View {
     let actions: InfrastructurePageActions
     /// Where the run image's pull credential stands; nil draws no Run image group (a Symphony older than it).
     let pullCredential: PullCredentialState?
+    /// The Claude account's row; nil draws no Anthropic group (a Symphony older than Connect Claude).
+    let claude: ClaudeAccountRow?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, claude: ClaudeAccountRow? = nil, scrolls: Bool = true
     ) {
         self.page = page
         self.pullCredential = pullCredential
+        self.claude = claude
         self.selection = selection
         self.acting = acting
         self.notice = notice
@@ -112,6 +126,9 @@ public struct InfrastructurePageView: View {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
             list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
+            if let claude {
+                InfrastructureClaudeGroup(row: claude, actions: actions)
+            }
             if let pullCredential {
                 runImage(pullCredential)
             }
@@ -171,6 +188,63 @@ public struct InfrastructurePageView: View {
                     .fixedSize()
             }
         }
+    }
+}
+
+/// Anthropic: the Claude account's one row. Not connected, Connect; during its login, the code field and Finish (the
+/// sign-in page is open in the browser); connected, when it expires, with Reconnect and Disconnect.
+struct InfrastructureClaudeGroup: View {
+    let row: ClaudeAccountRow
+    let actions: InfrastructurePageActions
+    @State private var confirmingDisconnect = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(InfrastructurePage.anthropicTitle)
+            SettingsGroup {
+                SettingsRow(InfrastructurePage.claudeLabel, error: row.refusal) {
+                    HStack(spacing: DesignTokens.Space.s3) {
+                        if let login = row.login {
+                            DirectorTextField(
+                                nil, text: Binding(get: { login.code }, set: actions.editClaudeCode),
+                                placeholder: InfrastructurePage.claudeCodePlaceholder, size: .small, mono: true,
+                                onSubmit: actions.finishClaudeLogin
+                            )
+                            .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                            .qaName("infrastructure-claude-code")
+                            Button(InfrastructurePage.finishTitle, action: actions.finishClaudeLogin)
+                                .directorButton(.primary, size: DesignTokens.ReposPage.rowControl, disabledReason: row.finishWaitReason)
+                                .fixedSize()
+                                .qaName("infrastructure-claude-finish")
+                        } else {
+                            Text(InfrastructurePage.claudeConnectionState(row.connection))
+                                .textStyle(.body)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            if row.connection.connected {
+                                connectButton(InfrastructurePage.reconnectTitle)
+                                Button(InfrastructurePage.disconnectTitle) { confirmingDisconnect = true }
+                                    .directorButton(.destructive, size: DesignTokens.ReposPage.rowControl, disabledReason: row.actingReason)
+                                    .fixedSize()
+                                    .qaName("infrastructure-claude-disconnect")
+                                    .confirmationDialog(InfrastructurePage.disconnectConfirmation, isPresented: $confirmingDisconnect) {
+                                        Button(InfrastructurePage.disconnectTitle, role: .destructive, action: actions.disconnectClaude)
+                                            .directorButton(.destructiveFilled)
+                                    }
+                            } else {
+                                connectButton(InfrastructurePage.connectTitle)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func connectButton(_ title: String) -> some View {
+        Button(title, action: actions.connectClaude)
+            .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl, disabledReason: row.actingReason)
+            .fixedSize()
+            .qaName("infrastructure-claude-connect")
     }
 }
 

@@ -4,6 +4,7 @@ import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
 // each time the section shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
+// Anthropic's Claude row opens the sign-in page in the default browser and takes the code back in the row.
 // The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…, the run image's pull credential) open over the window.
 
 /// The page, its sheets, or why there is no page.
@@ -15,7 +16,8 @@ struct InfrastructureContent: View {
             if let page = settings.page {
                 InfrastructurePageView(
                     page: page, selection: settings.selection, acting: settings.acting, notice: settings.notice,
-                    actions: Self.actions(settings), pullCredential: settings.pullCredential
+                    actions: Self.actions(settings), pullCredential: settings.pullCredential,
+                    claude: settings.claudeRow
                 )
             } else if let error = settings.readError {
                 EmptyState(title: Self.title(error), symbol: error == .unsupported ? EndpointPlaceholder.updateSymbol : "exclamationmark.triangle")
@@ -68,7 +70,11 @@ struct InfrastructureContent: View {
             restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
             recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } },
             vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
-            setPullCredential: { [weak settings] in settings?.openPullCredential() }
+            setPullCredential: { [weak settings] in settings?.openPullCredential() },
+            connectClaude: { [weak settings] in Task { await settings?.connectClaude() } },
+            editClaudeCode: { [weak settings] code in settings?.editClaudeCode(code) },
+            finishClaudeLogin: { [weak settings] in Task { await settings?.finishClaudeLogin() } },
+            disconnectClaude: { [weak settings] in Task { await settings?.disconnectClaude() } }
         )
     }
 
