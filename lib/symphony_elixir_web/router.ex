@@ -145,6 +145,9 @@ defmodule SymphonyElixirWeb.Router do
     put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
     post("/infrastructure/image_pull_credential", InfrastructureController, :put_image_pull_credential, log: false)
+    post("/infrastructure/claude/login", InfrastructureController, :start_claude_login, log: false)
+    post("/infrastructure/claude/login/:id/code", InfrastructureController, :submit_claude_login_code, log: false)
+    post("/infrastructure/claude/disconnect", InfrastructureController, :disconnect_claude, log: false)
   end
 
   # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps
@@ -195,6 +198,7 @@ defmodule SymphonyElixirWeb.Router do
     get("/api/v1/infrastructure/hosts", InfrastructureController, :hosts)
     get("/api/v1/infrastructure/environments", InfrastructureController, :environments)
     get("/api/v1/infrastructure/image_pull_credential", InfrastructureController, :image_pull_credential)
+    get("/api/v1/infrastructure/claude", InfrastructureController, :claude_connection)
 
     match(:*, "/api/v1/health", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/state", ObservabilityApiController, :method_not_allowed)
@@ -238,6 +242,7 @@ defmodule SymphonyElixirWeb.Router do
     match(:*, "/api/v1/infrastructure/hosts", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/environments", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/image_pull_credential", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/claude", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/refresh", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/issues/:issue_identifier/watch/check", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/github/webhook", ObservabilityApiController, :method_not_allowed)

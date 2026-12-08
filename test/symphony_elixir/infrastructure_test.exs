@@ -4,6 +4,7 @@ defmodule SymphonyElixir.InfrastructureTest do
   alias SymphonyElixir.{AgentEnv, Infrastructure}
 
   alias SymphonyElixir.Infrastructure.{
+    ClaudeLogin,
     DomainProvider,
     DomainProviderAccount,
     Entity,
@@ -751,6 +752,57 @@ defmodule SymphonyElixir.InfrastructureTest do
       :ok = Infrastructure.put_image_pull_credential("puller", "fake-new-token")
       assert Infrastructure.image_pull_credential_state() == :set
       assert {:ok, %{"token" => "fake-new-token"}} = Infrastructure.image_pull_credential(host.id, "run-1")
+    end
+
+    test "the Claude token is Symphony's own secret, expiring a year after it is put, never read back" do
+      assert Infrastructure.claude_connection() == %{connected: false, expired: false, set_at: nil, expires_at: nil}
+      assert Infrastructure.claude_credential_name() == "CLAUDE_CODE_OAUTH_TOKEN"
+
+      assert {:ok, connection} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      assert %{connected: true, expired: false, set_at: set_at, expires_at: expires_at} = connection
+      refute inspect(connection) =~ "sk-ant-oat01-fake"
+      {:ok, set, _} = DateTime.from_iso8601(set_at)
+      {:ok, expires, _} = DateTime.from_iso8601(expires_at)
+      assert DateTime.diff(expires, set, :day) == 365
+      assert [%{name: "@symphony/CLAUDE_CODE_OAUTH_TOKEN", id: id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, "sk-ant-oat01-fake"} = Vault.fetch(id)
+
+      # Reconnected: the same secret, the new token.
+      assert {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake-2")
+      assert [%{id: ^id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, "sk-ant-oat01-fake-2"} = Vault.fetch(id)
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_put")) == 2
+      refute inspect(Infrastructure.events()) =~ "sk-ant-oat01"
+
+      # Past its expiry it reads as expired, still connected.
+      assert %{connected: true, expired: true} = Infrastructure.claude_connection(DateTime.add(expires, 1, :day))
+    end
+
+    test "a Claude token stored without an expiry never reads as expired" do
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake")
+      assert %{connected: true, expired: false, expires_at: nil} = Infrastructure.claude_connection()
+    end
+
+    test "disconnecting Claude deletes the token and its index row, once" do
+      assert Infrastructure.disconnect_claude() == :ok
+      refute "infrastructure.secret_removed" in event_types()
+
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      [%{id: id}] = read(fn -> Store.all(Secret) end)
+
+      assert Infrastructure.disconnect_claude() == :ok
+      assert read(fn -> Store.all(Secret) end) == []
+      assert Vault.fetch(id) != {:ok, "sk-ant-oat01-fake"}
+      assert Infrastructure.claude_connection().connected == false
+      assert [%{type: "infrastructure.secret_removed", payload: payload}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.secret_removed"))
+      assert payload.name == "@symphony/CLAUDE_CODE_OAUTH_TOKEN"
+
+      assert Infrastructure.disconnect_claude() == :ok
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_removed")) == 1
+    end
+
+    test "a login's refusal reads as Claude Code's own words" do
+      assert Infrastructure.refusal_message(:no_code) == ClaudeLogin.reason_message(:no_code)
     end
 
     test "a pull credential stored before a refusal was recorded reads as set" do

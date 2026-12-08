@@ -29,10 +29,10 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.ClaudeCode.Release
-  alias SymphonyElixir.ClaudeToken
 
   alias SymphonyElixir.Infrastructure.{
     AgentUrl,
+    ClaudeLogin,
     Compose,
     DomainProvider,
     DomainProviderAccount,
@@ -65,6 +65,10 @@ defmodule SymphonyElixir.Infrastructure do
   # Symphony's own secret that reads the private run image (`image_pull_credential/2`): its name is
   # no variable name, so no run's credential names it.
   @image_pull_credential "#{@symphony_scope}/image-pull:ghcr.io"
+  # Symphony's own secret every run on a host gets as Claude Code's token (`put_claude_token/1`).
+  @claude_credential "CLAUDE_CODE_OAUTH_TOKEN"
+  @claude_token "#{@symphony_scope}/#{@claude_credential}"
+  @claude_token_life_days 365
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
@@ -535,7 +539,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message(:used), do: "This code was already used: mint another in Symphony."
   def refusal_message(:unknown), do: "Symphony knows no such code."
   def refusal_message(:too_many_attempts), do: "Too many wrong codes: try again in 10 minutes."
-  def refusal_message(_reason), do: nil
+  def refusal_message(reason), do: ClaudeLogin.reason_message(reason)
 
   @doc """
   Trades an enrolment token for a host: a new host under the token's provider account (`attrs`
@@ -666,36 +670,110 @@ defmodule SymphonyElixir.Infrastructure do
   credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
   toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
   put; a credential the repository has none of falls back to Symphony's own, `@symphony/<name>`, so
-  a credential every run uses (the agent's token) is put once, and the Claude token (`CLAUDE_CODE_OAUTH_TOKEN`) is Symphony's own from the file
-  `claude_token` of its state directory (`SymphonyElixir.ClaudeToken`) when no secret is put. Any
-  other run, host or name is `:not_found`.
+  a credential every run uses (the Claude token Connect Claude stores, `put_claude_token/1`) is
+  put once. Any other run, host or name is `:not_found`.
   """
   @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
   def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
     with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
          true <- name in run_secret_names(spec),
-         {:ok, value} <- run_secret_value(repo_key, name, spec) do
+         %{id: secret_id} <- Store.read(fn -> run_application_secret(repo_key, name, spec) end),
+         {:ok, value} <- Vault.fetch(secret_id) do
       {:ok, value}
     else
       _none -> {:error, :not_found}
     end
   end
 
-  # The application secret a person put, else, for the Claude token a run names, the one in
-  # Symphony's state directory (`SymphonyElixir.ClaudeToken`), as Symphony's own `@symphony/` value.
-  defp run_secret_value(repo_key, name, spec) do
-    case Store.read(fn -> run_application_secret(repo_key, name, spec) end) do
-      %{id: secret_id} -> Vault.fetch(secret_id)
-      nil -> claude_token_value(name, spec)
+  @doc """
+  The name of the credential every run on a host names for Claude Code's token, the variable Claude
+  Code reads it from: its value is Symphony's own secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which
+  Connect Claude stores (`put_claude_token/1`).
+  """
+  @spec claude_credential_name() :: String.t()
+  def claude_credential_name, do: @claude_credential
+
+  @doc """
+  Starts Connect Claude: Claude Code's own login in a pseudo-terminal Symphony owns
+  (`SymphonyElixir.Infrastructure.ClaudeLogin`), answering the login's id and the address the
+  person opens to sign in. A login under way ends.
+  """
+  @spec start_claude_login() :: {:ok, %{login_id: String.t(), url: String.t()}} | error()
+  def start_claude_login, do: ClaudeLogin.start()
+
+  @doc """
+  Sends `code`, the one the sign-in page showed, to login `login_id` and answers the Claude
+  connection once its token is stored (`claude_connection/0`), or why the login ended, nothing
+  stored.
+  """
+  @spec submit_claude_login_code(String.t(), String.t()) :: {:ok, map()} | error()
+  def submit_claude_login_code(login_id, code) when is_binary(login_id) and is_binary(code), do: ClaudeLogin.submit_code(login_id, code)
+
+  @doc """
+  Keeps the long-lived token `claude setup-token` printed as Symphony's own application secret
+  `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, the token every run on a host gets (`run_secret/3`), and
+  answers the connection (`claude_connection/0`). A second put replaces it. It expires a year after
+  it is put, as such tokens do. It is never read back to a person.
+  """
+  @spec put_claude_token(String.t()) :: {:ok, map()} | error()
+  def put_claude_token(token) when is_binary(token) do
+    now = now()
+    expires_at = now |> DateTime.add(@claude_token_life_days, :day) |> DateTime.to_iso8601()
+
+    with {:ok, _secret_id} <- store_secret("application_secret", {:name, @claude_token}, token, now, %{expires_at: expires_at}) do
+      {:ok, claude_connection()}
     end
   end
 
-  defp claude_token_value(name, spec) do
-    with true <- name == ClaudeToken.credential_name() and name in List.wrap(spec[:credentials]),
-         token when is_binary(token) <- ClaudeToken.read() do
-      {:ok, token}
-    else
-      _none -> :error
+  @doc """
+  Where Symphony's Claude connection stands, never the token: `connected` (a token is stored),
+  `expired` (its `expires_at` is past), `set_at` and `expires_at` (ISO 8601, nil when not
+  connected; `expires_at` also nil for a token put without one).
+  """
+  @type claude_connection :: %{
+          connected: boolean(),
+          expired: boolean(),
+          set_at: String.t() | nil,
+          expires_at: String.t() | nil
+        }
+
+  @spec claude_connection(DateTime.t()) :: claude_connection()
+  def claude_connection(now \\ now()) do
+    case Store.read(fn -> application_secret(@claude_token) end) do
+      nil ->
+        %{connected: false, expired: false, set_at: nil, expires_at: nil}
+
+      secret ->
+        expires_at = Map.get(secret, :expires_at)
+        expired = is_binary(expires_at) and DateTime.compare(parse!(expires_at), now) != :gt
+        %{connected: true, expired: expired, set_at: secret.updated_at, expires_at: expires_at}
+    end
+  end
+
+  @doc """
+  Disconnects Claude: the stored token is deleted from the secret store and its index, recorded as
+  `infrastructure.secret_removed`. Runs on hosts are then held until Claude is connected again.
+  Disconnecting with no token stored changes nothing.
+  """
+  @spec disconnect_claude() :: :ok | error()
+  def disconnect_claude do
+    now = now()
+
+    result =
+      Store.write(fn ->
+        case application_secret(@claude_token) do
+          nil ->
+            {:ok, nil, []}
+
+          secret ->
+            :ok = Store.delete(Secret, secret.id)
+            {:ok, secret.id, [event("infrastructure.secret_removed", %{secret_id: secret.id, name: secret.name}, now)]}
+        end
+      end)
+
+    with {:ok, secret_id, _events} <- result do
+      if secret_id, do: Vault.delete(secret_id)
+      :ok
     end
   end
 
@@ -1551,22 +1629,23 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp putable(_kind, owner_id), do: if(filled?(owner_id), do: :ok, else: {:error, :missing_owner})
 
-  defp store_secret(kind, {field, value_of_key} = key, value, now) do
+  # `fields` are the index row's own (the Claude token's `expires_at`), set again at each put.
+  defp store_secret(kind, {field, value_of_key} = key, value, now, fields \\ %{}) do
     existing = Store.read(fn -> Enum.find(Store.where(Secret, :kind, kind), &(Map.get(&1, field) == value_of_key)) end)
     secret_id = (existing && existing.id) || Entity.new_id("sec", now)
-    secret = Entity.new(Secret, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}, now)
+    secret = Entity.new(Secret, Map.merge(fields, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}), now)
     payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
 
-    with_value(secret_id, value, fn -> index_secret(existing, secret, event("infrastructure.secret_put", payload, now), now) end)
+    with_value(secret_id, value, fn -> index_secret(existing, secret, fields, event("infrastructure.secret_put", payload, now), now) end)
   end
 
-  defp index_secret(nil, secret, event, _now) do
+  defp index_secret(nil, secret, _fields, event, _now) do
     with :ok <- Store.insert(Secret, secret), do: {:ok, secret.id, [event]}
   end
 
   # A secret put again is a new value: a refusal of the one it replaces no longer holds.
-  defp index_secret(_existing, secret, event, now) do
-    with {:ok, _updated} <- Store.update(Secret, secret.id, %{refused_at: nil}, now), do: {:ok, secret.id, [event]}
+  defp index_secret(_existing, secret, fields, event, now) do
+    with {:ok, _updated} <- Store.update(Secret, secret.id, Map.put(fields, :refused_at, nil), now), do: {:ok, secret.id, [event]}
   end
 
   # Keeps `value` under `secret_id` in the secret store, then runs `write` (`Store.write/1`): the

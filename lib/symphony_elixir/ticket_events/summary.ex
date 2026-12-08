@@ -447,6 +447,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
 
   defp summary("infrastructure.secret_refused", payload, _event), do: {"Secret refused", [text(payload, :name)]}
+  defp summary("infrastructure.secret_removed", payload, _event), do: {"Secret removed", [text(payload, :name)]}
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
   defp summary("ask.recorded", payload, _event), do: {ask_title(text(payload, :source), text(payload, :from)), [text(payload, :text)]}
 

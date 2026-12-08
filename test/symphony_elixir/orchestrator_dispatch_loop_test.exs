@@ -490,11 +490,19 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
     end
 
-    test "a dispatch held for want of a Claude token counts towards no dispatch loop" do
-      pid = start_orchestrator(:HostNoClaudeToken)
-      send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_claude_token}})
+    test "a dispatch held for want of a Claude connection counts towards no dispatch loop" do
+      pid = start_orchestrator(:HostClaudeNotConnected)
+      send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :claude_not_connected}})
 
-      assert [{"run.ended", %{run_id: "run-held", exit: "held: Symphony has no Claude token" <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: Claude is not connected" <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
+    test "a dispatch held for an expired Claude connection counts towards no dispatch loop" do
+      pid = start_orchestrator(:HostClaudeExpired)
+      send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :claude_connection_expired}})
+
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: Symphony's Claude connection has expired" <> _why, counted: false}}] =
+               ticket_events(@repo_key, @issue_id, "run.ended")
     end
 
     test "a dispatch held where the gate let it through, on its clone, manifest or base, counts towards the dispatch-loop guard" do

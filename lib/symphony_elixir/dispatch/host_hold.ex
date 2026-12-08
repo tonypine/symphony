@@ -18,10 +18,11 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
   replaces it), and while Symphony's configured address for hosts is not `https://` (`:symphony_not_https`:
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
-  no Claude token to hand to the run (`:no_claude_token`, `SymphonyElixir.ClaudeToken`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
+  no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
+  (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
-  credential refused", "Symphony not on HTTPS", "No Claude token for runs". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
+  credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
   """
 
@@ -45,7 +46,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_pull_credential
           | :pull_credential_refused
           | :symphony_not_https
-          | :no_claude_token
+          | :claude_not_connected
+          | :claude_connection_expired
 
   @doc """
   Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
@@ -99,7 +101,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:symphony_not_https, url}),
     do: {"Symphony's configured address for hosts, #{url}, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
 
-  defp line(:no_claude_token), do: {"Symphony has no Claude token to hand to runs on hosts (claude_token in its state directory)", :no_claude_token}
+  defp line(:claude_not_connected), do: {"Claude is not connected, so Symphony has no token to hand to runs on hosts", :claude_not_connected}
+  defp line(:claude_connection_expired), do: {"Symphony's Claude connection has expired, so runs on hosts get no token", :claude_connection_expired}
 
   # What the host said of the pinned Claude Code, as the reason line and the gate.
   defp claude_code_line(%{"state" => "mismatch", "version" => version}),

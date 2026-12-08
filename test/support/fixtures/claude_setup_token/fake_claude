@@ -1,0 +1,30 @@
+#!/bin/sh
+# Stands in for `claude setup-token` in SymphonyElixir.Infrastructure.ClaudeLoginTest: prints what
+# Claude Code 2.1.335 printed (2.1.335/start.txt, recorded with the URL's login id replaced), reads
+# the code typed into its terminal, and prints the recorded refusal of a wrong code
+# (2.1.335/wrong_code.txt, then waits as the CLI does) or, for a code starting good-code, the
+# success screen with a fake token (2.1.335/success.txt, built from the binary's strings).
+# FAKE_CLAUDE_MODE: quit (exits at once), silent (prints nothing), exit (exits after the prompt),
+# hang (never finishes after the code), env (answers the code with a failure line saying what
+# BROWSER and CLAUDE_CODE_OAUTH_TOKEN it got, and its terminal's width), flood (prints 70 KB of
+# dots before the start screen), bare (prints only the token, with nothing after it, and exits).
+dir=$(dirname "$0")/2.1.335
+[ "$1" = "setup-token" ] || exit 64
+stty -echo 2>/dev/null
+case "$FAKE_CLAUDE_MODE" in
+  silent) exec sleep 600 ;;
+  quit) exit 5 ;;
+esac
+[ "$FAKE_CLAUDE_MODE" = "flood" ] && head -c 70000 /dev/zero | tr '\0' '.'
+cat "$dir/start.txt"
+[ "$FAKE_CLAUDE_MODE" = "exit" ] && exit 3
+IFS= read -r code
+case "$FAKE_CLAUDE_MODE" in
+  hang) exec sleep 600 ;;
+  bare) printf '%s' 'sk-ant-oat01-FAKE_bare-0123456789'; exit 0 ;;
+  env) printf '\342\234\230 BROWSER=%s TOKEN=%s COLUMNS=%s\r\n' "$BROWSER" "${CLAUDE_CODE_OAUTH_TOKEN:-none}" "$(stty size | cut -d' ' -f2)"; exec sleep 600 ;;
+esac
+case "$code" in
+  good-code*) cat "$dir/success.txt"; exit 0 ;;
+  *) cat "$dir/wrong_code.txt"; exec sleep 600 ;;
+esac

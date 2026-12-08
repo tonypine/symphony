@@ -35,8 +35,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   address of Symphony that is not `https://` (`{:symphony_not_https, url}`: the runner reaches
   Symphony through its sandbox's egress proxy, which tunnels HTTPS only,
   `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does). A run that
-  names the Claude token as a credential (`SymphonyElixir.ClaudeToken`, the file `claude_token` of
-  the state directory) is held while there is none (`:no_claude_token`).
+  names the Claude token as a credential (`SymphonyElixir.Infrastructure.claude_credential_name/0`)
+  is held while Claude is not connected (`:claude_not_connected`) or its connection has expired
+  (`:claude_connection_expired`): Connect Claude on Settings › Infrastructure stores it.
 
   A QA run goes to a host only when the manifest has a product with an app environment
   (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
@@ -60,7 +61,6 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
-  alias SymphonyElixir.ClaudeToken
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RepoClone, RunnerLoss, RunSpec, RunToken}
@@ -94,7 +94,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_pull_credential
           | :pull_credential_refused
           | {:symphony_not_https, String.t()}
-          | :no_claude_token
+          | :claude_not_connected
+          | :claude_connection_expired
   @type held ::
           :no_clone
           | {:clone_missing, Path.t(), String.t()}
@@ -109,7 +110,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_pull_credential
           | :pull_credential_refused
           | {:symphony_not_https, String.t()}
-          | :no_claude_token
+          | :claude_not_connected
+          | :claude_connection_expired
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
@@ -178,7 +180,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
   it is set) or `:pull_credential_refused` (ghcr refused the one set), or
-  `:no_claude_token` once it would go but Symphony has no Claude token to hand it (`SymphonyElixir.ClaudeToken`), or
+  `:claude_not_connected` or `:claude_connection_expired` once it would go but Symphony has no
+  Claude token to hand it, or only an expired one (`SymphonyElixir.Infrastructure.claude_connection/0`), or
   `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
   (option `symphony_url`, `read_symphony_url/1`) is not `https://`; nil when it can go, and when
   the repository cannot be read or no address was read, which its dispatch then reports. The gate
@@ -649,14 +652,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   defp symphony_url_hold(_not_read), do: nil
 
-  # The token Claude Code logs in with in the sandbox is Symphony's own (`ClaudeToken`): a run that
-  # names it as a credential is held while there is none, and the gate holds every run for it.
+  # The token Claude Code logs in with in the sandbox is Symphony's own, which Connect Claude stores
+  # (`Infrastructure.claude_connection/0`): a run that names it as a credential is held while there
+  # is none or it has expired, and the gate holds every run for it.
   defp claude_token(opts) do
-    needs_token? = ClaudeToken.credential_name() in Keyword.get(opts, :credentials, [])
-    if needs_token? and claude_token_hold(), do: {:held, :no_claude_token}, else: :ok
+    needs_token? = Infrastructure.claude_credential_name() in Keyword.get(opts, :credentials, [])
+    hold = needs_token? && claude_token_hold()
+    if hold, do: {:held, hold}, else: :ok
   end
 
-  defp claude_token_hold, do: if(ClaudeToken.present?(), do: nil, else: :no_claude_token)
+  defp claude_token_hold do
+    case Infrastructure.claude_connection() do
+      %{connected: false} -> :claude_not_connected
+      %{expired: true} -> :claude_connection_expired
+      _connected -> nil
+    end
+  end
 
   defp https_address(url) do
     url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")

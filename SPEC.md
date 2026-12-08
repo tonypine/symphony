@@ -5244,10 +5244,15 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   once, saying so, rather than call Symphony directly or wait on calls that cannot leave.
 - Every run sent to a host names the credential `CLAUDE_CODE_OAUTH_TOKEN` (the name, never a value);
   the runner asks Symphony for it (`GET /agent/secrets`) and gives it to Claude Code. Its value is
-  Symphony's own secret, the content of the file `claude_token` in the state directory, read each
-  time and never cached, unless a repository secret of that name is put. While there is no token, a
-  run that would go to a host is held, not sent ("No Claude token for runs"), and goes at the next
-  poll once the file exists. The value is never logged, put in an event or shown.
+  the repository's secret of that name when one is put, else Symphony's own secret
+  `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which Connect Claude stores: Symphony runs Claude Code's own
+  `claude setup-token` in a pseudo-terminal it owns, in the mode that opens no browser, hands the
+  sign-in address to the person and types back the code they paste, and keeps the long-lived token
+  it prints, with an expiry a year after it is put. While there is no token, a run that would go to
+  a host is held, not sent ("Claude not connected"); once it is past its expiry, held as "Claude
+  connection expired". Neither hold is an error or counts toward the dispatch loop guard; a
+  connection runs a dispatch cycle at once. Disconnect deletes the token. The value is never
+  logged, put in an event or answer, or shown.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run

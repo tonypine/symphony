@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure, Paths}
+  alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
@@ -222,9 +222,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"value" => "test-web-token"} = agent_get("/agent/secrets", credential, %{name: "CLAUDE_CODE_OAUTH_TOKEN", run_id: "run-1"}) |> json_response(200)
     end
 
-    test "the Claude token of a run that names it is the file in Symphony's state directory, after a secret put", %{host_id: host_id, credential: credential} do
-      File.mkdir_p!(Path.dirname(Paths.claude_token_file()))
-      on_exit(fn -> File.rm(Paths.claude_token_file()) end)
+    test "the Claude token of a run that names it is the one Connect Claude stored, after the repository's own", %{host_id: host_id, credential: credential} do
       ticket = %{repo_key: "web", issue_id: "issue-1"}
       spec = %{run_id: "run-1", host_id: host_id, ticket: ticket, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], manifest: %{"version" => 5}}
       :ok = RunStore.put_run_spec("run-1", spec)
@@ -232,16 +230,14 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3", credentials: []})
       ask = fn run_id -> agent_get("/agent/secrets", credential, %{name: "CLAUDE_CODE_OAUTH_TOKEN", run_id: run_id}) end
 
-      # No file, or an empty one: no token.
-      assert %{"error" => %{"code" => "not_found"}} = json_response(ask.("run-1"), 404)
-      File.write!(Paths.claude_token_file(), "  \n")
+      # Not connected: no token.
       assert %{"error" => %{"code" => "not_found"}} = json_response(ask.("run-1"), 404)
 
-      File.write!(Paths.claude_token_file(), "  sk-ant-oat01-fake\n")
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
       assert %{"name" => "CLAUDE_CODE_OAUTH_TOKEN", "value" => "sk-ant-oat01-fake"} = json_response(ask.("run-1"), 200)
 
-      # Replaced without a restart.
-      File.write!(Paths.claude_token_file(), "sk-ant-oat01-fake-2")
+      # Reconnected: the new one.
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake-2")
       assert %{"value" => "sk-ant-oat01-fake-2"} = json_response(ask.("run-1"), 200)
 
       # A run on another host, a run that does not name it, and an unknown run get nothing.
@@ -249,8 +245,12 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "not_found"}} = json_response(ask.("run-3"), 404)
       assert %{"error" => %{"code" => "not_found"}} = json_response(ask.("run-9"), 404)
 
-      # The repository's own secret wins over the file.
+      # The repository's own secret wins over the connection.
       {:ok, _id} = Infrastructure.put_secret("application_secret", "web/CLAUDE_CODE_OAUTH_TOKEN", "test-web-token")
+      assert %{"value" => "test-web-token"} = json_response(ask.("run-1"), 200)
+
+      # Disconnected: only the repository's own is left.
+      :ok = Infrastructure.disconnect_claude()
       assert %{"value" => "test-web-token"} = json_response(ask.("run-1"), 200)
     end
 

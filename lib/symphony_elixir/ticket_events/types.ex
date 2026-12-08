@@ -1309,6 +1309,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [owner_id: :string, name: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.secret_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.secret_refused" => %{
       writers: [:machine],
       run_kinds: [],

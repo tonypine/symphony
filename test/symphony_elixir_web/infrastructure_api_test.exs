@@ -422,9 +422,65 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
   end
 
+  describe "Connect Claude" do
+    # Claude Code is the recorded stand-in (test/support/fixtures/claude_setup_token/fake_claude): a
+    # code starting good-code is accepted and prints a fake token.
+    setup do
+      previous = Application.get_env(:symphony_elixir, :claude_login)
+      Application.put_env(:symphony_elixir, :claude_login, command: Path.expand("../support/fixtures/claude_setup_token/fake_claude", __DIR__))
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :claude_login, previous),
+          else: Application.delete_env(:symphony_elixir, :claude_login)
+
+        :ok = Infrastructure.disconnect_claude()
+      end)
+    end
+
+    test "the Mac app starts a login, sends the code and reads back only when it expires" do
+      assert read!("claude") == %{"connected" => false, "expired" => false, "set_at" => nil, "expires_at" => nil}
+      assert fixture("claude") == read!("claude")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{"login_id" => login_id, "url" => "https://claude.ai/oauth/authorize?" <> _query} = ok!("/claude/login", %{})
+          answer = ok!("/claude/login/#{login_id}/code", %{"code" => "good-code#state"})
+          assert %{"connected" => true, "expired" => false, "set_at" => set_at, "expires_at" => expires_at} = answer
+          assert is_binary(set_at) and is_binary(expires_at)
+          refute Jason.encode!(answer) =~ "sk-ant-oat"
+        end)
+
+      refute log =~ "sk-ant-oat"
+      refute log =~ "good-code"
+      assert %{"connected" => true} = read!("claude")
+      refute Jason.encode!(read!("claude")) =~ "sk-ant-oat"
+      refute inspect(Infrastructure.events()) =~ "sk-ant-oat"
+
+      assert ok!("/claude/disconnect", %{}) == %{"connected" => false, "expired" => false, "set_at" => nil, "expires_at" => nil}
+      assert %{"connected" => false} = read!("claude")
+    end
+
+    test "a wrong code, an unknown login and a missing code are refused" do
+      %{"login_id" => login_id} = ok!("/claude/login", %{})
+      assert %{"error" => %{"code" => _code, "message" => "That code wasn't accepted." <> _rest}} = "/claude/login/#{login_id}/code" |> control(%{"code" => "wrong-code"}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_login"}} = "/claude/login/cl_unknown/code" |> control(%{"code" => "good-code"}) |> json_response(404)
+      assert %{"error" => %{"code" => _code}} = "/claude/login/cl_unknown/code" |> control(%{}) |> json_response(422)
+      assert %{"connected" => false} = read!("claude")
+
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure/claude/login", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+    end
+
+    test "the read route answers 405 to another method" do
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/infrastructure/claude", "{}")
+      assert conn.status == 405
+    end
+  end
+
   describe "the Mac app's fixtures" do
     test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
-      for name <- ["providers", "hosts", "environments", "image_pull_credential"] do
+      for name <- ["providers", "hosts", "environments", "image_pull_credential", "claude"] do
         assert File.read!(Path.join(@director_app, name <> ".json")) == File.read!(Path.join(@gallery, name <> ".json")), name
       end
 

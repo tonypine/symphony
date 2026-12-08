@@ -1,0 +1,6 @@
+
+[35C[2A[?25h[?25l[35D[2B[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[G[1A[1C[1A[38;5;231m✢[39m Finishing sign-i[21G…[23G[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[8A[1C[1A[38;5;231m✳[39m
+[1C[1A[38;5;231m✶[39m
+[1C[1A[38;5;211m✘[4GOAuth error: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.[39m
+
+[2G[38;5;153mPress[8G[1mEnter[22m to[17Gretry[39m

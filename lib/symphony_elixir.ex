@@ -97,6 +97,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.RemoteRuns.CloneFailures,
           # The pairing codes not yet used and the addresses that sent wrong ones, in memory.
           SymphonyElixir.Infrastructure.Pairing,
+          # Connect Claude's login, at most one, in memory: a restart ends it.
+          SymphonyElixir.Infrastructure.ClaudeLogin,
           SymphonyElixir.DirectorMoves,
           SymphonyElixir.Linear.Usage,
           SymphonyElixir.Linear.Webhook.Deliveries,

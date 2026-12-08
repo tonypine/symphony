@@ -45,7 +45,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
   """
 
-  alias SymphonyElixir.{ClaudeToken, Config, FirstTurnPrompt, Infrastructure, Messages, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.Dispatcher
 
@@ -88,7 +88,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     # that fails leaves them for the next run.
     messages = messages(issue, run_id, opts)
     prompt = Keyword.get_lazy(opts, :host_prompt, fn -> prompt(issue, Keyword.put(opts, :messages, messages)) end)
-    dispatch_opts = [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile), credentials: [ClaudeToken.credential_name()]] ++ subject_opts(issue, opts) ++ qa_opts(opts)
+
+    dispatch_opts =
+      [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile), credentials: [Infrastructure.claude_credential_name()]] ++ subject_opts(issue, opts) ++ qa_opts(opts)
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->

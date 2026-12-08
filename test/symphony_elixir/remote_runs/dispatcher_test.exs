@@ -4,10 +4,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Paths, Questions}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
+  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
@@ -43,12 +43,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     for platform <- RunnerTarball.platforms(), do: File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), platform)), "runner #{platform}")
     Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous_host_agent || [], :runner_dir, runners))
 
-    # Symphony has a Claude token for its runs on hosts, unless a test removes it.
-    File.mkdir_p!(Path.dirname(Paths.claude_token_file()))
-    File.write!(Paths.claude_token_file(), "sk-ant-oat01-fake\n")
+    # Claude is connected for Symphony's runs on hosts, unless a test disconnects it.
+    {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
 
     on_exit(fn ->
-      File.rm(Paths.claude_token_file())
       restore_app_env(:managed_clone_url_base, previous)
       restore_app_env(:host_agent, previous_host_agent)
       RunStore.clear()
@@ -176,34 +174,39 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/api/v1/runs/run-1/git"
     end
 
-    test "a run that names the Claude token is held with no token, before it touches a clone, and goes the next time the file is there" do
+    test "a run that names the Claude token is held while Claude is not connected or expired, before it touches a clone, and goes once connected" do
       host!("linux", 2, 0)
-      File.rm!(Paths.claude_token_file())
+      :ok = Infrastructure.disconnect_claude()
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
       credentials = ["CLAUDE_CODE_OAUTH_TOKEN"]
 
       log =
         capture_log(fn ->
           options = [run_id: "run-1", credentials: credentials]
-          assert Dispatcher.dispatch(@ticket, :implementation, options) == {:held, :no_claude_token}
-          assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, options) == {:held, :no_claude_token}
+          assert Dispatcher.dispatch(@ticket, :implementation, options) == {:held, :claude_not_connected}
+          held = Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, options)
+          assert held == {:held, :claude_not_connected}
         end)
 
-      assert Dispatcher.hold(@ticket) == :no_claude_token
+      assert Dispatcher.hold(@ticket) == :claude_not_connected
       assert Dispatcher.hold(@ticket, base_commit: nil) == nil
 
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
-               {"Symphony has no Claude token to hand to runs on hosts (claude_token in its state directory)", :no_claude_token}
+               {"Claude is not connected, so Symphony has no token to hand to runs on hosts", :claude_not_connected}
 
-      assert HostHold.describe(:no_claude_token) =~ "no Claude token"
+      assert HostHold.describe(:claude_not_connected) =~ "Claude is not connected"
       assert RunStore.get_run_spec("run-1") == nil
       refute log =~ "sk-ant"
 
-      # An empty file is no token either.
-      File.write!(Paths.claude_token_file(), " \n")
-      assert Dispatcher.hold(@ticket) == :no_claude_token
+      # A token past its year holds them too.
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      expire_claude_token!()
+      assert Dispatcher.hold(@ticket) == :claude_connection_expired
+      held = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials)
+      assert held == {:held, :claude_connection_expired}
+      assert HostHold.describe(:claude_connection_expired) =~ "expired"
 
-      File.write!(Paths.claude_token_file(), "sk-ant-oat01-fake\n")
+      {:ok, %{connected: true, expired: false}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
       assert Dispatcher.hold(@ticket) == nil
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials) == {:ok, "run-1"}
       assert %{credentials: ^credentials} = RunStore.get_run_spec("run-1")
@@ -1002,5 +1005,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
   defp git!(dir, args) do
     {_output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
+  end
+
+  defp expire_claude_token! do
+    past = DateTime.utc_now() |> DateTime.add(-1, :day) |> DateTime.to_iso8601()
+    secret = Store.read(fn -> Enum.find(Store.all(Secret), &(&1.name == "@symphony/CLAUDE_CODE_OAUTH_TOKEN")) end)
+    {:ok, _updated, []} = Store.write(fn -> with {:ok, updated} <- Store.update(Secret, secret.id, %{expires_at: past}, DateTime.utc_now()), do: {:ok, updated, []} end)
   end
 end

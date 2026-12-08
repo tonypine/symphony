@@ -8,6 +8,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
+      GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
@@ -20,6 +21,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
+      POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
+      POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
+      POST /api/v1/control/infrastructure/claude/disconnect            {} -> the Claude connection, not connected: the token is deleted
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -29,7 +33,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
   A machine's host (`kind: machine`) also carries `vm_settings_limits`: what its host VM's settings
   may be (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before it says what it has.
-  A pairing code is answered once, in the body, never in a URL or a log line.
+  A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
+  ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
+  Symphony has no record of.
   An add with `require_accepted_check: true` whose credential the driver refuses is `422`
   `credential_refused`, and nothing is kept. A refusal the module words for a person
   (`Infrastructure.refusal_message/1`: the driver's reason, what still uses an account) is the message.
@@ -57,7 +63,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       fields: ~w(name credentials zones require_accepted_check)
     }
   }
-  @not_found ~w(unknown_provider not_found unknown_owner)a
+  @not_found ~w(unknown_provider not_found unknown_owner unknown_login)a
 
   # Reads. A store error raises, as the other reads' do.
 
@@ -103,6 +109,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     state = Infrastructure.image_pull_credential_state()
     json(conn, %{set: state != :not_set, refused: state == :refused})
   end
+
+  @spec claude_connection(Conn.t(), map()) :: Conn.t()
+  def claude_connection(conn, _params), do: json(conn, Infrastructure.claude_connection())
 
   # Control
 
@@ -214,6 +223,30 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       # The runs it held (none set, or one refused) start without waiting for a poll.
       _cycle = Orchestrator.queue_changed()
       {:ok, %{set: true}}
+    end
+    |> answer(conn)
+  end
+
+  # Connect Claude (`SymphonyElixir.Infrastructure.ClaudeLogin`): the address, then the code; the
+  # token goes from Claude Code to the secret store and is in no answer.
+  @spec start_claude_login(Conn.t(), map()) :: Conn.t()
+  def start_claude_login(conn, _params), do: answer(Infrastructure.start_claude_login(), conn)
+
+  @spec submit_claude_login_code(Conn.t(), map()) :: Conn.t()
+  def submit_claude_login_code(conn, %{"id" => id} = params) do
+    with {:ok, code} <- field(params, "code"),
+         {:ok, connection} <- Infrastructure.submit_claude_login_code(id, code) do
+      # The runs held for want of a Claude token start without waiting for a poll.
+      _cycle = Orchestrator.queue_changed()
+      {:ok, connection}
+    end
+    |> answer(conn)
+  end
+
+  @spec disconnect_claude(Conn.t(), map()) :: Conn.t()
+  def disconnect_claude(conn, _params) do
+    with :ok <- Infrastructure.disconnect_claude() do
+      {:ok, Infrastructure.claude_connection()}
     end
     |> answer(conn)
   end

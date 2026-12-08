@@ -6521,7 +6521,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
-  defp uncounted_exit?({:host_held, :no_claude_token}), do: true
+  defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
 
