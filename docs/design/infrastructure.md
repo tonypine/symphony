@@ -300,9 +300,14 @@ version (`SymphonyElixir.ClaudeCode.Release`), `run.start` carries `claude_code`
 (`downloads.claude.ai/claude-code-releases/<version>/<platform>/claude`, the SHA-256 Anthropic publishes
 in that version's `manifest.json`), checks it and caches it by version beside the runners
 (`claude-code-<version>`), on the runner's `PATH` after the runner's own `bin`. Every download stops after
-60 s without a byte (`host_agent/internal/download`). A version the host could not fetch is reported in
-`capacity.claude_code_unavailable` at once, and Symphony holds the ticket (`No Claude Code`) until the
-agent restarts, never a retry loop. After each start the agent drops the trees, Claude Code versions and
+60 s without a byte, and so does an image pull without progress (`host_agent/internal/download`). A version the host could not fetch is reported in
+The agent fetches the pinned version ahead of its runs, at startup and whenever a report's answer
+names another pin (`claude_code`), and reports how it stands at once (`capacity.claude_code`:
+`fetching`, `ready`, `retrying` with the error and `next_attempt_at`, or `mismatch`); a failed fetch is
+retried from 30 s, doubling up to 10 min, and a checksum mismatch is not retried until another version
+is pinned. Symphony holds a run until its host reports the pinned version `ready` (`No Claude Code`,
+with what the host said; `Claude Code checksum mismatch`), and the hold lifts at the report that says
+it is. After each start the agent drops the trees, Claude Code versions and
 run images no sandbox's latest run names. Symphony holds a dispatch while it has no tarball of its build
 for the host's platform (`No runner build`): a release carries all three, a dev build those
 `scripts/build-runner.sh` put in `_build/runner-dist`. On Linux a sandbox is a Docker container
@@ -312,8 +317,9 @@ and linux/arm64 by `.github/workflows/run-image.yml` on any branch push whose tr
 yet). The package `ghcr.io/tonypine/symphony-run` is private: the person sets one pull credential in the
 Mac app (Settings › Infrastructure › Run image, write-only), Symphony keeps it in its secret store, and a
 host without the image asks for it only for the run that needs the pull
-(`GET /agent/image_pull_credential?run_id=`), logs in with a throwaway `DOCKER_CONFIG` and removes it
-after the pull. Without the image and without a credential the dispatch holds (`No image pull
+(`GET /agent/image_pull_credential?run_id=`), and pulls through the Docker Engine API
+(`POST /images/create` on the daemon's socket) with the credential in the `X-Registry-Auth` header
+only, nothing written to disk. Without the image and without a credential the dispatch holds (`No image pull
 credential`). The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
