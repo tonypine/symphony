@@ -60,6 +60,8 @@ func TestTheStepsFollowTheAgentFromInstallToTheHostVMReporting(t *testing.T) {
 			"agent:working:" + AgentStarting + " enrolled:pending size:pending image:pending created:pending booting:pending reporting:pending"},
 		{"installed, not answering", Local{AgentInstalled: true, AgentSilent: true}, nil,
 			"agent:failed:" + AgentNotAnswering + " enrolled:pending size:pending image:pending created:pending booting:pending reporting:pending"},
+		{"installed, silent past the bound", Local{AgentInstalled: true, AgentSilent: true, AgentStuck: true}, nil,
+			"agent:failed:" + AgentNotRunning + " enrolled:pending size:pending image:pending created:pending booting:pending reporting:pending"},
 		{"stopped answering", Local{AgentInstalled: true, AgentSilent: true}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}, VM: status.VM{Exists: true, State: "Running"}},
 			"agent:failed:" + AgentNotAnswering + " enrolled:done size:done image:done created:done booting:working reporting:pending"},
 		{"a VM made for another pairing", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}, VM: status.VM{Exists: true, State: status.ForeignVM}},

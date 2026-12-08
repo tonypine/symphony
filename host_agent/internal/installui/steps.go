@@ -67,6 +67,9 @@ type Local struct {
 	AgentInstalled bool
 	// AgentSilent: the installed agent has not answered for a while.
 	AgentSilent bool
+	// AgentStuck: the installed agent has been silent so long that its service is not just
+	// starting.
+	AgentStuck bool
 	// AgentOutdated: the agent's build is not the one Symphony serves, or it is too old to say.
 	AgentOutdated bool
 	// Updating: the install runs over an agent that was out of date.
@@ -87,6 +90,7 @@ const SizeAsking = "Asking Symphony"
 const (
 	AgentStarting     = "Starting"
 	AgentNotAnswering = "Not answering. Restart Windows if it stays so."
+	AgentNotRunning   = "The agent is installed but not running or not answering."
 	AgentOutOfDate    = "Agent out of date"
 	AgentUpdating     = "Updating"
 )
@@ -129,6 +133,9 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	case agent == nil && local.InstallError != "":
 		set(StepAgent, Failed, local.InstallError)
 		return steps
+	case agent == nil && local.AgentInstalled && local.AgentStuck:
+		set(StepAgent, Failed, AgentNotRunning)
+		return steps
 	case agent == nil && local.AgentInstalled && local.AgentSilent:
 		set(StepAgent, Failed, AgentNotAnswering)
 		return steps
@@ -141,7 +148,10 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	set(StepAgent, Done, "")
 	// An agent that stopped answering is shown with its last answer, its own step failed.
 	defer func() {
-		if local.AgentSilent {
+		switch {
+		case local.AgentStuck:
+			set(StepAgent, Failed, AgentNotRunning)
+		case local.AgentSilent:
 			set(StepAgent, Failed, AgentNotAnswering)
 		}
 	}()

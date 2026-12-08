@@ -40,6 +40,8 @@ type Flow struct {
 	// AfterInstall runs after an install that finished: the tray icon, as the person.
 	AfterInstall func()
 	Every        time.Duration
+	// Now is the clock; nil reads as time.Now.
+	Now func() time.Time
 	// Changed is called, from any goroutine, when View changes.
 	Changed func()
 
@@ -50,6 +52,9 @@ type Flow struct {
 	agent *status.Snapshot
 	// misses counts the reads in a row the installed agent did not answer.
 	misses int
+	// silentSince is when the window first saw the installed agent silent, since it last answered;
+	// zero while it answers.
+	silentSince time.Time
 	// served is ServedDigest's last answer; empty until it answered.
 	served      string
 	code        string
@@ -61,6 +66,12 @@ type Flow struct {
 // does not answer.
 const silentAfter = 10
 
+// stuckAfter is how long an installed agent may stay silent before the window offers the install
+// again. A service that is starting or restarting answers within seconds (the install itself waits
+// up to 30 s for the agent's status), so a silence this long is a service that is stopped or
+// broken, not one that is starting.
+const stuckAfter = 30 * time.Second
+
 // Action is the window's main button.
 type Action string
 
@@ -71,6 +82,8 @@ const (
 	ActionJoin    Action = "Join"
 	ActionRetry   Action = "Retry"
 	ActionUpdate  Action = "Update"
+	// ActionInstallAgain: the agent is installed but has not answered for stuckAfter.
+	ActionInstallAgain Action = "Install again"
 )
 
 // View is what the window shows now.
@@ -94,40 +107,56 @@ type View struct {
 // waits for one.
 func (f *Flow) Run(ctx context.Context) {
 	for {
-		f.askServed(ctx)
-		agent, err := f.Agent.Snapshot(ctx)
-		if err == nil && agent == nil {
-			err = errors.New("the agent answered nothing")
-		}
-		installed := err == nil || (f.AgentInstalled != nil && f.AgentInstalled())
-		f.mu.Lock()
-		f.checked = true
-		f.local.AgentInstalled = installed
-		switch {
-		case err == nil:
-			f.agent, f.misses = agent, 0
-		case !f.local.AgentInstalled:
-			f.agent, f.misses = nil, 0
-		default:
-			f.misses++
-		}
-		f.local.AgentSilent = f.misses >= silentAfter
-		f.local.AgentOutdated = f.outdated()
-		pair := err == nil && !f.local.AgentOutdated && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
-		if pair {
-			f.local.Pairing = true
-		}
-		code := f.code
-		f.mu.Unlock()
-		f.changed()
-		if pair {
-			go f.pair(ctx, code)
-		}
+		f.read(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(f.Every):
 		}
+	}
+}
+
+func (f *Flow) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+// read is one look at the agent.
+func (f *Flow) read(ctx context.Context) {
+	f.askServed(ctx)
+	agent, err := f.Agent.Snapshot(ctx)
+	if err == nil && agent == nil {
+		err = errors.New("the agent answered nothing")
+	}
+	installed := err == nil || (f.AgentInstalled != nil && f.AgentInstalled())
+	f.mu.Lock()
+	f.checked = true
+	f.local.AgentInstalled = installed
+	switch {
+	case err == nil:
+		f.agent, f.misses, f.silentSince = agent, 0, time.Time{}
+	case !f.local.AgentInstalled:
+		f.agent, f.misses, f.silentSince = nil, 0, time.Time{}
+	default:
+		f.misses++
+		if f.silentSince.IsZero() {
+			f.silentSince = f.now()
+		}
+	}
+	f.local.AgentSilent = f.misses >= silentAfter
+	f.local.AgentStuck = !f.silentSince.IsZero() && f.now().Sub(f.silentSince) >= stuckAfter
+	f.local.AgentOutdated = f.outdated()
+	pair := err == nil && !f.local.AgentOutdated && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
+	if pair {
+		f.local.Pairing = true
+	}
+	code := f.code
+	f.mu.Unlock()
+	f.changed()
+	if pair {
+		go f.pair(ctx, code)
 	}
 }
 
@@ -179,7 +208,7 @@ func (f *Flow) Submit(ctx context.Context, text string) {
 		f.codeProblem = ""
 	}
 	f.local.PairError = ""
-	install := f.agent == nil || f.local.AgentOutdated
+	install := f.agent == nil || f.local.AgentOutdated || f.local.AgentStuck
 	if install {
 		f.local = Local{Installing: true, Updating: f.agent != nil}
 	} else if f.agent.WaitingForPairing {
@@ -224,7 +253,10 @@ func (f *Flow) install(ctx context.Context) {
 		f.local.AgentInstalled = true
 	}
 	if agent != nil {
-		f.agent, f.misses = agent, 0
+		f.agent, f.misses, f.silentSince = agent, 0, time.Time{}
+	} else if err == nil {
+		// The install put the agent in place: its silence starts over.
+		f.misses, f.silentSince = 0, time.Time{}
 	}
 	f.local.AgentOutdated = f.outdated()
 	pair := !f.local.AgentOutdated && agent != nil && agent.WaitingForPairing && f.code != ""
@@ -272,6 +304,8 @@ func (f *Flow) view() View {
 		view.Action, view.CodeOpen = ActionRetry, true
 	case f.agent == nil && !f.local.AgentInstalled:
 		view.Action, view.CodeOpen = ActionInstall, true
+	case f.local.AgentStuck:
+		view.Action = ActionInstallAgain
 	case f.agent == nil || f.local.AgentSilent:
 		// Installed and not answering: its service is starting; nothing to do but wait.
 	case f.local.AgentOutdated:

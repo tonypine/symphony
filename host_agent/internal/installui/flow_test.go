@@ -463,3 +463,81 @@ func TestAnUpdateNeedsNoCode(t *testing.T) {
 		t.Fatalf("installs %d, codes %v, view %+v", *installs, agent.codes, view)
 	}
 }
+
+// manualClock is a clock the test moves.
+type manualClock struct{ now time.Time }
+
+func (c *manualClock) Now() time.Time { return c.now }
+
+// silentFlow is a flow over an installed agent that does not answer, on a clock the test moves;
+// reads are taken one at a time with flow.read.
+func silentFlow() (*Flow, *fakeAgent, *manualClock, *int) {
+	agent := &fakeAgent{}
+	flow, installs := flowFor(agent, nil)
+	flow.AgentInstalled = func() bool { return true }
+	clock := &manualClock{now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	flow.Now = clock.Now
+	return flow, agent, clock, installs
+}
+
+func readSilent(flow *Flow, clock *manualClock, reads int) {
+	for i := 0; i < reads; i++ {
+		flow.read(context.Background())
+		clock.now = clock.now.Add(time.Second)
+	}
+}
+
+func TestASilentAgentWithinTheBoundIsWaitedFor(t *testing.T) {
+	flow, _, clock, _ := silentFlow()
+	readSilent(flow, clock, 20)
+	view := flow.View()
+	if view.Action != ActionNone || view.Steps[0].Detail != AgentNotAnswering {
+		t.Fatalf("view %+v", view)
+	}
+}
+
+func TestASilentAgentPastTheBoundOffersTheInstallAgain(t *testing.T) {
+	flow, _, clock, _ := silentFlow()
+	readSilent(flow, clock, 31)
+	view := flow.View()
+	if view.Action != ActionInstallAgain || view.CodeOpen || view.Steps[0].State != Failed || view.Steps[0].Detail != AgentNotRunning {
+		t.Fatalf("view %+v", view)
+	}
+}
+
+func TestAnAgentThatAnswersAgainBringsTheNormalViewBack(t *testing.T) {
+	flow, agent, clock, _ := silentFlow()
+	readSilent(flow, clock, 31)
+	agent.mu.Lock()
+	agent.installed, agent.paired = true, true
+	agent.mu.Unlock()
+	flow.read(context.Background())
+	view := flow.View()
+	if view.Action != ActionNone || !view.Joined {
+		t.Fatalf("view %+v", view)
+	}
+	// A new silence starts its bound over.
+	agent.mu.Lock()
+	agent.installed = false
+	agent.mu.Unlock()
+	readSilent(flow, clock, 20)
+	if view := flow.View(); view.Action != ActionNone {
+		t.Fatalf("view %+v", view)
+	}
+}
+
+func TestTheInstallAgainRunsTheInstall(t *testing.T) {
+	flow, agent, clock, installs := silentFlow()
+	readSilent(flow, clock, 31)
+	ctx := context.Background()
+	flow.Submit(ctx, "")
+	view := waitFor(t, flow, "the install ran and the agent answers", func(v View) bool { return v.Action != ActionInstallAgain && v.CanClose && v.Steps[0].State == Done })
+	if *installs != 1 || view.Steps[0].Detail != "" {
+		t.Fatalf("installs %d, view %+v", *installs, view)
+	}
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if !agent.installed {
+		t.Fatal("the agent was not put in place")
+	}
+}
