@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://symphony.local/repo-manifest/v5",
+  "$id": "https://symphony.local/repo-manifest/v6",
   "title": "Symphony repo manifest",
   "description": "What one repository ships, what production needs, and how Symphony checks a change to it. Lives at .symphony/manifest.yml. Written by the setup turn, reviewed as a pull request. The repository's internal structure (packages, modules, their dependencies) is not written here: Symphony reads it from the facts pack.",
   "type": "object",
@@ -11,7 +11,7 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 5
+      "const": 6
     },
     "status": {
       "enum": [
@@ -41,9 +41,6 @@
     },
     "toolchain": {
       "$ref": "#/$defs/toolchain"
-    },
-    "qa": {
-      "$ref": "#/$defs/qa"
     },
     "actions": {
       "type": "array",
@@ -429,11 +426,12 @@
               "generated",
               "tests",
               "app",
+              "e2e",
               "unmapped",
               "none"
             ]
           },
-          "description": "Every box the check covers. app: needs the app running. unmapped: listed under unmapped. none: not a code check."
+          "description": "Every box the check covers. app: needs the app running. e2e: a product's end-to-end suite runs the same tests. unmapped: listed under unmapped. none: not a code check."
         },
         "shards": {
           "type": "integer",
@@ -520,6 +518,18 @@
         },
         "source": {
           "$ref": "#/$defs/source"
+        },
+        "app": {
+          "$ref": "#/$defs/app"
+        },
+        "ui": {
+          "$ref": "#/$defs/ui"
+        },
+        "catalog": {
+          "$ref": "#/$defs/catalog"
+        },
+        "e2e": {
+          "$ref": "#/$defs/e2e"
         }
       },
       "allOf": [
@@ -549,6 +559,33 @@
             "required": [
               "roles"
             ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "platform"
+              ],
+              "properties": {
+                "platform": {
+                  "const": "web"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ui": {
+                "properties": {
+                  "target": {
+                    "properties": {
+                      "test_id_attribute": false
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       ]
@@ -712,63 +749,6 @@
         }
       }
     },
-    "qa": {
-      "type": "object",
-      "required": [
-        "host",
-        "start",
-        "ready"
-      ],
-      "additionalProperties": false,
-      "description": "The whole app running, for QA and end-to-end checks. Its services are the ones required by stage qa.",
-      "properties": {
-        "host": {
-          "enum": [
-            "linux",
-            "macos"
-          ]
-        },
-        "prepare": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/step"
-          },
-          "description": "Before start: env files, migrations, seed."
-        },
-        "start": {
-          "allOf": [
-            {
-              "$ref": "#/$defs/step"
-            }
-          ],
-          "description": "Brings the app up."
-        },
-        "foreground": {
-          "type": "boolean",
-          "description": "true when start keeps running instead of returning; Symphony runs it in the background."
-        },
-        "ready": {
-          "type": "string",
-          "description": "A URL that answers 2xx, or a command that exits 0, once the app is up."
-        },
-        "secrets": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "stop": {
-          "$ref": "#/$defs/step"
-        },
-        "requires": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
-        }
-      }
-    },
     "wider": {
       "type": "object",
       "required": [
@@ -788,6 +768,237 @@
               "$ref": "#/$defs/globs"
             }
           ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The product's app environment running, for QA and its end-to-end suite: how it is prepared, started and known to be up, in the run's sandbox (or, for a desktop app, its host's desktop session).",
+      "properties": {
+        "host": {
+          "enum": [
+            "linux",
+            "macos"
+          ],
+          "description": "The host class the environment starts on, when not the toolchain's."
+        },
+        "prepare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Before start: env files, migrations, seed."
+        },
+        "start": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/step"
+            }
+          ],
+          "description": "Brings the environment up. A desktop app with none is launched by its UI adapter (ui.target)."
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "true when start keeps running instead of returning; Symphony runs it in the background."
+        },
+        "ready": {
+          "type": "string",
+          "description": "A URL that answers 2xx, or a command that exits 0, once the environment is up."
+        },
+        "stop": {
+          "$ref": "#/$defs/step"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables the app gets: stand-ins and fixtures, never a secret's value."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names the app gets from the secret store."
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of services (services[].name) started first, in the same environment."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Other products (products[].name) whose app environment starts first, in the same environment."
+        },
+        "builds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "run"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              },
+              "artifact": {
+                "type": "string",
+                "description": "What the build leaves, relative to the repository root."
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              }
+            }
+          },
+          "description": "Other builds of the app a QA pass may ask for by name, such as a signed release pair and its update feed."
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "start"
+            ]
+          },
+          "then": {
+            "required": [
+              "ready"
+            ]
+          }
+        }
+      ]
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How Symphony's QA tools drive the product: the UI adapter and what it opens.",
+      "properties": {
+        "adapter": {
+          "enum": [
+            "web-playwright",
+            "macos-appium",
+            "android-appium"
+          ],
+          "description": "Left out: the platform's default (web: web-playwright, macos: macos-appium, android: android-appium)."
+        },
+        "version": {
+          "type": "string",
+          "description": "The adapter's pinned version, when not the one Symphony ships."
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "base_url": {
+              "type": "string",
+              "description": "web: the URL the app answers on."
+            },
+            "bundle_id": {
+              "type": "string",
+              "description": "macos and ios: the app's bundle identifier."
+            },
+            "app_package": {
+              "type": "string",
+              "description": "android: the application ID."
+            },
+            "test_id_attribute": {
+              "type": "string",
+              "minLength": 1,
+              "description": "web only: the attribute the markup names its test ids with, as the project uses it (a Playwright config's testIdAttribute, else the most used of data-testid, data-cy, data-test, data-qa). Left out: data-testid. macOS reads accessibilityIdentifier and Android resource-id, so the key is invalid there."
+            }
+          }
+        }
+      }
+    },
+    "catalog": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "Where QA opens one component in one state: a Storybook, a gallery app, or a URL.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "storybook",
+            "gallery",
+            "url"
+          ]
+        },
+        "product": {
+          "type": "string",
+          "description": "The product (products[].name) that draws the catalog, when not this one."
+        },
+        "url_template": {
+          "type": "string",
+          "description": "storybook and url: the URL of one component in one state, with {component} and {state}."
+        },
+        "launch_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "gallery: the launch arguments that open one component in one state, with {component} and {state}."
+        }
+      }
+    },
+    "e2e": {
+      "type": "object",
+      "required": [
+        "tool",
+        "run"
+      ],
+      "additionalProperties": false,
+      "description": "The product's end-to-end suite: one suite, run whole when a change touches the product. Which tests it runs is the tool's own business (-only-testing, --grep), never the manifest's.",
+      "properties": {
+        "tool": {
+          "enum": [
+            "xcuitest",
+            "playwright",
+            "cypress",
+            "espresso",
+            "maestro",
+            "other"
+          ]
+        },
+        "run": {
+          "type": "string",
+          "description": "The line that runs the suite, from the product's path."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "desktop",
+              "emulator"
+            ]
+          },
+          "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
         },
         "source": {
           "$ref": "#/$defs/source"

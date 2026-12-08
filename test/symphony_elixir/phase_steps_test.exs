@@ -19,7 +19,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   @clean Map.merge(@changed, %{head: "1111111122222222", clean: true})
   # A manifest whose one check applies to `@changed`: a Rework run's list with it.
   @format_only %RepoManifest{
-    version: 5,
+    version: 6,
     toolchains: [%Toolchain{host: :linux, format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}]}]
   }
 
@@ -409,7 +409,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
     # Elixir checks at the root and Go checks in `tools/`, each with a changed file, a slow lint
     # check, an Elixir test runner and an install command; no generated check and no wider run.
     @box_manifest %RepoManifest{
-      version: 5,
+      version: 6,
       toolchains: [
         %Toolchain{
           host: :linux,

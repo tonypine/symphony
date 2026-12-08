@@ -58,7 +58,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
     assert decoded["session"] == %{"resume_id" => nil}
     assert decoded["host_id"] == "host-1"
-    assert decoded["manifest"]["version"] == 5
+    assert decoded["manifest"]["version"] == 6
     assert decoded["api_url"] == "https://symphony.test/api/v1/runs/run-1"
     assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"}
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]

@@ -1,6 +1,6 @@
-# Repo manifest: design (v5)
+# Repo manifest: design (v6)
 
-Status: draft, 2026-12-04. The schema lives at `priv/manifest.schema.json` (repository root), not in this folder. Dry runs in `dry-runs/`, grading in `dry-runs/grading-v*.md`.
+Status: draft, 2026-12-04; v6 2026-12-08. The schema lives at `priv/manifest.schema.json` (repository root), not in this folder; the v5 schema stays beside it as `priv/manifest.v5.schema.json`, to check a v5 manifest before Symphony upgrades it. Dry runs in `dry-runs/`, grading in `dry-runs/grading-v*.md`.
 
 ## What it is
 
@@ -9,6 +9,7 @@ Status: draft, 2026-12-04. The schema lives at `priv/manifest.schema.json` (repo
 | Need | Manifest section | Written by |
 |---|---|---|
 | 1. What ships, for infrastructure | `products`: kind, platform or roles, the module it is built from, build, artifact | agent |
+| 1b. Running and testing what ships | `products[]`: `app` (the app running), `ui` (how QA drives it), `catalog` (its component catalog), `e2e` (its one end-to-end suite) | agent |
 | 2. What production is made of | `services`: postgres, redis…, with version and the stages that need them | agent |
 | 3. Running a change: structure, dependencies and tooling, mapped to Symphony's tool adapters | `toolchain`: runtimes, install, and the checks of each box (format, lint, types, generated, tests), scoped by globs | agent; structure and dependencies from the facts pack |
 | 4. A UI drawing the repository's outline | nothing: drawn from products, services and the facts pack's modules and dependencies | derived |
@@ -16,7 +17,39 @@ Status: draft, 2026-12-04. The schema lives at `priv/manifest.schema.json` (repo
 The repository's internal structure (packages, Gradle modules, Mix apps, and their
 dependencies) is the facts pack's. The manifest never restates it: products name the module
 they are built from, and checks reach modules through `{module}`, `{module_dir}` and
-`dependents`. Also: `qa` (the whole app running), `actions`, `ci` and `unmapped`.
+`dependents`. Also: `actions`, `ci` and `unmapped`.
+
+### Products: app, ui, catalog, e2e (v6)
+
+v5 had one top-level `qa`, the whole app running. v6 keeps how a product runs and is tested on
+the product itself:
+
+- `app`: how the product's app environment is prepared, started and known to be up (`prepare`,
+  `start`, `foreground`, `ready`, `stop`), with its `env` (stand-ins and fixtures, never a
+  secret's value), `secrets` (names), `services`, `host`, `requires`, the other products whose app
+  it `needs` started first (Symphony starts them in that order and refuses a cycle), and other
+  `builds` a QA pass may ask for by name (a signed release pair, an update feed).
+- `ui`: the UI adapter QA's tools drive it with (`web-playwright`, `macos-appium`,
+  `android-appium`; left out, the platform's default), its pinned `version`, and what it opens
+  (`target`: `base_url`, `bundle_id`, `app_package`). A web product's `target.test_id_attribute`
+  names the attribute its markup gives test ids with (left out: `data-testid`); macOS reads
+  `accessibilityIdentifier` and Android `resource-id`, so the key is invalid there.
+- `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
+  `url`; the catalog's `product`, a `url_template` or `launch_args`).
+- `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
+  `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
+  product's `path`, and what it needs (`desktop`: a desktop job on a macOS host; `emulator`). One
+  map, never a list. The End-to-end tests step of a coding run runs the whole suite of every
+  product a change touches (every product with one when the manifest changes); which tests run is
+  the tool's business (`-only-testing`, `--grep`), never the manifest's.
+
+**Upgrade from v5.** Symphony reads a v5 manifest as it is (checked against the v5 schema), then
+upgrades it in memory, writing nothing to the repository: `qa` becomes the `app` of the first
+`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the window
+tests the same commit declares in `macos/Tests/window-tests.json` become one `xcuitest` suite
+(`needs: [desktop]`) on the first `macos` frontend product, its `run` the first test's
+`xcodebuild test` line with every test's `-only-testing` target, the tests marked `off` left out
+and their `covers` dropped.
 
 A setup turn writes it; a person reviews it as a pull request; later the repo's settings show
 it.
@@ -80,7 +113,7 @@ folders to projects. v5 has one toolchain for the whole repository:
 Run after every round, cheapest first. A layer runs only when the one before passed. Each
 failure is a finding with the manifest path, what is wrong and the evidence.
 
-1. **Schema.** `validate.py`: YAML parses and matches the schema, `priv/manifest.schema.json` at the repository root (moved there: Symphony validates manifests against it).
+1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it).
 2. **Cross-check against the facts.** Mechanical:
    - every product's `path` is a facts module; every glob in `files` and `test_files` matches a file; product names in `services` and `ci` exist;
    - every `unclassified` entry is resolved;
@@ -115,15 +148,17 @@ In `tools/`, run with `uv run`:
 | `facts.py <repo> <out.json>` | Writes the facts pack |
 | `crosscheck.py <repo> <manifest> <facts>` | Layer 2 |
 | `probe.py <repo> <manifest> <facts> <workdir> [--reuse] [--only PATH] [--full]` | Layer 3, in a clone of HEAD. Provides `workspace.runtimes` through `mise exec`, starts `tests` services with Docker when it runs, skips what needs a missing secret, host or Docker |
-| `check.py <repo> <manifest> <facts> [--probe <workdir>]` | Layers 1 to 3 in order, stopping at the first that fails |
+| `check.py <repo> <manifest> <facts> [--probe <workdir>]` | Layers 1 to 3 in order, stopping at the first that fails; then warnings that never fail it: a declared `ui.target.test_id_attribute` that appears nowhere in its product's source |
 
 A probe failure means "fails on main", which is not always a manifest mistake: Symphony's own
 probe found a real Hex advisory (`mix hex.audit`) and a gallery that draws differently twice.
 Before a failure goes to the agent as a finding, the real Symphony compares it with CI's latest
 result for that check on main; a check that is also red there goes to the person, not the agent.
 
-Not yet in the probe: detecting a command that ignores `{files}`, `wider` runs, and the `app`
-environment (that is QA's layer).
+Not yet in the probe: detecting a command that ignores `{files}`, `wider` runs, and a product's
+`app` and `e2e` (QA's and the End-to-end tests step's layer). The cross-check covers their commands
+(`products[].app` prepare, start, stop and builds; `products[].e2e` from the product's path) and
+`products[].app.requires`.
 
 ## 3. Model
 
@@ -145,7 +180,7 @@ not judgment): worth one more Haiku round once the pack exists.
 - 3 runs per model per repo; report the mean and the worst run, since a scan is run once per
   repo and the worst run is the one a person gets.
 
-## 5. Not in v5
+## 5. Not in v6
 
 From the v3 reports, left for later: test tags and `--only` subsets, a suite-wide coverage
 threshold, compound CI triggers (label and paths and fork trust), checks that need services

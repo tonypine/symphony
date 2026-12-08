@@ -316,9 +316,9 @@ the runner only through the environment the agent starts `launchctl` with, never
 file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user), its
 group and its home. A command that needs the desktop is a **desktop job**: the runner posts
 `{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
-(`SymphonyElixir.Runner.DesktopJobs`: the runner does this for the Window tests step, by its kind, when
-the socket exists; nothing in the manifest marks it). A window test is XCUITest, and the agent runs
-only that: `/usr/bin/xcodebuild test -project <project>` with the options a window test passes
+(`SymphonyElixir.Runner.DesktopJobs`: the runner does this in the End-to-end tests step for each
+product suite the manifest marks `needs: [desktop]`, when the socket exists). A desktop suite is
+XCUITest, and the agent runs only that: `/usr/bin/xcodebuild test -project <project>` with the options an XCUITest suite passes
 (`-scheme`, `-destination`, `-configuration`, `-testPlan`, `-only-testing`, `-skip-testing`, `-quiet`),
 the project in the sandbox's repo (relative to the job's folder, links followed). No shell, no
 interpreter, no other xcodebuild action, workspace, test bundle, result bundle or build setting:
@@ -341,7 +341,7 @@ run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphon
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
 a QA pass on that host holds it for its whole pass (`SymphonyElixir.QaDriver.Remote.hold_desktop/2`),
 and launches its app and driver in `symphony-desktop`'s session (`launchctl asuser`, then
-`sudo -u symphony-desktop`) from the QA user's SSH. Window tests run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
+`sudo -u symphony-desktop`) from the QA user's SSH. Desktop suites run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated

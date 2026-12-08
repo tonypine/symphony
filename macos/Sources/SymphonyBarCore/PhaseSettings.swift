@@ -407,9 +407,9 @@ public struct PhaseSteps: Equatable {
 public enum PhaseDefaults {
     public static func steps(for kind: PhaseKind) -> [PhaseStep] { [] }
 
-    /// The machine step command Symphony runs itself for the Window tests step: the window tests the change selects, in
-    /// the QA VM (`Config.Schema.Phases.window_tests_command/0`).
-    public static let windowTestsCommand = "symphony:window_tests"
+    /// The machine step command Symphony runs itself for the End-to-end tests step: the end-to-end suite of each
+    /// product the change touches (`Config.Schema.Phases.e2e_tests_command/0`).
+    public static let e2eTestsCommand = "symphony:e2e_tests"
 
     /// The machine step command Symphony runs itself for the step that guards the handoff of a ticket with a plan: it
     /// fails while a check of the plan that a test or an attachment proves is open, and passes at once for a ticket with

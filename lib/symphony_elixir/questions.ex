@@ -608,7 +608,7 @@ defmodule SymphonyElixir.Questions do
   @doc """
   Whether the Director's Unblock answers `question`, known by its Unblock option. A question a
   step asked (`step`, `SymphonyElixir.PhaseSteps`) never is, whatever its options are called: its
-  answer resumes that step (TP-1569), so the Window tests step's "Run it again" is not a dispatch
+  answer resumes that step (TP-1569), so the End-to-end tests step's "Run it again" is not a dispatch
   loop's.
   """
   @spec held_question?(question()) :: boolean()

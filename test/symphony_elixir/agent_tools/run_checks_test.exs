@@ -16,7 +16,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
   # Symphony's own checks, as its manifest names them; the slow Swift build is left out of the tool.
   @manifest %RepoManifest{
-    version: 5,
+    version: 6,
     toolchains: [
       %Toolchain{
         host: :linux,
@@ -205,7 +205,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert refused.(session(ctx, command_security: %{worker_host: "w1"})) == "unsupported_for_ssh_worker"
     assert refused.(session(ctx, workspace: nil)) == "no_workspace"
     assert refused.(session(ctx, manifest: nil)) == "no_manifest"
-    assert refused.(session(ctx, manifest: %RepoManifest{version: 5, toolchains: []})) == "no_manifest"
+    assert refused.(session(ctx, manifest: %RepoManifest{version: 6, toolchains: []})) == "no_manifest"
     assert {:error, {:run_checks, %{"reason" => "no_workspace"}}} = RunChecks.run(%{})
 
     capture_log(fn -> assert refused.(session(ctx, issue: %Issue{id: "no-record"})) == "no_repo" end)

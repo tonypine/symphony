@@ -13,7 +13,7 @@ defmodule SymphonyElixir.StepList.Step do
   slow format and lint checks, `:generated`, `:tests`, `:wider`)
   and, for the tests, to a tier (`tier`, `SymphonyElixir.TestRunner.tier/0`), and runs the
   manifest's commands for it. A machine step with no box is one of Symphony's own (`prepare`,
-  `findings`, `window_tests`, `failed_check`, `plan_checks`).
+  `findings`, `e2e_tests`, `failed_check`, `plan_checks`).
   """
 
   @enforce_keys [:id, :title, :mode]

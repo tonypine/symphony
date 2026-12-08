@@ -5,32 +5,26 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, WindowTests}
+  alias SymphonyElixir.PhaseSteps.FailedCheck
+  alias SymphonyElixir.RepoManifest.Product
 
-  # A repository whose manifest declares a desktop app, so its coding runs have the Window tests step.
-  @desktop_app %RepoManifest{version: 5, raw: %{"products" => [%{"name" => "App", "kind" => "frontend", "platform" => "macos"}]}}
+  # A repository whose desktop app declares an end-to-end suite, so its coding runs have the End-to-end tests step.
+  @desktop_app %RepoManifest{
+    version: 6,
+    products: [
+      %Product{
+        name: "App",
+        kind: :frontend,
+        platform: :macos,
+        path: "macos",
+        e2e: %Product.E2e{tool: "xcuitest", run: "xcodebuild test", needs: [:desktop]}
+      }
+    ]
+  }
   @repo_key "default"
   @issue_id "issue-failed-check"
   @pr_url "https://github.com/acme/app/pull/42"
   @head "0123456789abcdef0123456789abcdef01234567"
-
-  @manifest %{
-    "tests" => [
-      %{
-        "script" => "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
-        "title" => "scrolling test",
-        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaScrollTests",
-        "covers" => ["priv/qa_driver/**"]
-      },
-      %{
-        "script" => "macos/UITests/SymphonyWindowTests/QaKeyTests.swift",
-        "title" => "key test",
-        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaKeyTests",
-        "covers" => ["priv/qa_driver/**"],
-        "off" => "it fails on main there"
-      }
-    ]
-  }
 
   # A workflow file as YAML reads it, shaped as the repository's backend-ci: a summary job that
   # waits on the others and runs only shell lines, and jobs that check the repository out.
@@ -55,15 +49,12 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     :ok
   end
 
-  defp entries, do: @manifest |> Jason.encode!() |> WindowTests.parse() |> elem(1)
-
   defp changes(extra \\ %{}) do
     Map.merge(
       %{
         changed: ["lib/app/thing.ex"],
         existing: ["lib/app/thing.ex", "test/app/new_test.exs"],
         tests: ["test/app/thing_test.exs", "test/app/other_test.exs"],
-        window_tests: {:ok, entries()},
         workflows: [%{"on" => "push"}, @workflow]
       },
       extra
@@ -109,6 +100,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
         run_id: "run-failed-check",
         workspace: "/tmp/workspace",
         base_branch: "main",
+        manifest: @desktop_app,
         changes: changes(),
         ci_failure: failure(checks),
         pr_url: @pr_url,
@@ -200,7 +192,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [{:coverage, ["lib/app/thing.ex"]}] = FailedCheck.plan(%{name: "coverage report"}, {:ok, job(%{annotations: annotations})}, changes())
     end
 
-    test "any other red job runs the failed steps it knows, its window tests as desktop jobs, and names those it can't" do
+    test "any other red job runs the failed steps it knows, and names those it can't, a window-driving one included" do
       steps = [
         "Run tests",
         "Test update, restart and rollback",
@@ -212,14 +204,10 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [
                {:shell, "cd macos && swift test"},
                {:ci_only, "checks / macos checks › Test update, restart and rollback", _why},
-               {:window, "macos/UITests/SymphonyWindowTests/QaScrollTests.swift"},
-               {:unknown,
-                "the window tests manifest declares no macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift, which the step Test the QA appearance library of checks / macos checks runs"},
+               {:unknown, "Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"},
+               {:unknown, "Symphony has no way to run the step Test the QA appearance library of checks / macos checks outside GitHub"},
                {:unknown, "Symphony has no way to run the step Set up mise tools of checks / macos checks outside GitHub"}
              ] = FailedCheck.plan(%{name: "checks / macos checks"}, {:ok, job(%{failed_steps: steps})}, changes())
-
-      assert [{:unknown, "the window tests manifest declares no " <> _rest}] =
-               FailedCheck.plan(%{name: "macos checks"}, {:ok, job(%{failed_steps: ["Test the QA driver's scrolling"]})}, Map.delete(changes(), :window_tests))
 
       assert [{:unknown, "GitHub names no failed step of lint"}] = FailedCheck.plan(%{name: "lint"}, {:ok, job(%{})}, changes())
       assert [{:unknown, "Symphony could not read the result of lint on GitHub (:boom)"}] = FailedCheck.plan(%{name: "lint"}, {:error, :boom}, changes())
@@ -298,7 +286,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "- coverage (2/4): its failed test files, test/app/thing_test.exs\n"
       assert output =~ "$ mix test test/app/thing_test.exs\nok\n"
       assert output =~ "(every failed check passed on this run's commit)"
-      assert [%{outcome: "skipped", reason: "nothing a window test covers changed"}] = completed("window_tests")
+      assert [%{outcome: "skipped", reason: "the change touches no product with an end-to-end suite"}] = completed("e2e_tests")
     end
 
     test "a test that still fails returns the run to the fix step with the output, and nothing is pushed" do
@@ -308,7 +296,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert {:turn, %{id: "fix"}, %{output: output}} = walk(context)
       assert output =~ "Assertion failed\n(exit status 2)\n"
       assert [%{outcome: "failed", returns_to: "fix", returns_to_title: "Fix the failed check"}] = completed()
-      refute Enum.any?(events("step.started"), &(&1.payload.step_id in ["window_tests", "handoff"]))
+      refute Enum.any?(events("step.started"), &(&1.payload.step_id in ["e2e_tests", "handoff"]))
     end
 
     test "a check on the only-CI list is not run: the step says it can only be proved by CI, with its name, and the run pushes" do
@@ -447,37 +435,13 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "Symphony could not read the result of lint on GitHub (:no_job)"
     end
 
-    test "a failed window test runs as a desktop job, never on Symphony's host, and its result is the step's" do
+    test "a failed step that drives an app's window never runs here: the step asks, and the End-to-end tests step runs the suite" do
       checks = [%{name: "checks / macos checks", job_id: "7"}]
-      jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling", "Test the QA driver's key shortcuts"]})}
-      test = self()
+      jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling"]})}
 
-      vm = fn answer ->
-        fn context, on, off, _ms ->
-          send(test, {:vm, context.identifier, Enum.map(on, & &1.script), Enum.map(off, & &1.script)})
-          answer
-        end
-      end
-
-      shell = fn _command, _ms -> flunk("a window test never runs on the host") end
-      run = fn answer -> FailedCheck.run(context(checks, jobs, %{opts: [window_tests: vm.(answer)]}), 60_000, shell) end
-
-      assert {:ok, {output, 0}} = run.({:ok, {"scrolled", 0}})
-      assert_received {:vm, "TP-88", ["macos/UITests/SymphonyWindowTests/QaScrollTests.swift"], ["macos/UITests/SymphonyWindowTests/QaKeyTests.swift"]}
-      assert output =~ "its failed window test, macos/UITests/SymphonyWindowTests/QaScrollTests.swift, as a desktop job"
-      assert output =~ "scrolled\n"
-
-      assert {:ok, {output, 1}} = run.({:ok, {"Broken by this change", 1}})
-      assert output =~ "Broken by this change\n"
-      assert {:timeout, "What failed" <> _rest} = run.({:timeout, "waiting"})
-      assert {:ask, output, %{title: "vm"}} = run.({:ask, "(could not run: off)\n", %{title: "vm"}})
-      assert output =~ "(could not run: off)\n"
-
-      # The real Window tests step: a test that is off is never run, and the run stops.
-      context = context(checks, %{"7" => job(%{failed_steps: ["Test the QA driver's key shortcuts"]})})
-      assert {:ask, output, question} = FailedCheck.run(context, 60_000, shell)
-      assert output =~ "off until it passes on main"
-      assert question.title == "TP-88: a window test this change needs is turned off"
+      assert {:ask, output, question} = FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("a window test never runs on the host") end)
+      assert output =~ "no way to run it: Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"
+      assert question.title =~ "TP-88"
     end
   end
 end

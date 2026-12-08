@@ -418,7 +418,8 @@ jobs:
           time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
           $store save "$SYMPHONY_CI_REF" sandbox
 
-      # The window tests are XCUITest classes in UITests/ (macos/Tests/window-tests.json); XcodeGen
+      # The XCUITest classes in UITests/ (Symphony.app's end-to-end suite, the manifest's
+      # products[].e2e, and the QA driver's classes); XcodeGen
       # makes their project, which is generated, never committed. Homebrew's bin goes last on this
       # step's PATH only (the runner's service has none of it), so its Python never shadows Xcode's.
       - name: Make the window tests' project

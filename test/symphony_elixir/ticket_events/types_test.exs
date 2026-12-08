@@ -741,14 +741,15 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert %{required_when: %{field: "outcome", equals: "skipped"}} = Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
 
-    test "the Window tests step's failing tests ride on its step.completed, bounded (TP-1569)" do
-      completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "window_tests", title: "Window tests", mode: "machine"}, attrs), :machine, nil) end
-      failure = %{script: "macos/Tests/a.sh", title: "a test", exit_status: 3, printed: "it broke", base: %{exit_status: 0, printed: "fine"}}
-      paused = %{outcome: "paused", question_id: "q", reason: "Failed in the QA VM: the a test"}
+    test "the End-to-end tests step's failing suites ride on its step.completed, bounded (TP-1569)" do
+      completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "e2e_tests", title: "End-to-end tests", mode: "machine"}, attrs), :machine, nil) end
+      failure = %{product: "Symphony.app", tool: "xcuitest", exit_status: 3, printed: "it broke"}
+      paused = %{outcome: "paused", question_id: "q", reason: "Failed: the Symphony.app suite (xcuitest) exited 3: it broke"}
 
       assert {:ok, %{failures: [^failure]}} = completed.(Map.put(paused, :failures, [failure]))
-      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
+      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{product: "Web", tool: "playwright", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{failure | printed: String.duplicate("a", 1_201)}]))
+      assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, List.duplicate(failure, 11)))
     end
 

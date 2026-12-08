@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RepoManifestTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
 
   @fixtures Path.expand("../fixtures/manifests", __DIR__)
 
@@ -46,7 +46,7 @@ defmodule SymphonyElixir.RepoManifestTest do
 
   describe "parse/1" do
     test "the gold Symphony manifest parses to its toolchain, linux host, with macos-only checks" do
-      assert {:ok, %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux} = toolchain]} = manifest} =
+      assert {:ok, %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux} = toolchain]} = manifest} =
                RepoManifest.parse(fixture("symphony.yml"))
 
       assert %{"elixir" => "1.19.5-otp-28"} = toolchain.runtimes
@@ -89,6 +89,74 @@ defmodule SymphonyElixir.RepoManifestTest do
     end
   end
 
+  # A v6 manifest of `products`, each a YAML flow mapping.
+  defp v6(products), do: "version: 6\nstatus: empty\nproducts:\n" <> Enum.map_join(products, "", &"  - #{&1}\n")
+
+  @web "{name: Web, kind: frontend, platform: web, path: web, source: package.json"
+  @mac "{name: Mac, kind: frontend, platform: macos, path: macos, source: Package.swift"
+
+  describe "v6 products" do
+    test "a web product without a test id attribute reads data-testid; one that names it keeps it" do
+      assert {:ok, %RepoManifest{products: [web]}} = RepoManifest.parse(v6([@web <> "}"]))
+      assert %Product{kind: :frontend, platform: :web, ui: %Product.Ui{target: %{test_id_attribute: "data-testid"}}} = web
+      assert Product.default_test_id_attribute() == "data-testid"
+
+      assert {:ok, %RepoManifest{products: [web]}} = RepoManifest.parse(v6([@web <> ", ui: {adapter: web-playwright, target: {test_id_attribute: data-cy, base_url: 'http://localhost:3000'}}}"]))
+      assert %Product.Ui{adapter: "web-playwright", target: %{test_id_attribute: "data-cy", base_url: "http://localhost:3000"}} = web.ui
+    end
+
+    test "a test id attribute on a macOS or Android product is invalid, naming the key" do
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> "}", @mac <> ", ui: {target: {test_id_attribute: data-testid}}}"]))
+      assert problem =~ "#/products/1/ui/target/test_id_attribute: only a web product names its test id attribute"
+
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, ui: {target: {test_id_attribute: x}}}"
+      assert {:error, {:invalid, [_problem]}} = RepoManifest.parse(v6([android]))
+      assert {:ok, %RepoManifest{products: [%Product{ui: nil}]}} = RepoManifest.parse(v6([@mac <> "}"]))
+    end
+
+    test "an e2e suite is one map: a list of suites is invalid" do
+      assert {:ok, %RepoManifest{products: [%Product{e2e: %Product.E2e{tool: "cypress", run: "npx cypress run", needs: []}}]}} =
+               RepoManifest.parse(v6([@web <> ", e2e: {tool: cypress, run: npx cypress run}}"]))
+
+      assert {:error, {:invalid, problems}} = RepoManifest.parse(v6([@web <> ", e2e: [{tool: cypress, run: npx cypress run}]}"]))
+      assert Enum.any?(problems, &(&1 =~ "#/products/0/e2e"))
+
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@web <> ", e2e: {tool: selenium, run: x}}"]))
+    end
+
+    test "a v5 manifest with qa and no product to start it is invalid, naming products[].app" do
+      v5 =
+        "version: 5\nstatus: mapped\nfacts_hash: 0123456789abcdef\nproducts: []\ntoolchain: {host: linux}\nqa:\n  host: linux\n  start: {run: start.sh, source: start.sh}\n  ready: 'http://localhost:3000/'\n"
+
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v5)
+      assert problem =~ "products[].app"
+    end
+
+    test "a v5 manifest that is invalid as v5 is reported as v5 is, before any upgrade" do
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("version: 5\nstatus: mapped\nproducts: []\n")
+    end
+
+    test "app_order puts what a product's app needs first, and refuses a cycle" do
+      server = "{name: Server, kind: backend, roles: [api], path: server, source: mix.exs, app: {start: {run: start.sh, source: start.sh}, ready: 'http://localhost:4000/'}}"
+      stub = "{name: Stub, kind: backend, roles: [api], path: stub, source: s.go, app: {needs: [Server]}}"
+      app = @mac <> ", app: {needs: [Stub, Server]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([app, stub, server]))
+
+      assert {:ok, order} = RepoManifest.app_order(manifest, "Mac")
+      assert Enum.map(order, & &1.name) == ["Server", "Stub", "Mac"]
+      assert {:ok, [%Product{name: "Server"}]} = RepoManifest.app_order(manifest, "Server")
+
+      # A product with no app starts alone; a need no product of the manifest is named is left out.
+      assert {:ok, plain} = RepoManifest.parse(v6([@mac <> "}", @web <> ", app: {needs: [Mac, Gone]}}"]))
+      assert {:ok, [%Product{name: "Mac"}]} = RepoManifest.app_order(plain, "Mac")
+      assert {:ok, [%Product{name: "Mac"}, %Product{name: "Web"}]} = RepoManifest.app_order(plain, "Web")
+
+      looped = "{name: Server, kind: backend, roles: [api], path: server, source: mix.exs, app: {needs: [Mac]}}"
+      assert {:ok, cyclic} = RepoManifest.parse(v6([@mac <> ", app: {needs: [Server]}}", looped]))
+      assert RepoManifest.app_order(cyclic, "Mac") == {:error, {:cycle, ["Mac", "Server", "Mac"]}}
+    end
+  end
+
   describe "read/2" do
     test "reads the manifest from the commit, not the working tree" do
       dir = repo_with(%{".symphony/manifest.yml" => @minimal})
@@ -96,6 +164,31 @@ defmodule SymphonyElixir.RepoManifestTest do
 
       assert {:ok, %RepoManifest{toolchains: [%Toolchain{lint: [%{"name" => "credo"}]}]}} =
                RepoManifest.read(dir, "HEAD")
+    end
+
+    test "a v5 commit's manifest and window tests upgrade to v6: one desktop suite running every test that is on" do
+      v5 = Path.expand("../fixtures/manifests/symphony_v5", __DIR__)
+      dir = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml")), "macos/Tests/window-tests.json" => File.read!(Path.join(v5, "window-tests.json"))})
+
+      assert {:ok, %RepoManifest{version: 6, raw: raw} = manifest} = RepoManifest.read(dir, "HEAD")
+      assert raw["version"] == 6
+      refute Map.has_key?(raw, "qa")
+
+      assert %Product{app: %Product.App{start: %{"run" => "scripts/qa-server-start.sh"}}} = Enum.find(manifest.products, &(&1.name == "Symphony server"))
+      assert %Product{e2e: %Product.E2e{tool: "xcuitest", needs: [:desktop], run: run}} = Enum.find(manifest.products, &(&1.name == "Symphony.app"))
+      assert run =~ ~r/^xcodebuild test -project UITests\/SymphonyWindowTests\.xcodeproj -scheme SymphonyWindowTests /
+
+      for class <- ~w(QaScrollTests QaKeyTests QaDragTests QaAppearanceTests HomeDragTests) do
+        assert run =~ "-only-testing:SymphonyWindowTests/#{class}"
+      end
+
+      without_tests = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml"))})
+      assert {:ok, %RepoManifest{products: products}} = RepoManifest.read(without_tests, "HEAD")
+      assert Enum.all?(products, &is_nil(&1.e2e))
+
+      broken = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml")), "macos/Tests/window-tests.json" => "{"})
+      assert {:error, {:invalid, [problem]}} = RepoManifest.read(broken, "HEAD")
+      assert problem =~ "macos/Tests/window-tests.json"
     end
 
     test "no manifest at the commit" do

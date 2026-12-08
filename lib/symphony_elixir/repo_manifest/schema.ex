@@ -1,7 +1,9 @@
 defmodule SymphonyElixir.RepoManifest.Schema do
   @moduledoc """
-  The repo manifest's JSON schema (`priv/manifest.schema.json`), resolved once into
-  `:persistent_term`, and validation of a parsed manifest against it.
+  The repo manifest's JSON schemas, resolved once each into `:persistent_term`, and validation of a
+  parsed manifest against one: the current format's (`priv/manifest.schema.json`, v6) and the
+  previous one's (`priv/manifest.v5.schema.json`), which a v5 manifest is checked against before
+  `SymphonyElixir.RepoManifest.Upgrade` makes it a v6 one.
 
   The file declares draft 2020-12 (the design tools validate it with that draft), which
   `ex_json_schema` does not resolve. The keywords the schema uses (`$defs` through
@@ -9,22 +11,28 @@ defmodule SymphonyElixir.RepoManifest.Schema do
   resolved as draft 7 and nothing in it is weakened.
   """
 
-  @key {__MODULE__, :resolved}
   @draft_seven "http://json-schema.org/draft-07/schema#"
+  @files %{6 => "manifest.schema.json", 5 => "manifest.v5.schema.json"}
 
-  @spec validate(term) :: :ok | {:error, [String.t()]}
-  def validate(document) do
-    case ExJsonSchema.Validator.validate(resolved(), document) do
+  @typedoc "A manifest format Symphony has a schema for: the current one (6) or the one it upgrades (5)."
+  @type version :: 5 | 6
+
+  @doc "Validates `document` against the schema of format `version`."
+  @spec validate(term, version) :: :ok | {:error, [String.t()]}
+  def validate(document, version) when is_map_key(@files, version) do
+    case ExJsonSchema.Validator.validate(resolved(version), document) do
       :ok -> :ok
       {:error, errors} -> {:error, errors |> drop_wrappers() |> Enum.map(&format_error/1)}
     end
   end
 
-  defp resolved do
-    case :persistent_term.get(@key, nil) do
+  defp resolved(version) do
+    key = {__MODULE__, :resolved, version}
+
+    case :persistent_term.get(key, nil) do
       nil ->
-        schema = load() |> ExJsonSchema.Schema.resolve()
-        :persistent_term.put(@key, schema)
+        schema = version |> load() |> ExJsonSchema.Schema.resolve()
+        :persistent_term.put(key, schema)
         schema
 
       schema ->
@@ -32,10 +40,10 @@ defmodule SymphonyElixir.RepoManifest.Schema do
     end
   end
 
-  defp load do
+  defp load(version) do
     :symphony_elixir
     |> :code.priv_dir()
-    |> Path.join("manifest.schema.json")
+    |> Path.join(Map.fetch!(@files, version))
     |> File.read!()
     |> Jason.decode!()
     |> Map.put("$schema", @draft_seven)

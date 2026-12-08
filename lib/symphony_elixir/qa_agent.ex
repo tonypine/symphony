@@ -1367,7 +1367,7 @@ defmodule SymphonyElixir.QaAgent do
     })
   end
 
-  # The pass holds the QA VM while it runs, so a run's Window tests step waits for it (TP-1554).
+  # The pass holds the QA VM while it runs, so a run's End-to-end tests step waits for it (TP-1554).
   defp vm_lease_opts(job, opts) do
     Keyword.merge([issue_id: job.issue.id, ticket: job.issue.identifier, heartbeat: lease_heartbeat(opts)], Keyword.get(opts, :dev_server_lease_opts, []))
   end

@@ -145,10 +145,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   a list of at most 12 `label` (up to 60 characters) and `value` (up to 1,500, as text) entries in
   the answer's key order. Symphony never writes a machine `note` to carry a step's output: what a
   step answered and why it failed live on its `step.completed`. A `paused` step may say why too
-  (`reason`). The Window tests step's (`SymphonyElixir.PhaseSteps.WindowTests.details/1`), failed
-  or paused, names in `failures` each test that failed, at most 10: its `script` and `title` (up to
-  500), its `exit_status`, the last lines it `printed` (up to 1,200) and, in events of releases
-  that ran it again on the base branch, the same there (`base`).
+  (`reason`). The End-to-end tests step's (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`),
+  failed or paused, names in `failures` each product whose suite failed, at most 10: its `product`
+  (up to 200), the suite's `tool` (up to 60), its `exit_status` and the last lines it `printed` (up
+  to 1,200).
   Symphony's check of the QA seed and fixtures before QA (`SymphonyElixir.QaState`, step
   `qa_state`) puts its result in `qa_state`: for each QA check (`check_id`, at most 30) its `status`
   (`held`, `missing`, or `unjudged` when the check names no state) and each path it names, with
@@ -830,11 +830,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
             {:list,
              {:map,
               [
-                script: {:string, 500},
-                title: {:string, 500},
+                product: {:string, 200},
+                tool: {:string, 60},
                 exit_status: :non_neg_integer,
-                printed: {:optional, {:string, 1_200}},
-                base: {:optional, {:map, [exit_status: :non_neg_integer, printed: {:optional, {:string, 1_200}}]}}
+                printed: {:optional, {:string, 1_200}}
               ]}, 10}
         ] ++ @signal,
       conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused", "empty"]}],

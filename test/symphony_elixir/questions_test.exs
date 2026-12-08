@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QuestionsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{Pauses, Questions, TicketState}
-  alias SymphonyElixir.PhaseSteps.WindowTests
+  alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.TicketEvents.Brief
 
   @repo_key "repo-a"
@@ -454,10 +454,10 @@ defmodule SymphonyElixir.QuestionsTest do
     end
 
     test "a question a step asked is never one Unblock answers, even with an option Unblock's questions share (TP-1569)" do
-      request = WindowTests.question(%{identifier: "TP-1"}, :desktop, "the host refused the scroll test")
+      request = EndToEndTests.question(%{identifier: "TP-1"}, "the host refused the App end-to-end suite")
       assert Enum.any?(request.options, &(&1.label == "Run it again"))
 
-      {:ok, question} = Questions.ask(@ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "window_tests")
+      {:ok, question} = Questions.ask(@ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "e2e_tests")
       refute Questions.held_question?(question)
       assert Questions.held(@ticket) == nil
 

@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Runner.Walk do
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
-  exists, the Window tests step runs its tests as desktop jobs), and the runner's processes:
+  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs), and the runner's processes:
   `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -215,17 +215,18 @@ defmodule SymphonyElixir.Runner.Walk do
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       prompt: spec["prompt"] || "",
       session_id: get_in(spec, ["session", "resume_id"]),
-      window_tests_opts: window_tests_opts(Keyword.get(options, :desktop_socket)),
+      e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
       spec: spec
     }
   end
 
-  # On a macOS host the agent serves the desktop socket, and the Window tests run as its desktop jobs.
-  defp window_tests_opts(socket) when is_binary(socket) do
+  # On a macOS host the agent serves the desktop socket, and the end-to-end suites that need the
+  # desktop run as its desktop jobs.
+  defp e2e_tests_opts(socket) when is_binary(socket) do
     if File.exists?(socket), do: [desktop_jobs: &DesktopJobs.run(socket, &1, &2, &3)], else: []
   end
 
-  defp window_tests_opts(nil), do: []
+  defp e2e_tests_opts(nil), do: []
 
   defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 

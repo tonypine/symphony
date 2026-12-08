@@ -56,7 +56,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
     test "Symphony's own commands, and the checks only CI can prove" do
       assert Phases.checks_command() == "symphony:checks"
-      assert Phases.window_tests_command() == "symphony:window_tests"
+      assert Phases.e2e_tests_command() == "symphony:e2e_tests"
       assert Phases.findings_command() == "symphony:findings"
       assert Phases.failed_check_command() == "symphony:failed_check"
       assert Enum.any?(Phases.ci_only_checks(), &(&1.check == "dialyzer" and &1.step == nil))

@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Command, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Command, Product, Toolchain}
 
   @symphony_manifest Path.expand("../../../.symphony/manifest.yml", __DIR__)
   @formbricks_fixture Path.expand("../../fixtures/manifests/formbricks.yml", __DIR__)
@@ -75,8 +75,27 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       end
     end
 
-    test "declares Symphony.app, the desktop app the Window tests step drives", %{manifest: manifest} do
-      assert Enum.any?(manifest.raw["products"], &match?(%{"name" => "Symphony.app", "kind" => "frontend", "platform" => "macos"}, &1))
+    test "is v6: the server's app from the old qa block, and Symphony.app's app, UI, Gallery and end-to-end suite", %{manifest: manifest} do
+      assert manifest.version == 6
+      assert manifest.raw["version"] == 6
+      refute Map.has_key?(manifest.raw, "qa")
+
+      server = Enum.find(manifest.products, &(&1.name == "Symphony server"))
+      assert %Product.App{host: :macos, foreground: true, ready: "http://127.0.0.1:8090/api/v1/state"} = server.app
+      assert %{"run" => "scripts/qa-server-start.sh", "env" => %{"SYMPHONY_VERIFICATION_PORT" => "8090"}} = server.app.start
+
+      app = Enum.find(manifest.products, &(&1.name == "Symphony.app"))
+      assert %Product{kind: :frontend, platform: :macos, path: "macos"} = app
+      assert app.app.needs == ["Symphony server"]
+      assert %{"SYMPHONY_QA_OPENROUTER_URL" => "http://127.0.0.1:4100/api"} = app.app.env
+      assert Enum.map(app.app.builds, & &1.name) == ["release pair", "update feed"]
+      assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar"}} = app.ui
+      assert %Product.Catalog{kind: :gallery, product: "SymphonyGallery"} = app.catalog
+
+      assert %Product.E2e{tool: "xcuitest", needs: [:desktop], run: run} = app.e2e
+      assert run == "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests"
+      assert File.exists?("macos/UITests/SymphonyWindowTests/HomeDragTests.swift")
+      assert {:ok, [%Product{name: "Symphony server"}, %Product{name: "Symphony.app"}]} = RepoManifest.app_order(manifest, "Symphony.app")
     end
 
     test "every command expands, with no unsupported placeholder", %{manifest: manifest} do
@@ -96,9 +115,21 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert RepoManifest.host_kind(manifest) == :linux
     end
 
-    test "tests with vitest and leaves Playwright end-to-end tests out", %{toolchain: toolchain} do
+    test "tests with vitest; its Playwright suite is the web app's end-to-end suite, never a test runner", %{toolchain: toolchain} do
       assert Enum.any?(toolchain.tests, &(&1["tool"] == "vitest"))
       refute Enum.any?(toolchain.tests, &(&1["tool"] == "playwright" or &1["run"] =~ "playwright"))
+    end
+
+    test "is v6: the web app runs as CI's end-to-end job runs it, driven by Playwright with data-testid", %{manifest: manifest} do
+      assert manifest.version == 6
+      web = Enum.find(manifest.products, &(&1.name == "@formbricks/web"))
+
+      assert %Product.E2e{tool: "playwright", run: "pnpm -w run test:e2e", needs: []} = web.e2e
+      assert %Product.Ui{adapter: "web-playwright", target: %{base_url: "http://localhost:3000", test_id_attribute: "data-testid"}} = web.ui
+      assert %Product.App{foreground: true, ready: "http://localhost:3000/health"} = web.app
+      assert "postgres" in web.app.services
+      assert %{"boxes" => ["e2e"]} = named(manifest.raw["ci"], "Run E2E Tests")
+      refute Enum.any?(manifest.raw["unmapped"], &(&1["what"] =~ "Playwright end-to-end"))
     end
 
     test "every command expands, with no unsupported placeholder", %{manifest: manifest} do

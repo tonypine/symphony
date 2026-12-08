@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
   @app_exunit %{"name" => "app tests", "test_files" => ["app/test/**/*_test.exs"], "run" => "mix test {files}", "dir" => "app", "when" => ["test/**"], "tool" => "exunit", "source" => "s"}
   @swift %{"name" => "swift tests", "test_files" => ["macos/Tests/**/*.swift"], "run" => "swift test", "hosts" => ["macos"], "tool" => "swift", "source" => "s"}
-  @manifest %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, tests: [@exunit, @app_exunit, @swift]}]}
+  @manifest %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [@exunit, @app_exunit, @swift]}]}
 
   @failing """
     1) test adds (AppTest)
@@ -223,7 +223,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
     test "the secrets its runner names are read with the session's reader", ctx do
       with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
-      manifest = %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, tests: [with_secret]}]}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [with_secret]}]}
       secrets = fn name -> if name == "API_KEY", do: "api-value" end
 
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote ++ [manifest: manifest, secrets: secrets]))

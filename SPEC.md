@@ -3390,26 +3390,26 @@ commands Symphony runs, `orchestrated` steps agent turns Symphony starts from a 
 `delegated` steps work the agent does in its session and records itself. A failed step returns the
 run to the step its `on_fail` names, with its output; a step that ends with no result
 `no_result_limit` times in a row (default 2) pauses the run on a Question. The implementation
-default is `code` (delegated), `build`, `checks`, `tests`, `window_tests` and `plan_checks` (machine, each
+default is `code` (delegated), `build`, `checks`, `tests`, `e2e_tests` and `plan_checks` (machine, each
 returning to `code` on failure) and `handoff` (delegated). `checks` (`symphony:static_checks`) runs,
 changing no file, the fast `format`, `lint` and `types` checks the repository's manifest has for the
 changed files, the ones the `run_checks` tool runs, and is skipped when it has none for them. `plan_checks` (`symphony:checks`) runs no
 shell: it fails, naming them, while a check of the ticket's plan that a test or an attachment proves
 is open, and passes at once for a ticket with no plan; the second coding run in a row it (or the
 handoff itself) refuses, with no new plan version and no waiver in between, pauses the ticket on a
-question to the person (send it back, waive the checks and pass it on, cancel). `window_tests` runs, in the QA VM, the
-window-driving tests whose script or covered path the change touches, as the manifest beside them
-declares, and is skipped otherwise; a test that fails there and passes on the base branch returns
-the run to `code`, and a step that could not run (the VM unreachable, a build the VM could not run,
-a test failing on the base branch too, a test that is off in the QA VM whose script or covered path changed; a test is on only once a run saw it pass in the QA VM) pauses on a Question, so it never passes by default and
-nothing is pushed. It and a `macos_app` QA pass never use the QA VM at the same time. The rework default puts `findings` (machine) before them: it
+question to the person (send it back, waive the checks and pass it on, cancel). `e2e_tests`
+(End-to-end tests) runs the whole end-to-end suite (`products[].e2e` in the repository's manifest)
+of every product the change touches, and of every product with one when the manifest itself
+changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
+macOS host. A failing suite returns the run to `code`, and a step that could not run (no desktop to
+run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
+passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
 (TP-1555) is `fix` (delegated), the same `build`, `checks` and `tests`, then `failed_check` (machine)
-and `window_tests`, each returning to `fix` on failure, and `handoff` (delegated): `failed_check`
+and `e2e_tests`, each returning to `fix` on failure, and `handoff` (delegated): `failed_check`
 runs again, on the run's new commit, what failed on GitHub, read from the red check's own result
-(the failed test files, the modules below 100% coverage, the failed steps it knows how to run, a
-failed window test in the QA VM), so a CI fix is pushed only once that passes. A check on the
+(the failed test files, the modules below 100% coverage, the failed steps it knows how to run), so a CI fix is pushed only once that passes. A check on the
 declared list only CI can prove is not run, the step says so with its name, and the push goes ahead;
 any other check it cannot run pauses the step on a Question. Every other kind has none and its run
 is one agent session.

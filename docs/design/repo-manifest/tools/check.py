@@ -7,17 +7,47 @@
 Usage: uv run tools/check.py <repo> <manifest.yml> <facts.json> [--probe <workdir> [--reuse] [--only PATH]]
 
 Layers: schema, cross-check, probe. A layer runs only when the one before passed. Exit 0 when
-every layer that ran is clean.
+every layer that ran is clean. Warnings follow the layers and never fail the check: a web product's
+declared `ui.target.test_id_attribute` that appears nowhere in the product's source.
 """
-import json, subprocess, sys
+import os, subprocess, sys
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).parent
+SKIPPED_DIRS = {".git", "node_modules", "dist", "build", ".next", "coverage", "vendor"}
+SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".astro", ".erb", ".heex", ".eex")
 
 
 def layer(args):
     r = subprocess.run(["uv", "run", "-q", *args], capture_output=True, text=True)
     return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def used_in(folder, attribute):
+    """Whether `attribute` appears in any source file under `folder`."""
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        for name in files:
+            if name.endswith(SOURCE_SUFFIXES):
+                try:
+                    if attribute in (Path(root) / name).read_text(errors="ignore"):
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def warnings(repo, manifest):
+    """The warnings of a valid manifest: each declared test id attribute its product's source never uses."""
+    found = []
+    for n, product in enumerate((yaml.safe_load(open(manifest)) or {}).get("products") or []):
+        attribute = ((product.get("ui") or {}).get("target") or {}).get("test_id_attribute")
+        if attribute and not used_in(Path(repo) / product.get("path", "."), attribute):
+            found.append(f"products[{n}].ui.target.test_id_attribute: {attribute} appears nowhere in {product.get('name')}'s "
+                         f"source under {product.get('path', '.')}/; name the attribute its markup uses, or leave it out for data-testid")
+    return found
 
 
 def main():
@@ -36,6 +66,9 @@ def main():
         if code != 0:
             print(f"Fix the {name} findings above, then run this check again.")
             sys.exit(1)
+    found = warnings(repo, manifest)
+    if found:
+        print("## warnings\n" + "\n".join(found) + "\n")
     print("All layers clean.")
 
 

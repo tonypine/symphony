@@ -3,7 +3,7 @@ defmodule SymphonyElixir.QaVmProvisionTest do
 
   @script Path.expand("../../scripts/qa-vm/provision.sh", __DIR__)
 
-  # Window tests and QA passes run as symphony-desktop outside the sandbox's profile, so its
+  # Desktop end-to-end suites and QA passes run as symphony-desktop outside the sandbox's profile, so its
   # network is held by pf: out only on the loopback, where the host agent's egress proxy listens.
   test "symphony-desktop's pf rules let it out only on the loopback" do
     assert {rules, 0} = System.cmd("sh", [@script, "--desktop-pf-rules"])

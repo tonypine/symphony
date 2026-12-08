@@ -20,7 +20,7 @@ defmodule SymphonyElixir.QaDriver.DevServerLease do
 
   The same manager keeps the QA VM's desktop (TP-1554): a key `{worker_host, :desktop}` is held by
   every `macos_app` pass's driver for the whole pass (`SymphonyElixir.QaDriver.take_vm/2`) and by
-  the Window tests step of a run (`SymphonyElixir.PhaseSteps.WindowTests`) while its scripts drive
+  the End-to-end tests step of a run (`SymphonyElixir.PhaseSteps.EndToEndTests`) while its suites drive
   windows there, so the two never use the VM's windows, mouse and keyboard at the same time. Its
   holder says what it holds the VM for (`use`), and `waiting/2` and `holder/2` name it.
 
@@ -39,7 +39,7 @@ defmodule SymphonyElixir.QaDriver.DevServerLease do
   @type key :: {String.t(), pos_integer() | :desktop}
 
   @typedoc """
-  Who takes the lease: the process that holds it (the QA driver, or the run of a Window tests
+  Who takes the lease: the process that holds it (the QA driver, or the run of an End-to-end tests
   step), the ticket it is for and, optionally, what it holds it for (`use`, `"QA pass"` by default).
   """
   @type holder :: %{

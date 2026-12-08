@@ -136,12 +136,19 @@ class Check:
                 out.append((f"toolchain.{k}[{i}]", s.get("run", ""), {**s, "_dir": s.get("dir", ".")}))
         for i, w in enumerate(tc.get("wider") or []):
             out.append((f"toolchain.wider[{i}]", w.get("run", ""), {**w, "_dir": "."}))
-        qa = self.m.get("qa") or {}
-        for i, s in enumerate(qa.get("prepare") or []):
-            out.append((f"qa.prepare[{i}]", s.get("run", ""), {**s, "_dir": s.get("dir", ".")}))
-        for k in ("start", "stop"):
-            if qa.get(k):
-                out.append((f"qa.{k}", qa[k].get("run", ""), {**qa[k], "_dir": qa[k].get("dir", ".")}))
+        for n, product in enumerate(self.m.get("products") or []):
+            at = f"products[{n}]"
+            app = product.get("app") or {}
+            for i, s in enumerate(app.get("prepare") or []):
+                out.append((f"{at}.app.prepare[{i}]", s.get("run", ""), {**s, "_dir": s.get("dir", ".")}))
+            for k in ("start", "stop"):
+                if app.get(k):
+                    out.append((f"{at}.app.{k}", app[k].get("run", ""), {**app[k], "_dir": app[k].get("dir", ".")}))
+            for i, b in enumerate(app.get("builds") or []):
+                out.append((f"{at}.app.builds[{i}]", b.get("run", ""), {**b, "_dir": "."}))
+            e2e = product.get("e2e") or {}
+            if e2e.get("run"):
+                out.append((f"{at}.e2e", e2e["run"], {**e2e, "_dir": product.get("path", ".")}))
         for at, box, e in self.entries():
             for d in self.entry_dirs(e):
                 base = {**e, "_dir": d}
@@ -337,8 +344,9 @@ class Check:
         for at, _, e in self.entries():
             for r in e.get("requires") or []:
                 everything.append((f"{at}.requires", r))
-        for r in (self.m.get("qa") or {}).get("requires") or []:
-            everything.append(("qa.requires", r))
+        for n, product in enumerate(self.m.get("products") or []):
+            for r in (product.get("app") or {}).get("requires") or []:
+                everything.append((f"products[{n}].app.requires", r))
         gradle = [p for p in self.f["projects"] if p["ecosystem"] == "gradle"]
         gradle_text = "\n".join(self.text(x) or "" for x in self.files if x.endswith((".gradle.kts", ".gradle", "libs.versions.toml")))
         ci_text = json.dumps(self.f["ci_jobs"])
