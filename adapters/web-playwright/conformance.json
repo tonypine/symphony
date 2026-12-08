@@ -2,7 +2,8 @@
   "fixtures": {
     "main": {
       "target": { "base_url": "http://127.0.0.1:4173", "test_id_attribute": "data-cy" },
-      "views": { "home": "/", "other": "/other" }
+      "views": { "home": "/", "other": "/other" },
+      "request": { "method": "GET", "path": "/api/items" }
     }
   }
 }

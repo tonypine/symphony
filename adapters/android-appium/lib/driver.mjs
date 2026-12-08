@@ -25,6 +25,9 @@ const SETTLE_MS = 300;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
 const REVEAL_TRIES = 20;
+// A drag's moves when the call names none, and how long they take together.
+const DRAG_STEPS = 10;
+const DRAG_MS = 300;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
 
@@ -46,6 +49,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let ids = new Map();
   let keys = [];
   let pictures = 0;
+  // The packages on the emulator when the session started, the ones it installed that were not
+  // among them (uninstalled at close: a package the session found stays), and the target's
+  // app_path installed.
+  let present = null;
+  const installed = new Set();
+  let installedFrom = null;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -182,6 +191,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   }
 
   // The device as every session starts it: upright, the default font scale, light.
+  async function installArtifact(artifact) {
+    const apks = await host.apksOf(artifact);
+    if (!present.has(target.app_package)) installed.add(target.app_package);
+    await host.installApks(emulator, target.app_package, apks);
+  }
+
   async function resetDevice() {
     await host.deviceShell(emulator, ["settings", "put", "system", "user_rotation", "0"]);
     await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", "1.0"]);
@@ -232,7 +247,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       target = appTarget;
       const started = await servers.get();
       emulator = started.emulator;
+      present ??= new Set([...(await host.installedPackages(emulator))].map(host.packageOfLine));
       await resetDevice();
+      if (target.app_path && installedFrom !== target.app_path) {
+        await installArtifact(target.app_path);
+        installedFrom = target.app_path;
+      }
       let opened;
       try {
         opened = await remote({
@@ -366,31 +386,27 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return {};
     },
 
-    // A touch drag from one point to another; a hold presses first, as a long press would.
-    async drag({ from, to, hold_ms: holdMs = 0 }) {
+    // A touch drag from one point to another in `steps` moves, injected through Android's input
+    // system as a finger's are (UiAutomator2's W3C actions), so it answers via "hid"; a hold
+    // presses first, as a long press would.
+    async drag({ from, to, hold_ms: holdMs = 0, steps = DRAG_STEPS }) {
       const start = await pointOf(from);
       const end = await pointOf(to);
-      if (holdMs > 0) {
-        await bounded(
-          (await running()).performActions([
-            {
-              type: "pointer",
-              id: "finger",
-              parameters: { pointerType: "touch" },
-              actions: [
-                { type: "pointerMove", duration: 0, x: start.x, y: start.y },
-                { type: "pointerDown", button: 0 },
-                { type: "pause", duration: holdMs },
-                { type: "pointerMove", duration: 300, x: end.x, y: end.y },
-                { type: "pointerUp", button: 0 },
-              ],
-            },
-          ]),
-        );
-      } else {
-        await execute("mobile: dragGesture", { startX: start.x, startY: start.y, endX: end.x, endY: end.y });
-      }
-      return {};
+      const moves = Array.from({ length: steps }, (_unused, index) => ({
+        type: "pointerMove",
+        duration: Math.round(DRAG_MS / steps),
+        x: Math.round(start.x + ((end.x - start.x) * (index + 1)) / steps),
+        y: Math.round(start.y + ((end.y - start.y) * (index + 1)) / steps),
+      }));
+      const actions = [
+        { type: "pointerMove", duration: 0, x: start.x, y: start.y },
+        { type: "pointerDown", button: 0 },
+        { type: "pause", duration: holdMs },
+        ...moves,
+        { type: "pointerUp", button: 0 },
+      ];
+      await bounded((await running()).performActions([{ type: "pointer", id: "finger", parameters: { pointerType: "touch" }, actions }]));
+      return { via: "hid", moves: steps };
     },
 
     async context_menu({ target: menuTarget }) {
@@ -414,9 +430,26 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return {};
     },
 
+    // The build's APKs replace the app (its data with it), and a running app is started again.
+    async install({ build }) {
+      session();
+      const artifact = target.builds?.[build];
+      if (!artifact) throw new AdapterError("invalid_params", `the target gives no artifact for the build ${build}: its builds are ${Object.keys(target.builds ?? {}).join(", ") || "none"}`);
+      const wasRunning = Boolean(await host.appPid(emulator, target.app_package));
+      await endApp();
+      await installArtifact(artifact);
+      if (wasRunning) await relaunchApp();
+      return { installed: build };
+    },
+
+    // The session's installs leave with it: the apps it installed that the emulator did not hold
+    // when it started are uninstalled.
     async close() {
       await endApp();
       await endSession();
+      if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
+      installed.clear();
+      installedFrom = null;
       await servers.stop();
     },
   };

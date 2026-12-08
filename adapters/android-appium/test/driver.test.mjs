@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { startedEarly } from "../lib/host.mjs";
+import { apksOf, installApks, packageOfLine, startedEarly } from "../lib/host.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -49,7 +49,7 @@ function fakeSession(world) {
 
 async function fixture() {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
+  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -62,6 +62,11 @@ async function fixture() {
       world.running = true;
     },
     deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    apksOf,
+    installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
+    uninstallPackages: async (_emulator, packages) => world.uninstalled.push(...packages),
+    installedPackages: async () => new Set(world.preinstalled.map((name) => `package:/data/app/${name}/base.apk=${name}`)),
+    packageOfLine,
   };
   const servers = startedEarly(async () => {
     world.serversStarted += 1;
@@ -212,17 +217,20 @@ test("an element outside any scroll area that does not show cannot be revealed",
   await assert.rejects(driver.scroll({ reveal: save.handle }), (error) => error.code === "not_found");
 });
 
-test("drag swipes between two elements' centres, holding first when asked", async () => {
+test("drag moves a finger between two elements' centres in its steps, holding first when asked", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
   const [status] = (await driver.find({ test_id: "status" })).elements;
-  await driver.drag({ from: { handle: save.handle }, to: { handle: status.handle } });
-  assert.deepEqual(world.executed.at(-1), ["mobile: dragGesture", { startX: 171, startY: 105, endX: 540, endY: 322 }]);
-  await driver.drag({ from: { point: { x: 1, y: 2 } }, to: { point: { x: 3, y: 4 } }, hold_ms: 200 });
+  assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: status.handle } }), { via: "hid", moves: 10 });
+  const [{ actions: plain }] = world.called.at(-1)[1];
+  assert.deepEqual([plain[0].x, plain[0].y, plain.at(-2).x, plain.at(-2).y], [171, 105, 540, 322]);
+  assert.equal(plain.filter((action) => action.type === "pointerMove").length, 11);
+  assert.deepEqual(await driver.drag({ from: { point: { x: 1, y: 2 } }, to: { point: { x: 31, y: 32 } }, hold_ms: 200, steps: 30 }), { via: "hid", moves: 30 });
   const [{ actions }] = world.called.at(-1)[1];
-  assert.deepEqual(actions.map((action) => action.type), ["pointerMove", "pointerDown", "pause", "pointerMove", "pointerUp"]);
+  assert.deepEqual(actions.slice(0, 3).map((action) => action.type), ["pointerMove", "pointerDown", "pause"]);
   assert.equal(actions[2].duration, 200);
+  assert.deepEqual([actions[3].x, actions[3].y, actions.at(-2).x, actions.at(-1).type], [2, 3, 31, "pointerUp"]);
 });
 
 test("a context menu is a long press; its entries come back as menu items", async () => {
@@ -296,7 +304,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -304,7 +312,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });
@@ -314,4 +322,101 @@ test("close ends the app and the session and stops Appium, leaving the emulator 
   await driver.start({ target });
   await driver.close();
   assert.deepEqual([world.ended.length, world.serversStopped], [1, 1]);
+});
+
+test("install replaces the app with the build's APKs and starts it again", async () => {
+  const { driver, world } = await fixture();
+  world.installed = [];
+  const build = await mkdtemp(join(tmpdir(), "android-appium-build-"));
+  await writeFile(join(build, "b.apk"), "");
+  await writeFile(join(build, "a.apk"), "");
+  await driver.start({ target: { ...target, builds: { main: build } } });
+  const started = world.started.length;
+
+  assert.deepEqual(await driver.install({ build: "main" }), { installed: "main" });
+  assert.deepEqual(world.installed, [[target.app_package, join(build, "a.apk"), join(build, "b.apk")]]);
+  assert.equal(world.started.length, started + 1, "the running app is started again");
+  await assert.rejects(driver.install({ build: "other" }), (error) => error.code === "invalid_params");
+  await driver.close();
+  assert.deepEqual(world.uninstalled, [target.app_package], "the pass's app leaves with it");
+});
+
+test("close keeps a package the emulator held when the session started, and removes one new to it", async () => {
+  const { driver, world } = await fixture();
+  world.preinstalled = [target.app_package];
+  const build = await mkdtemp(join(tmpdir(), "android-appium-kept-"));
+  await writeFile(join(build, "app.apk"), "");
+  await driver.start({ target: { ...target, builds: { main: build } } });
+  await driver.install({ build: "main" });
+  await driver.close();
+  assert.deepEqual(world.uninstalled, [], "the package the session found survives close");
+
+  const fresh = await fixture();
+  await fresh.driver.start({ target: { ...target, builds: { main: build } } });
+  await fresh.driver.install({ build: "main" });
+  await fresh.driver.close();
+  assert.deepEqual(fresh.world.uninstalled, [target.app_package], "the package new to the session leaves with it");
+});
+
+test("start installs the target's app_path once, and close uninstalls it", async () => {
+  const { driver, world } = await fixture();
+  world.installed = [];
+  const build = await mkdtemp(join(tmpdir(), "android-appium-path-"));
+  await writeFile(join(build, "app.apk"), "");
+  await driver.start({ target: { ...target, app_path: build } });
+  await driver.stop();
+  await driver.start({ target: { ...target, app_path: build } });
+  assert.deepEqual(world.installed, [[target.app_package, join(build, "app.apk")]]);
+  await driver.close();
+  assert.deepEqual(world.uninstalled, [target.app_package]);
+});
+
+test("a start after close installs the app_path again: close forgets what it installed", async () => {
+  const { driver, world } = await fixture();
+  const build = await mkdtemp(join(tmpdir(), "android-appium-again-"));
+  await writeFile(join(build, "app.apk"), "");
+  await driver.start({ target: { ...target, app_path: build } });
+  await driver.close();
+  await driver.start({ target: { ...target, app_path: build } });
+  assert.equal(world.installed.length, 2, "the app close uninstalled is installed again");
+});
+
+test("a build's APKs: the .apk, or a folder's; anything else is refused", async () => {
+  const root = await mkdtemp(join(tmpdir(), "android-appium-apks-"));
+  await writeFile(join(root, "app.apk"), "");
+  await writeFile(join(root, "notes.txt"), "");
+  await mkdir(join(root, "empty"));
+  assert.deepEqual(await apksOf(join(root, "app.apk")), [join(root, "app.apk")]);
+  await assert.rejects(apksOf(join(root, "notes.txt")), (error) => error.code === "invalid_params");
+  await assert.rejects(apksOf(join(root, "empty")), (error) => error.code === "not_found");
+  await assert.rejects(apksOf(join(root, "missing")), (error) => error.code === "not_found");
+});
+
+test("installing uninstalls the app first, then installs each APK; a refused APK is an adapter fault", async () => {
+  const calls = [];
+  const adbTool = async (_emulator, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "uninstall") throw new Error("not installed");
+    if (args.at(-1) === "/bad.apk") throw Object.assign(new Error("failed"), { stderr: "INSTALL_FAILED_INVALID_APK" });
+    return "Success";
+  };
+  await installApks({}, "com.example", ["/a.apk"], adbTool);
+  assert.deepEqual(calls, ["uninstall com.example", "shell pm list packages -3 -f", "install -r /a.apk", "shell pm list packages -3 -f"]);
+  await assert.rejects(installApks({}, "com.example", ["/bad.apk"], adbTool), (error) => error.code === "adapter_fault" && /INVALID_APK/.test(error.detail));
+});
+
+test("a build that installs a package outside the product's app is refused and uninstalled", async () => {
+  const calls = [];
+  let listed = 0;
+  const adbTool = async (_emulator, args) => {
+    calls.push(args.join(" "));
+    if (args[1] === "pm") {
+      listed += 1;
+      return listed === 1 ? "package:/data/app/x/base.apk=com.kept\n" : "package:/data/app/x/base.apk=com.kept\npackage:/data/app/y/base.apk=com.example\npackage:/data/app/z/base.apk=com.stranger\n";
+    }
+    return "Success";
+  };
+  await assert.rejects(installApks({}, "com.example", ["/a.apk"], adbTool), (error) => error.code === "invalid_params" && /com\.stranger/.test(error.detail));
+  assert.ok(calls.includes("uninstall com.stranger"));
+  assert.ok(!calls.includes("uninstall com.kept"));
 });

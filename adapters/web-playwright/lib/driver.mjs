@@ -23,6 +23,16 @@ const EVALUATE_TIMEOUT_MS = ACTION_TIMEOUT_MS;
 const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta" };
 const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
 const API_REQUESTS = new Set(["fetch", "xhr"]);
+const MAX_REQUESTS = 500;
+
+// A URL's path, without its query.
+export function pathOf(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url.split("?")[0];
+  }
+}
 
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
   let browser = null;
@@ -300,7 +310,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       await pause(holdMs);
       await page.mouse.move(end.x, end.y, { steps });
       await page.mouse.up();
-      return {};
+      // Playwright dispatches the mouse's events into the browser, not through the OS.
+      return { via: "synthetic", moves: steps };
     },
 
     async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
@@ -329,9 +340,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { mode };
     },
 
-    async requests() {
+    // The requests no earlier call returned, narrowed by method (any case) and path (the URL's path,
+    // whole); the ones left out are kept for a later call. At most the last MAX_REQUESTS that
+    // match, `dropped` counting the older ones left out. A page has one root.
+    async requests({ method, path, root = 1 } = {}) {
       running();
-      return { requests: [...requests] };
+      if (root !== 1) throw new AdapterError("invalid_params", `the page has one root, 1; there is no root ${root}`);
+      const matches = (request) => (method === undefined || request.method.toUpperCase() === method.toUpperCase()) && (path === undefined || pathOf(request.url) === path);
+      const selected = requests.filter(matches);
+      requests = requests.filter((request) => !matches(request));
+      const dropped = Math.max(selected.length - MAX_REQUESTS, 0);
+      return { requests: selected.slice(dropped), dropped, root: 1 };
     },
 
     async logs() {

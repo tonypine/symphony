@@ -82,7 +82,8 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
     assert Enum.sort(schema["properties"]["tools"]["required"]) == Enum.sort(Capabilities.declared_tools())
     assert Capabilities.core_tools() -- Capabilities.declared_tools() == []
     assert "ui_look" in Capabilities.core_tools()
-    assert Capabilities.group_tools("catalog") == ["ui_catalog_list", "ui_open.catalog"]
+    assert Capabilities.group_tools("catalog") == ["ui_catalog_draw", "ui_catalog_list", "ui_open.catalog"]
+    assert Capabilities.group_tools("scroll") == ["ui_scroll.edge", "ui_scroll.lines"]
     assert Capabilities.group_tools("capture") == ["ui_look.crop"]
   end
 end

@@ -29,7 +29,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Protocol.methods() ==
              Enum.sort(
                ~w(start stop status open look find click type key scroll read drag hover context_menu resize appearance) ++
-                 ~w(device catalog_list requests logs relaunch install menu_bar sample)
+                 ~w(device catalog_list catalog_draw requests logs relaunch install update_feed menu_bar sample)
              )
 
     assert Protocol.tool("start") == "ui_start_app"
@@ -38,6 +38,8 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert hd(Protocol.groups()) == "core"
     assert "capture" in Protocol.groups()
     assert Protocol.variants()["ui_look.crop"] == %{method: "look", param: "crop", group: "capture"}
+    assert Protocol.variants()["ui_scroll.edge"] == %{method: "scroll", param: "to", group: "scroll"}
+    assert Protocol.variants()["ui_install.feed"] == %{method: "install", param: "feed", group: "lifecycle"}
     refute Enum.any?(Protocol.methods(), &(Protocol.tool(&1) in Capabilities.runner_tools()))
   end
 

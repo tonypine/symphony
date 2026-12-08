@@ -11,7 +11,15 @@ defmodule SymphonyElixir.UiAdapterConformance do
   clicked, a list `items` of Item 1 to Item 30 taller than the view, and a button Hang (`hang`)
   that blocks the app for longer than two seconds; and an `other` view. A web fixture marks its
   elements with `data-cy`. A fixture whose adapter declares `ui_install` names a `build`, and one
-  whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`).
+  whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`). A
+  fixture may also name a `request` its app makes once started (`method`, `path`), which
+  `ui_requests` must list, and the test id the catalog entry shows (`catalog_shows`).
+
+  A fixture whose adapter declares `ui_install.feed` names an `update`: the `build` installed (the
+  release N, version `from`), the `feed` build served to its updater (N+1, version `to`), and the
+  test ids of the button that checks for updates (`check`), the text that tells what the check
+  found (`status`: `Update: up to date`, `Update: forbidden`) and the text showing the version
+  (`version`).
 
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
@@ -23,6 +31,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
   @settle_ms 5_000
+  @follow_timeout_ms 90_000
+  @drag_steps 10
+
+  # Driven through the update flow in ui_update_feed's own case, not one by one in a group run.
+  @flow_tools ~w(ui_update_feed ui_install.feed ui_relaunch.follow_update)
 
   @type context :: %{
           adapter: String.t(),
@@ -122,7 +135,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc "Every tool of one group: what the adapter supports works, what it declares unsupported answers `gap`."
   def group(context, group) do
     with_app(context, fn session ->
-      for tool <- Capabilities.group_tools(group), do: conform(session, context, tool)
+      for tool <- Capabilities.group_tools(group), do: exercise_in_group(session, context, tool)
     end)
   end
 
@@ -134,6 +147,144 @@ defmodule SymphonyElixir.UiAdapterConformance do
       status -> check(tool, status, ok!(tool, result), context)
     end
   end
+
+  defp exercise_in_group(session, context, tool) do
+    if tool in @flow_tools and not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool)),
+      do: :ok,
+      else: conform(session, context, tool)
+  end
+
+  @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
+  def tool_cases do
+    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag)
+  end
+
+  @doc """
+  One tool's own case: declared unsupported, it answers `gap`; otherwise it does what the tool
+  says, beyond answering in shape.
+  """
+  def tool_case(context, tool) do
+    with_app(context, fn session ->
+      case Capabilities.status(context.capabilities, tool) do
+        {:unsupported, _reason} -> assert_gap(tool, exercise(session, context, tool))
+        _supported_or_limited -> tool_works(session, context, tool)
+      end
+    end)
+  end
+
+  defp tool_works(session, context, "ui_install") do
+    assert ok!("ui_install", exercise(session, context, "ui_install"))["installed"] == context.fixture["build"]
+    assert %{"state" => "running"} = call!(session, "status", %{})
+    call!(session, "open", %{"location" => context.fixture["views"]["home"]})
+    assert find!(session, %{"test_id" => "save"}).name == "Save", "the installed build does not show the fixture app"
+  end
+
+  defp tool_works(session, context, "ui_update_feed") do
+    update = context.fixture["update"] || flunk("the fixture names no update, so the update flow cannot run")
+    installed = call!(session, "install", %{"build" => update["build"], "feed" => update["feed"]})
+    assert installed["installed"] == update["build"] and installed["feed"]["url"] =~ "http", "install with a feed did not answer the feed: #{inspect(installed)}"
+    assert_version(session, context, update["from"])
+
+    assert call!(session, "update_feed", %{"mode" => "none"})["mode"] == "none"
+    check_update(session, update, "Update: up to date")
+    assert Enum.any?(call!(session, "update_feed", %{})["requests"], &(&1["status"] == 200)), "the app's check never reached the feed"
+
+    assert {:error, %{code: :timeout}} = Session.call(session, "relaunch", %{"follow_update" => true, "wait_seconds" => 2}, @call_timeout_ms),
+           "an app that is up to date asked for a relaunch"
+
+    assert_version(session, context, update["from"])
+
+    assert call!(session, "update_feed", %{"mode" => "forbidden"})["mode"] == "forbidden"
+    check_update(session, update, "Update: forbidden")
+    assert Enum.any?(call!(session, "update_feed", %{})["requests"], &(&1["status"] == 403)), "the feed never answered the app 403"
+
+    assert call!(session, "update_feed", %{"mode" => "publish"})["mode"] == "publish"
+    click_test_id!(session, update["check"])
+
+    followed =
+      case Session.call(session, "relaunch", %{"follow_update" => true, "wait_seconds" => 60}, @follow_timeout_ms) do
+        {:ok, result} -> result
+        {:error, error} -> flunk("the app never asked for a relaunch after its update: #{inspect(error)}")
+      end
+
+    assert %{"state" => "running", "version" => version} = followed
+    assert version == update["to"], "the relaunched app is #{inspect(version)}, not the feed's #{update["to"]}"
+    assert_version(session, context, update["to"])
+  end
+
+  defp tool_works(session, context, "ui_requests") do
+    case context.fixture["request"] do
+      nil ->
+        assert is_list(ok!("ui_requests", exercise(session, context, "ui_requests"))["requests"])
+
+      %{"method" => method, "path" => path} ->
+        narrowed = %{"method" => String.downcase(method), "path" => path}
+        first = settle_value!(fn -> taken(call!(session, "requests", narrowed)) end, "the app's #{method} #{path} is not among its requests")
+        assert is_integer(first["dropped"]) and is_integer(first["root"]), "requests answered no dropped or root: #{inspect(first)}"
+
+        assert Enum.all?(first["requests"], &(&1["method"] == method and URI.parse(&1["url"]).path == path)),
+               "requests narrowed to #{method} #{path} answered others: #{inspect(first["requests"])}"
+
+        again = call!(session, "requests", narrowed)["requests"]
+        assert Enum.all?(again, &(&1 not in first["requests"])), "a second call answered requests the first had returned: #{inspect(again)}"
+        assert call!(session, "requests", %{"method" => "NOPE"})["requests"] == [], "requests narrowed to a method no request has answered some"
+
+        assert {:error, %{code: :invalid_params}} = Session.call(session, "requests", %{"root" => first["root"] + 1}, @call_timeout_ms),
+               "a root the session never started was read"
+    end
+  end
+
+  defp tool_works(session, context, "ui_catalog_list") do
+    entries = ok!("ui_catalog_list", exercise(session, context, "ui_catalog_list"))["entries"]
+    assert entries != [], "the fixture's catalog is empty"
+
+    with %{"component" => component, "state" => state} <- context.fixture["catalog_entry"] do
+      assert Enum.any?(entries, &(&1["component"] == component and state in &1["states"])), "#{component} in #{state} is not in the catalog: #{inspect(entries)}"
+    end
+  end
+
+  defp tool_works(session, context, "ui_open.catalog") do
+    assert ok!("ui_open.catalog", exercise(session, context, "ui_open.catalog")) == %{}
+
+    with test_id when is_binary(test_id) <- context.fixture["catalog_shows"] do
+      settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => test_id}, @call_timeout_ms)) end, "the catalog entry never showed #{test_id}")
+    end
+  end
+
+  defp tool_works(session, context, "ui_catalog_draw") do
+    pictures = ok!("ui_catalog_draw", exercise(session, context, "ui_catalog_draw"))["pictures"]
+    assert pictures != [], "the entry was drawn into no picture"
+    Enum.each(pictures, &assert_file(context, &1))
+
+    missing = %{"component" => "NoSuchComponent", "state" => "default"}
+    assert {:error, %{code: :not_found}} = Session.call(session, "catalog_draw", missing, @call_timeout_ms), "an entry the catalog lacks was drawn"
+  end
+
+  defp tool_works(session, context, "ui_look.crop") do
+    whole = call!(session, "look", %{})
+    cropped = ok!("ui_look.crop", exercise(session, context, "ui_look.crop"))
+    assert_file(context, cropped["picture"])
+    assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
+  end
+
+  defp tool_works(session, context, tool), do: check(tool, :supported, ok!(tool, exercise(session, context, tool)), context)
+
+  defp assert_version(session, context, version) do
+    call!(session, "open", %{"location" => context.fixture["views"]["home"]})
+    shown = fn -> read!(session, find!(session, %{"test_id" => context.fixture["update"]["version"]})).text || "" end
+    settle!(fn -> shown.() =~ "version #{version} " end, "the app never showed version #{version}")
+  end
+
+  defp taken(%{"requests" => []}), do: nil
+  defp taken(answer), do: answer
+
+  defp check_update(session, update, status) do
+    click_test_id!(session, update["check"])
+    shown = fn -> read!(session, find!(session, %{"test_id" => update["status"]})).text end
+    settle!(fn -> shown.() == status end, "the app's check for updates never read #{status}")
+  end
+
+  defp click_test_id!(session, test_id), do: call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => test_id}).handle}})
 
   @doc "A handle from before a view change is `stale`, never quietly found again."
   def stale_handle(context) do
@@ -173,8 +324,23 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(session, _context, "ui_drag") do
     [from, to] = Enum.map(["Item 1", "Item 3"], &find!(session, %{"name" => &1}))
-    {"drag", %{"from" => %{"handle" => from.handle}, "to" => %{"handle" => to.handle}, "hold_ms" => 200, "steps" => 10}}
+    {"drag", %{"from" => %{"handle" => from.handle}, "to" => %{"handle" => to.handle}, "hold_ms" => 200, "steps" => @drag_steps}}
   end
+
+  defp request(session, _context, "ui_scroll.edge"), do: {"scroll", %{"target" => items_target(session), "to" => "bottom"}}
+  defp request(session, _context, "ui_scroll.lines"), do: {"scroll", %{"target" => items_target(session), "lines" => 3}}
+
+  defp request(_session, context, "ui_catalog_draw") do
+    entry = Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})
+    {"catalog_draw", Map.merge(entry, %{"width" => 400, "appearance" => "dark"})}
+  end
+
+  defp request(_session, context, "ui_install.feed") do
+    update = Map.get(context.fixture, "update", %{"build" => "main", "feed" => "main"})
+    {"install", %{"build" => update["build"], "feed" => update["feed"]}}
+  end
+
+  defp request(_session, _context, "ui_relaunch.follow_update"), do: {"relaunch", %{"follow_update" => true, "wait_seconds" => 1}}
 
   defp request(session, _context, "ui_hover"), do: {"hover", %{"target" => save_target(session), "hold_ms" => 100}}
   defp request(session, _context, "ui_context_menu"), do: {"context_menu", %{"target" => save_target(session)}}
@@ -190,11 +356,30 @@ defmodule SymphonyElixir.UiAdapterConformance do
     {"open", Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})}
   end
 
-  defp request(_session, _context, tool) when tool in ~w(ui_catalog_list ui_requests ui_logs ui_relaunch ui_menu_bar) do
+  defp request(_session, _context, tool) when tool in ~w(ui_catalog_list ui_requests ui_logs ui_relaunch ui_menu_bar ui_update_feed) do
     {Enum.find(Protocol.methods(), &(Protocol.tool(&1) == tool)), %{}}
   end
 
   defp check("ui_resize", :supported, result, _context), do: assert(result == %{"width" => 800, "height" => 600})
+
+  defp check("ui_scroll.edge", _status, result, _context) do
+    assert result["at_edge"] == true, "the scroll to the bottom never reached it: #{inspect(result)}"
+    assert get_in(result, ["visible", "last"]) == "Item 30", "the list's last row shown is not Item 30: #{inspect(result)}"
+  end
+
+  defp check("ui_scroll.lines", _status, result, _context), do: assert(get_in(result, ["moved", "y"]) > 0, "scrolling 3 lines down moved nothing: #{inspect(result)}")
+
+  defp check("ui_drag", _status, result, context) do
+    assert result["via"] in drag_events(context), "the drag's events were not sent as #{context.platform} needs: #{inspect(result)}"
+    assert result["moves"] >= @drag_steps, "the drag sent #{inspect(result["moves"])} moves, not the #{@drag_steps} steps asked"
+  end
+
+  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
+  # or an emulator also takes synthetic ones.
+  defp drag_events(%{platform: "macos"}), do: ["hid"]
+  defp drag_events(_context), do: ["hid", "synthetic"]
+
+  defp check("ui_catalog_draw", _status, result, context), do: Enum.each(result["pictures"], &assert_file(context, &1))
   defp check("ui_appearance", _status, result, _context), do: assert(result["mode"] == "dark")
   defp check("ui_catalog_list", _status, result, _context), do: assert(result["entries"] != [], "the fixture's catalog is empty")
   defp check("ui_relaunch", _status, result, _context), do: assert(result["state"] == "running")
@@ -283,12 +468,28 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp read!(session, %Element{handle: handle}), do: element!(call!(session, "read", %{"handle" => handle})["element"])
 
+  defp items_target(session), do: %{"handle" => find!(session, %{"test_id" => "items"}).handle}
+
   defp save_target(session), do: %{"handle" => find!(session, %{"test_id" => "save"}).handle}
 
   defp element!(wire) do
     case Element.from_wire(wire) do
       {:ok, element} -> element
       {:error, {:invalid, message}} -> flunk("not a protocol element: #{message}")
+    end
+  end
+
+  defp settle_value!(check, message, waited \\ 0) do
+    case check.() do
+      value when value not in [nil, false] ->
+        value
+
+      _not_yet when waited >= @settle_ms ->
+        flunk(message)
+
+      _not_yet ->
+        Process.sleep(100)
+        settle_value!(check, message, waited + 100)
     end
   end
 

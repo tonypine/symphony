@@ -143,6 +143,7 @@ defmodule SymphonyElixir.MixProject do
         "test/support/snapshot_support.exs",
         "test/support/test_support.exs",
         "test/support/ui_adapter_conformance.exs",
+        "test/support/ui_adapter_window_checks.exs",
         "test/support/workspace_test_support.exs"
       ],
       dialyzer: [

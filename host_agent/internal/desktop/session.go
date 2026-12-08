@@ -20,12 +20,16 @@ import (
 // and stdout are the UI driver protocol, relayed to the run's runner (package uisession). Adapter
 // is its command as the host runs it, already wrapped to run as the desktop user (sandbox/macuser),
 // in Dir with Env as its whole environment. Pass is the QA pass it belongs to: a pass's sessions
-// (its primary app and a catalog app it opens beside it) share the desktop lock.
+// (its primary app and a catalog app it opens beside it) share the desktop lock. Open, when set,
+// runs once for the pass, when its first session has taken the lock, before the adapter: it opens
+// what the pass's adapters read (the sandbox's home, where the run's builds are), and the close it
+// answers runs when the pass's last session ends, before the lock is given back.
 type Session struct {
 	Adapter []string
 	Dir     string
 	Env     []string
 	Pass    string
+	Open    func() (close func(), err error)
 }
 
 // sessionStopGrace is how long a closed session's adapter has to end once its input ends, and then
@@ -41,6 +45,13 @@ type Sessions struct {
 	User string
 	// Console answers who is logged in at the desktop, "" when no one is.
 	Console func(ctx context.Context) (string, error)
+	// Processes lists User's processes (UserProcesses). When set, a pass ends every one outside
+	// the login session when it takes the desktop and when it gives it back (sweep). Signal sends
+	// them a signal; syscall.Kill when unset. LeftoverGrace is how long they have between TERM and
+	// KILL; 2 s when unset.
+	Processes     func(ctx context.Context) ([]Process, error)
+	Signal        func(pid int, signal syscall.Signal) error
+	LeftoverGrace time.Duration
 
 	mu     sync.Mutex
 	passes map[string]*passHold
@@ -54,6 +65,7 @@ type passHold struct {
 	sessions int
 	taken    chan struct{}
 	release  func()
+	closed   func()
 	err      error
 }
 
@@ -75,7 +87,7 @@ func (s *Sessions) Start(ctx context.Context, session Session) (io.ReadWriteClos
 		}
 		return nil, fmt.Errorf("the desktop belongs to %q, not %s: a desktop session runs only as %s", console, s.User, s.User)
 	}
-	leave, err := s.hold(ctx, session.Pass)
+	leave, err := s.hold(ctx, session.Pass, session.Open)
 	if err != nil {
 		return nil, err
 	}
@@ -87,9 +99,10 @@ func (s *Sessions) Start(ctx context.Context, session Session) (io.ReadWriteClos
 	return running, nil
 }
 
-// hold joins pass's hold on the desktop lock, taking the lock for a pass that holds none, and
-// answers how to leave it: the last to leave gives the lock back.
-func (s *Sessions) hold(ctx context.Context, pass string) (leave func(), err error) {
+// hold joins pass's hold on the desktop lock, taking the lock for a pass that holds none (and
+// opening what open opens), and answers how to leave it: the last to leave closes it and gives the
+// lock back.
+func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), error)) (leave func(), err error) {
 	if pass == "" {
 		pass = "\x00" + strconv.FormatInt(s.unnamed.Add(1), 10)
 	}
@@ -108,8 +121,18 @@ func (s *Sessions) hold(ctx context.Context, pass string) (leave func(), err err
 
 	if first {
 		release, err := s.Lock.Take(ctx)
+		if err == nil {
+			s.sweep()
+		}
+		var closed func()
+		if err == nil && open != nil {
+			if closed, err = open(); err != nil {
+				release()
+				release, closed = nil, nil
+			}
+		}
 		s.mu.Lock()
-		held.release, held.err = release, err
+		held.release, held.closed, held.err = release, closed, err
 		close(held.taken)
 		s.mu.Unlock()
 	} else {
@@ -128,19 +151,24 @@ func (s *Sessions) hold(ctx context.Context, pass string) (leave func(), err err
 	return func() { once.Do(func() { s.leave(pass, held) }) }, nil
 }
 
-// leave takes one session off pass's hold; the last one gives the lock back, or forgets a hold
-// whose take failed.
+// leave takes one session off pass's hold; the last one closes what the pass opened, ends the
+// desktop user's leftover processes and gives the lock back, or forgets a hold whose take failed.
 func (s *Sessions) leave(pass string, held *passHold) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	held.sessions--
-	if held.sessions > 0 {
-		return
-	}
-	if s.passes[pass] == held {
+	last := held.sessions == 0
+	if last && s.passes[pass] == held {
 		delete(s.passes, pass)
 	}
+	s.mu.Unlock()
+	if !last {
+		return
+	}
+	if held.closed != nil {
+		held.closed()
+	}
 	if held.release != nil {
+		s.sweep()
 		held.release()
 	}
 }

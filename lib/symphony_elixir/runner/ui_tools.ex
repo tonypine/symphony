@@ -8,7 +8,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   A pass has one primary target: the product `ui_start_app` starts (its app environment,
   `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`). `ui_open {component, state}`
   opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
-  is opened and started and becomes current; `ui_open {route}` makes the primary current again. A
+  is opened and started and becomes current; `ui_open {route}` makes the primary current again.
+  `ui_catalog_list` and `ui_catalog_draw` ask the catalog's product too, and leave the current
+  product as it was. A product whose `ui.target` names a `build` starts that build's artifact, built
+  once per tree before the session starts; `ui_install` builds the build it installs (and the
+  `feed` it serves) the same way. A
   session on a product whose app runs on another host is refused (`cross_host`): a pass does not
   span hosts.
 
@@ -47,14 +51,23 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Workspace
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
-                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list ui_requests
-                 ui_logs ui_relaunch ui_install ui_menu_bar ui_put_state ui_device ui_sample)
+                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
+                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
+                 ui_device ui_sample)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
-                     ui_appearance ui_catalog_list ui_requests ui_relaunch ui_menu_bar ui_device ui_sample)
+                     ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed)
+  @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
   @scoped_depth 4
   @call_timeout_ms 30_000
+  # An install copies and registers an app (and may start a feed); a followed relaunch waits for
+  # the app's updater, up to its wait_seconds.
+  @install_timeout_ms 180_000
+  # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
+  @catalog_draw_timeout_ms 125_000
+  @follow_wait_default_s 60
+  @follow_slack_ms 30_000
   @wait_default_ms 10_000
   @wait_max_ms 60_000
   @wait_poll_ms 250
@@ -232,14 +245,22 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run(tool, arguments, state) when tool in @passed_through do
     method = Map.fetch!(@methods_by_tool, tool)
 
-    on_current(state, tool, [], fn entry, state ->
+    on_current(state, tool, variants_of(method, arguments), fn entry, state ->
       state |> request(entry, method, arguments) |> keep_report(entry)
+    end)
+  end
+
+  defp run("ui_relaunch", arguments, state) do
+    timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
+
+    on_current(state, "ui_relaunch", variants_of("relaunch", arguments), fn entry, state ->
+      state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry)
     end)
   end
 
   defp run("ui_start_app", arguments, state) do
     with {:ok, product} <- primary_product(arguments, state),
-         {:ok, _entry, result, state} <- start_session(state, product, []) do
+         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product)) do
       {{:ok, result}, %{state | primary: product.name, current: product.name}}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -278,9 +299,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, or a component and a state"}, state}
 
   defp run("ui_look", arguments, state) do
-    variants = for {param, variant} <- [{"crop", "ui_look.crop"}, {"app_report", "ui_look.app_report"}], arguments[param] not in [nil, false], do: variant
-
-    on_current(state, "ui_look", variants, fn entry, state ->
+    on_current(state, "ui_look", variants_of("look", arguments), fn entry, state ->
       case request(state, entry, "look", look_params(arguments)) do
         {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
         other -> other
@@ -297,8 +316,22 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
+  defp run("ui_catalog_list", _arguments, state) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      primary -> on_catalog(state, primary, "ui_catalog_list", "catalog_list", %{})
+    end
+  end
+
+  defp run("ui_catalog_draw", arguments, state) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      primary -> on_catalog(state, primary, "ui_catalog_draw", "catalog_draw", arguments)
+    end
+  end
+
   defp run("ui_install", arguments, state) do
-    on_current(state, "ui_install", [], fn entry, state -> install(state, entry, arguments["build"]) end)
+    on_current(state, "ui_install", variants_of("install", arguments), fn entry, state -> install(state, entry, arguments) end)
   end
 
   defp run("ui_wait_for", arguments, state) do
@@ -325,6 +358,11 @@ defmodule SymphonyElixir.Runner.UiTools do
       nil -> no_session(state)
       entry -> on_session(state, entry, tool, variants, action)
     end
+  end
+
+  # The variants a call asks for: those whose param it gives, with a value other than false.
+  defp variants_of(method, arguments) do
+    for {param, variant} <- Map.get(@variants_by_method, method, []), arguments[param] not in [nil, false], do: variant
   end
 
   defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call ui_start_app first."}, state}
@@ -406,15 +444,17 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A live session is asked its status; otherwise the app environment starts, a session opens and
   # the adapter starts the app from the product's target.
-  defp start_session(state, product, launch_arguments) do
+  defp start_session(state, product, catalog) do
     entry = state.sessions[product.name]
 
     if entry && Process.alive?(entry.session) do
       state |> request(entry, "status", %{}) |> continue_with(entry)
     else
       with {:ok, state} <- start_environment(state, product),
+           {:ok, app_path, state} <- target_build(state, product),
            {:ok, entry, state} <- open_entry(state, product) do
-        state |> request(entry, "start", %{"target" => target(product, launch_arguments)}) |> continue_with(entry)
+        target = state |> target(product, catalog) |> put_present("app_path", app_path)
+        state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
       end
     end
   end
@@ -480,12 +520,119 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # The product's ui.target; a desktop app's app.env rides on it, since nothing is written for the
-  # desktop user. No secret goes to an adapter.
-  defp target(product, launch_arguments) do
-    target = for {key, value} <- (product.ui && product.ui.target) || %{}, into: %{}, do: {Atom.to_string(key), value}
-    target = if launch_arguments == [], do: target, else: Map.put(target, "launch_arguments", launch_arguments)
-    environment = (product.app && product.app.env) || %{}
-    if AppEnvironment.desktop_app?(product) and environment != %{}, do: Map.put(target, "environment", environment), else: target
+  # desktop user, a value naming a workspace path made absolute (the app does not run in the
+  # workspace). No secret goes to an adapter. The artifacts of its builds ride on it as absolute
+  # paths inside the workspace (`builds`), for `install`, and the catalog it draws (`catalog`), for
+  # `open {component, state}`, `catalog_list` and `catalog_draw`: its launch and draw arguments
+  # for the adapter to fill. The ui.target's `build` is not the adapter's: it becomes `app_path`.
+  defp target(state, product, catalog) do
+    for({key, value} <- (product.ui && product.ui.target) || %{}, key != :build, into: %{}, do: {Atom.to_string(key), value})
+    |> put_present("environment", desktop_environment(state, product))
+    |> put_present("catalog", catalog && catalog_target(catalog))
+    |> put_present("builds", build_artifacts(state, product))
+  end
+
+  defp catalog_target(catalog) do
+    put_present(%{"kind" => Atom.to_string(catalog.kind), "launch_arguments" => catalog.launch_args}, "draw_arguments", if(catalog.draw_args != [], do: catalog.draw_args))
+  end
+
+  defp desktop_environment(state, %{app: %{env: environment}} = product) when environment != %{} do
+    if AppEnvironment.desktop_app?(product), do: Map.new(environment, fn {name, value} -> {name, workspace_value(state, value)} end)
+  end
+
+  defp desktop_environment(_state, _product), do: nil
+
+  defp workspace_value(state, value) do
+    with {:ok, relative} <- workspace_path(value, "value"),
+         path = Path.join(state.workspace, relative),
+         true <- File.exists?(path) do
+      path
+    else
+      _not_a_workspace_path -> value
+    end
+  end
+
+  defp build_artifacts(state, %{app: %{builds: builds}}) do
+    artifacts =
+      for %{name: name, artifact: artifact} <- builds,
+          {:ok, path} <- [artifact_path(state, artifact)],
+          into: %{},
+          do: {name, path}
+
+    if artifacts != %{}, do: artifacts
+  end
+
+  defp build_artifacts(_state, _product), do: nil
+
+  # A build's artifact as an absolute path, only inside the workspace.
+  defp artifact_path(_state, nil), do: :none
+
+  defp artifact_path(state, artifact) do
+    workspace = Path.expand(state.workspace)
+    path = Path.expand(artifact, workspace)
+    if path == workspace or String.starts_with?(path, workspace <> "/"), do: {:ok, path}, else: {:outside, path}
+  end
+
+  # The app.builds entry the ui.target names (`build`), built once per tree, as the app the session
+  # starts: its artifact's absolute path.
+  defp target_build(state, product) do
+    case product.ui && product.ui.target[:build] do
+      nil ->
+        {:ok, nil, state}
+
+      name ->
+        with {:ok, build} <- find_build(product, name),
+             {:ok, path} <- built_artifact(state, build),
+             {:ok, state} <- build_or_fail(state, product, build) do
+          {:ok, path, state}
+        else
+          {:error, code, detail} -> {:halt, {:error, code, detail}, state}
+        end
+    end
+  end
+
+  defp built_artifact(state, build) do
+    case artifact_path(state, build.artifact) do
+      {:ok, path} -> {:ok, path}
+      :none -> {:error, "invalid_params", "#{build.name} names no artifact: the session has no app to start"}
+      {:outside, path} -> {:error, "invalid_params", "#{build.name}'s artifact #{path} is outside the workspace"}
+    end
+  end
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # The catalog a product draws itself, when its catalog names no other product.
+  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(method)) |> keep_pictures(entry)
+
+  defp catalog_timeout("catalog_draw"), do: @catalog_draw_timeout_ms
+  defp catalog_timeout(_method), do: nil
+
+  defp own_catalog(%{catalog: %{product: catalog_name} = catalog, name: name}) when catalog_name in [nil, name], do: catalog
+  defp own_catalog(_product), do: nil
+
+  # The primary's catalog lists its entries, or draws one, on the product that draws it, started if
+  # it is another product's; the current product stays as it was.
+  defp on_catalog(state, primary, tool, method, params) do
+    product = primary.product
+
+    case product.catalog do
+      nil ->
+        add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+
+      %{product: catalog_name} when catalog_name in [nil, product.name] ->
+        on_session(state, primary, tool, [], &catalog_request(&1, &2, method, params))
+
+      %{product: catalog_name} = catalog ->
+        with {:ok, catalog_product} <- find_product(state, catalog_name),
+             :ok <- same_host(state, product, catalog_product),
+             {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
+          on_session(state, entry, tool, [], &catalog_request(&1, &2, method, params))
+        else
+          {:error, code, detail} -> {{:error, code, detail}, state}
+          {:halt, body, state} -> {body, state}
+        end
+    end
   end
 
   defp open_catalog(state, primary, entry_params) do
@@ -498,15 +645,15 @@ defmodule SymphonyElixir.Runner.UiTools do
       %{product: catalog_name} when catalog_name in [nil, product.name] ->
         on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
 
-      %{product: catalog_name, launch_args: launch_arguments} ->
-        open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params)
+      %{product: catalog_name} = catalog ->
+        open_catalog_product(state, primary, catalog_name, catalog, entry_params)
     end
   end
 
-  defp open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params) do
+  defp open_catalog_product(state, primary, catalog_name, catalog, entry_params) do
     with {:ok, catalog_product} <- find_product(state, catalog_name),
          :ok <- same_host(state, primary.product, catalog_product),
-         {:ok, entry, _started, state} <- start_session(state, catalog_product, launch_arguments) do
+         {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
       on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -558,6 +705,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp keep_report({{:ok, %{"report" => report}} = body, state}, entry), do: {body, keep_file(state, entry, :report, report)}
   defp keep_report(answer, _entry), do: answer
+
+  defp keep_pictures({{:ok, %{"pictures" => pictures}} = body, state}, entry), do: {body, Enum.reduce(pictures, state, &keep_file(&2, entry, :picture, &1))}
+  defp keep_pictures(answer, _entry), do: answer
 
   # A file the adapter wrote, by its path relative to the evidence directory: one the adapter wrote
   # on the host is brought into the directory first.
@@ -612,33 +762,68 @@ defmodule SymphonyElixir.Runner.UiTools do
         do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
   end
 
-  defp install(state, entry, build_name) do
+  # The build (and the feed's build, when asked) is made once per tree, then installed.
+  defp install(state, entry, arguments) do
     product = entry.product
-    builds = (product.app && product.app.builds) || []
+    names = [arguments["build"] | List.wrap(arguments["feed"])]
 
-    case Enum.find(builds, &(&1.name == build_name)) do
-      nil ->
-        names = Enum.map_join(builds, ", ", & &1.name)
-        {{:error, "invalid_params", "#{inspect(build_name)} is not a build of #{product.name}; its builds: #{if names == "", do: "none", else: names}"}, state}
-
-      build ->
-        case build_once(state, product, build) do
-          {:ok, state} -> request(state, entry, "install", %{"build" => build.name})
-          {:error, detail} -> {{:error, "build_failed", detail}, state}
-        end
+    with {:ok, builds} <- find_builds(product, names),
+         {:ok, state} <- build_all(state, product, builds) do
+      request(state, entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms)
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
     end
   end
 
-  # A build is made once per HEAD tree: asking again for the same tree installs what was made.
+  defp find_builds(product, names) do
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, found} ->
+      case find_build(product, name) do
+        {:ok, build} -> {:cont, {:ok, found ++ [build]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp find_build(product, name) do
+    builds = (product.app && product.app.builds) || []
+
+    case Enum.find(builds, &(&1.name == name)) do
+      nil ->
+        names = Enum.map_join(builds, ", ", & &1.name)
+        {:error, "invalid_params", "#{inspect(name)} is not a build of #{product.name}; its builds: #{if names == "", do: "none", else: names}"}
+
+      build ->
+        {:ok, build}
+    end
+  end
+
+  defp build_all(state, product, builds) do
+    Enum.reduce_while(builds, {:ok, state}, fn build, {:ok, state} ->
+      case build_or_fail(state, product, build) do
+        {:ok, state} -> {:cont, {:ok, state}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp build_or_fail(state, product, build) do
+    case build_once(state, product, build) do
+      {:ok, state} -> {:ok, state}
+      {:error, detail} -> {:error, "build_failed", detail}
+    end
+  end
+
+  # A build is made once per HEAD tree: asking again for the same tree, or for another build made
+  # by the same line (a release pair and its feed), installs what was made.
   defp build_once(state, product, build) do
     with {:ok, tree} <- state.head_tree.(state.workspace) do
-      if MapSet.member?(state.built, {build.name, tree}), do: {:ok, state}, else: run_build(state, product, build, tree)
+      if MapSet.member?(state.built, {build.run, tree}), do: {:ok, state}, else: run_build(state, product, build, tree)
     end
   end
 
   defp run_build(state, product, build, tree) do
     case AppEnvironment.run_step(product, %{"run" => build.run}, state.app_options) do
-      {:ok, 0} -> {:ok, %{state | built: MapSet.put(state.built, {build.name, tree})}}
+      {:ok, 0} -> {:ok, %{state | built: MapSet.put(state.built, {build.run, tree})}}
       {:ok, status} -> {:error, "#{build.name} (`#{build.run}`) exited with status #{status}"}
       {:error, reason} -> {:error, "#{build.name} (`#{build.run}`) #{reason}"}
     end
@@ -820,12 +1005,20 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_scroll"),
     do:
-      spec("ui_scroll", "Scroll at a target by x and y, or until the element `reveal` names is shown.", %{
-        "target" => @target,
-        "x" => %{"type" => "number"},
-        "y" => %{"type" => "number"},
-        "reveal" => @handle
-      })
+      spec(
+        "ui_scroll",
+        "Scroll at a target by x and y points, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+          "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
+          "or until the element `reveal` names is shown.",
+        %{
+          "target" => @target,
+          "x" => %{"type" => "number"},
+          "y" => %{"type" => "number"},
+          "lines" => %{"type" => "integer", "minimum" => -100, "maximum" => 100},
+          "to" => %{"type" => "string", "enum" => ["top", "bottom"]},
+          "reveal" => @handle
+        }
+      )
 
   defp tool_spec("ui_read"), do: spec("ui_read", "One element's current state.", %{"handle" => @handle}, ["handle"])
 
@@ -844,7 +1037,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_drag",
-        "A drag from one target to another, with a hold and steps.",
+        "One mouse drag from one target to another: pressed, held for hold_ms, moved in steps pointer moves, released. Answers via (hid: through the OS's input system, as a mouse) and the moves sent.",
         %{"from" => @target, "to" => @target, "hold_ms" => @hold, "steps" => %{"type" => "integer", "minimum" => 1, "maximum" => 100}},
         ["from", "to"]
       )
@@ -861,12 +1054,60 @@ defmodule SymphonyElixir.Runner.UiTools do
         ["width", "height"]
       )
 
-  defp tool_spec("ui_appearance"), do: spec("ui_appearance", "Light or dark.", %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}}, ["mode"])
+  defp tool_spec("ui_appearance"),
+    do: spec("ui_appearance", "Light or dark, forced on the app whatever the system's appearance.", %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}}, ["mode"])
+
   defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{})
-  defp tool_spec("ui_requests"), do: spec("ui_requests", "The app's network requests to its API.", %{})
+
+  defp tool_spec("ui_catalog_draw"),
+    do:
+      spec(
+        "ui_catalog_draw",
+        "Draw one catalog entry with no window, at a width (points) and appearance, into pictures: paths relative to the evidence directory.",
+        %{
+          "component" => %{"type" => "string"},
+          "state" => %{"type" => "string"},
+          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000},
+          "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+        },
+        ["component", "state"]
+      )
+
+  defp tool_spec("ui_requests"),
+    do:
+      spec(
+        "ui_requests",
+        "The app's network requests to its API that no earlier call returned, oldest first, narrowed by method and path (the URL's path, whole); the ones left out are kept for a later call. At most the last 500 that match, dropped counting the older ones. root: which start's app root (numbered from 1; the last by default).",
+        %{"method" => %{"type" => "string"}, "path" => %{"type" => "string"}, "root" => %{"type" => "integer", "minimum" => 1}}
+      )
+
   defp tool_spec("ui_logs"), do: spec("ui_logs", "The app's console and log entries, and what its app environment printed.", %{})
-  defp tool_spec("ui_relaunch"), do: spec("ui_relaunch", "Quit and start the app again.", %{})
-  defp tool_spec("ui_install"), do: spec("ui_install", "Install one of the product's builds (app.builds), built in the sandbox once per tree.", %{"build" => %{"type" => "string"}}, ["build"])
+
+  defp tool_spec("ui_relaunch"),
+    do:
+      spec(
+        "ui_relaunch",
+        "Quit and start the app again; with follow_update, start the app the app's own update helper asks for after an update or a rollback (waiting up to wait_seconds, 60 by default), answering its version and build.",
+        %{"follow_update" => %{"type" => "boolean"}, "wait_seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 300}}
+      )
+
+  defp tool_spec("ui_install"),
+    do:
+      spec(
+        "ui_install",
+        "Install one of the product's builds (app.builds), built in the sandbox once per tree. feed: another build, an update feed, served to the installed app's own updater from then on (see ui_update_feed).",
+        %{"build" => %{"type" => "string"}, "feed" => %{"type" => "string"}},
+        ["build"]
+      )
+
+  defp tool_spec("ui_update_feed"),
+    do:
+      spec(
+        "ui_update_feed",
+        "The update feed ui_install serves: its mode (publish: the update is the latest release; none: the installed release is, so the app is up to date; forbidden: the latest release answers 403, a rate limit), switched when mode is given, its URL and the last 200 requests it answered.",
+        %{"mode" => %{"type" => "string", "enum" => ["publish", "none", "forbidden"]}}
+      )
+
   defp tool_spec("ui_menu_bar"), do: spec("ui_menu_bar", "The app's status-bar or menu-bar items.", %{})
 
   defp tool_spec("ui_put_state"),

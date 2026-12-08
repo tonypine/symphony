@@ -4,7 +4,7 @@ name: ui-adapters-ci
 # workflow runs on every pull request; the `changes` job reads what the pull request changed and
 # turns on the job of each adapter those paths feed: the adapter's folder, the UI driver protocol
 # (priv/ui_driver/) and the conformance suite (test/ui_adapters/conformance/, its fixture app and
-# test/support/ui_adapter_conformance.exs). A pull request that changes none of them runs no adapter
+# test/support/ui_adapter_conformance.exs and ui_adapter_window_checks.exs). A pull request that changes none of them runs no adapter
 # job, and the gate passes on its own. The release gate (release.yml) calls it with `all`, so every
 # adapter proves itself before its image is published.
 #
@@ -58,13 +58,13 @@ jobs:
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
-          shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_conformance\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/|\.github/workflows/ui-adapters-ci\.yml$)'
+          shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_(conformance|window_checks)\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/|\.github/workflows/ui-adapters-ci\.yml$)'
           if grep -Eq "$shared|^adapters/web-playwright/" changed.txt; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build" changed.txt; then
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^test/ui_adapters/fixtures/macos/" changed.txt; then
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
@@ -204,13 +204,21 @@ jobs:
       - name: Test the fixture registration script
         run: sh scripts/ci/register-only-build-test.sh
 
-      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad).
+      # The fixture app (conformance.json's bundle id, QaFixture's conformance pad and window pads).
+      # A copy at conformance.json's build path is what ui_install installs, and its release pair
+      # (1.0 to install, a feed serving 2.0) what the update flow case installs. None of them is
+      # registered here: the suite's step registers the build as the only QaFixture, and the adapter
+      # registers an installed copy only while its session runs, launches it by path, and
+      # unregisters it at close.
       - name: Build the fixture app
         working-directory: macos
         run: |
           xcodegen generate --spec UITests/project.yml --quiet
           xcodebuild build -quiet -project UITests/SymphonyWindowTests.xcodeproj -target QaFixture -configuration Debug \
             SYMROOT="$RUNNER_TEMP/qa-fixture"
+          rm -rf /tmp/symphony-qa-fixture && mkdir -p /tmp/symphony-qa-fixture
+          ditto "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app" /tmp/symphony-qa-fixture/QaFixture.app
+          sh ../test/ui_adapters/fixtures/macos/release-pair.sh /tmp/symphony-qa-fixture/QaFixture.app /tmp/symphony-qa-fixture/pair
 
       # TMPDIR puts the suite's evidence directory, and the adapter's logs in it, under the runner's
       # temp folder, where the upload below finds it.
@@ -292,8 +300,12 @@ jobs:
         working-directory: adapters/android-appium
         run: mise exec node@22 -- npm test
 
+      # A copy at conformance.json's build path is what ui_install installs.
       - name: Build the fixture app
-        run: sh test/ui_adapters/fixtures/android/build.sh "$RUNNER_TEMP/qa-fixture"
+        run: |
+          sh test/ui_adapters/fixtures/android/build.sh "$RUNNER_TEMP/qa-fixture"
+          mkdir -p /tmp/symphony-qa-fixture
+          cp "$RUNNER_TEMP/qa-fixture/qa-fixture.apk" /tmp/symphony-qa-fixture/qa-fixture.apk
 
       - name: Boot the emulator and install the fixture app
         working-directory: adapters/android-appium

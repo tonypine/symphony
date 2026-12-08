@@ -1,8 +1,96 @@
 {
   "fixtures": {
     "main": {
-      "target": { "bundle_id": "com.tonypine.symphony.qa-fixture", "launch_arguments": ["-QaFixturePad", "conformance"] },
-      "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" }
+      "target": {
+        "bundle_id": "com.tonypine.symphony.qa-fixture",
+        "launch_arguments": [
+          "-QaFixturePad",
+          "conformance"
+        ],
+        "builds": {
+          "main": "/tmp/symphony-qa-fixture/QaFixture.app",
+          "pair": "/tmp/symphony-qa-fixture/pair",
+          "feed": "/tmp/symphony-qa-fixture/pair/feed"
+        },
+        "catalog": {
+          "kind": "gallery",
+          "launch_arguments": [
+            "--open",
+            "{component}",
+            "--variation",
+            "{state}"
+          ],
+          "draw_arguments": [
+            "--shot",
+            "{component}",
+            "--variation",
+            "{state}",
+            "--width",
+            "{width}",
+            "--appearance",
+            "{appearance}",
+            "--out",
+            "{out}"
+          ]
+        },
+        "update": {
+          "feed_url_env": "QA_FIXTURE_UPDATE_URL",
+          "relaunch_env": "QA_FIXTURE_UPDATE_OPEN"
+        }
+      },
+      "views": {
+        "home": "qa-fixture://home",
+        "other": "qa-fixture://other"
+      },
+      "build": "main",
+      "request": {
+        "method": "GET",
+        "path": "/api/items"
+      },
+      "catalog_entry": {
+        "component": "Button",
+        "state": "pressed"
+      },
+      "catalog_shows": "catalog-entry",
+      "update": {
+        "build": "pair",
+        "feed": "feed",
+        "check": "check-update",
+        "status": "update-status",
+        "version": "version",
+        "from": "1.0",
+        "to": "2.0"
+      },
+      "window_pads": {
+        "scroll": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "scroll"
+          ]
+        },
+        "key": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "key"
+          ]
+        },
+        "drag": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "drag"
+          ]
+        },
+        "appearance": {
+          "bundle_id": "com.tonypine.symphony.qa-fixture",
+          "launch_arguments": [
+            "-QaFixturePad",
+            "conformance"
+          ]
+        }
+      }
     }
   }
 }

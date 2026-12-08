@@ -1,0 +1,79 @@
+// A desktop app's component catalog (target.catalog): a gallery lists its entries when its
+// executable runs with --entries (JSON: entries[].id, entries[].variations) and opens one when the
+// app launches with the catalog's launch_arguments, {component} and {state} filled, and draws one
+// with no window when its executable runs with draw_arguments, {component}, {state}, {width},
+// {appearance} and {out} filled: the pictures it writes into out are the answer.
+import { mkdtemp, readdir } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { AdapterError } from "./errors.mjs";
+
+const ENTRIES_TIMEOUT_MS = 30_000;
+const DRAW_TIMEOUT_MS = 120_000;
+const PLACEHOLDER = /\{(component|state|width|appearance|out)\}/g;
+
+export function catalogOf(target) {
+  const catalog = target?.catalog;
+  if (!catalog) throw new AdapterError("not_found", `${target?.bundle_id ?? "the app"} has no catalog: its target names none`);
+  if (catalog.kind !== "gallery") throw new AdapterError("invalid_params", `a ${catalog.kind} catalog is not opened by a desktop app; this adapter opens a gallery`);
+  return catalog;
+}
+
+// The catalog's launch arguments for one entry.
+export function entryArguments(catalog, { component, state }) {
+  return catalog.launch_arguments.map((argument) => argument.replaceAll("{component}", component).replaceAll("{state}", state));
+}
+
+// The gallery's --entries answer as the protocol's entries.
+export function entriesOf(answer) {
+  let listed;
+  try {
+    listed = JSON.parse(answer);
+  } catch {
+    throw new AdapterError("adapter_fault", "the gallery's --entries answer is not JSON");
+  }
+  return (listed?.entries ?? [])
+    .filter((entry) => typeof entry?.id === "string" && entry.id !== "")
+    .map((entry) => ({ component: entry.id, states: (entry.variations ?? []).filter((state) => typeof state === "string" && state !== "") }));
+}
+
+// The entries the gallery at executable lists, run with the target's environment.
+export async function listEntries({ executable, environment, runTool }) {
+  let answer;
+  try {
+    answer = await runTool(executable, ["--entries"], { timeout: ENTRIES_TIMEOUT_MS, env: { ...process.env, ...environment } });
+  } catch (error) {
+    throw new AdapterError("adapter_fault", `the gallery did not list its entries: ${String(error?.stderr || error?.message || error).trim()}`);
+  }
+  return entriesOf(answer);
+}
+
+// The catalog's draw arguments for one entry: a placeholder with no value given drops its argument
+// and the flag before it.
+export function drawArguments(catalog, values) {
+  if (!catalog.draw_arguments) throw new AdapterError("not_found", "the catalog gives no draw_arguments: its gallery draws no entry without a window");
+  const drawn = [];
+  for (const argument of catalog.draw_arguments) {
+    const names = [...argument.matchAll(PLACEHOLDER)].map((match) => match[1]);
+    if (names.some((name) => values[name] === undefined || values[name] === null)) {
+      if (drawn.length > 0 && drawn[drawn.length - 1].startsWith("-")) drawn.pop();
+      continue;
+    }
+    drawn.push(argument.replace(PLACEHOLDER, (_match, name) => String(values[name])));
+  }
+  return drawn;
+}
+
+// Draws one entry with the gallery at executable into a new folder under evidenceDirectory and
+// answers the pictures it wrote, relative to evidenceDirectory.
+export async function drawEntry({ catalog, executable, environment, runTool, evidenceDirectory, entry }) {
+  const out = await mkdtemp(join(evidenceDirectory, "catalog-"));
+  const args = drawArguments(catalog, { ...entry, out });
+  try {
+    await runTool(executable, args, { timeout: DRAW_TIMEOUT_MS, env: { ...process.env, ...environment } });
+  } catch (error) {
+    throw new AdapterError("adapter_fault", `the gallery did not draw ${entry.component}/${entry.state}: ${String(error?.stderr || error?.message || error).trim()}`);
+  }
+  const pictures = (await readdir(out, { recursive: true })).filter((name) => name.endsWith(".png")).sort();
+  if (pictures.length === 0) throw new AdapterError("not_found", `the gallery drew no picture of ${entry.component}/${entry.state}: is it one of its entries (catalog_list)?`);
+  return pictures.map((name) => relative(evidenceDirectory, join(out, name)));
+}

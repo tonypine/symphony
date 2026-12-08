@@ -930,6 +930,30 @@
               "type": "string",
               "minLength": 1,
               "description": "web only: the attribute the markup names its test ids with, as the project uses it (a Playwright config's testIdAttribute, else the most used of data-testid, data-cy, data-test, data-qa). Left out: data-testid. macOS reads accessibilityIdentifier and Android resource-id, so the key is invalid there."
+            },
+            "build": {
+              "type": "string",
+              "minLength": 1,
+              "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
+            },
+            "update": {
+              "type": "object",
+              "required": [
+                "feed_url_env",
+                "relaunch_env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: how QA drives the app's own updater. feed_url_env: the variable the app reads its update feed's URL from; relaunch_env: the variable its update helper runs in place of `open` to start the app again.",
+              "properties": {
+                "feed_url_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "relaunch_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              }
             }
           }
         }
@@ -964,6 +988,13 @@
             "type": "string"
           },
           "description": "gallery: the launch arguments that open one component in one state, with {component} and {state}."
+        },
+        "draw_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). An argument whose value is not given is left out with the flag before it."
         }
       }
     },

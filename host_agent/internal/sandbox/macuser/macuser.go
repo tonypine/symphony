@@ -114,7 +114,10 @@ type Driver struct {
 	// Android reads whether the host offers it.
 	AndroidSDK string
 	Android    capacity.AndroidEmulatorProbe
-	Log        *log.Logger
+	// DesktopProcesses lists the desktop user's processes, so a QA pass ends the ones left outside
+	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes).
+	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
+	Log              *log.Logger
 
 	mu       sync.Mutex
 	desktops map[string]*http.Server
@@ -139,13 +142,14 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		RunnerRoot:  "/opt/symphony/runner",
 		MiseShared:  "/usr/local/share/mise",
 		// The adapter cache and the evidence are root's, outside every sandbox's reach.
-		AdapterRoot:     "/opt/symphony/adapters",
-		AdapterRegistry: adapterRegistry,
-		EvidenceRoot:    "/var/db/symphony-agent/ui-evidence",
-		GrantsFile:      "/var/db/symphony-agent/grants.json",
-		AndroidSDK:      DefaultAndroidSDK,
-		Android:         androidEmulatorProbe(DefaultAndroidSDK),
-		Log:             logger,
+		AdapterRoot:      "/opt/symphony/adapters",
+		AdapterRegistry:  adapterRegistry,
+		EvidenceRoot:     "/var/db/symphony-agent/ui-evidence",
+		GrantsFile:       "/var/db/symphony-agent/grants.json",
+		AndroidSDK:       DefaultAndroidSDK,
+		Android:          androidEmulatorProbe(DefaultAndroidSDK),
+		DesktopProcesses: desktop.UserProcesses(DesktopUser),
+		Log:              logger,
 	}
 }
 
