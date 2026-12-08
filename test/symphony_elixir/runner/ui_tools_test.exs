@@ -4,9 +4,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
-  alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
   alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 

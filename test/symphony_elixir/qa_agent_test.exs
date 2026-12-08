@@ -2641,20 +2641,26 @@ defmodule SymphonyElixir.QaAgentTest do
     end
 
     # A web pass runs on a host, where the `web-playwright` adapter drives the product's app through
-    # the `ui_*` tools: this Mac starts no worktree, dev server, browser or agent for one.
-    test "a web pass does not run on this Mac: it waits for a person to send QA to a host" do
+    # the `ui_*` tools: this Mac leaves the `web` playbook out and runs the others.
+    test "a pass on this Mac leaves the web playbook out, runs the others, and names web unprovable; no person is asked" do
       [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
 
       assert {:ok, %{result: result, tokens: %{total_tokens: 0}}} =
                QaAgent.run(job(%{playbooks: [web]}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
 
-      assert %{verdict: :blocked, needs_person: true, steps: [], findings: []} = result
-      assert result.reason =~ "declare the product's `app` in `.symphony/manifest.yml`"
+      assert %{verdict: :blocked, steps: [%{status: "unprovable", details: details}], findings: []} = result
+      refute Map.get(result, :needs_person)
+      assert details =~ "declared in `.symphony/manifest.yml`"
       refute_receive {:git, ["worktree", "add" | _args], _workspace}
       refute_receive {:qa_session_started, _worktree, _opts}
 
-      # A pass of another playbook runs here, with no browser server in its session.
-      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
+      # Beside another playbook, that one runs, and the prompt says why web is not part of it.
+      mixed = job(%{playbooks: [web | job().playbooks]})
+      assert %{playbooks: [%{kind: "cli"}], unprovable: %{on_a_host: ["web"]}} = here = QaAgent.here_only(mixed)
+      assert QaAgent.here_only(here) == here
+      assert QaAgent.prompt(here, nil) =~ "The web app: the `web` playbook runs on a host"
+
+      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(mixed, Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
       assert_receive {:qa_session_started, _worktree, cli_opts}
       refute Map.has_key?(cli_opts[:settings].execution.mcp.servers || %{}, "browser")
       refute QaAgent.prompt(job(), nil) =~ "Dev server:"

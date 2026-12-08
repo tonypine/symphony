@@ -185,9 +185,14 @@ defmodule SymphonyElixir.QaAgent do
   What a pass cannot give a step (`SymphonyElixir.QaVerification`): the enabled playbooks the diff
   did not select (`SymphonyElixir.QaPolicy.unselected_playbooks/2`), and why the repo's setup rules
   a dev server out of this pass, none of whose playbooks runs it
-  (`SymphonyElixir.SelfHeal.dev_server_ruled_out/2`), or `nil`.
+  (`SymphonyElixir.SelfHeal.dev_server_ruled_out/2`), or `nil`; and the playbooks that run only on
+  a host, which a pass on this Mac leaves out (`on_a_host`, `here_only/1`).
   """
-  @type unprovable :: %{unselected: [String.t()], dev_server_ruled_out: String.t() | nil}
+  @type unprovable :: %{
+          optional(:on_a_host) => [String.t()],
+          unselected: [String.t()],
+          dev_server_ruled_out: String.t() | nil
+        }
 
   @typedoc """
   The files a pass kept (`SymphonyElixir.Artifacts`): `files` maps each evidence entry that names a
@@ -204,33 +209,50 @@ defmodule SymphonyElixir.QaAgent do
   """
   @spec run(job(), Schema.t(), keyword()) :: {:ok, run_result()} | {:error, term(), map()}
   def run(job, %Schema{} = settings, opts \\ []) do
+    job = here_only(job)
+
     cond do
       is_binary(Map.get(job, :worker_host)) ->
         {:error, {:remote_worker_unsupported, job.worker_host}, empty_tokens()}
 
-      web_pass?(job) ->
-        {:ok, %{result: web_runs_on_a_host(), tokens: empty_tokens(), session_id: nil}}
+      job.playbooks == [] ->
+        {:ok, %{result: nothing_here(), tokens: empty_tokens(), session_id: nil}}
 
       true ->
         run_in_new_worktree(job, settings, opts)
     end
   end
 
-  defp web_pass?(job), do: Enum.any?(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) == "web"))
-
   # A web pass runs on a host: the `web-playwright` adapter drives the product's `app` there through
-  # the `ui_*` tools. This Mac starts no browser and no dev server for one, so the pass waits for a
-  # person to declare the app in `.symphony/manifest.yml`, which sends QA to a host.
-  @web_on_a_host_reason "a web pass runs on a host through the `ui_*` tools: declare the product's `app` in " <>
-                          "`.symphony/manifest.yml` so QA runs there; this Mac runs no browser for it"
+  # the `ui_*` tools. This Mac starts no browser and no dev server for one.
+  @web_on_a_host_reason "the `web` playbook runs on a host through the `ui_*` tools, once the product's `app` is " <>
+                          "declared in `.symphony/manifest.yml` (which sends QA there); this Mac runs no browser for it"
 
-  defp web_runs_on_a_host do
+  @doc """
+  `job` as a pass on this Mac runs it: the `web` playbook, which runs only on a host, left out and
+  named in `unprovable.on_a_host`, so the pass runs its other playbooks and a step only the web app
+  could show is `unprovable` (`SymphonyElixir.QaVerification`), not a block for a person.
+  """
+  @spec here_only(job()) :: job()
+  def here_only(job) do
+    case Enum.split_with(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) == "web")) do
+      {[], _here} ->
+        job
+
+      {_web, here} ->
+        unprovable = Map.get(job, :unprovable) || %{unselected: [], dev_server_ruled_out: nil}
+        %{job | playbooks: here} |> Map.put(:unprovable, Map.put(unprovable, :on_a_host, ["web"]))
+    end
+  end
+
+  # A pass whose only playbook runs on a host proves nothing here: its one step is unprovable,
+  # naming what sends it to a host.
+  defp nothing_here do
     %{
       verdict: :blocked,
       reason: @web_on_a_host_reason,
-      needs_person: true,
-      summary: "QA did not run: " <> @web_on_a_host_reason <> ".",
-      steps: [],
+      summary: "QA did not run here: " <> @web_on_a_host_reason <> ".",
+      steps: [%{name: "The web app's steps", status: "unprovable", details: @web_on_a_host_reason, evidence: []}],
       findings: []
     }
   end
@@ -938,7 +960,13 @@ defmodule SymphonyElixir.QaAgent do
         _none -> []
       end
 
-    playbooks ++ dev_server
+    on_a_host =
+      case Map.get(unprovable, :on_a_host, []) do
+        [] -> []
+        _kinds -> ["The web app: " <> @web_on_a_host_reason <> "."]
+      end
+
+    playbooks ++ on_a_host ++ dev_server
   end
 
   # A PR that adds a QA tool, or a QA host setup it lists under `After release`, cannot have its
