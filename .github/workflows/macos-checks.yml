@@ -419,11 +419,13 @@ jobs:
           $store save "$SYMPHONY_CI_REF" sandbox
 
       # The window tests are XCUITest classes in UITests/ (macos/Tests/window-tests.json); XcodeGen
-      # makes their project, which is generated, never committed.
+      # makes their project, which is generated, never committed. Homebrew's bin goes last on this
+      # step's PATH only (the runner's service has none of it), so its Python never shadows Xcode's.
       - name: Make the window tests' project
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
         working-directory: macos
         run: |
+          export PATH="$PATH:/opt/homebrew/bin"
           command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec UITests/project.yml --quiet
 
