@@ -3,17 +3,22 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   A QA pass's app environment in the run's sandbox: the products a target needs, started in the
   order `SymphonyElixir.RepoManifest.app_order/2` gives (each product's `app.needs` first).
 
-  For each product with an `app` that runs in the sandbox, `start/2` runs its `prepare` steps, then
-  its `start` (in the background when `foreground`, holding the process until `stop/1`), and waits
-  for `ready` (a URL answering 2xx, or a command exiting 0) for at most `ready_timeout_ms`. A
-  product whose app runs on the desktop (`desktop_app?/1`: a macOS app, run by `symphony-desktop`
-  in the host's desktop session) gets nothing here: no command runs and nothing is written for it,
-  since its UI adapter launches it (`ui.target`) and `symphony-desktop` holds no secret.
+  For each product with an `app`, on every platform, `start/2` runs its `prepare` steps in the
+  sandbox, then its `start` (in the background when `foreground`, holding the process until
+  `stop/1`), and waits for `ready` (a URL answering 2xx, or a command exiting 0) for at most
+  `ready_timeout_ms`. Only the launch of a desktop app (`desktop_app?/1`: a macOS app, run by
+  `symphony-desktop` in the host's desktop session) is not done here: its UI adapter launches it
+  (`ui.target`), and nothing is written for `symphony-desktop`.
+
+  Each command runs in its own process group (an Erlang port's OS process leads its own session),
+  and a stop signals the whole group: TERM, then KILL after a grace period. A dev server a script
+  started in the background goes with it, so a later start never finds the old one on its port.
 
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
   `TMPDIR`, `LANG`, `LC_*`), the product's `app.env`, the step's own `env`, and the secrets named
   in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
-  (its run token, the model's credentials) reaches the app, and no secret value is logged.
+  (its run token, the model's credentials) reaches the app. What leaves this module of the app's
+  output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
 
   What the commands print goes to one log file per product in `log_directory`
   (`app-<product>.log`), which `ui_logs` reads and `ui_app_status` names as a crash report when a
@@ -40,6 +45,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
           keeper: pid() | nil,
           stop: map() | nil,
           environment: [{charlist(), charlist() | false}],
+          secret_values: [String.t()],
           directory: Path.t()
         }
 
@@ -80,17 +86,21 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   defp start_product(%Product{app: nil}, _options), do: :skipped
 
-  defp start_product(%Product{app: %App{}} = product, options) do
-    if desktop_app?(product), do: :skipped, else: start_in_sandbox(product, options)
-  end
-
-  defp start_in_sandbox(%Product{name: name, app: app}, options) do
+  defp start_product(%Product{name: name, app: app}, options) do
     log = log_path(Keyword.fetch!(options, :log_directory), name)
     File.mkdir_p!(Path.dirname(log))
     File.write!(log, "")
 
-    with {:ok, environment} <- environment(app, Keyword.get(options, :secrets, fn _name -> nil end)),
-         started = %{product: name, log: log, keeper: nil, stop: app.stop, environment: environment, directory: Keyword.fetch!(options, :workspace)},
+    with {:ok, environment, secret_values} <- environment(app, Keyword.get(options, :secrets, fn _name -> nil end)),
+         started = %{
+           product: name,
+           log: log,
+           keeper: nil,
+           stop: app.stop,
+           environment: environment,
+           secret_values: secret_values,
+           directory: Keyword.fetch!(options, :workspace)
+         },
          :ok <- run_steps(app.prepare, "prepare", started, options),
          {:ok, started} <- run_start(app, started, options),
          :ok <- await_ready(app.ready, started, options) do
@@ -110,13 +120,16 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   def log_path(log_directory, name), do: Path.join(log_directory, "app-#{String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")}.log")
 
   # The app's variables: the allow-listed ones of the runner, then app.env, then its secrets. A
-  # secret the reader does not hold stops the start, naming it (never its value).
+  # secret the reader does not hold stops the start, naming it (never its value). The secrets'
+  # values come back too, to redact what the app prints.
   defp environment(%App{env: env, secrets: secrets}, read_secret) do
     missing = Enum.reject(secrets, &read_secret.(&1))
 
     if missing == [] do
-      values = Map.merge(env, Map.new(secrets, &{&1, read_secret.(&1)}))
-      {:ok, unset_variables(Map.keys(values)) ++ Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)}
+      secret_values = Map.new(secrets, &{&1, read_secret.(&1)})
+      values = Map.merge(env, secret_values)
+      variables = Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
+      {:ok, unset_variables(Map.keys(values)) ++ variables, secret_values |> Map.values() |> Enum.reject(&(&1 == ""))}
     else
       {:error, "the run holds no value for the secrets #{Enum.join(missing, ", ")}"}
     end
@@ -133,8 +146,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp run_steps([step | rest], label, started, options) do
     case run_command(step, started, options) do
       {:ok, 0} -> run_steps(rest, label, started, options)
-      {:ok, status} -> {:error, "#{label} `#{step["run"]}` exited with status #{status}: #{tail(started.log)}"}
-      {:error, reason} -> {:error, "#{label} `#{step["run"]}` #{reason}: #{tail(started.log)}"}
+      {:ok, status} -> {:error, "#{label} `#{step["run"]}` exited with status #{status}: #{redacted_tail(started)}"}
+      {:error, reason} -> {:error, "#{label} `#{step["run"]}` #{reason}: #{redacted_tail(started)}"}
     end
   end
 
@@ -160,13 +173,14 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     poll_ready(ready, started, options, deadline)
   end
 
+  # An app that exited is never ready, whatever answers on its port.
   defp poll_ready(ready, started, options, deadline) do
     cond do
+      exited = exit_status(started.keeper) ->
+        {:error, "exited with status #{exited} before `#{ready}` answered: #{redacted_tail(started)}", started}
+
       ready?(ready, started, options) ->
         :ok
-
-      exited = exit_status(started.keeper) ->
-        {:error, "exited with status #{exited} before `#{ready}` answered: #{tail(started.log)}", started}
 
       System.monotonic_time(:millisecond) >= deadline ->
         {:error, "was not ready: `#{ready}` did not answer within #{Keyword.get(options, :ready_timeout_ms, @ready_timeout_ms)} ms", started}
@@ -201,13 +215,27 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
-  @doc "The last `count` lines each started product printed, oldest first, with the product's name."
+  @doc "The last `count` lines each started product printed, oldest first, with the product's name; secrets redacted."
   @spec log_lines(t(), pos_integer()) :: [{String.t(), String.t()}]
   def log_lines(%__MODULE__{started: started}, count) do
     for product <- started,
-        line <- product.log |> read_log() |> String.split("\n", trim: true) |> Enum.take(-count),
+        line <- product |> redacted_log() |> String.split("\n", trim: true) |> Enum.take(-count),
         do: {product.product, line}
   end
+
+  @doc "What started product `name` printed, secrets redacted (empty for a product not started)."
+  @spec log_contents(t(), String.t()) :: String.t()
+  def log_contents(%__MODULE__{started: started}, name) do
+    case Enum.find(started, &(&1.product == name)) do
+      nil -> ""
+      product -> redacted_log(product)
+    end
+  end
+
+  defp redacted_log(started), do: started.log |> read_log() |> redact(started.secret_values)
+  defp redacted_tail(started), do: started.log |> tail() |> redact(started.secret_values)
+
+  defp redact(text, secret_values), do: Enum.reduce(secret_values, text, &String.replace(&2, &1, "[redacted]"))
 
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
@@ -219,7 +247,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     log = log_path(Keyword.fetch!(options, :log_directory), name)
     File.mkdir_p!(Path.dirname(log))
 
-    with {:ok, environment} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
+    with {:ok, environment, _secret_values} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
       run_command(step, %{log: log, environment: environment, directory: Keyword.fetch!(options, :workspace)}, options)
     end
   end
@@ -272,6 +300,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
     use GenServer
 
+    @stop_grace_ms 2_000
+
     @doc "Runs a command to its end and answers its exit status, or why it did not end."
     @spec run(keyword(), Path.t(), pos_integer()) :: {:ok, integer()} | {:error, String.t()}
     def run(port_options, log, timeout_ms) do
@@ -302,7 +332,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     @spec state(pid()) :: :running | {:exited, integer()}
     def state(keeper), do: GenServer.call(keeper, :state)
 
-    @doc "Stops the command: its process and its children are sent TERM."
+    @doc "Stops the command: its process group is sent TERM, then KILL after a grace period."
     @spec stop(pid()) :: :ok
     def stop(keeper) do
       GenServer.stop(keeper, :normal)
@@ -310,11 +340,14 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       :exit, _reason -> :ok
     end
 
+    # The port's OS process leads its own session, so its pid is its process group's id. A keeper
+    # run for a caller (`run/3`) ends with it.
     @impl true
     def init({port_options, log, notify}) do
       Process.flag(:trap_exit, true)
+      if notify, do: Process.monitor(notify)
       port = Port.open({:spawn_executable, "/bin/sh"}, port_options)
-      {:ok, %{port: port, os_pid: port |> Port.info(:os_pid) |> elem(1), log: log, notify: notify, state: :running}}
+      {:ok, %{port: port, process_group: port |> Port.info(:os_pid) |> elem(1), log: log, notify: notify, state: :running}}
     end
 
     @impl true
@@ -331,19 +364,38 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       {:noreply, %{keeper | state: {:exited, status}}}
     end
 
+    def handle_info({:DOWN, _monitor, :process, notify, _reason}, %{notify: notify} = keeper), do: {:stop, :normal, keeper}
+
     def handle_info(_message, keeper), do: {:noreply, keeper}
 
+    # The whole group goes, the background processes the command left included, even when the
+    # command itself has already exited.
     @impl true
-    def terminate(_reason, %{state: :running, os_pid: os_pid}) do
-      send_terminate("pkill", ["-TERM", "-P", Integer.to_string(os_pid)])
-      send_terminate("kill", ["-TERM", Integer.to_string(os_pid)])
+    def terminate(_reason, %{process_group: process_group}) do
+      group = "-#{process_group}"
+
+      if signal(["-TERM", group]) and not gone?(group, System.monotonic_time(:millisecond) + @stop_grace_ms) do
+        signal(["-KILL", group])
+      end
+
       :ok
     end
 
-    def terminate(_reason, _keeper), do: :ok
+    defp gone?(group, deadline) do
+      cond do
+        not signal(["-0", group]) ->
+          true
 
-    defp send_terminate(command, arguments) do
-      if executable = System.find_executable(command), do: System.cmd(executable, arguments, stderr_to_stdout: true)
+        System.monotonic_time(:millisecond) >= deadline ->
+          false
+
+        true ->
+          Process.sleep(50)
+          gone?(group, deadline)
+      end
     end
+
+    # Whether the group took the signal: false once no process of it is left.
+    defp signal([signal, group]), do: match?({_output, 0}, System.cmd("kill", [signal, "--", group], stderr_to_stdout: true))
   end
 end

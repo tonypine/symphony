@@ -79,12 +79,12 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
   test "a desktop app's session is relayed by the host agent, which starts the adapter at the run's tree", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 
-    assert {:ok, opened} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:ok, opened} = UiSessions.open_session(desktop_app(), options(context, pass_id: "run-7"))
     assert %{session: session, adapter: "macos-mac2", capabilities: capabilities} = opened
     assert capabilities.adapter == "web-fake"
 
     assert_received {:session_request, %{line: "POST /run/ui-session HTTP/1.1", body: body}}
-    assert body == %{"adapter" => "macos-mac2", "tree" => "aaa", "target" => %{"bundle_id" => "dev.symphony.app"}, "evidence_dir" => context.evidence}
+    assert body == %{"adapter" => "macos-mac2", "tree" => "aaa", "target" => %{"bundle_id" => "dev.symphony.app"}, "evidence_dir" => context.evidence, "pass_id" => "run-7"}
 
     assert {:ok, %{"state" => "running"}} = Session.call(session, "start", %{"target" => %{"bundle_id" => "dev.symphony.app"}}, 5_000)
     Session.close(session)
@@ -178,6 +178,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
         keep_evidence: &send(test, {:evidence, &1})
       )
 
+    assert "ui_look" in Enum.map(UiSessions.tools(pass), & &1["name"])
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
     refute_received {:evidence, _evidence}
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", nil)

@@ -77,8 +77,13 @@ defmodule SymphonyElixir.Runner.McpTest do
     start_supervised!({McpServer, name: context.server})
     test = self()
 
+    # A pass that answers its tools and one call.
     ui_sessions =
       spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, :tools} -> GenServer.reply(from, UiTools.tools("/evidence"))
+        end
+
         receive do
           {:"$gen_call", from, {:call_tool, name, arguments}} ->
             send(test, {:ui_tool, name, arguments})

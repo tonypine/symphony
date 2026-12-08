@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, UiSessions, UiTools}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   defp runner_tools(nil), do: []
-  defp runner_tools(ui_sessions), do: [runner_tools: %{specs: UiTools.tools(), call: &UiSessions.call_tool(ui_sessions, &1, &2)}]
+  defp runner_tools(ui_sessions), do: [runner_tools: %{specs: UiSessions.tools(ui_sessions), call: &UiSessions.call_tool(ui_sessions, &1, &2)}]
 
   # The harness launches with `--model` and `--effort` for what the spec names; none for what it leaves out.
   defp run_profile(%{} = agent), do: %{model: agent["model"], effort: agent["effort"]} |> Map.reject(fn {_key, value} -> is_nil(value) end)

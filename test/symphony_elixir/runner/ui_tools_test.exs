@@ -69,11 +69,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   defp methods(fake), do: fake |> FakeAdapter.calls() |> Enum.map(&elem(&1, 0))
 
   test "the tools are the design's table, each an MCP tool with an object schema" do
-    assert Enum.map(UiTools.tools(), & &1["name"]) == @tool_names
+    assert Enum.map(UiTools.tools("/evidence"), & &1["name"]) == @tool_names
     assert UiTools.tool_names() == @tool_names
-    assert Enum.all?(UiTools.tools(), &(&1["inputSchema"]["type"] == "object" and is_binary(&1["description"])))
+    assert Enum.all?(UiTools.tools("/evidence"), &(&1["inputSchema"]["type"] == "object" and is_binary(&1["description"])))
 
-    look = Enum.find(UiTools.tools(), &(&1["name"] == "ui_look"))
+    look = Enum.find(UiTools.tools("/evidence"), &(&1["name"] == "ui_look"))
+    # The agent is told where the pictures are.
+    assert look["description"] =~ "read /evidence/<path>"
     assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full scope)
   end
 
@@ -357,10 +359,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   test "the app environment starts before the session, once; its failures, a cycle in app.needs and its crashes are reported", context do
-    server = web("Server", app: %App{start: step("echo server up; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    server = web("Server", app: %App{start: step("echo server up; echo token=$TOKEN; sleep 30"), foreground: true, ready: "true", secrets: ["TOKEN"]}, ui: nil)
     app = web("App", app: %App{needs: ["Server"], env: %{"A" => "1"}})
     fake = fixture(context)
-    state = new_state(context, [server, app], %{"App" => fake})
+    state = new_state(context, [server, app], %{"App" => fake}, secrets: fn "TOKEN" -> "tok-123" end)
 
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
     # The target of a web app carries no environment.
@@ -369,6 +371,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"entries" => entries}, true, state} = call!(state, "ui_logs")
     assert %{"level" => "info", "text" => "server up", "source" => "app:Server"} in entries
+    # The app printed its secret: neither its log lines nor its crash report carry it.
+    assert %{"level" => "info", "text" => "token=[redacted]", "source" => "app:Server"} in entries
 
     [environment] = Map.values(state.environments)
     started = Enum.find(environment.started, &(&1.product == "Server"))
@@ -379,7 +383,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {status, true, state} = call!(state, "ui_app_status")
     assert %{"state" => "crashed", "detail" => "Server exited with status 9", "crash_reports" => ["app-Server.log"]} = status
     {evidence, _state} = UiTools.take_evidence(state)
-    assert %{kind: :report, label: "app-Server.log"} in Enum.map(evidence, &Map.take(&1, [:kind, :label]))
+    assert %{kind: :report, bytes: "server up\ntoken=[redacted]\n"} = Enum.find(evidence, &(&1.label == "app-Server.log"))
 
     broken = web("App", app: %App{prepare: [step("exit 1")]})
     state = new_state(context, [broken], %{"App" => fixture(context)})
@@ -416,6 +420,34 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"installed" => "debug"}, true, state} = call!(state, "ui_install", %{"build" => "debug"})
     assert [{"debug", tree}] = MapSet.to_list(state.built)
     assert tree =~ ~r/\A[0-9a-f]{40}\z/
+  end
+
+  test "a tool that raises or exits answers a failed call, and the pass goes on", context do
+    state = new_state(context, [web("Web")], %{"Web" => fixture(context)})
+    {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, state} = call!(state, "ui_start_app", %{"product" => %{}})
+    assert detail =~ "ui_start_app failed: "
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+
+    {%{"elements" => [_save]}, true, _state} = call!(state, "ui_find", %{"test_id" => "save"})
+
+    exiting = %{state | sessions: %{}, primary: nil, current: nil, open_session: fn _product -> exit(:relay_gone) end}
+    {%{"error" => %{"code" => "tool_failed", "detail" => "ui_start_app failed: " <> reason}}, false, _state} = call!(exiting, "ui_start_app")
+    assert reason =~ "relay_gone"
+  end
+
+  test "a product whose services the runner cannot start, or a desktop app with secrets, is refused with an environment fault", context do
+    database = web("Database", app: %App{services: ["postgres"]}, ui: nil)
+    state = new_state(context, [database, web("Web", app: %App{needs: ["Database"]})], %{"Web" => fixture(context)})
+    fault = %{"environment_fault" => %{"detail" => "app.services are not started by the runner yet: Database (postgres)"}}
+    {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    {^fault, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    refute_received {:opened, "Web"}
+
+    keyed = desktop("Symphony.app", app: %App{secrets: ["API_KEY"]})
+    state = new_state(context, [keyed], %{"Symphony.app" => fixture(context)}, secrets: fn "API_KEY" -> "k" end)
+    {%{"environment_fault" => %{"detail" => detail}}, true, _state} = call!(state, "ui_start_app")
+    assert detail == "Symphony.app declares app.secrets (API_KEY), and a desktop app gets none: symphony-desktop holds no secret"
+    refute_received {:opened, "Symphony.app"}
   end
 
   defp step(run), do: %{"run" => run, "source" => "test"}

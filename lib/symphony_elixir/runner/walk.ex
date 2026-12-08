@@ -235,6 +235,7 @@ defmodule SymphonyElixir.Runner.Walk do
         secrets: Mcp.secret_reader(context.spec),
         toolchain: Prepare.toolchain(context.spec["manifest"]),
         agent_socket: Keyword.get(options, :agent_socket),
+        pass_id: context.run_id,
         keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
       )
 

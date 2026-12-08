@@ -25,7 +25,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     app =
       product("App", %App{
         prepare: [step("env > ../app.env", %{"dir" => "sub", "env" => %{"STEP" => "one"}})],
-        start: step("echo started; sleep 30"),
+        start: step("echo started; echo token=$APP_TOKEN; sleep 30"),
         foreground: true,
         ready: "test -f order",
         env: %{"API" => "http://127.0.0.1:1"},
@@ -47,18 +47,60 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     assert [%{product: "Server", state: :running}, %{product: "App", state: :running}] = AppEnvironment.health(environment)
     assert {"App", "started"} in AppEnvironment.log_lines(environment, 10)
+    # The app printed its secret: what leaves the module has it redacted.
+    assert {"App", "token=[redacted]"} in AppEnvironment.log_lines(environment, 10)
+    assert AppEnvironment.log_contents(environment, "App") == "started\ntoken=[redacted]\n"
+    assert AppEnvironment.log_contents(environment, "Library") == ""
 
     assert :ok = AppEnvironment.stop(environment)
   end
 
-  test "a desktop app gets nothing in the sandbox: no command runs and nothing is written", context do
-    desktop = product("Symphony.app", %App{prepare: [step("touch prepared")], start: step("touch started"), env: %{"A" => "b"}}, :macos)
+  test "a desktop app's environment runs in the sandbox too: its prepare, its start and its ready check", context do
+    desktop =
+      product("Symphony.app", %App{prepare: [step("touch prepared")], start: step("touch started; sleep 30"), foreground: true, ready: "test -f started", env: %{"A" => "b"}}, :macos)
 
     assert {:ok, environment} = AppEnvironment.start([desktop], context.options)
-    assert AppEnvironment.health(environment) == []
-    assert File.ls!(context.workspace) == []
-    refute File.exists?(context.logs)
+    assert [%{product: "Symphony.app", state: :running}] = AppEnvironment.health(environment)
+    assert Enum.sort(File.ls!(context.workspace)) == ["prepared", "started"]
     assert AppEnvironment.desktop_app?(desktop)
+    AppEnvironment.stop(environment)
+  end
+
+  test "a stop ends the app's whole process group: a server a script left in the background no longer holds its port", context do
+    {:ok, listener} = :gen_tcp.listen(0, [])
+    {:ok, port} = :inet.port(listener)
+    :gen_tcp.close(listener)
+    url = "http://127.0.0.1:#{port}/"
+    serve = "sh -c 'python3 -m http.server #{port} --bind 127.0.0.1 > /dev/null 2>&1 & echo $! > server.pid; wait'"
+    server = product("Server", %App{start: step(serve), foreground: true, ready: url})
+
+    assert {:ok, environment} = AppEnvironment.start([server], Keyword.put(context.options, :ready_timeout_ms, 10_000))
+    server_pid = context.workspace |> Path.join("server.pid") |> File.read!() |> String.trim()
+    assert {_output, 0} = System.cmd("kill", ["-0", server_pid], stderr_to_stdout: true)
+
+    AppEnvironment.stop(environment)
+    refute match?({_output, 0}, System.cmd("kill", ["-0", server_pid], stderr_to_stdout: true))
+    assert {:error, _refused} = Req.get(url, retry: false)
+
+    # Started again, its ready check answers from the new server, not a stale one.
+    assert {:ok, environment} = AppEnvironment.start([server], Keyword.put(context.options, :ready_timeout_ms, 10_000))
+    refute File.read!(Path.join(context.workspace, "server.pid")) |> String.trim() == server_pid
+    AppEnvironment.stop(environment)
+  end
+
+  test "a group that ignores TERM is killed after the grace period", context do
+    stubborn = product("Stubborn", %App{start: step("trap '' TERM; echo $$ > stubborn.pid; sleep 300"), foreground: true, ready: "test -f stubborn.pid"})
+    assert {:ok, environment} = AppEnvironment.start([stubborn], context.options)
+    pid = context.workspace |> Path.join("stubborn.pid") |> File.read!() |> String.trim()
+
+    {elapsed, :ok} = :timer.tc(fn -> AppEnvironment.stop(environment) end, :millisecond)
+    assert elapsed >= 2_000
+    refute match?({_output, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
+  end
+
+  test "an app's secret is redacted from the error that names its failure", context do
+    leaky = product("Leaky", %App{start: step("echo key=$KEY; exit 5"), foreground: true, ready: "false", secrets: ["KEY"]})
+    assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redacted]\n"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
   end
 
   test "a failing prepare, a missing secret and a start that exits stop the start, naming why", context do
@@ -123,6 +165,15 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     assert {:error, "could not run: :killed"} = Task.await(runner)
     assert AppEnvironment.Keeper.stop(keeper) == :ok
+  end
+
+  test "a command run for a caller ends when its caller does", context do
+    File.mkdir_p!(context.logs)
+    runner = spawn(fn -> AppEnvironment.Keeper.run([:binary, :exit_status, args: ["-c", "sleep 30"]], Path.join(context.logs, "orphan.log"), 60_000) end)
+    keeper = find_keeper(runner)
+    monitor = Process.monitor(keeper)
+    Process.exit(runner, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^keeper, :normal}, 5_000
   end
 
   defp find_keeper(owner) do

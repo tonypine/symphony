@@ -23,13 +23,19 @@ defmodule SymphonyElixir.Runner.UiTools do
     * `{error: {code, detail}}` otherwise, as a failed tool call.
 
   `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
-  and file writes, every wait bounded here.
+  and file writes, every wait bounded here. A tool that raises answers a failed call
+  (`tool_failed`); it never ends the run.
+
+  A product the pass cannot give what it declares is refused with an `environment_fault` naming
+  why, before anything starts: `app.services` (not started by the runner yet), or `app.secrets` on
+  a desktop app (`symphony-desktop` holds no secret).
   """
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
+  alias SymphonyElixir.Workspace
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list ui_requests
@@ -117,9 +123,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     }
   end
 
-  @doc "The QA tools, as MCP tool specs."
-  @spec tools() :: [map()]
-  def tools, do: Enum.map(@tool_names, &tool_spec/1)
+  @doc """
+  The QA tools, as MCP tool specs. The pictures and reports the adapters write are paths relative
+  to the pass's `evidence_directory`, which the descriptions of `ui_look` and `ui_sample` name, so
+  the agent can read them.
+  """
+  @spec tools(Path.t()) :: [map()]
+  def tools(evidence_directory), do: for(name <- @tool_names, do: name |> tool_spec() |> name_evidence_directory(evidence_directory))
+
+  defp name_evidence_directory(%{"name" => name} = spec, directory) when name in ["ui_look", "ui_sample"],
+    do: Map.update!(spec, "description", &(&1 <> " Its file is a path relative to #{directory}: read #{directory}/<path>."))
+
+  defp name_evidence_directory(spec, _directory), do: spec
 
   @doc "The QA tools' names."
   @spec tool_names() :: [String.t()]
@@ -128,8 +143,22 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc "Runs the QA tool `name` with `arguments` (see the moduledoc)."
   @spec call(String.t(), map() | nil, t()) :: {tool_result(), t()}
   def call(name, arguments, state) do
-    {body, state} = if name in @tool_names, do: run(name, arguments || %{}, state), else: {{:error, "not_found", "#{name} is not a QA tool"}, state}
+    {body, state} =
+      if name in @tool_names,
+        do: run_guarded(name, arguments || %{}, state),
+        else: {{:error, "not_found", "#{name} is not a QA tool"}, state}
+
     {tool_result(body), state}
+  end
+
+  # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
+  # failed call with the pass as it was before it.
+  defp run_guarded(name, arguments, state) do
+    run(name, arguments, state)
+  rescue
+    exception -> {{:error, "tool_failed", "#{name} failed: #{Exception.message(exception)}"}, state}
+  catch
+    :exit, reason -> {{:error, "tool_failed", "#{name} failed: #{Exception.format_exit(reason)}"}, state}
   end
 
   @doc "The gaps the pass met so far, in the order it met them."
@@ -345,12 +374,31 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
+         :ok <- refusal(product, products),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       {:ok, %{state | environments: Map.put(state.environments, product.name, environment)}}
     else
       {:environment, _started} -> {:ok, state}
+      {:refused, detail} -> state |> add_fault(product.name, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
       {:error, reason} -> {:halt, {:error, "app_not_started", reason}, state}
+    end
+  end
+
+  # What the pass cannot give a product, asked of the product and of those its app needs.
+  defp refusal(product, products) do
+    with_services = Enum.filter(products, &(&1.app && &1.app.services != []))
+
+    cond do
+      with_services != [] ->
+        names = Enum.map_join(with_services, ", ", &"#{&1.name} (#{Enum.join(&1.app.services, ", ")})")
+        {:refused, "app.services are not started by the runner yet: #{names}"}
+
+      (AppEnvironment.desktop_app?(product) and product.app) && product.app.secrets != [] ->
+        {:refused, "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}
+
+      true ->
+        :ok
     end
   end
 
@@ -456,18 +504,24 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
   # An app the environment started that has exited is crashed, its log named as a crash report.
+  # The app's own log is kept redacted of its secrets; the adapter's crash reports as they are.
   defp with_environment_health(state, entry, status) do
-    exited = for environment <- environment_of(state, entry.product.name), %{state: {:exited, code}} = health <- AppEnvironment.health(environment), do: {health, code}
+    exited =
+      for environment <- environment_of(state, entry.product.name),
+          %{state: {:exited, code}} = health <- AppEnvironment.health(environment),
+          do: {environment, health, code}
 
     case exited do
       [] ->
         {{:ok, status}, state}
 
-      [{health, code} | _rest] ->
+      [{environment, health, code} | _rest] ->
+        adapter_reports = Map.get(status, "crash_reports", [])
         report = Path.relative_to(health.log, state.evidence_directory)
-        status = Map.merge(status, %{"state" => "crashed", "detail" => "#{health.product} exited with status #{code}", "crash_reports" => Map.get(status, "crash_reports", []) ++ [report]})
-        state = Enum.reduce(status["crash_reports"], state, &keep(&2, %{kind: :report, label: &1, path: Path.join(state.evidence_directory, &1)}))
-        {{:ok, status}, state}
+        status = Map.merge(status, %{"state" => "crashed", "detail" => "#{health.product} exited with status #{code}", "crash_reports" => adapter_reports ++ [report]})
+        state = Enum.reduce(adapter_reports, state, &keep(&2, %{kind: :report, label: &1, path: Path.join(state.evidence_directory, &1)}))
+        app_log = AppEnvironment.log_contents(environment, health.product)
+        {{:ok, status}, keep(state, %{kind: :report, label: report, bytes: app_log})}
     end
   end
 
@@ -512,7 +566,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp read_head_tree(workspace) do
-    case System.cmd("git", ["-C", workspace, "rev-parse", "HEAD^{tree}"], stderr_to_stdout: true) do
+    case Workspace.safe_git(["rev-parse", "HEAD^{tree}"], cd: workspace, stderr_to_stdout: true) do
       {tree, 0} -> {:ok, String.trim(tree)}
       {output, _status} -> {:error, "the workspace's HEAD tree could not be read: #{String.trim(output)}"}
     end

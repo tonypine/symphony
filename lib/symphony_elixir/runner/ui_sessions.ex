@@ -14,9 +14,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
       started here (`SymphonyElixir.UiDriver.Adapter.connect/2`);
     * **relayed**: a target the sandbox cannot drive (a desktop app, run by `symphony-desktop` in
       the host's desktop session), or an adapter the sandbox does not hold: the host agent fetches
-      and starts it, `POST /run/ui-session {adapter, tree, target, evidence_dir}` on its socket
+      and starts it, `POST /run/ui-session {adapter, tree, target, evidence_dir, pass_id}` on its socket
       (`agent.sock` beside the runner's control socket), and relays its stdio over that connection
-      once it answers `101`.
+      once it answers `101`. The adapter speaks only once asked (`hello`), so nothing of its stream
+      comes with the `101`.
 
   The host lacking what the adapter needs is an `environment_fault` naming it, never a failure:
   the run carrying no tree of the adapter, the relay refusing to start it, or the adapter's
@@ -37,8 +38,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @doc """
   Starts the pass's sessions. Options: `UiTools.new/1`'s (`manifest`, `workspace`,
   `evidence_directory`, `secrets`, `toolchain`, ...), `keep_evidence` (called with each call's
-  evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root` and
-  `agent_socket`. `open_session` replaces `open_session/2` (tests).
+  evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root`,
+  `agent_socket` and `pass_id` (the QA pass every relayed session request names, so the host can
+  tell one pass's sessions from another's). `open_session` replaces `open_session/2` (tests).
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(options) do
@@ -48,6 +50,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @doc "Runs one QA tool in the pass."
   @spec call_tool(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
   def call_tool(server, name, arguments), do: GenServer.call(server, {:call_tool, name, arguments}, :infinity)
+
+  @doc "The pass's QA tools, as MCP tool specs naming its evidence directory (`UiTools.tools/1`)."
+  @spec tools(GenServer.server()) :: [map()]
+  def tools(server), do: GenServer.call(server, :tools)
 
   @doc "The host agent's socket beside the runner's control socket `control_path`."
   @spec agent_socket_path(Path.t()) :: Path.t()
@@ -62,6 +68,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   @impl true
+  def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory), state}
+
   def handle_call({:call_tool, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {evidence, tools} = UiTools.take_evidence(tools)
@@ -80,7 +88,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   @doc """
   Opens a session on `product`'s adapter (see the moduledoc). Options: `adapters`, `adapters_root`
-  (`/opt/symphony/adapters` by default), `agent_socket`, `evidence_directory` and `hello_timeout_ms`.
+  (`/opt/symphony/adapters` by default), `agent_socket`, `evidence_directory`, `pass_id` (the QA
+  pass a relayed session request names, so the host can tell one pass's sessions from another's)
+  and `hello_timeout_ms`.
   """
   @spec open_session(Product.t(), keyword()) :: UiTools.opened()
   def open_session(product, options) do
@@ -119,7 +129,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     if not AppEnvironment.desktop_app?(product) and File.dir?(folder) do
       Adapter.connect(folder, evidence_directory)
     else
-      request = %{adapter: adapter, tree: tree, target: relayed_target(product), evidence_dir: evidence_directory}
+      request = %{adapter: adapter, tree: tree, target: relayed_target(product), evidence_dir: evidence_directory, pass_id: Keyword.get(options, :pass_id)}
       relay_connect(Keyword.get(options, :agent_socket), request)
     end
   end
