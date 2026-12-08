@@ -168,8 +168,13 @@ jobs:
         working-directory: host_agent
 
     steps:
-      # Only the host agent and the root tool files: some fixture names elsewhere hold ':', which
-      # Windows refuses, so a full checkout fails there.
+      # Some fixture names elsewhere hold ':', which Git for Windows refuses to read into the index
+      # (core.protectNTFS), even outside a sparse checkout. Only the host agent and the root tool
+      # files are checked out, so the refused names are never written to disk.
+      - name: Let Git read the fixture names Windows cannot hold
+        run: git config --global core.protectNTFS false
+        working-directory: .
+
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
