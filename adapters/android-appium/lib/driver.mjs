@@ -597,13 +597,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logs = 
     async close() {
       await endApp();
       await endSession();
-      if (emulator && logs) await host.keepDeviceLog(emulator, join(logs, "logcat.log")).catch(() => {});
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
       downloads.clear();
       installed.clear();
       installedFrom = null;
       await servers.stop();
+      // Read last, once Appium is down: reading the log drives nothing on the device.
+      if (emulator && logs) await host.keepDeviceLog(emulator, join(logs, "logcat.log")).catch(() => {});
     },
   };
 }
