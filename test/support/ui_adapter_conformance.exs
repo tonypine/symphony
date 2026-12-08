@@ -112,7 +112,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc """
   A broad find is bounded: every text in the crowd matches, and the find describes the first
   `Protocol.find_limit/0` of them, says `more`, and answers within a sixth of a call's bound, so
-  `ui_wait_for` polls a broad locator many times before its deadline.
+  `ui_wait_for` polls a broad locator many times before its deadline. The time is the one find
+  call alone, printed for the run's log; the adapter's stage log has its calls (macOS).
   """
   def find_limit(context) do
     in_crowd_app(context, fn session ->
@@ -120,6 +121,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       started = System.monotonic_time(:millisecond)
       result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, @call_timeout_ms)
       elapsed = System.monotonic_time(:millisecond) - started
+      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms (bound #{@find_bound_ms} ms)")
       assert match?({:ok, %{"elements" => _elements}}, result), "a find of the crowd's lines failed: #{inspect(result)}"
       {:ok, %{"elements" => elements} = found} = result
       assert length(elements) == Protocol.find_limit(), "a find of the crowd's lines described #{length(elements)} of them"
@@ -196,6 +198,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
       call!(session, "key", %{"key" => "Tab"})
 
       items = find!(session, %{"test_id" => "items"})
+      # Gone is no visible match (ui_wait_for absent): a row in the tree, scrolled out of the list's
+      # view, is found and not visible.
+      refute :visible in find!(session, %{"name" => "Item 30"}).states, "Item 30, below the list's view, was found visible"
       call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})

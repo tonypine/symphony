@@ -992,19 +992,32 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # The protocol answers no match as not_found, never as an empty list.
-  defp wait_outcome({:ok, _found}, %{absent: true}), do: :again
+  # The protocol answers no match as not_found, never as an empty list. Gone is no visible match:
+  # an element still in the tree but hidden is gone, as it is on every platform. A find describes
+  # only the first matches (`more`), so a state none of them is in may be on one past them: the
+  # locator must then be more specific, never waited on to a false timeout.
+  defp wait_outcome({:ok, %{"elements" => elements} = found}, condition) do
+    wanted = if condition.absent, do: "visible", else: condition.state
 
-  defp wait_outcome({:ok, %{"elements" => elements}}, condition) do
-    case Enum.find(elements, &(condition.state in &1["states"])) do
-      nil -> :again
-      element -> {:done, {:ok, %{"element" => element}}}
+    case {Enum.find(elements, &(wanted in &1["states"])), condition.absent, found["more"] == true} do
+      {nil, _absent, true} -> {:done, {:error, "invalid_params", too_broad(condition)}}
+      {nil, true, false} -> {:done, {:ok, %{}}}
+      {nil, false, false} -> :again
+      {_element, true, _more} -> :again
+      {element, false, _more} -> {:done, {:ok, %{"element" => element}}}
     end
   end
 
   defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: {:done, {:ok, %{}}}
   defp wait_outcome({:error, code, _detail}, _condition) when code in ["not_found", "timeout"], do: :again
   defp wait_outcome(answer, _condition), do: {:done, answer}
+
+  defp too_broad(condition) do
+    expected = if condition.absent, do: "visible", else: condition.state
+
+    "#{Jason.encode!(condition.locator)} matches more than the #{Protocol.find_limit()} elements a find describes, " <>
+      "and none of those is #{expected}: the query must be more specific (within, test_id, name)"
+  end
 
   defp wait_again(state, entry, condition, deadline) do
     Process.sleep(max(min(state.wait_poll_ms, deadline - System.monotonic_time(:millisecond)), 0))
@@ -1186,7 +1199,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true). Bounded: timeout_ms, at most #{@wait_max_ms}.",
+        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 
