@@ -397,7 +397,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   test "a batch whose apply raises is refused all the same: Symphony keeps since when, and the raise goes on" do
     # A spec Symphony cannot read the step list of: deciding the run's end raises, and the Run API
     # answers 500.
-    spec = %{run_id: @run_id, host_id: "hst-1", kind: "implementation", steps: ["code"], ticket: %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"}}
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"}
+    spec = %{run_id: @run_id, host_id: "hst-1", kind: "implementation", steps: ["code"], ticket: ticket}
     :ok = RunStore.put_run_spec(@run_id, spec)
 
     assert_raise FunctionClauseError, fn -> Report.apply(@run_id, [report(1, "run.finished", %{"outcome" => "passed"})]) end
@@ -405,7 +406,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   end
 
   test "a run's end goes on to its ticket when its host's machine cannot be sent its settings" do
-    spec = %{run_id: @run_id, host_id: "hst-1", kind: "implementation", ticket: %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"}}
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"}
+    spec = %{run_id: @run_id, host_id: "hst-1", kind: "implementation", ticket: ticket}
     :ok = RunStore.put_run_spec(@run_id, spec)
 
     log =
