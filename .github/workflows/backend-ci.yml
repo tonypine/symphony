@@ -170,7 +170,8 @@ jobs:
     steps:
       # Some fixture names elsewhere hold ':', which Git for Windows refuses to read into the index
       # (core.protectNTFS), even outside a sparse checkout. Only the host agent and the root tool
-      # files are checked out, so the refused names are never written to disk.
+      # files (and the design catalog the parity tests read) are checked out, so the refused names
+      # are never written to disk.
       - name: Let Git read the fixture names Windows cannot hold
         run: git config --global core.protectNTFS false
         working-directory: .
@@ -178,7 +179,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          sparse-checkout: host_agent
+          # The parity tests read the design catalog's tokens.css.
+          sparse-checkout: |
+            host_agent
+            docs/design/catalog
 
       - name: Set up Go
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
