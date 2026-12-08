@@ -21,6 +21,13 @@ defmodule SymphonyElixir.UiDriver.RegistryTest do
     assert Registry.default_for("macos") == {:ok, appium}
   end
 
+  test "android-appium is the Android platform's adapter, run by node from bin/adapter.mjs" do
+    appium = %{name: "android-appium", platforms: ["android"], default_for: ["android"], runtime: "node", entry: "bin/adapter.mjs"}
+
+    assert Registry.adapter("android-appium") == {:ok, appium}
+    assert Registry.default_for("android") == {:ok, appium}
+  end
+
   test "every registered adapter has its folder, an executable and capabilities that name it" do
     for {name, entry} <- Registry.entries() do
       folder = Path.join(@adapters_directory, name)

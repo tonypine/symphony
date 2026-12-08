@@ -52,12 +52,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   """
   @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
-    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
-    all_hosts = Infrastructure.list_hosts()
-    hosts = Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1, all_hosts)))
+    hosts = taking_hosts(host_kind, Infrastructure.list_hosts(), opts)
     requirements = Keyword.get(opts, :requires, %{})
     capable = Enum.filter(hosts, &(lacking(&1, requirements) == []))
-    previous = if Keyword.get(opts, :own_sandbox, false), do: nil, else: previous_host(issue_id)
+    previous = previous_host(issue_id, opts)
 
     cond do
       hosts == [] -> {:error, :no_host}
@@ -67,17 +65,85 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
+  @typedoc "One place a run may go: a host kind and the capabilities a host of it needs (`RepoManifest.placement/2`)."
+  @type placement_entry :: {host_kind(), requirements()}
+
+  @doc """
+  The host for the next run of `ticket` among `entries`, tried in order
+  (`SymphonyElixir.RepoManifest.placement/2`), with the host kind it was found for. The ticket's last
+  host comes first while it still meets any entry (its sandbox is there), else the first entry with
+  a host that meets it and has a free slot, the roomiest of them. A host meets an entry when it takes
+  runs of the entry's kind and offers every capability the entry requires, its `vm_platform` (the
+  machine's report: `hyperv`, `orbstack` or `none`) counted as one. `:no_free_slot` when hosts meet
+  an entry but every one is full; `{:missing, capabilities}` when no host meets any: the capabilities
+  every entry requires, by name, which `missing_status/1` reads ("No host with android-emulator").
+  Options are `pick/3`'s, `requires` aside.
+  """
+  @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
+  def pick_in_order(%{issue_id: issue_id}, [_ | _] = entries, opts \\ []) do
+    all_hosts = Infrastructure.list_hosts()
+
+    capable_by_entry =
+      for {host_kind, requirements} <- entries do
+        {host_kind, host_kind |> taking_hosts(all_hosts, opts) |> Enum.filter(&(lacking(&1, requirements) == []))}
+      end
+
+    previous = previous_host(issue_id, opts)
+
+    case Enum.find(capable_by_entry, fn {_host_kind, capable} -> Enum.any?(capable, &(&1.id == previous)) end) do
+      {host_kind, _capable} -> {:ok, previous, host_kind}
+      nil -> first_with_room(capable_by_entry, entries)
+    end
+  end
+
+  defp first_with_room(capable_by_entry, entries) do
+    Enum.reduce_while(capable_by_entry, {:error, {:missing, required_by_all(entries)}}, fn
+      {_host_kind, []}, refusal ->
+        {:cont, refusal}
+
+      {host_kind, capable}, _refusal ->
+        case roomiest(capable) do
+          {:ok, host_id} -> {:halt, {:ok, host_id, host_kind}}
+          full -> {:cont, full}
+        end
+    end)
+  end
+
+  # The capabilities every entry requires, by name: what no host offers in any form the run takes.
+  defp required_by_all(entries) do
+    entries
+    |> Enum.map(fn {_host_kind, requirements} -> requirements |> Map.keys() |> MapSet.new() end)
+    |> Enum.reduce(&MapSet.intersection/2)
+    |> Enum.sort()
+  end
+
+  # The hosts that take runs of `host_kind` now: enrolled, of the kind, reporting, not draining.
+  defp taking_hosts(host_kind, all_hosts, opts) do
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
+    Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1, all_hosts)))
+  end
+
   @doc "The status of a run held for host capabilities no host has: \"No host with node 22\"."
   @spec missing_status([String.t()]) :: String.t()
   def missing_status(capabilities), do: "No host with " <> Enum.join(capabilities, ", ")
 
   # The requirements a host's reported capabilities do not meet, each as "<name> <version>" or
-  # "<name>", sorted.
+  # "<name>", sorted. The platform its machine runs it on (`vm_platform`) counts as a capability.
   defp lacking(host, requirements) do
-    capabilities = get_in(host, [Access.key(:last_report), "capacity", "capabilities"]) || %{}
+    capabilities = offered(host)
 
     for {name, wanted} <- Enum.sort(requirements), not meets?(capabilities[name], wanted) do
       if wanted == true, do: name, else: "#{name} #{wanted}"
+    end
+  end
+
+  # Only asked of a host that takes runs, which has a report.
+  defp offered(%{last_report: %{} = report}) do
+    capabilities = get_in(report, ["capacity", "capabilities"]) || %{}
+
+    case report["vm_platform"] do
+      platform when is_binary(platform) -> Map.put(capabilities, "vm_platform", platform)
+      _unreported -> capabilities
     end
   end
 
@@ -130,7 +196,12 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     DateTime.compare(at, reported_since) != :lt
   end
 
-  defp previous_host(issue_id) do
+  # A run with a sandbox of its own has no host to go back to.
+  defp previous_host(issue_id, opts) do
+    if Keyword.get(opts, :own_sandbox, false), do: nil, else: sandbox_host(issue_id)
+  end
+
+  defp sandbox_host(issue_id) do
     case sandbox(issue_id) do
       %{host_id: host_id} -> host_id
       nil -> nil

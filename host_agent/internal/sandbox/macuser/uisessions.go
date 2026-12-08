@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
@@ -28,10 +29,11 @@ import (
 // its driver's server (Appium) to the loopback. Its evidence is written on the host, under
 // EvidenceRoot/<ticket>/<pass>, and read back through the relay (uisession.EvidencePath).
 
-// adapterEnvironment is all an adapter's environment: its PATH (the host's Node first), the desktop
-// user's HOME, LANG and UI_EVIDENCE_DIR. No proxy, no credential: the adapter drives a local app.
-func (d *Driver) adapterEnvironment(home, evidence string) []string {
-	path := searchPath
+// adapterEnvironment is all an adapter's environment: its PATH (the host's Node first, then the
+// tools folders given), its user's HOME, LANG and UI_EVIDENCE_DIR. No proxy, no credential: the
+// adapter drives a local app.
+func (d *Driver) adapterEnvironment(home, evidence string, tools ...string) []string {
+	path := strings.Join(append(tools, searchPath), ":")
 	if bin, _ := d.nodeBin(); bin != "" {
 		path = bin + ":" + path
 	}
@@ -159,7 +161,7 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
 		Fetcher:      d.adapterFetcher(),
-		Launcher:     desktopLauncher{driver: d, ticket: ticket},
+		Launcher:     sessionLauncher{driver: d, ticket: ticket},
 		EvidenceRoot: filepath.Join(d.EvidenceRoot, ticket),
 		Log:          d.Log,
 	}
@@ -171,8 +173,9 @@ func (d *Driver) desktopHandler(ticket string) http.Handler {
 }
 
 // The capabilities a macOS host's sandboxes offer a run (capabilities.json, requires): its Xcode,
-// its desktop user, its Node, and each OS grant the desktop sessions need that the host's
-// provisioning recorded (GrantsFile, scripts/qa-vm/provision.sh).
+// its desktop user, its Node, each OS grant the desktop sessions need that the host's
+// provisioning recorded (GrantsFile, scripts/qa-vm/provision.sh), and an Android emulator on
+// Hypervisor.framework when the Mac supports it and its SDK has the emulator (emulator.go).
 const (
 	CapabilityXcode   = "xcode"
 	CapabilityDesktop = "desktop"
@@ -200,6 +203,9 @@ func (d *Driver) Capabilities() map[string]string {
 	}
 	for _, grant := range d.grants() {
 		offered[grant+grantSuffix] = "true"
+	}
+	if emulator := d.Android.Offer("macos"); emulator != "" {
+		offered[capacity.CapabilityAndroidEmulator] = emulator
 	}
 	return offered
 }

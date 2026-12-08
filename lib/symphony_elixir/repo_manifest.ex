@@ -18,10 +18,18 @@ defmodule SymphonyElixir.RepoManifest do
   UI adapters, catalogs and end-to-end suites.
   """
 
-  alias SymphonyElixir.GitConfigCommands
+  alias SymphonyElixir.{GitConfigCommands, RunKind}
   alias SymphonyElixir.RepoManifest.{Product, Schema, Upgrade}
 
   @manifest_path ".symphony/manifest.yml"
+
+  # Where an Android emulator runs, best first: KVM in a Linux host VM on the Windows machine's
+  # Hyper-V, then KVM in OrbStack's Linux VM on a Mac, then the Mac's own Hypervisor.framework.
+  @android_emulator_order [
+    {:linux, %{"android-emulator" => "kvm", "vm_platform" => "hyperv"}},
+    {:linux, %{"android-emulator" => "kvm", "vm_platform" => "orbstack"}},
+    {:macos, %{"android-emulator" => "hvf"}}
+  ]
 
   defmodule Toolchain do
     @moduledoc "The `toolchain` of a repo manifest: how a workspace is set up and how a change is checked."
@@ -220,6 +228,31 @@ defmodule SymphonyElixir.RepoManifest do
   def host_kind(%__MODULE__{toolchains: toolchains}) do
     if Enum.any?(toolchains, &macos?/1), do: :macos, else: :linux
   end
+
+  @typedoc "One place a run may go: a host kind and the host capabilities it needs there."
+  @type placement_entry :: {:linux | :macos, %{String.t() => String.t() | true}}
+
+  @doc """
+  Where a run of `kind` for this manifest may go, in the order to try
+  (`SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`). A run that drives an Android emulator
+  (a QA run of a manifest with an Android product, or a coding run of one whose end-to-end suite
+  needs the emulator) goes to KVM on the Windows host VM, then on OrbStack, then to a Mac's
+  Hypervisor.framework. Any other run needs nothing beyond its host kind (`host_kind/1`): no
+  emulator or grant ever holds work that does not drive one.
+  """
+  @spec placement(t, RunKind.t()) :: [placement_entry()]
+  def placement(%__MODULE__{} = manifest, kind) do
+    if drives_android_emulator?(manifest, kind), do: @android_emulator_order, else: [{host_kind(manifest), %{}}]
+  end
+
+  defp drives_android_emulator?(%__MODULE__{products: products}, :qa), do: Enum.any?(products, &(&1.platform == :android))
+
+  defp drives_android_emulator?(%__MODULE__{products: products}, kind) do
+    kind in RunKind.coding_kinds() and Enum.any?(products, &(&1.platform == :android and emulator_suite?(&1.e2e)))
+  end
+
+  defp emulator_suite?(%Product.E2e{needs: needs}), do: :emulator in needs
+  defp emulator_suite?(nil), do: false
 
   defp macos?(%Toolchain{host: :macos}), do: true
 

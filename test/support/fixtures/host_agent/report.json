@@ -11,13 +11,14 @@
     "disk_gb": 60,
     "cpu_percent": 3.5,
     "ram_used_mb": 912,
-    "disk_used_gb": 7.2
+    "disk_used_gb": 7.2,
+    "vm_platform": "hyperv"
   },
   "capacity": {
     "host_kind": "linux",
     "slots_total": 2,
     "slots_used": 1,
-    "capabilities": {"node": "24"}
+    "capabilities": {"node": "24", "android-emulator": "kvm"}
   },
   "agent_version": "0.1.0"
 }

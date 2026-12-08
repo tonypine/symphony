@@ -136,6 +136,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
       assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
       assert [%{"last_report" => %{"capacity" => %{"host_kind" => "linux", "slots_total" => _total, "slots_used" => _used, "capabilities" => %{"node" => "24"}}}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"vm_platform" => "hyperv", "capacity" => %{"capabilities" => %{"android-emulator" => "kvm"}}}}] = hosts["hosts"]
+
+      odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
+      refute Map.has_key?(Store.read(fn -> Store.get(Host, host_id) end).last_report, "vm_platform")
 
       odd_capacity = Map.put(report, "capacity", %{"host_kind" => "windows", "slots_total" => 2, "slots_used" => 0})
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_capacity, credential) |> json_response(200)

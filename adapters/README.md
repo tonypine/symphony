@@ -83,6 +83,25 @@ provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
 password, the Accessibility and Screen Recording grants), on
 the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
 
+`android-appium`'s fixture is a small app built without Gradle
+(`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,
+`qa-fixture://home` and `qa-fixture://other`), installed on an emulator booted first with
+`node adapters/android-appium/bin/emulator.mjs boot` and `install <apk>`. The suite needs KVM, so it
+runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
+
+## An emulator adapter on a host
+
+`android-appium` (`requires: {"android-emulator": true}`) needs no desktop: it runs in the run's
+sandbox as the sandbox's user, and boots the sandbox's own emulator there, kept warm for the
+sandbox's life (`$HOME/.symphony-android`), on its own ports and its own adb server. It finds the
+Android SDK from `adb` on `PATH` and uses the one system image installed under it; nothing is
+downloaded. A Linux host offers `android-emulator: kvm` when `/dev/kvm` opens (the run image carries
+the SDK, the Docker driver passes the device in); a Mac offers `hvf` when the Hypervisor framework
+is there and the SDK is provisioned at `/opt/symphony/android-sdk`. A run of an Android product
+tries, in order: a Windows host's Linux VM (Hyper-V), an OrbStack Linux VM, then a Mac
+(`RepoManifest.placement/2`, `RemoteRuns.Placement.pick_in_order/3`); with none, it is refused
+with "No host with android-emulator". Frames are in the screen's pixels, the picture's own.
+
 ## A desktop adapter on a host
 
 An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as that desktop's user,

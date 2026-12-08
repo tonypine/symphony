@@ -1,4 +1,4 @@
-// Package machine reads what the host is and how much of it is in use, from /proc and the root
+// Package machine reads what the host is and how much of it is in use, from /proc, /sys and the root
 // filesystem, for the report. A Mac has no /proc: its memory comes from the kernel, and its CPU and
 // memory use are not read.
 package machine
@@ -22,12 +22,13 @@ type CPUTimes struct {
 // Sampler keeps the last CPU reading, so each report's CPU use covers the time since the last.
 type Sampler struct {
 	Proc string
+	Sys  string
 	Disk string
 	last *CPUTimes
 }
 
 // New samples the host's /proc and its root filesystem.
-func New() *Sampler { return &Sampler{Proc: "/proc", Disk: "/"} }
+func New() *Sampler { return &Sampler{Proc: "/proc", Sys: "/sys", Disk: "/"} }
 
 // Figures are the host's figures now; any it cannot read are zero.
 type Figures struct {
@@ -38,11 +39,14 @@ type Figures struct {
 	RAMUsedMB  float64
 	DiskUsedGB float64
 	DiskFreeGB float64
+	// VMPlatform is the platform the host runs on (VMPlatformHyperV, VMPlatformOrbStack or
+	// VMPlatformNone).
+	VMPlatform string
 }
 
 // Read is the host's figures now.
 func (s *Sampler) Read() Figures {
-	figures := Figures{VCPU: runtime.NumCPU()}
+	figures := Figures{VCPU: runtime.NumCPU(), VMPlatform: readVMPlatform(s.Proc, s.Sys)}
 	if file, err := os.Open(s.Proc + "/meminfo"); err == nil {
 		total, available := ParseMeminfo(file)
 		file.Close()

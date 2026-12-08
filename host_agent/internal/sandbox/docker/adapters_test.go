@@ -195,3 +195,25 @@ func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
 		t.Fatalf("environment %s", data)
 	}
 }
+
+func TestALinuxHostWithKVMOffersTheEmulatorAndGivesItsSandboxesTheDevice(t *testing.T) {
+	f := setup(t)
+	f.driver.KVMDevice = filepath.Join(t.TempDir(), "kvm")
+	if got := f.driver.Capabilities(); got["android-emulator"] != "" {
+		t.Fatalf("a host without KVM offers %v", got)
+	}
+	if err := os.WriteFile(f.driver.KVMDevice, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.driver.Capabilities(); got["android-emulator"] != "kvm" || got["node"] != CapabilityNode {
+		t.Fatalf("capabilities %v", got)
+	}
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	create := f.linesStarting(t, "create ")[0]
+	want := fmt.Sprintf("--device %s --group-add %d ", f.driver.KVMDevice, os.Getgid())
+	if !strings.Contains(create, want) {
+		t.Fatalf("create lacks %q: %s", want, create)
+	}
+}

@@ -88,3 +88,32 @@ func TestAMacReadsItsMemoryWithoutProc(t *testing.T) {
 		t.Fatalf("figures %+v", figures)
 	}
 }
+
+func TestTheVMPlatformIsOrbStackByItsKernelHyperVByItsFirmwareElseNone(t *testing.T) {
+	cases := []struct{ kernelRelease, systemVendor, want string }{
+		{"6.11.0-orbstack-00281-g9f2a1c0e7c1b\n", "", VMPlatformOrbStack},
+		{"6.8.0-1017-azure\n", "Microsoft Corporation\n", VMPlatformHyperV},
+		{"6.8.0-48-generic\n", "QEMU\n", VMPlatformNone},
+		{"", "", VMPlatformNone},
+	}
+	for _, c := range cases {
+		if got := VMPlatform(c.kernelRelease, c.systemVendor); got != c.want {
+			t.Errorf("VMPlatform(%q, %q) = %q, want %q", c.kernelRelease, c.systemVendor, got, c.want)
+		}
+	}
+}
+
+func TestReadNamesTheVMPlatformFromProcAndSys(t *testing.T) {
+	proc, sys := t.TempDir(), t.TempDir()
+	_ = os.MkdirAll(filepath.Join(proc, "sys", "kernel"), 0o755)
+	_ = os.MkdirAll(filepath.Join(sys, "class", "dmi", "id"), 0o755)
+	_ = os.WriteFile(filepath.Join(proc, "sys", "kernel", "osrelease"), []byte("6.8.0-48-generic\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(sys, "class", "dmi", "id", "sys_vendor"), []byte("Microsoft Corporation\n"), 0o644)
+
+	if got := (&Sampler{Proc: proc, Sys: sys, Disk: t.TempDir()}).Read().VMPlatform; got != VMPlatformHyperV {
+		t.Fatalf("vm platform %q", got)
+	}
+	if got := (&Sampler{Proc: filepath.Join(proc, "none"), Disk: t.TempDir()}).Read().VMPlatform; got != VMPlatformNone {
+		t.Fatalf("vm platform without /proc or /sys %q", got)
+	}
+}

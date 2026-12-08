@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -37,9 +38,35 @@ const (
 const CapabilityNode = "24"
 
 // Capabilities are what a Linux host's sandboxes offer a run beyond the host's kind: the run
-// image's Node, for the adapters that require it (capabilities.json, requires).
+// image's Node, for the adapters that require it (capabilities.json, requires), and the run image's
+// Android emulator on KVM when the host's KVM device opens (every sandbox is given it: kvmArgs).
 func (d *Driver) Capabilities() map[string]string {
-	return map[string]string{"node": CapabilityNode}
+	offered := map[string]string{"node": CapabilityNode}
+	if emulator := d.androidEmulator(); emulator != "" {
+		offered[capacity.CapabilityAndroidEmulator] = emulator
+	}
+	return offered
+}
+
+func (d *Driver) androidEmulator() string {
+	return capacity.AndroidEmulatorProbe{KVMDevice: d.KVMDevice}.Offer("linux")
+}
+
+// kvmArgs give a sandbox the host's KVM device, and its group, so the run image's user opens it:
+// none on a host without KVM.
+func (d *Driver) kvmArgs() []string {
+	if d.androidEmulator() == "" {
+		return nil
+	}
+	info, err := os.Stat(d.KVMDevice)
+	if err != nil {
+		return nil
+	}
+	args := []string{"--device", d.KVMDevice}
+	if group, ok := fileGroup(info); ok {
+		args = append(args, "--group-add", strconv.FormatUint(uint64(group), 10))
+	}
+	return args
 }
 
 // adapterFetcher copies an adapter's folder out of its artifact into the cache, once per tree.

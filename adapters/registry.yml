@@ -5,3 +5,4 @@
 # what runs it on a host and `entry` its program in the folder, which bin/adapter starts.
 web-playwright: {platforms: [web], default_for: [web], runtime: node, entry: bin/adapter.mjs}
 macos-appium: {platforms: [macos], default_for: [macos], runtime: node, entry: bin/adapter.mjs}
+android-appium: {platforms: [android], default_for: [android], runtime: node, entry: bin/adapter.mjs}

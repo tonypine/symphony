@@ -44,6 +44,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -109,6 +110,10 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
+	// Android reads whether the host offers it.
+	AndroidSDK string
+	Android    capacity.AndroidEmulatorProbe
 	Log        *log.Logger
 
 	mu       sync.Mutex
@@ -136,6 +141,8 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry: adapterRegistry,
 		EvidenceRoot:    "/var/db/symphony-agent/ui-evidence",
 		GrantsFile:      "/var/db/symphony-agent/grants.json",
+		AndroidSDK:      DefaultAndroidSDK,
+		Android:         androidEmulatorProbe(DefaultAndroidSDK),
 		Log:             logger,
 	}
 }

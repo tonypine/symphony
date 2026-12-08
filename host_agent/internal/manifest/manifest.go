@@ -86,6 +86,10 @@ type Machine struct {
 	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
 	// may grow into.
 	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
+	// VMPlatform is the platform the host runs on: "hyperv" (a host VM on a Windows machine),
+	// "orbstack" (OrbStack's Linux VM on a Mac) or "none". Symphony places an Android emulator's
+	// runs by it (Placement.pick_in_order).
+	VMPlatform string `json:"vm_platform,omitempty"`
 }
 
 // Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
