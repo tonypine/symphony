@@ -813,7 +813,8 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # manifest, a kind no host takes, a capability no host has, every host of the kind full.
+  # manifest, a kind no host takes, a capability no host has, every host of the kind full, a runner
+  # tarball of the build Symphony does not hold.
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
   end
@@ -828,6 +829,10 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
+
+  defp skipped(:no_runner, skip, _ctx) do
+    base("waiting_for_build", "No runner build", skip_cause(skip), "It starts once Symphony holds the runner of its build (scripts/build-runner.sh).", skip[:since])
+  end
 
   # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).
   defp skipped(:host_run, skip, _ctx), do: base("working", "Working on a host", skip_cause(skip), "Symphony decides what comes next when the run ends.", skip[:since])

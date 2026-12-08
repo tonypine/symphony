@@ -704,6 +704,7 @@ defmodule SymphonyElixir.SituationTest do
       {:no_manifest, "its repository has no .symphony/manifest.yml", "paused_by_rule", "No manifest"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
+      {:no_runner, "Symphony holds no runner of its build for linux-arm64", "waiting_for_build", "No runner build"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]
 

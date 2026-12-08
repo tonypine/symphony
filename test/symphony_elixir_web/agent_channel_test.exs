@@ -328,7 +328,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   describe "the runner" do
     @describetag :tmp_dir
 
-    test "is served to an enrolled macOS host for this build's tree, and refused for others", %{tmp_dir: tmp_dir} do
+    test "is served to an enrolled host of either kind for this build's tree, and refused for others", %{tmp_dir: tmp_dir} do
       %{"agent_credential" => credential} = enrolled!()
       tree = String.duplicate("e", 40)
       previous = {Application.get_env(:symphony_elixir, :host_agent), Application.fetch_env(:symphony_elixir, :build)}
@@ -341,11 +341,14 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       Application.put_env(:symphony_elixir, :host_agent, url: "https://symphony.test/agent", runner_dir: tmp_dir)
       Application.put_env(:symphony_elixir, :build, runner_tree: tree)
-      File.write!(Path.join(tmp_dir, "symphony-runner-#{tree}-darwin-arm64.tar.gz"), "tarball-marker")
 
-      conn = agent_get("/agent/runner/#{tree}/darwin-arm64", credential)
-      assert response(conn, 200) == "tarball-marker"
-      assert ["application/gzip" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+      for platform <- ~w(darwin-arm64 linux-amd64 linux-arm64) do
+        File.write!(Path.join(tmp_dir, "symphony-runner-#{tree}-#{platform}.tar.gz"), "tarball-marker-#{platform}")
+
+        conn = agent_get("/agent/runner/#{tree}/#{platform}", credential)
+        assert response(conn, 200) == "tarball-marker-#{platform}"
+        assert ["application/gzip" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+      end
 
       assert %{"error" => %{"code" => "unknown_tree"}} = agent_get("/agent/runner/#{String.duplicate("f", 40)}/darwin-arm64", credential) |> json_response(404)
       assert %{"error" => %{"code" => "unknown_arch"}} = agent_get("/agent/runner/#{tree}/amd64", credential) |> json_response(404)

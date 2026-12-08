@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
   alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
@@ -32,10 +32,17 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     :ok = RunStore.clear()
     root = Path.join(System.tmp_dir!(), "symphony-dispatcher-#{System.unique_integer([:positive])}")
     previous = Application.get_env(:symphony_elixir, :managed_clone_url_base)
+    previous_host_agent = Application.get_env(:symphony_elixir, :host_agent)
     Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
+    # The runner tarballs of this build's tree, for every platform: a host fetches its own.
+    runners = Path.join(root, "runners")
+    File.mkdir_p!(runners)
+    for platform <- RunnerTarball.platforms(), do: File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), platform)), "runner #{platform}")
+    Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous_host_agent || [], :runner_dir, runners))
 
     on_exit(fn ->
       restore_app_env(:managed_clone_url_base, previous)
+      restore_app_env(:host_agent, previous_host_agent)
       RunStore.clear()
       File.rm_rf(root)
     end)
@@ -48,7 +55,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     :ok = WorkflowSource.refresh_all(system_config)
     :ok = put_ticket_record(@issue_id, "web")
 
-    %{root: root, clone: clone, base_commit: base_commit}
+    %{root: root, clone: clone, base_commit: base_commit, runners: runners}
   end
 
   describe "dispatch/3" do
@@ -64,8 +71,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
              ) ==
                {:ok, "run-1"}
 
-      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1", spec: spec, run_token: token, caches: caches}}
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"} = start}
+      %{spec: spec, run_token: token, caches: caches, runner: runner} = start
       assert RunToken.verify("run-1", token) == :ok
+      linux_digests = %{"linux-amd64" => sha256("runner linux-amd64"), "linux-arm64" => sha256("runner linux-arm64")}
+      assert runner == %{tree: BuildInfo.runner_tree(), sha256: linux_digests}
       assert caches == [%{path: "yarn.lock", sha256: :sha256 |> :crypto.hash("lock\n") |> Base.encode16(case: :lower)}]
 
       assert RunStore.get_run_spec("run-1") == spec
@@ -76,7 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
-      assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.runner_tree()
+      assert spec.image == BuildInfo.run_image()
       refute spec |> Jason.encode!() |> String.contains?(token)
 
       assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
@@ -167,10 +177,27 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     @tag manifest: "symphony"
     test "a macOS run names the runner tree and no image: the host VM's image plays its part" do
       host_id = host!("macos", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert %{host_id: ^host_id, image: nil, runner_tree: runner_tree} = RunStore.get_run_spec("run-1")
       assert runner_tree == BuildInfo.runner_tree()
+      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{tree: ^runner_tree, sha256: digests}}}
+      assert digests == %{"darwin-arm64" => sha256("runner darwin-arm64")}
+    end
+
+    test "a run waits while Symphony does not hold the runner tarball of every platform of its host's kind", %{runners: runners} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")))
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_runner, ["linux-arm64"]}}
+      assert Dispatcher.hold(@ticket) == {:no_runner, ["linux-arm64"]}
+      assert RunStore.get_run_spec("run-1") == nil
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"Symphony holds no runner of its build for linux-arm64", :no_runner}
     end
 
     test "a kind whose hosts are all full is held for a slot" do
@@ -632,6 +659,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     {sha, 0} = System.cmd("git", ["-C", dir, "rev-parse", ref], env: @git_env)
     String.trim(sha)
   end
+
+  defp sha256(contents), do: :sha256 |> :crypto.hash(contents) |> Base.encode16(case: :lower)
 
   defp git!(dir, args) do
     {_output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)

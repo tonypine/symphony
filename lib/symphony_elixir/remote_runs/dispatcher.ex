@@ -11,11 +11,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
   an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
   before it mints the run's token (the Run API reads the spec to know the run), records
-  `run.dispatched` with the host, and sends `run.start` with the spec, the token and the dependency
-  caches down the host's command stream. When the event or the command fails, the spec and the
+  `run.dispatched` with the host, and sends `run.start` with the spec, the token, the dependency
+  caches and the runner the host fetches from Symphony (`runner`: this build's runner tree and the
+  SHA-256 of its tarball for each platform of the host's kind,
+  `SymphonyElixir.Infrastructure.RunnerTarball`) down the host's command stream. When the event or the command fails, the spec and the
   token are taken back, so a run no host knows holds no slot and reads no secret. A repository without a manifest, a kind no host takes,
-  a run that needs a capability no host has ("No host with android-emulator") and a kind whose hosts
-  are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
+  a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
+  are all full and a runner tarball Symphony does not hold for a platform of the host's kind
+  (`{:no_runner, platforms}`) hold the ticket (`hold/2` reads which, as the dispatch gate does).
 
   A QA run goes to a host only when the manifest has a product with an app environment
   (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
@@ -39,7 +42,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
+  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
@@ -51,15 +54,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @context_max_bytes 4 * 1024 * 1024
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
-  @type hold :: :no_manifest | {:no_host, Placement.host_kind()} | {:missing, [String.t()]} | :no_free_slot
-  @type held :: :no_manifest | :no_host | {:missing, [String.t()]} | :no_free_slot
+  @type hold ::
+          :no_manifest
+          | {:no_host, Placement.host_kind()}
+          | {:missing, [String.t()]}
+          | :no_free_slot
+          | {:no_runner, [String.t()]}
+  @type held :: :no_manifest | :no_host | {:missing, [String.t()]} | :no_free_slot | {:no_runner, [String.t()]}
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
-  `egress`, `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, the run image of this
-  build's runner tree, `BuildInfo.run_image/1`; none for a macOS host), `qa` (a QA run's pass context,
+  `egress`, `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
   `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
@@ -84,7 +92,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       encoded = RunSpec.encode(spec)
 
       with :ok <- RunStore.put_run_spec(run_id, encoded) do
-        send_start(ticket, kind, place, run_id, encoded, caches)
+        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner})
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
@@ -92,10 +100,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, encoded, caches) do
+  defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, start_fields) do
     {token, _digest} = RunToken.mint(run_id)
     payload = %{run_id: run_id, host_id: place.host_id, kind: Atom.to_string(kind)}
-    start = %{type: "run.start", run_id: run_id, spec: encoded, run_token: token, caches: caches}
+    start = Map.merge(%{type: "run.start", run_id: run_id, run_token: token}, start_fields)
 
     with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
          {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
@@ -110,8 +118,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_manifest`,
-  `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`
-  or `:no_free_slot`; nil when it can go, and when the repository cannot be read, which its dispatch
+  `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
+  `:no_free_slot` or `{:no_runner, platforms}` (the platforms of the placed host's kind whose
+  runner tarball of this build Symphony does not hold); nil when it can go, and when the repository cannot be read, which its dispatch
   then reports. Option `base_commit`: the base commit the caller read for this pass
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
@@ -319,9 +328,21 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
          entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
-         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)) do
+         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)),
+         {:ok, runner} <- runner(BuildInfo.runner_tree(), host_kind) do
       place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
-      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind})}
+      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner})}
+    end
+  end
+
+  # What `run.start` names of the runner: its tree, and each platform's tarball's SHA-256, which the
+  # host checks the tarball it downloads against. A host fetches the runner of this build's tree from
+  # Symphony (`GET /agent/runner/:tree/:arch`): a run waits while Symphony does not hold the tarball
+  # of every platform its host kind may run on, rather than reach a host that cannot start it.
+  defp runner(runner_tree, host_kind) do
+    case RunnerTarball.digests(runner_tree, host_kind) do
+      {:ok, digests} -> {:ok, %{tree: runner_tree, sha256: digests}}
+      {:error, {:not_built, missing}} -> {:held, {:no_runner, missing}}
     end
   end
 
@@ -454,8 +475,6 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp spec(ticket, kind, place, caches, opts) do
-    runner_tree = BuildInfo.runner_tree()
-
     ticket
     |> RunSpec.build(kind, place.manifest,
       run_id: opts[:run_id],
@@ -465,8 +484,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
       base_branch: place.base_branch,
       limits: Keyword.get(opts, :limits, @default_limits),
-      image: Keyword.get_lazy(opts, :image, fn -> image(place.host_kind, runner_tree) end),
-      runner_tree: runner_tree,
+      image: Keyword.get_lazy(opts, :image, fn -> image(place.host_kind) end),
+      runner_tree: place.runner.tree,
       prompt: prompt(kind, opts[:prompt], place.manifest),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
@@ -484,10 +503,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end
 
-  # A Linux host runs the run in this build's run image; on a macOS host the host VM's image plays
-  # its part, and the runner tarball is copied in.
-  defp image(:linux, runner_tree), do: BuildInfo.run_image(runner_tree)
-  defp image(:macos, _runner_tree), do: nil
+  # A Linux host runs the run in this build's run image, base tools only; on a macOS host the host
+  # VM's image plays its part. Both start the runner tarball they fetched from Symphony.
+  defp image(:linux), do: BuildInfo.run_image()
+  defp image(:macos), do: nil
 
   # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
   defp prompt(:qa, prompt, manifest) when is_binary(prompt) do

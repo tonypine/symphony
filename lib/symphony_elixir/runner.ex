@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner do
       symphony_runner start --spec <path> --control <unix socket path>
 
   and `symphony_runner version` prints the runner tree it was built from
-  (`SymphonyElixir.BuildInfo.runner_tree/0`), the tag of its run image.
+  (`SymphonyElixir.BuildInfo.runner_tree/0`), the tree its host fetched it by.
 
   (`rel/runner/overlays/bin/symphony_runner`, which calls `main/3`). The spec is the run spec
   (`SymphonyElixir.RemoteRuns.RunSpec`) as JSON; the runner reads it and deletes the file. It

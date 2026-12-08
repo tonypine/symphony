@@ -14,7 +14,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
-      GET  /agent/runner/:tree/:arch  (darwin-arm64)              -> the runner release's tarball
+      GET  /agent/runner/:tree/:arch  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong

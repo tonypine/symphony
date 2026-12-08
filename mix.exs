@@ -185,7 +185,8 @@ defmodule SymphonyElixir.MixProject do
   # The release workflow sets these when it builds the binary, so the running app knows the
   # commit it was built from (see `SymphonyElixir.BuildInfo`). A build from a checkout has none.
   # The runner tree its remote runs run is `SYMPHONY_RUNNER_TREE` (`scripts/build-runner.sh` sets
-  # it, building from an export with no git history), else the tree of `SYMPHONY_BUILD_SHA`.
+  # it, building from an export with no git history), else the tree of `SYMPHONY_BUILD_SHA`. The run
+  # image's tree is that of `images/run` at `SYMPHONY_BUILD_SHA` (`SymphonyElixir.BuildInfo.run_image_tree/0`).
   defp build_env do
     sha = System.get_env("SYMPHONY_BUILD_SHA")
 
@@ -194,6 +195,7 @@ defmodule SymphonyElixir.MixProject do
       repo: System.get_env("SYMPHONY_BUILD_REPO"),
       number: System.get_env("SYMPHONY_BUILD_NUMBER"),
       runner_tree: System.get_env("SYMPHONY_RUNNER_TREE") || tree_of(sha),
+      run_image_tree: run_image_tree(sha),
       adapter_trees: adapter_trees(sha)
     ]
   end
@@ -211,6 +213,14 @@ defmodule SymphonyElixir.MixProject do
   end
 
   defp adapter_trees(_sha), do: %{}
+
+  defp run_image_tree(sha) when is_binary(sha) and sha != "" do
+    folder_tree(sha, "images/run")
+  rescue
+    _no_git -> nil
+  end
+
+  defp run_image_tree(_sha), do: nil
 
   defp folder_tree(sha, path) do
     with {line, 0} <- System.cmd("git", ["ls-tree", "-d", sha, "--", path], stderr_to_stdout: true),

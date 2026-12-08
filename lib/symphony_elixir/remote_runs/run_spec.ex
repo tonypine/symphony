@@ -143,8 +143,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
   (`cpus`, `memory_mb`) are required. `runner_tree` defaults to this build's
-  (`BuildInfo.runner_tree/0`) and `image` to that tree's run image (`BuildInfo.run_image/1`); a
-  run on a macOS host has none (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
+  (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, and `image` to
+  this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
+  (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
   `model` and `effort`; anything else it carries is left out), `egress`,
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
@@ -174,7 +175,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       steps: Enum.map(steps, &encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
       egress: Keyword.get(opts, :egress, []),
-      image: Keyword.get_lazy(opts, :image, fn -> BuildInfo.run_image(runner_tree) end),
+      image: Keyword.get_lazy(opts, :image, &BuildInfo.run_image/0),
       runner_tree: runner_tree,
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),

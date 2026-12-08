@@ -48,24 +48,34 @@ defmodule SymphonyElixir.BuildInfoTest do
     assert BuildInfo.short_sha("d3d301b0123456789abcdef") == "d3d301b"
   end
 
-  test "a released build runs remote runs with the runner tree it recorded, from its run image" do
-    Application.put_env(:symphony_elixir, :build, sha: nil, repo: nil, number: "168", runner_tree: " #{@tree} ")
+  test "a released build runs remote runs with the runner tree it recorded, in the run image it recorded" do
+    image_tree = String.duplicate("a", 40)
+
+    Application.put_env(:symphony_elixir, :build,
+      sha: nil,
+      repo: nil,
+      number: "168",
+      runner_tree: " #{@tree} ",
+      run_image_tree: image_tree
+    )
 
     assert BuildInfo.runner_tree() == String.downcase(@tree)
-    assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> String.downcase(@tree)
+    assert BuildInfo.run_image_tree() == image_tree
+    assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> image_tree
   end
 
-  test "a build from a checkout runs the tree of the checkout's HEAD, the one RunnerRelease reads" do
-    for build <- [[runner_tree: nil], [runner_tree: "main"], []] do
+  test "a build from a checkout runs the tree of the checkout's HEAD, in the image of HEAD's images/run" do
+    for build <- [[runner_tree: nil, run_image_tree: nil], [runner_tree: "main", run_image_tree: "main"], []] do
       Application.put_env(:symphony_elixir, :build, build)
       assert BuildInfo.runner_tree() == RunnerRelease.current_tree()
-      assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> RunnerRelease.current_tree()
+      assert BuildInfo.run_image_tree() == RunnerRelease.folder_tree("images/run")
+      assert BuildInfo.run_image() == "ghcr.io/tonypine/symphony-run:" <> RunnerRelease.folder_tree("images/run")
     end
   end
 
-  test "a tree names its image, and no tree has none" do
-    assert BuildInfo.run_image("abc123") == "ghcr.io/tonypine/symphony-run:abc123"
-    assert BuildInfo.run_image(nil) == nil
+  test "the run image's tree is its own folder's, not the runner's" do
+    Application.put_env(:symphony_elixir, :build, [])
+    refute BuildInfo.run_image_tree() == BuildInfo.runner_tree()
   end
 
   test "a released build runs the adapter trees it recorded, each from its artifact" do

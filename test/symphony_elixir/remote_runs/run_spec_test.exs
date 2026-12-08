@@ -128,14 +128,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert RunSpec.build(@ticket, :implementation, manifest, options(subject: pull_request)).resume == nil
   end
 
-  test "a spec runs the runner tree of this build, from that tree's run image", %{manifest: manifest} do
+  test "a spec runs the runner tree of this build, in this build's run image", %{manifest: manifest} do
     spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image, :runner_tree]))
 
     assert spec.runner_tree == BuildInfo.runner_tree()
-    assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.runner_tree()
+    assert spec.image == BuildInfo.run_image()
+    assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.run_image_tree()
 
     pinned = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image]))
-    assert pinned.runner_tree == "tree-123" and pinned.image == "ghcr.io/tonypine/symphony-run:tree-123"
+    assert pinned.runner_tree == "tree-123" and pinned.image == BuildInfo.run_image()
 
     macos = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :image, nil))
     assert macos.image == nil and macos.runner_tree == "tree-123"
