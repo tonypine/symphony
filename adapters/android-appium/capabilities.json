@@ -40,7 +40,8 @@
     "ui_dialog": { "status": "unsupported", "reason": "an Android app's dialogs are in its window: find their buttons with ui_find and press them with ui_click" },
     "ui_select": { "status": "unsupported", "reason": "a spinner is opened and chosen with ui_click" },
     "ui_tabs": { "status": "unsupported", "reason": "an Android app has no browser tabs" },
-    "ui_open.back": { "status": "unsupported", "reason": "an Android app's history is the system Back, which this adapter does not press yet" }
+    "ui_open.back": { "status": "supported" },
+    "ui_appearance.reduced_motion": { "status": "unsupported", "reason": "a device's motion setting is not set by this adapter" }
   },
   "requires": { "android-emulator": true, "node": "22" }
 }

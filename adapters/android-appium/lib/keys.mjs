@@ -1,5 +1,7 @@
 // The protocol's key names (the web's KeyboardEvent.key names) as Android key codes, which
 // UiAutomator2's `mobile: pressKey` presses, and its modifiers as KeyEvent meta state flags.
+// BrowserBack is the system Back (KEYCODE_BACK, as the web's key table maps it), and NumpadEnter
+// the key a text field's IME action answers (KEYCODE_NUMPAD_ENTER, qa_android_key's ime_action).
 import { AdapterError } from "./errors.mjs";
 
 export const META_STATE = { shift: 0x1, alt: 0x2, control: 0x1000, meta: 0x10000 };
@@ -9,6 +11,8 @@ const NAMED_KEYS = {
   Enter: 66,
   Return: 66,
   Escape: 111,
+  BrowserBack: 4,
+  NumpadEnter: 160,
   Backspace: 67,
   Delete: 112,
   ArrowUp: 19,

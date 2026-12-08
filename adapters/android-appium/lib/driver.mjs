@@ -315,8 +315,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
     relaunch: relaunchApp,
 
-    async open({ location }) {
-      await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
+    // A deep link, or back: the system Back, which goes back to the screen before (the app's
+    // history is its activities and their back stack).
+    async open({ location, back }) {
+      if (back) await execute("mobile: pressKey", keyPress("BrowserBack"));
+      else await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
       newView();
       await settled();
       return {};

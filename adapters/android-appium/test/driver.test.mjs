@@ -131,6 +131,10 @@ test("an element found is clicked by its id; after a view change its handle is s
   await driver.open({ location: "qa-fixture://other" });
   assert.deepEqual(world.executed.at(-1), ["mobile: deepLink", { url: "qa-fixture://other", package: target.app_package, waitForLaunch: true }]);
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
+  const otherView = (await driver.find({ test_id: "save" })).elements[0].handle;
+  assert.deepEqual(await driver.open({ back: true }), {});
+  assert.deepEqual(world.executed.at(-1), ["mobile: pressKey", { keycode: 4, metastate: 0 }]);
+  await assert.rejects(driver.click({ target: { handle: otherView } }), (error) => error.code === "stale");
   await assert.rejects(driver.read({ handle: "nonsense" }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ test_id: "missing" }), (error) => error.code === "not_found");
 });

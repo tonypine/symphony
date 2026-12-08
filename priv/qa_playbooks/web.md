@@ -22,7 +22,9 @@ and dark (step 5); (c) the console check (step 6).
    `ui_key`. Choose in a select with `ui_select`; give a file input or a drop zone files you wrote
    in the workspace with `ui_upload`; answer a dialog the page opens (alert, confirm, prompt) with
    `ui_dialog`, as every other tool is refused while it is open; reach a tab a link opened with
-   `ui_tabs`; go back with `ui_open` and `back: true`.
+   `ui_tabs`; go back with `ui_open` and `back: true`. `ui_requests` lists the page's API requests,
+   with the body a save or delete sent; to judge a page under reduced motion, call `ui_appearance`
+   with `reduced_motion: true` (and `false` to go back).
 3. After each step, read the page with `ui_look` and judge it against the ticket: the text, links
    and controls it describes are there, have sensible labels, and react when used. Wait for the
    page to settle (`ui_wait_for` on the element or text you expect) before you judge it.

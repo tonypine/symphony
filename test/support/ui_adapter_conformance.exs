@@ -13,7 +13,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   elements with `data-cy`. A fixture whose adapter declares `ui_install` names a `build`, and one
   whose adapter declares `ui_open.catalog` names a `catalog_entry` (`component`, `state`). A
   fixture may also name a `request` its app makes once started (`method`, `path`), which
-  `ui_requests` must list, and the test id the catalog entry shows (`catalog_shows`).
+  `ui_requests` must list, a `move` it makes once started (`method`, `path`, the `body` it sends),
+  which `ui_requests` must list with that body, and the test id the catalog entry shows
+  (`catalog_shows`).
 
   A fixture whose adapter declares `ui_install.feed` names an `update`: the `build` installed (the
   release N, version `from`), the `feed` build served to its updater (N+1, version `to`), and the
@@ -24,10 +26,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   A fixture whose adapter declares the web's tools names them on its home view: `files`, the test
   ids of a file input (`input`), optionally of a drop zone (`drop`), and of the text naming the
   files last given (`shows`: `Attached: <name> (<size> bytes)`, comma separated); `dialog`, the
-  test ids of a button that opens a confirm dialog (`opens`) and of the text telling its answer
+  test ids of a button that opens a confirm dialog (`opens`), which once accepted opens an alert,
+  and of the text telling the confirm's answer
   (`shows`: `Answer: confirmed` or `Answer: cancelled`); `select`, the test id of a select
   (`target`), the label of one of its options (`option`) and that option's `value`; and
-  `tab_link`, the test id of a link that opens the `other` view in a new tab.
+  `tab_link`, the test id of a link that opens the `other` view in a new tab; and `motion`, the
+  test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
+  `Motion: full` otherwise.
 
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
@@ -46,7 +51,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @flow_tools ~w(ui_update_feed ui_install.feed ui_relaunch.follow_update)
   # Tools a lone request cannot show working (a dialog must be opened first, a tab or a page in
   # the history made): a group run drives their own case.
-  @driven_in_group ~w(ui_dialog ui_tabs ui_open.back)
+  @driven_in_group ~w(ui_dialog ui_tabs ui_open.back ui_appearance.reduced_motion)
   @file_content "conformance file\n"
 
   @type context :: %{
@@ -193,7 +198,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
     ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
-       ui_put_file ui_upload ui_dialog ui_select ui_tabs ui_open.back)
+       ui_put_file ui_upload ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
   @doc """
@@ -268,6 +273,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
         assert {:error, %{code: :invalid_params}} = Session.call(session, "requests", %{"root" => first["root"] + 1}, @call_timeout_ms),
                "a root the session never started was read"
+
+        if move = context.fixture["move"], do: move_sent!(session, move)
     end
   end
 
@@ -319,6 +326,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert %{"type" => "confirm", "message" => message} = ok!("ui_dialog", Session.call(session, "dialog", %{}, @call_timeout_ms))
       assert message != "", "the confirm dialog has no message"
       assert ok!("ui_dialog", Session.call(session, "dialog", %{"accept" => accept}, @call_timeout_ms))["handled"] == handled
+      if accept, do: answer_alert!(session)
       shown = fn -> read!(session, find!(session, %{"test_id" => dialog["shows"]})).text end
       settle!(fn -> shown.() == answer end, "the page never showed #{answer} once the dialog was #{handled}")
     end
@@ -354,6 +362,16 @@ defmodule SymphonyElixir.UiAdapterConformance do
     settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => "save"}, @call_timeout_ms)) end, "going back from the other view did not show home")
   end
 
+  defp tool_works(session, context, "ui_appearance.reduced_motion") do
+    motion = context.fixture["motion"] || flunk("the fixture names no motion text, so reduced motion cannot be seen")
+    shown = fn -> read!(session, find!(session, %{"test_id" => motion})).text end
+
+    for {reduced, text} <- [{true, "Motion: reduced"}, {false, "Motion: full"}] do
+      assert ok!("ui_appearance.reduced_motion", Session.call(session, "appearance", %{"mode" => "light", "reduced_motion" => reduced}, @call_timeout_ms)) == %{"mode" => "light"}
+      settle!(fn -> shown.() == text end, "the page never read #{text} with reduced_motion #{reduced}")
+    end
+  end
+
   defp tool_works(session, context, tool), do: check(tool, :supported, ok!(tool, exercise(session, context, tool)), context)
 
   defp upload_shown!(session, files, test_id, name) do
@@ -373,6 +391,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp taken(%{"requests" => []}), do: nil
   defp taken(answer), do: answer
+
+  # The move the app made once started, listed with the body it sent.
+  defp move_sent!(session, %{"method" => method, "path" => path, "body" => body}) do
+    narrowed = %{"method" => String.downcase(method), "path" => path}
+    moves = settle_value!(fn -> taken(call!(session, "requests", narrowed)) end, "the app's #{method} #{path} is not among its requests")["requests"]
+    assert Enum.any?(moves, &(&1["body"] == body)), "the app's #{method} #{path} was listed without the body it sent, #{inspect(body)}: #{inspect(moves)}"
+  end
+
+  # The alert a confirmed delete opens: a dialog the answer to another opened stays open to be
+  # answered, and the page waits on it.
+  defp answer_alert!(session) do
+    assert %{"type" => "alert", "message" => message} = ok!("ui_dialog", Session.call(session, "dialog", %{}, @call_timeout_ms)), "the alert the confirm opened was lost"
+    assert message != "", "the alert has no message"
+    assert ok!("ui_dialog", Session.call(session, "dialog", %{"accept" => true}, @call_timeout_ms))["handled"] == "accepted"
+  end
 
   defp check_update(session, update, status) do
     click_test_id!(session, update["check"])
@@ -451,6 +484,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp request(_session, _context, "ui_dialog"), do: {"dialog", %{}}
   defp request(_session, _context, "ui_tabs"), do: {"tabs", %{}}
   defp request(_session, _context, "ui_open.back"), do: {"open", %{"back" => true}}
+  defp request(_session, _context, "ui_appearance.reduced_motion"), do: {"appearance", %{"mode" => "light", "reduced_motion" => true}}
 
   defp request(session, context, "ui_upload") do
     target = fixture_target(session, get_in(context.fixture, ["files", "input"]))

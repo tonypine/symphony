@@ -37,6 +37,7 @@
     { "tool_case": "ui_dialog", "old_tools": ["browser_handle_dialog"], "conformance_case": "tool ui_dialog" },
     { "tool_case": "ui_select", "old_tools": ["browser_select_option"], "conformance_case": "tool ui_select" },
     { "tool_case": "ui_tabs", "old_tools": ["browser_tabs"], "conformance_case": "tool ui_tabs" },
-    { "tool_case": "ui_open.back", "old_tools": ["browser_navigate_back"], "conformance_case": "tool ui_open.back" }
+    { "tool_case": "ui_open.back", "old_tools": ["browser_navigate_back"], "conformance_case": "tool ui_open.back" },
+    { "tool_case": "ui_appearance.reduced_motion", "old_tools": ["browser_emulate_media"], "conformance_case": "tool ui_appearance.reduced_motion" }
   ]
 }

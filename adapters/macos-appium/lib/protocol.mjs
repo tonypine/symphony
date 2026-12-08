@@ -50,6 +50,7 @@ export function toolsOf(method, params = {}) {
   if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
   if (method === "open" && "component" in params) tools.push("ui_open.catalog");
   if (method === "open" && "back" in params) tools.push("ui_open.back");
+  if (method === "appearance" && "reduced_motion" in params) tools.push("ui_appearance.reduced_motion");
   if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
   if (method === "scroll" && "lines" in params) tools.push("ui_scroll.lines");
   if (method === "install" && "feed" in params) tools.push("ui_install.feed");

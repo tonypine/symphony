@@ -46,7 +46,8 @@
     "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
     "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
     "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." },
-    "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." }
+    "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." },
+    "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
   },
   "errors": {
     "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
@@ -421,7 +422,7 @@
       "type": "object",
       "required": ["mode"],
       "additionalProperties": false,
-      "properties": { "mode": { "enum": ["light", "dark"] } }
+      "properties": { "mode": { "enum": ["light", "dark"] }, "reduced_motion": { "type": "boolean" } }
     },
     "appearance_result": {
       "type": "object",

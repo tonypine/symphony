@@ -18,6 +18,7 @@ function fakePlaywright({ launchError, launched } = {}) {
       calls.push(["goto", location]);
       return { status: () => 200 };
     },
+    emulateMedia: async (media) => calls.push(["emulateMedia", media]),
   };
   const contextListeners = {};
   const context = {
@@ -122,19 +123,43 @@ test("a stop that overtakes a start closes the browser the start launched", asyn
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
-test("requests answers the API requests no earlier call returned, narrowed by method and path, at most the last 500", async () => {
+test("appearance emulates the colour scheme, and reduced motion when it is asked", async () => {
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
-  const request = (method, url) => ({ resourceType: () => "fetch", timing: () => ({ responseEnd: 5 }), response: async () => ({ status: () => 200 }), method: () => method, url: () => url });
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: true }), { mode: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: false }), { mode: "light" });
+  assert.deepEqual(
+    playwright.calls.filter(([name]) => name === "emulateMedia").map(([, media]) => media),
+    [{ colorScheme: "dark" }, { colorScheme: "light", reducedMotion: "reduce" }, { colorScheme: "light", reducedMotion: "no-preference" }],
+  );
+});
+
+test("requests answers the API requests no earlier call returned, narrowed by method and path, at most the last 500, with what a move sent", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  const request = (method, url, body = null) => ({
+    resourceType: () => "fetch",
+    timing: () => ({ responseEnd: 5 }),
+    response: async () => ({ status: () => 200 }),
+    method: () => method,
+    url: () => url,
+    postData: () => body,
+  });
   await playwright.listeners.requestfinished(request("GET", "http://app.test/api/items?page=1"));
-  await playwright.listeners.requestfinished(request("POST", "http://app.test/api/items"));
+  await playwright.listeners.requestfinished(request("POST", "http://app.test/api/items", '{"name":"Ada"}'));
+  await playwright.listeners.requestfinished(request("PUT", "http://app.test/api/items/1", "name=Ada"));
+  await playwright.listeners.requestfinished(request("DELETE", "http://app.test/api/items/1"));
 
   assert.deepEqual(await driver.requests({ method: "post", path: "/api/items" }), {
-    requests: [{ method: "POST", url: "http://app.test/api/items", status: 200, duration_ms: 5 }],
+    requests: [{ method: "POST", url: "http://app.test/api/items", status: 200, duration_ms: 5, body: { name: "Ada" } }],
     dropped: 0,
     root: 1,
   });
+  assert.deepEqual((await driver.requests({ method: "put" })).requests[0].body, "name=Ada");
+  assert.equal("body" in (await driver.requests({ method: "delete" })).requests[0], false);
   assert.deepEqual((await driver.requests({})).requests.map(({ method }) => method), ["GET"]);
   assert.deepEqual((await driver.requests({})).requests, []);
 
@@ -161,12 +186,25 @@ globalThis.DragEvent ??= class {
 };
 
 // A browser with tabs whose elements are fakes the driver's in-page functions run on: a file
-// input (id 1), a drop zone (2), a select (3) and a button that opens a confirm dialog (4).
+// input (id 1), a drop zone (2), a select (3), a button that opens a confirm dialog (4), and one
+// whose confirm opens an alert when it is accepted and finds the page gone when it is dismissed (5).
 function tabbedPlaywright() {
   const calls = [];
   const contextListeners = {};
   const tabs = [];
   const dialog = { type: () => "confirm", message: () => "Delete the draft?", accept: async () => calls.push(["accept"]), dismiss: async () => calls.push(["dismiss"]) };
+  const alert = { type: () => "alert", message: () => "Deleted", accept: async () => calls.push(["accept alert"]), dismiss: async () => calls.push(["dismiss alert"]) };
+  const chained = {
+    type: () => "confirm",
+    message: () => "Delete for good?",
+    accept: async () => {
+      tabs[0].listeners.dialog(alert);
+      calls.push(["accept chained"]);
+    },
+    dismiss: async () => {
+      throw new Error("Target page, context or browser has been closed");
+    },
+  };
   const dropZone = { dispatched: [], dispatchEvent: (event) => dropZone.dispatched.push(event) };
   const select = Object.assign(new HTMLSelectElement(), { options: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }] });
   const handleOf = (dom, extra = {}) => ({ evaluate: async (inPage, argument) => inPage(dom, argument), ...extra });
@@ -182,6 +220,18 @@ function tabbedPlaywright() {
           click: async () => {
             calls.push(["click"]);
             tabs[0].listeners.dialog(dialog);
+            return new Promise(() => {});
+          },
+        },
+      ),
+    ],
+    [
+      5,
+      handleOf(
+        {},
+        {
+          click: async () => {
+            tabs[0].listeners.dialog(chained);
             return new Promise(() => {});
           },
         },
@@ -284,6 +334,19 @@ test("a click that opens a dialog answers at once; the page is refused until the
   await driver.click({ target: { handle: "0.4" } });
   assert.deepEqual(await driver.dialog({ accept: false }), { type: "confirm", message: "Delete the draft?", handled: "dismissed" });
   assert.deepEqual(playwright.calls.at(-1), ["dismiss"]);
+});
+
+test("a dialog the answer to another opens stays open to be answered; a page gone mid-answer leaves no dialog", async () => {
+  const { playwright, driver } = await startedTabbed();
+  await driver.click({ target: { handle: "0.5" } });
+  assert.deepEqual(await driver.dialog({ accept: true }), { type: "confirm", message: "Delete for good?", handled: "accepted" });
+  assert.deepEqual(await driver.dialog({}), { type: "alert", message: "Deleted" });
+  assert.deepEqual(await driver.dialog({ accept: true }), { type: "alert", message: "Deleted", handled: "accepted" });
+  assert.deepEqual(playwright.calls.slice(-2), [["accept chained"], ["accept alert"]]);
+
+  await driver.click({ target: { handle: "0.5" } });
+  await assert.rejects(driver.dialog({ accept: false }), /has been closed/);
+  await assert.rejects(driver.dialog({}), (error) => error.code === "not_found");
 });
 
 test("tabs lists the tab a link opened, selects it as a new view, and closes it back to the last", async () => {

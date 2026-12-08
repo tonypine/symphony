@@ -4,7 +4,8 @@
 //   node test/ui_adapters/fixtures/web/server.mjs [port]
 //
 // It listens on 127.0.0.1 only (port 4173 by default), serves home.html at /, other.html at /other
-// and the items the home view fetches at /api/items, and prints its address once it listens.
+// the items the home view fetches at /api/items and takes the draft it posts at /api/drafts, and
+// prints its address once it listens.
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
@@ -21,6 +22,12 @@ const server = createServer(async (request, response) => {
     const items = Array.from({ length: 30 }, (_, index) => ({ id: index + 1, name: `Item ${index + 1}` }));
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ items }));
+  } else if (path === "/api/drafts" && request.method === "POST") {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end(JSON.stringify({ id: 1 }));
+    });
   } else if (pages[path]) {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(await readFile(join(here, pages[path])));

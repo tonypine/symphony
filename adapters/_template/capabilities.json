@@ -40,7 +40,8 @@
     "ui_dialog": { "status": "unsupported", "reason": "not written yet" },
     "ui_select": { "status": "unsupported", "reason": "not written yet" },
     "ui_tabs": { "status": "unsupported", "reason": "not written yet" },
-    "ui_open.back": { "status": "unsupported", "reason": "not written yet" }
+    "ui_open.back": { "status": "unsupported", "reason": "not written yet" },
+    "ui_appearance.reduced_motion": { "status": "unsupported", "reason": "not written yet" }
   },
   "requires": { "node": "22" }
 }

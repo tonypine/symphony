@@ -40,7 +40,8 @@
     "ui_dialog": { "status": "unsupported", "reason": "a desktop app's alerts are its own windows: find their buttons with ui_find and press them with ui_click" },
     "ui_select": { "status": "unsupported", "reason": "a pop-up button's menu is opened and chosen with ui_click" },
     "ui_tabs": { "status": "unsupported", "reason": "a desktop app has no browser tabs" },
-    "ui_open.back": { "status": "unsupported", "reason": "a desktop app has no page history" }
+    "ui_open.back": { "status": "unsupported", "reason": "a desktop app has no page history" },
+    "ui_appearance.reduced_motion": { "status": "unsupported", "reason": "the system's Reduce motion is an accessibility setting this adapter does not change" }
   },
   "requires": { "xcode": true, "desktop": "symphony-desktop", "node": "22", "accessibility-grant": true, "screen-capture-grant": true, "automation-mode-grant": true }
 }

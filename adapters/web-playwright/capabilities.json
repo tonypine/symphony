@@ -40,7 +40,8 @@
     "ui_dialog": { "status": "supported" },
     "ui_select": { "status": "supported" },
     "ui_tabs": { "status": "supported" },
-    "ui_open.back": { "status": "supported" }
+    "ui_open.back": { "status": "supported" },
+    "ui_appearance.reduced_motion": { "status": "supported" }
   },
   "requires": { "node": "22" }
 }

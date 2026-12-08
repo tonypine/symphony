@@ -28,8 +28,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. `ui_put_file` and `ui_upload` read the workspace files
-  they hand the app here (each a regular file, no symlink, of at most 1 MB) and send their bytes,
-  as the adapter may run on another host. A tool that raises answers a failed call
+  they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
+  1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
+  their bytes and MIME type, as the adapter may run on another host. A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
@@ -53,6 +54,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
+  alias SymphonyElixir.WorkspaceFile
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
@@ -980,29 +982,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp put_state_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
 
   defp put_state_contents(state, %{"from" => from}) do
-    with {:ok, source} <- workspace_path(from, "from") do
-      case File.read(Path.join(state.workspace, source)) do
-        {:ok, contents} -> {:ok, contents}
-        {:error, reason} -> {:error, "not_found", "#{source} cannot be read: #{:file.format_error(reason)}"}
-      end
-    end
+    with {:ok, %{bytes: bytes}} <- WorkspaceFile.read(state.workspace, from, @max_file_bytes, "from"), do: {:ok, bytes}
   end
 
   defp put_state_contents(_state, _arguments), do: {:error, "invalid_params", "ui_put_state takes content, or from: a file in the workspace"}
 
-  # A workspace file handed to the app: a regular file (no symlink) of at most 1 MB, its bytes in
-  # base64, as the adapter may run on another host.
+  # A workspace file handed to the app (WorkspaceFile's checks), its bytes in base64, as the
+  # adapter may run on another host, and its MIME type from its extension.
   defp workspace_file(state, path, field) do
-    with {:ok, relative} <- workspace_path(path, field),
-         full = Path.join(state.workspace, relative),
-         {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_file_bytes <- File.lstat(full),
-         {:ok, content} <- File.read(full) do
-      {:ok, %{name: Path.basename(relative), content_base64: Base.encode64(content)}}
-    else
-      {:error, _code, _detail} = invalid -> invalid
-      {:ok, %File.Stat{type: :regular, size: size}} -> {:error, "invalid_params", "#{path} is #{size} bytes, more than the #{@max_file_bytes} a file may be"}
-      {:ok, %File.Stat{type: type}} -> {:error, "invalid_params", "#{path} is a #{type}, not a regular file"}
-      {:error, reason} -> {:error, "not_found", "#{path} cannot be read: #{:file.format_error(reason)}"}
+    with {:ok, %{name: name, bytes: bytes}} <- WorkspaceFile.read(state.workspace, path, @max_file_bytes, field) do
+      {:ok, %{name: name, content_base64: Base.encode64(bytes), mime_type: MIME.from_path(name)}}
     end
   end
 
@@ -1015,7 +1004,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp add_upload_file(state, path, {:ok, files}) do
     with {:ok, file} <- workspace_file(state, path, "from"),
          {:ok, name} <- device_file_name(file.name) do
-      {:cont, {:ok, [%{"name" => name, "content_base64" => file.content_base64} | files]}}
+      {:cont, {:ok, [%{"name" => name, "content_base64" => file.content_base64, "mime_type" => file.mime_type} | files]}}
     else
       error -> {:halt, error}
     end
@@ -1153,7 +1142,13 @@ defmodule SymphonyElixir.Runner.UiTools do
       )
 
   defp tool_spec("ui_appearance"),
-    do: spec("ui_appearance", "Light or dark, forced on the app whatever the system's appearance.", %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}}, ["mode"])
+    do:
+      spec(
+        "ui_appearance",
+        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
+        ["mode"]
+      )
 
   defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{})
 
@@ -1237,7 +1232,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_upload",
-        "Give files you wrote in the workspace to a file input, as a person picks them, or drop them onto an element that takes dropped files (a drop zone). Each a regular file of at most 1 MB.",
+        "Give files you wrote in the workspace to a file input, as a person picks them, or drop them onto an element that takes dropped files (a drop zone). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
           "target" => %{"type" => "object", "description" => "{handle}: the file input or the drop zone.", "properties" => %{"handle" => @handle}},
           "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}

@@ -52,6 +52,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Protocol.variants()["ui_scroll.edge"] == %{method: "scroll", param: "to", group: "scroll"}
     assert Protocol.variants()["ui_install.feed"] == %{method: "install", param: "feed", group: "lifecycle"}
     assert Protocol.variants()["ui_open.back"] == %{method: "open", param: "back", group: "navigation"}
+    assert Protocol.variants()["ui_appearance.reduced_motion"] == %{method: "appearance", param: "reduced_motion", group: "window"}
     assert Protocol.group("upload") == "files"
     refute Enum.any?(Protocol.methods(), &(Protocol.tool(&1) in Capabilities.runner_tools()))
   end

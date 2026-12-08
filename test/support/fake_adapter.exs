@@ -157,7 +157,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   @hang_ms 2_500
   @requests [
     %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
-    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201}
+    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201, "body" => %{"name" => "Draft"}}
   ]
 
   @doc "The fixture, as a `conformance.json` fixture."
@@ -167,11 +167,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "views" => %{"home" => "/", "other" => "/other"},
       "build" => "main",
       "request" => %{"method" => "GET", "path" => "/api/items"},
+      "move" => %{"method" => "POST", "path" => "/api/saves", "body" => %{"name" => "Draft"}},
       "catalog_entry" => %{"component" => "Button", "state" => "default"},
       "files" => %{"input" => "attach", "drop" => "drop", "shows" => "attached"},
       "dialog" => %{"opens" => "delete", "shows" => "answer"},
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
       "tab_link" => "other-tab",
+      "motion" => "motion",
       "update" => %{
         "build" => "pair",
         "feed" => "feed",
@@ -206,6 +208,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       attached_text: "Attached: none",
       answer_text: "Answer: none",
       size: "Small",
+      motion_text: "Motion: full",
       dialog_open: false,
       tabs: ["/"],
       tab: 0,
@@ -364,6 +367,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("key", _params, state), do: {{:result, %{}}, state}
   defp answer("device", _params, state), do: {{:result, %{}}, state}
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
+
+  defp answer("appearance", %{"mode" => mode, "reduced_motion" => reduced}, state),
+    do: {{:result, %{"mode" => mode}}, %{state | motion_text: if(reduced, do: "Motion: reduced", else: "Motion: full")}}
+
   defp answer("appearance", %{"mode" => mode}, state), do: {{:result, %{"mode" => mode}}, state}
   defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
   defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
@@ -417,12 +424,22 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("dialog", _params, %{dialog_open: false} = state), do: {{:error, :not_found, "no dialog is open"}, state}
 
+  defp answer("dialog", params, %{dialog_open: :alert} = state) do
+    described = %{"type" => "alert", "message" => "Deleted"}
+
+    case params["accept"] do
+      nil -> {{:result, described}, state}
+      accept -> {{:result, Map.put(described, "handled", if(accept, do: "accepted", else: "dismissed"))}, %{state | dialog_open: false, answer_text: "Answer: confirmed"}}
+    end
+  end
+
+  # Confirming the delete opens an alert telling it is done, as the fixture page does.
   defp answer("dialog", params, state) do
     described = %{"type" => "confirm", "message" => "Delete the draft?"}
 
     case params["accept"] do
       nil -> {{:result, described}, state}
-      true -> {{:result, Map.put(described, "handled", "accepted")}, %{state | dialog_open: false, answer_text: "Answer: confirmed"}}
+      true -> {{:result, Map.put(described, "handled", "accepted")}, %{state | dialog_open: :alert}}
       false -> {{:result, Map.put(described, "handled", "dismissed")}, %{state | dialog_open: false, answer_text: "Answer: cancelled"}}
     end
   end
@@ -552,7 +569,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "delete", "button", "Delete"),
       element(state, "answer", "text", nil, text: state.answer_text),
       element(state, "size", "other", "Size", value: state.size),
-      element(state, "other-tab", "link", "Other in a new tab")
+      element(state, "other-tab", "link", "Other in a new tab"),
+      element(state, "motion", "text", nil, text: state.motion_text)
     ] ++ updater_elements(state)
   end
 

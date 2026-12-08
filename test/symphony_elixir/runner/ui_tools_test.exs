@@ -393,6 +393,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {"ui_context_menu", %{"target" => target}},
       {"ui_resize", %{"width" => 800, "height" => 600}},
       {"ui_appearance", %{"mode" => "dark"}},
+      {"ui_appearance", %{"mode" => "light", "reduced_motion" => true}},
       {"ui_catalog_list", %{}},
       {"ui_requests", %{}},
       {"ui_logs", %{}},
@@ -707,13 +708,16 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"content" => "x"})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x"})
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x", "from" => "missing"})
+    File.ln_s!("/etc", Path.join(context.workspace, "etc-link"))
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x", "from" => "etc-link/hosts"})
     File.write!(Path.join(context.workspace, "file"), "")
     {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_put_state", %{"path" => "file/inside", "content" => "x"})
   end
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
 
-  test "ui_put_file and ui_upload send a workspace file's bytes; one outside the workspace, not a regular file or over 1 MB is refused", context do
+  test "ui_put_file and ui_upload send a workspace file's bytes and type; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
+       context do
     {fake, state} = started(context)
     File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
     File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
@@ -728,17 +732,25 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["qa-evidence/import/rows.csv"])
     {%{"elements" => [attached]}, true, state} = call!(state, "ui_find", %{"test_id" => "attached"})
     assert attached["text"] == "Attached: rows.csv (4 bytes)"
+    assert Enum.any?(FakeAdapter.calls(fake), &match?({"upload", %{"files" => [%{"name" => "rows.csv", "mime_type" => "text/csv"}]}}, &1))
 
+    outside = Path.join(Path.dirname(context.workspace), "outside-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret.txt"), "secret")
     File.write!(Path.join(context.workspace, "large.bin"), :binary.copy("x", 1_048_577))
     File.ln_s!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), Path.join(context.workspace, "link.csv"))
+    File.ln_s!(outside, Path.join(context.workspace, "linked"))
+    File.ln!(Path.join(outside, "secret.txt"), Path.join(context.workspace, "hard.txt"))
 
-    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["qa-evidence"], [], List.duplicate("qa-evidence/import/rows.csv", 11)] do
+    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["linked/secret.txt"], ["hard.txt"], ["qa-evidence"], [], List.duplicate("qa-evidence/import/rows.csv", 11)] do
       assert {%{"error" => %{"code" => "invalid_params"}}, false, _state} = upload.(state, from), "#{inspect(from)} was uploaded"
     end
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = upload.(state, ["missing.csv"])
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_put_file", %{"from" => "large.bin"})
     assert detail =~ "1048577 bytes"
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_put_file", %{"from" => "linked/secret.txt"})
+    refute Enum.any?(FakeAdapter.calls(fake), fn {_method, params} -> inspect(params) =~ Base.encode64("secret") end)
   end
 
   test "ui_dialog reads and answers the dialog a click opened; ui_tabs and ui_open back reach the adapter", context do

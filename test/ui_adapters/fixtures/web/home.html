@@ -34,7 +34,10 @@
     <div id="drop" data-cy="drop" role="group" aria-label="Drop files">Drop files here</div>
     <p data-cy="attached" id="attached">Attached: none</p>
 
-    <!-- The dialogs group: Delete asks to confirm; Answer tells what the dialog was answered. -->
+    <!-- Reduced motion: what the page reads of prefers-reduced-motion. -->
+    <p data-cy="motion" id="motion">Motion: full</p>
+    <!-- The dialogs group: Delete asks to confirm, and once confirmed tells it is done in an alert, a
+         dialog the answer to the first opens; Answer tells what the confirm was answered. -->
     <button type="button" data-cy="delete" id="delete">Delete</button>
     <p data-cy="answer" id="answer">Answer: none</p>
 
@@ -102,11 +105,20 @@
       });
 
       document.getElementById("delete").addEventListener("click", () => {
-        document.getElementById("answer").textContent = confirm("Delete the draft?") ? "Answer: confirmed" : "Answer: cancelled";
+        const confirmed = confirm("Delete the draft?");
+        if (confirmed) alert("Deleted");
+        document.getElementById("answer").textContent = confirmed ? "Answer: confirmed" : "Answer: cancelled";
       });
 
-      // The observe group: one request to the app's API and one console entry.
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+      const showMotion = () => (document.getElementById("motion").textContent = reducedMotion.matches ? "Motion: reduced" : "Motion: full");
+      reducedMotion.addEventListener("change", showMotion);
+      showMotion();
+
+      // The observe group: one request to the app's API, one move that sends a body, and one
+      // console entry.
       fetch("/api/items").then(() => console.log("fixture ready"));
+      fetch("/api/drafts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Draft" }) });
     </script>
   </body>
 </html>

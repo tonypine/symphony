@@ -135,12 +135,24 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     if (!API_REQUESTS.has(request.resourceType())) return;
     const timing = request.timing();
     const response = failed ? null : await request.response().catch(() => null);
-    requests.push({
+    const entry = {
       method: request.method(),
       url: request.url(),
       status: response ? response.status() : null,
       duration_ms: timing.responseEnd >= 0 ? timing.responseEnd : null,
-    });
+    };
+    const body = request.method() === "GET" ? null : request.postData();
+    if (body !== null && body !== undefined) entry.body = parsedBody(body);
+    requests.push(entry);
+  }
+
+  // What a move sent: its JSON as data, any other body as its text.
+  function parsedBody(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
   }
 
   async function go(location) {
@@ -344,10 +356,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const described = { type: dialog.type(), message: dialog.message() };
       if (dialog.type() === "prompt") described.default_value = dialog.defaultValue();
       if (accept === undefined) return described;
-      if (accept) await dialog.accept(promptText);
-      else await dialog.dismiss();
+      // Cleared before the answer: the answer may open the next dialog (a confirm, then an alert)
+      // before it resolves, and that one must stay open; a page gone mid-answer leaves none.
       openDialog = null;
       dialogOpened = signal();
+      if (accept) await dialog.accept(promptText);
+      else await dialog.dismiss();
       return { ...described, handled: accept ? "accepted" : "dismissed" };
     },
 
@@ -485,8 +499,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { width, height };
     },
 
-    async appearance({ mode }) {
-      await running().emulateMedia({ colorScheme: mode });
+    // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
+    async appearance({ mode, reduced_motion: reducedMotion }) {
+      const media = { colorScheme: mode };
+      if (reducedMotion !== undefined) media.reducedMotion = reducedMotion ? "reduce" : "no-preference";
+      await running().emulateMedia(media);
       return { mode };
     },
 
