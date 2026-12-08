@@ -325,6 +325,38 @@ defmodule SymphonyElixir.OrchestratorProviderPauseTest do
       assert {:error, {:host_held, :no_free_slot}} = Orchestrator.dispatch_pr(pid, "124", gh_runner: gh_runner)
       refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
     end
+
+    test "is refused up front while the address the poll read for Symphony is not https", ctx do
+      root = Path.join(ctx.test_root, "pr-repo-not-https")
+      File.mkdir_p!(root)
+      {_, 0} = System.cmd("git", ["-C", root, "init", "-b", "main"], stderr_to_stdout: true)
+      {_, 0} = System.cmd("git", ["-C", root, "remote", "add", "origin", "git@github.com:example/repo.git"], stderr_to_stdout: true)
+      write_provider_workflow!(ctx, workspace_strategy: "worktree", workspace_repo: root)
+      SymphonyElixir.HostDispatchDouble.install()
+      host_agent = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, host_agent) end)
+      # A poll reads this address too, so it cannot turn the state back to https meanwhile.
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "http://mac.example:4000/agent"))
+      pid = start_orchestrator(:NotHttpsPrDispatch)
+      :sys.replace_state(pid, &%{&1 | symphony_url: "http://mac.example:4000/agent"})
+
+      pr =
+        Jason.encode!(%{
+          "number" => 125,
+          "state" => "OPEN",
+          "title" => "Fix CI",
+          "body" => "",
+          "url" => "https://github.com/example/repo/pull/125",
+          "headRefName" => "feature/fix-ci",
+          "headRefOid" => String.duplicate("b", 40),
+          "baseRefName" => "main",
+          "headRepository" => %{"nameWithOwner" => "example/repo"}
+        })
+
+      gh_runner = fn ["pr", "view", "125" | _rest], _opts -> {pr, 0} end
+      assert {:error, {:host_held, {:symphony_not_https, "http://mac.example:4000"}}} = Orchestrator.dispatch_pr(pid, "125", gh_runner: gh_runner)
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+    end
   end
 
   describe "the state's providers" do

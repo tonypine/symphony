@@ -5911,7 +5911,7 @@ defmodule SymphonyElixir.Orchestrator do
              {:ok, %{issue: issue, pr: pr, repo_key: repo_key} = resolved} <- PrRun.resolve(target, opts),
              :ok <- ensure_pr_dispatch_available(state, issue),
              subject = pull_request_subject(resolved),
-             :ok <- ensure_pull_request_host(issue, repo_key, subject),
+             :ok <- ensure_pull_request_host(issue, repo_key, subject, state.symphony_url),
              worker_host <- select_worker_host(state, Keyword.get(opts, :worker_host)),
              :ok <- ensure_worker_available(worker_host),
              {:ok, state} <- spawn_pr_on_worker_host(state, issue, pr, worker_host, repo_key, subject) do
@@ -5956,10 +5956,11 @@ defmodule SymphonyElixir.Orchestrator do
     do: {:pull_request, %{repository: repository, number: context.number, head_sha: Map.get(context, :head_sha)}}
 
   # A pull request whose run no host can take now is refused, saying why, rather than started to fail.
-  defp ensure_pull_request_host(%Issue{} = issue, repo_key, subject) do
+  # Held up front, as the dispatch gate holds a ticket's run, with the address the last poll read.
+  defp ensure_pull_request_host(%Issue{} = issue, repo_key, subject, symphony_url) do
     ticket = %{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}
 
-    case HostRun.dispatcher().hold(ticket, subject: subject) do
+    case HostRun.dispatcher().hold(ticket, subject: subject, symphony_url: symphony_url) do
       nil -> :ok
       reason -> {:error, {:host_held, reason}}
     end

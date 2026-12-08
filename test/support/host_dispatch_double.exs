@@ -39,8 +39,16 @@ defmodule SymphonyElixir.HostDispatchDouble do
   @doc "Holds the next runs back for `reason` (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`'s); nil lets them go."
   def hold_for(reason), do: update(:hold, reason)
 
-  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.hold/2`: every run can go, unless `hold_for/1` said otherwise."
-  def hold(_ticket, _opts), do: Map.get(Application.fetch_env!(:symphony_elixir, @key), :hold)
+  @doc """
+  As `SymphonyElixir.RemoteRuns.Dispatcher.hold/2`: every run can go, unless `hold_for/1` said
+  otherwise or, as the Dispatcher's gate, the `symphony_url` it is given is an `http://` one.
+  """
+  def hold(_ticket, opts) do
+    case Keyword.get(opts, :symphony_url) do
+      "http://" <> _rest = url -> {:symphony_not_https, String.replace_suffix(url, "/agent", "")}
+      _https_or_none -> Map.get(Application.fetch_env!(:symphony_elixir, @key), :hold)
+    end
+  end
 
   @doc "Sends the QA passes of the next tickets to a host (`true`) or keeps them on the Mac."
   def qa_on_host(on_host?), do: update(:qa_on_host, on_host?)
