@@ -14,6 +14,9 @@ defmodule SymphonyElixir.UiDriver.Session do
   here: a `stale` handle is the caller's to look up again. A result that doesn't match the
   protocol is an `adapter_fault`, so no field the protocol doesn't name reaches a tool.
 
+  A line longer than `max_line_bytes` ends the session: calls in flight answer
+  `adapter_fault` naming the limit, and the process stops with `{:shutdown, :adapter_fault}`.
+
   The session ends with its stream: when the adapter exits or the socket closes, calls in flight
   and every later call answer `adapter_gone`, and the process stops with
   `{:shutdown, :adapter_gone}`. It also ends when its owner (the process that opened it) does.
@@ -26,6 +29,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol}
 
   @hello_timeout_ms 30_000
+  # The longest line an adapter may send: a large window's element tree fits with room to spare.
+  @max_line_bytes 16 * 1024 * 1024
   # How long `call/4` waits past the call's own bound for the session to answer.
   @call_margin_ms 5_000
 
@@ -46,15 +51,18 @@ defmodule SymphonyElixir.UiDriver.Session do
           :protocol_mismatch | {:hello_failed, call_error()} | {:invalid_capabilities, [String.t()]} | term()
 
   @doc """
-  Connects and says `hello`. Options: `hello_timeout_ms` (30 s by default) and `owner` (the
-  process whose end closes the session, the caller by default).
+  Connects and says `hello`. Options: `hello_timeout_ms` (30 s by default), `owner` (the
+  process whose end closes the session, the caller by default) and `max_line_bytes` (the
+  longest line the adapter may send, 16 MiB by default: a longer one ends the session).
   """
   @spec open(connect(), keyword()) ::
           {:ok, pid()} | {:error, open_error()}
   def open(connect, opts \\ []) do
     owner = Keyword.get(opts, :owner, self())
 
-    with {:ok, session} <- GenServer.start(__MODULE__, {connect, owner}) do
+    max_line_bytes = Keyword.get(opts, :max_line_bytes, @max_line_bytes)
+
+    with {:ok, session} <- GenServer.start(__MODULE__, {connect, owner, max_line_bytes}) do
       case say_hello(session, Keyword.get(opts, :hello_timeout_ms, @hello_timeout_ms)) do
         :ok ->
           {:ok, session}
@@ -111,7 +119,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   end
 
   @impl GenServer
-  def init({connect, owner}) do
+  def init({connect, owner, max_line_bytes}) do
     Process.flag(:trap_exit, true)
 
     case connect.() do
@@ -119,7 +127,7 @@ defmodule SymphonyElixir.UiDriver.Session do
         transport = transport(stream)
         if transport == :tcp, do: :ok = :inet.setopts(stream, active: true)
         state = %{stream: stream, transport: transport, owner: Process.monitor(owner), buffer: ""}
-        {:ok, Map.merge(state, %{next_id: 1, pending: %{}, hello: nil})}
+        {:ok, Map.merge(state, %{max_line_bytes: max_line_bytes, next_id: 1, pending: %{}, hello: nil})}
 
       {:error, reason} ->
         {:stop, reason}
@@ -146,8 +154,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   end
 
   @impl GenServer
-  def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: {:noreply, read(state, data)}
-  def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: {:noreply, read(state, data)}
+  def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: read(state, data)
+  def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: read(state, data)
   def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, "the adapter closed its stream")
   def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter exited with status #{status}")
   def handle_info({:EXIT, stream, reason}, %{stream: stream} = state), do: end_session(state, "the adapter's stream ended: #{inspect(reason)}")
@@ -178,14 +186,18 @@ defmodule SymphonyElixir.UiDriver.Session do
     ArgumentError -> true
   end
 
+  # Only the new data is split; the buffer keeps the unfinished line alone, never longer than
+  # `max_line_bytes`, so an adapter writing without newlines cannot grow the session.
   defp read(state, data) do
-    {lines, buffer} = split_lines(state.buffer <> data)
-    Enum.reduce(lines, %{state | buffer: buffer}, &answer/2)
-  end
+    [first | rest] = :binary.split(data, "\n", [:global])
+    {lines, unfinished} = if rest == [], do: {[], state.buffer <> first}, else: {[state.buffer <> first | Enum.drop(rest, -1)], List.last(rest)}
 
-  defp split_lines(data) do
-    parts = String.split(data, "\n")
-    {Enum.reject(Enum.drop(parts, -1), &(&1 == "")), List.last(parts)}
+    if Enum.any?([unfinished | lines], &(byte_size(&1) > state.max_line_bytes)) do
+      detail = "the adapter sent a line longer than #{state.max_line_bytes} bytes"
+      end_session(%{state | buffer: ""}, %{code: :adapter_fault, detail: detail}, :adapter_fault)
+    else
+      {:noreply, lines |> Enum.reject(&(&1 == "")) |> Enum.reduce(%{state | buffer: unfinished}, &answer/2)}
+    end
   end
 
   defp answer(line, state) do
@@ -216,13 +228,15 @@ defmodule SymphonyElixir.UiDriver.Session do
     end
   end
 
-  defp end_session(state, detail) do
+  defp end_session(state, detail) when is_binary(detail), do: end_session(state, gone(detail), :adapter_gone)
+
+  defp end_session(state, error, reason) do
     Enum.each(state.pending, fn {_id, %{from: from, timer: timer}} ->
       Process.cancel_timer(timer)
-      GenServer.reply(from, {:error, gone(detail)})
+      GenServer.reply(from, {:error, error})
     end)
 
-    {:stop, {:shutdown, :adapter_gone}, %{state | pending: %{}}}
+    {:stop, {:shutdown, reason}, %{state | pending: %{}}}
   end
 
   defp gone(detail), do: %{code: :adapter_gone, detail: detail}

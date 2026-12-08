@@ -52,6 +52,11 @@ defmodule SymphonyElixir.UiDriver.AdapterTest do
     assert message =~ "fixture main needs a target and the views home and other"
   end
 
+  test "keeps only PATH, HOME, TMPDIR and the locale of Symphony's environment" do
+    for name <- ~w(PATH HOME TMPDIR LANG LC_ALL), do: assert(Adapter.kept_environment?(name))
+    for name <- ~w(SYMPHONY_SECRET_KEY_BASE GITHUB_TOKEN LINEAR_API_KEY UI_EVIDENCE_DIR), do: refute(Adapter.kept_environment?(name))
+  end
+
   test "connecting without an executable fails", %{folder: folder} do
     assert {:error, {:no_executable, path}} = Adapter.connect(folder, folder).()
     assert path == Adapter.executable(folder)

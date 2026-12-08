@@ -17,6 +17,7 @@ defmodule SymphonyElixir.UiDriver.Adapter do
 
   alias SymphonyElixir.UiDriver.Session
 
+  @kept_environment ~w(PATH HOME TMPDIR LANG)
   @name_pattern ~r/^[a-z]+-[a-z0-9]+$/
   @default_fixture "main"
 
@@ -83,7 +84,8 @@ defmodule SymphonyElixir.UiDriver.Adapter do
 
   @doc """
   Starts the adapter's executable with `UI_EVIDENCE_DIR` set, its stdio the session's stream. The
-  adapter's stderr is not part of the stream.
+  adapter's stderr is not part of the stream. Of Symphony's environment the adapter gets only
+  `PATH`, `HOME`, `TMPDIR`, `LANG` and the `LC_*` variables: no token or secret enters it.
   """
   @spec connect(Path.t(), Path.t()) :: Session.connect()
   def connect(folder, evidence_directory) do
@@ -91,11 +93,23 @@ defmodule SymphonyElixir.UiDriver.Adapter do
       executable = executable(folder)
 
       if File.regular?(executable) do
-        environment = [{~c"UI_EVIDENCE_DIR", String.to_charlist(evidence_directory)}]
+        environment = [{~c"UI_EVIDENCE_DIR", String.to_charlist(evidence_directory)} | unset_environment()]
         {:ok, Port.open({:spawn_executable, executable}, [:binary, :exit_status, :use_stdio, cd: folder, env: environment])}
       else
         {:error, {:no_executable, executable}}
       end
     end
   end
+
+  @doc "Whether the adapter keeps an environment variable of Symphony's."
+  @spec kept_environment?(String.t()) :: boolean()
+  def kept_environment?(name), do: name in @kept_environment or String.starts_with?(name, "LC_")
+
+  # A port inherits Symphony's environment; every variable not kept is unset for the adapter.
+  # UI_EVIDENCE_DIR is set for the adapter, so it is not unset as well.
+  defp unset_environment do
+    for {name, _value} <- System.get_env(), unset?(name), do: {String.to_charlist(name), false}
+  end
+
+  defp unset?(name), do: not kept_environment?(name) and name != "UI_EVIDENCE_DIR"
 end

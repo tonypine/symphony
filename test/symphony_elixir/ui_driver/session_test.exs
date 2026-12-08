@@ -110,6 +110,44 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
     end
   end
 
+  describe "framing" do
+    test "reads a line that arrives in pieces, and several lines in one piece" do
+      first = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 2, "result" => %{"state" => "running"}})
+      second = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 3, "result" => %{"state" => "stopped"}})
+      {middle, last} = String.split_at(first, 10)
+      {_fake, session} = open!([{"status", :no_answer}, {"status", :no_answer}])
+      stream = :sys.get_state(session).stream
+      reply = Task.async(fn -> Session.call(session, "status", %{}, 1_000) end)
+      Process.sleep(50)
+      send(session, {:tcp, stream, middle})
+      send(session, {:tcp, stream, last <> "\n\n"})
+      assert {:ok, %{"state" => "running"}} = Task.await(reply)
+
+      both = Task.async(fn -> Session.call(session, "status", %{}, 1_000) end)
+      Process.sleep(50)
+      send(session, {:tcp, stream, second <> "\n" <> first <> "\n"})
+      assert {:ok, %{"state" => "stopped"}} = Task.await(both)
+    end
+
+    test "a line longer than the limit ends the session as an adapter fault naming it" do
+      fake = FakeAdapter.scripted([hello(), {"status", {:raw, String.duplicate("x", 3_000)}}])
+      {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
+      monitor = Process.monitor(session)
+      assert {:error, %{code: :adapter_fault, detail: "the adapter sent a line longer than 2048 bytes"}} = Session.call(session, "status", %{}, 1_000)
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+    end
+
+    test "an unfinished line past the limit ends the session too" do
+      fake = FakeAdapter.scripted([hello()])
+      {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
+      monitor = Process.monitor(session)
+      stream = :sys.get_state(session).stream
+      send(session, {:tcp, stream, String.duplicate("x", 1_500)})
+      send(session, {:tcp, stream, String.duplicate("x", 1_500)})
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+    end
+  end
+
   describe "the stream's end" do
     test "answers the call in flight and every later call with adapter_gone" do
       {_fake, session} = open!([{"status", :close}])
@@ -164,6 +202,15 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       connect = fn -> {:ok, Port.open({:spawn_executable, Adapter.executable(folder)}, [:binary, :use_stdio])} end
       assert {:ok, session} = Session.open(connect)
       assert {:error, %{code: :adapter_gone, detail: "the adapter's stream ended: " <> _}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    test "the adapter gets the evidence folder and PATH, never Symphony's secrets", %{folder: folder} do
+      assert System.get_env("SYMPHONY_SECRET_KEY_BASE") not in [nil, ""]
+      report = "${SYMPHONY_SECRET_KEY_BASE:-no-secret}-${PATH:+path}"
+      write_adapter(folder, "read line\nprintf '%s\\n' \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"result\\\":{\\\"report\\\":\\\"#{report}\\\"}}\"\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      assert {:ok, %{"report" => "no-secret-path"}} = Session.call(session, "sample", %{"seconds" => 1}, 5_000)
+      Session.close(session)
     end
 
     test "the adapter's evidence folder is in its environment", %{folder: folder} do
