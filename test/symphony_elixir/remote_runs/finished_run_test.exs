@@ -358,7 +358,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       pr_head("sha-rework")
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
       parent = self()
-      runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]]
+      sleep_fun = &send(parent, {:linear_wait_slept, &1})
+      runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: sleep_fun]]
       opts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", runner_opts: runner_opts]
 
       capture_log(fn ->
