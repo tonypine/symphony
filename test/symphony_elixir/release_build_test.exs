@@ -311,7 +311,7 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       jobs = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]
       release = jobs["release"]
 
-      assert Enum.all?(~w(gate run-image adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
+      assert Enum.all?(~w(gate run-image linux-runners adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
       assert "adapter-macos" in jobs["adapter-images"]["needs"]
 
       for job <- ~w(adapter-macos adapter-images),
@@ -326,6 +326,9 @@ defmodule SymphonyElixir.ReleaseBuildTest do
                "(needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')"
 
       refute condition =~ "skipped\"]"
+      # The run image and the Linux runners jobs run at every release: never skipped.
+      assert condition =~ "needs.run-image.result == 'success'"
+      assert condition =~ "needs.linux-runners.result == 'success'"
     end
 
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do

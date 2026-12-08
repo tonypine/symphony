@@ -289,8 +289,17 @@ read-only status page on 127.0.0.1 show the machine's own view, Symphony unreach
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and
 starts the runner with only the run token and the secrets the spec and the manifest name in its
 environment; `run.stop` stops the runner and keeps the sandbox; `run.remove` deletes it; an `answer` goes
-to the runner's control socket once per question. On Linux a sandbox is a Docker container
-`symphony-sbx-<ticket>` with the spec's limits, its own volume for `/work` and its own internal network,
+to the runner's control socket once per question. The runner is the release of the run's runner tree
+(`BuildInfo.runner_tree/0`), the same way on every host kind: `run.start` carries `runner` (`tree`, and
+the SHA-256 of each tarball of the host's kind), the agent downloads the tarball for its platform from
+Symphony (`GET /agent/runner/<tree>/<platform>`, its own credential), checks it, and unpacks it once per
+tree into its runner cache (`host_agent/internal/runnerrelease`); after each start it drops the trees and
+run images no sandbox's latest run names. Symphony holds a dispatch while it has no tarball of its build
+for the host's kind (`No runner build`): a release carries all three, a dev build those
+`scripts/build-runner.sh` put in `_build/runner-dist`. On Linux a sandbox is a Docker container
+`symphony-sbx-<ticket>` of the run image, base tools only (`images/run`, tagged by that folder's own git
+tree, `BuildInfo.run_image/0`), with the runner cache mounted read-only at `/opt/symphony/runners`, the
+spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
 iptables fence (INPUT, commented with the sandbox's name) lets the network reach the host only at the

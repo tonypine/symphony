@@ -7,9 +7,12 @@ name: release
 # The release's priv/host_agent/ carries the host agent for Linux (amd64, arm64) and for macOS hosts
 # (darwin/arm64) and Windows machines (windows/amd64), and the Windows installer the /join page
 # serves: `make release` builds them (`make host-agent`).
-# Remote runs run the runner of this commit's tree (`SymphonyElixir.BuildInfo.runner_tree/0`): the
-# `run-image` job publishes the run image ghcr.io/tonypine/symphony-run:<tree> for Linux hosts, and
-# the release's priv/runner/ carries the runner tarball for macOS hosts (scripts/build-runner.sh).
+# Remote runs run the runner of this commit's tree (`SymphonyElixir.BuildInfo.runner_tree/0`), which
+# every host fetches from Symphony (`GET /agent/runner/<tree>/<platform>`): the release's
+# priv/runner/ carries its tarballs for linux-amd64, linux-arm64 (the `linux-runners` job) and
+# darwin-arm64 (scripts/build-runner.sh). The run image Linux hosts run it in holds base tools only:
+# the `run-image` job publishes ghcr.io/tonypine/symphony-run:<tree of images/run>
+# (`SymphonyElixir.BuildInfo.run_image/0`) when that tag is not published yet.
 # QA's UI adapters (adapters/) prove themselves in the gate (`ui adapters`, ui-adapters-ci.yml) and the
 # `adapter-images` job publishes each one's artifact, ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>
 # (`SymphonyElixir.BuildInfo.adapter_artifact/1`), for linux/amd64, linux/arm64 and darwin/arm64.
@@ -230,11 +233,13 @@ jobs:
         if: always()
         run: docker logout ghcr.io
 
-  # The run image of this commit's runner tree (images/run/Dockerfile): the runner release built for
-  # Linux x86_64 and arm64 in Docker (scripts/build-runner.sh), pushed as
-  # ghcr.io/tonypine/symphony-run:<tree>, the image the released app's Linux runs name
-  # (`SymphonyElixir.BuildInfo.run_image/0`). One build per tree: a tree already published is not
-  # built again. The release waits for it, so no app names an image that is not there.
+  # The run image (images/run/Dockerfile), base tools only, pushed for linux/amd64 and linux/arm64
+  # as ghcr.io/tonypine/symphony-run:<tree>, <tree> being images/run's own git tree, the image the
+  # released app's Linux runs name (`SymphonyElixir.BuildInfo.run_image/0`). One build per tree: a
+  # tree already published is not built again, so most releases build no image. The release waits
+  # for it, so no app names an image that is not there.
+  # Hosts pull it without a credential: the ghcr package symphony-run must be public (its package
+  # settings, Change visibility, once). A push keeps the package's visibility; it never sets it.
   run-image:
     name: run image
     needs: gate
@@ -253,12 +258,9 @@ jobs:
       - name: Name the image
         id: image
         run: |
-          tree="$(git rev-parse 'HEAD^{tree}')"
-          echo "Runner tree $tree"
-          {
-            echo "tree=$tree"
-            echo "name=ghcr.io/tonypine/symphony-run:$tree"
-          } >> "$GITHUB_OUTPUT"
+          tree="$(git rev-parse HEAD:images/run)"
+          echo "Run image tree $tree"
+          echo "name=ghcr.io/tonypine/symphony-run:$tree" >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
         env:
@@ -285,34 +287,59 @@ jobs:
           docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
           docker buildx create --name run-image --driver docker-container --use
 
-      - name: Build the Linux runners
-        if: steps.published.outputs.published != 'true'
-        run: |
-          for platform in linux-amd64 linux-arm64; do
-            scripts/build-runner.sh "$platform" images/run/runner
-          done
-
       - name: Build and push the run image
         if: steps.published.outputs.published != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.name }}
-          TREE: ${{ steps.image.outputs.tree }}
-        run: |
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --build-arg RUNNER_TREE="$TREE" --tag "$IMAGE" --push images/run
+        run: docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push images/run
 
       - name: Log out of ghcr.io
         if: always()
         run: docker logout ghcr.io
 
+  # The runner release of this commit's tree for Linux hosts, x86_64 and arm64, built in Docker
+  # (scripts/build-runner.sh; arm64 under QEMU on this x86_64 runner). The `release` job puts the
+  # tarballs in the release's priv/runner/, which Symphony serves at
+  # /agent/runner/<tree>/linux-<arch> (lib/symphony_elixir/infrastructure/runner_tarball.ex).
+  linux-runners:
+    name: linux runners
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare QEMU
+        run: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+
+      - name: Build the Linux runners
+        run: |
+          for platform in linux-amd64 linux-arm64; do
+            scripts/build-runner.sh "$platform" runner-dist
+          done
+          ls -l runner-dist
+
+      - name: Keep the runners for the release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: runner-linux
+          path: runner-dist/*.tar.gz
+          retention-days: 1
+
   release:
     name: release
-    needs: [gate, run-image, adapter-trees, adapter-macos, adapter-images]
+    needs: [gate, run-image, linux-runners, adapter-trees, adapter-macos, adapter-images]
     # The adapter jobs are skipped only when no adapter tree is left to publish; otherwise each must
     # pass, so no release names an adapter artifact that is not there.
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' && needs.run-image.result == 'success'
-      && needs.adapter-trees.result == 'success'
+      && needs.linux-runners.result == 'success' && needs.adapter-trees.result == 'success'
       && ((needs.adapter-trees.outputs.adapters == '' && needs.adapter-macos.result == 'skipped' && needs.adapter-images.result == 'skipped')
       || (needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')) }}
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
@@ -388,15 +415,26 @@ jobs:
           bash scripts/ci/build-store.sh server "$BUILD_NUMBER" "$RUNNER_TEMP/release/symphony"
           test -x "$RUNNER_TEMP/release/symphony/bin/symphony-app"
 
-      # The runner release of this commit's tree for macOS hosts, which Symphony serves them at
-      # /agent/runner/<tree>/darwin-arm64 (lib/symphony_elixir/infrastructure/runner_tarball.ex) from
-      # the release's priv/runner/. The release recorded the same tree, from SYMPHONY_BUILD_SHA.
-      - name: Build the macOS runner
+      - name: Get the Linux runners
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: runner-linux
+          path: ${{ runner.temp }}/runner
+
+      # The runner release of this commit's tree for every host platform, which Symphony serves at
+      # /agent/runner/<tree>/<platform> (lib/symphony_elixir/infrastructure/runner_tarball.ex) from
+      # the release's priv/runner/: the Linux tarballs from `linux-runners`, darwin-arm64 built here.
+      # The release recorded the same tree, from SYMPHONY_BUILD_SHA.
+      - name: Build the macOS runner and put every runner in the release
         run: |
-          tarball="$(scripts/build-runner.sh darwin-arm64 "$RUNNER_TEMP/runner")"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          scripts/build-runner.sh darwin-arm64 "$RUNNER_TEMP/runner" > /dev/null
+          for platform in linux-amd64 linux-arm64 darwin-arm64; do
+            test -f "$RUNNER_TEMP/runner/symphony-runner-$tree-$platform.tar.gz"
+          done
           for priv in "$RUNNER_TEMP"/release/symphony/lib/symphony_elixir-*/priv; do
             mkdir -p "$priv/runner"
-            cp "$tarball" "$priv/runner/"
+            cp "$RUNNER_TEMP"/runner/symphony-runner-"$tree"-*.tar.gz "$priv/runner/"
             ls -l "$priv/runner"
           done
 

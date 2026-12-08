@@ -2,15 +2,16 @@
 # Builds the runner release (`mix release runner`, ERTS included) of HEAD for one platform and packs
 # it as <out>/symphony-runner-<tree>-<platform>.tar.gz, the release's own folder (bin/symphony_runner,
 # erts-*, lib, releases) at the archive's root. <tree> is HEAD's git tree hash, the runner tree
-# (`SymphonyElixir.BuildInfo.runner_tree/0`): the run image is tagged with it, and a macOS host
-# fetches the tarball by it (`GET /agent/runner/<tree>/darwin-arm64`).
+# (`SymphonyElixir.BuildInfo.runner_tree/0`): every host, Linux or macOS, fetches the tarball by it
+# from Symphony (`GET /agent/runner/<tree>/<platform>`), which serves it from the release's
+# priv/runner/ or, in a dev build, from _build/runner-dist. A Linux run needs both Linux tarballs.
 #
 #   scripts/build-runner.sh <linux-amd64|linux-arm64|darwin-arm64> [out dir]
 #
 # The release is built from `git archive HEAD`, so it holds exactly the tree it is named after:
 # uncommitted changes to tracked files are refused. Linux releases build in Docker, in
-# $SYMPHONY_RUNNER_BUILDER (Debian bookworm, the run image's base, so ERTS links against the same
-# libraries), for the platform asked; macOS's builds natively, on an Apple silicon Mac, with the
+# $SYMPHONY_RUNNER_BUILDER (Debian bookworm, the run image's base, so ERTS links against the
+# libraries the image holds), for the platform asked; macOS's builds natively, on an Apple silicon Mac, with the
 # Erlang and Elixir mise pins. The out dir defaults to _build/runner-dist. Prints the tarball's path.
 set -euo pipefail
 

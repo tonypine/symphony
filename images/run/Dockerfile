@@ -1,22 +1,26 @@
 # syntax=docker/dockerfile:1
 #
 # The run image: the container a Linux host runs a remote run in (the host agent's Docker driver,
-# `host_agent/internal/sandbox/docker`). Debian slim with git, mise, Node and pnpm, Claude Code and
-# the runner release, `symphony_runner` on the PATH, the libraries headless Chromium needs, and the
-# Android SDK's emulator with one system image of the image's own architecture, for QA's Android
-# UI adapter (adapters/android-appium). One image per runner tree, tagged
-# ghcr.io/tonypine/symphony-run:<tree> (`SymphonyElixir.BuildInfo.run_image/0`) by the release
-# workflow. A repository's own runtimes come from its manifest through mise at prepare.
+# `host_agent/internal/sandbox/docker`). Base tools only: Debian slim with git, mise, Node and pnpm,
+# Claude Code, the libraries ERTS and headless Chromium need, and the Android SDK's emulator with
+# one system image of the image's own architecture, for QA's Android UI adapter
+# (adapters/android-appium). No runner: the host agent fetches the runner release of the run's
+# tree from Symphony (`GET /agent/runner/<tree>/linux-<arch>`), keeps it in its cache and mounts
+# the cache read-only at /opt/symphony/runners, and the driver puts <tree>/bin first on the PATH.
+# The image is tagged by this folder's own git tree, ghcr.io/tonypine/symphony-run:<tree of
+# images/run> (`SymphonyElixir.BuildInfo.run_image/0`): the release workflow builds it only when
+# that tag is not on ghcr yet, so a commit that leaves images/run alone builds no image. A
+# repository's own runtimes come from its manifest through mise at prepare.
 #
-# The build context holds the runner's tarballs, `scripts/build-runner.sh linux-<arch> images/run/runner`:
+#   docker build images/run
 #
-#   docker build --build-arg RUNNER_TREE=<tree> images/run
+# The runner release links against Debian bookworm's libraries (scripts/build-runner.sh builds it
+# on bookworm): the base stays bookworm and keeps ERTS's libraries below.
 #
 # The image's default user is `runner`, not root: the driver writes the run's spec as it.
 FROM debian:bookworm-20261123-slim
 
 ARG TARGETARCH
-ARG RUNNER_TREE
 ARG MISE_VERSION=2026.12.5
 ARG MISE_SHA256_AMD64=144e9d71401f86e975375a1b466e8ee419f2e0c3f7a5d5d217e436545e1cc624
 ARG MISE_SHA256_ARM64=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c65365c6
@@ -106,18 +110,8 @@ RUN useradd --create-home --uid 1000 --shell /bin/sh runner \
  && mise reshim \
  && chown -R runner:runner /opt/mise /work
 
-# The runner release of this tree, the one `scripts/build-runner.sh` packed for this platform.
-COPY runner/symphony-runner-${RUNNER_TREE}-linux-${TARGETARCH}.tar.gz /tmp/runner.tar.gz
-RUN test -n "$RUNNER_TREE" \
- && mkdir -p /opt/symphony/runner \
- && tar -xzf /tmp/runner.tar.gz -C /opt/symphony/runner \
- && rm /tmp/runner.tar.gz \
- && ln -s /opt/symphony/runner/bin/symphony_runner /usr/local/bin/symphony_runner \
- && test "$(symphony_runner version)" = "$RUNNER_TREE"
-
 LABEL org.opencontainers.image.source="https://github.com/tonypine/symphony" \
-      org.opencontainers.image.description="Symphony's remote run sandbox" \
-      dev.symphony.runner-tree="${RUNNER_TREE}"
+      org.opencontainers.image.description="Symphony's remote run sandbox"
 
 USER runner
 WORKDIR /work
