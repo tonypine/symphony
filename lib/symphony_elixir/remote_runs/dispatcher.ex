@@ -25,7 +25,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   are all full, a host whose agent declined a start permanently and no other with room
   (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
   `SymphonyElixir.Infrastructure.run_start_refusal/1`), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
-  not hold for the host's platform (`{:no_runner, platforms}`), a host that does not yet hold
+  not hold for the host's platform (`{:no_runner, platform, build}`, with where Symphony's own build
+  of it stands, `SymphonyElixir.Infrastructure.RunnerBuild.request/3`, which starts it), a host that does not yet hold
   the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
   reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
   hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
@@ -62,7 +63,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
+  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RepoClone, RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
@@ -89,7 +90,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | {:start_refused, String.t(), String.t()}
           | :no_platform
-          | {:no_runner, [String.t()]}
+          | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
@@ -105,7 +106,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_free_slot
           | {:start_refused, String.t(), String.t()}
           | :no_platform
-          | {:no_runner, [String.t()]}
+          | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
@@ -174,8 +175,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   repository's settings name no clone, `SymphonyElixir.RemoteRuns.RepoClone`),
   `{:clone_missing, folder, why}` (the clone they name is not on this Mac), `:no_manifest`,
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
-  `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platforms}` (the
-  placed host's platform, whose runner tarball of this build Symphony does not hold),
+  `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
+  placed host's platform, whose runner tarball of this build Symphony does not hold, and where
+  Symphony's build of it stands: asking starts it, `RunnerBuild.request/3`),
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
@@ -442,13 +444,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # platform's tarball's SHA-256, which the host checks the tarball it downloads against. A host
   # fetches the runner of this build's tree from Symphony (`GET /agent/runner/:tree/:platform`): a
   # run waits while Symphony does not hold the tarball of its host's platform, rather than reach a
-  # host that cannot start it.
+  # host that cannot start it. From a source checkout Symphony builds it (`RunnerBuild`).
   defp runner(runner_tree, capacity) do
     case capacity do
       %{"platform" => platform} ->
         case RunnerTarball.digest(runner_tree, platform) do
           {:ok, digest} -> {:ok, %{tree: runner_tree, platform: platform, sha256: digest}}
-          {:error, _not_held} -> {:held, {:no_runner, [platform]}}
+          {:error, _not_held} -> {:held, {:no_runner, platform, RunnerBuild.request(runner_tree, platform)}}
         end
 
       _unreported ->

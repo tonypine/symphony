@@ -36,6 +36,12 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarballTest do
     assert RunnerTarball.platforms(:macos) == ~w(darwin-arm64)
   end
 
+  test "a platform reads in plain words" do
+    assert RunnerTarball.platform_name("linux-amd64") == "Linux"
+    assert RunnerTarball.platform_name("linux-arm64") == "Linux (ARM)"
+    assert RunnerTarball.platform_name("darwin-arm64") == "macOS"
+  end
+
   test "another tree, a platform not served, or a tarball not built has none", %{tmp_dir: tmp_dir} do
     File.write!(Path.join(tmp_dir, "symphony-runner-#{String.duplicate("f", 40)}-darwin-arm64.tar.gz"), "old")
 

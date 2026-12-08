@@ -707,10 +707,13 @@ defmodule SymphonyElixir.SituationTest do
       {:start_refused, "host linux-vm refuses its runs: this host has no runner cache", "paused_by_rule", "Host refuses runs"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
-      {:no_runner, "Symphony holds no runner of its build for linux-arm64", "waiting_for_build", "No runner build"},
+      {:no_platform, "its host reports no platform to fetch the runner for", "paused_by_rule", "No host platform"},
+      {:runner_building, "Symphony is building the Linux runner for this version · since 09:12", "waiting_for_build", "Building the runner"},
+      {:runner_build_failed, "Symphony couldn't build the Linux runner: docker: cannot connect. It tries again at 09:22", "waiting_for_build", "Runner build failed"},
+      {:no_runner, "This Symphony build has no runner for Linux. Update Symphony", "waiting_for_build", "No runner in this build"},
       {:no_claude_code, "its host is fetching Claude Code #{SymphonyElixir.ClaudeCode.Release.version()}", "waiting_for_build", "No Claude Code"},
       {:claude_code_mismatch, "Claude Code 2.1.337 from Anthropic does not match the checksum Symphony pins", "paused_by_rule", "Claude Code checksum mismatch"},
-      {:no_pull_credential, "its host does not hold the run image, and no image pull credential is set", "paused_by_rule", "No image pull credential"},
+      {:no_pull_credential, "Symphony can't pull the run image", "paused_by_rule", "No image pull credential"},
       {:pull_credential_refused, "ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", "paused_by_rule", "Image pull credential refused"},
       {:symphony_not_https, "Symphony's configured address for hosts, http://mac.example:4000, is not https; a sandbox reaches Symphony only over HTTPS", "paused_by_rule", "Symphony not on HTTPS"},
       {:claude_not_connected, "Claude is not connected, so Symphony has no token to hand to runs on hosts", "paused_by_rule", "Claude not connected"},
@@ -747,6 +750,22 @@ defmodule SymphonyElixir.SituationTest do
         assert situation.since == @later, inspect(gate)
         assert situation.cause =~ String.slice(reason, 1..20), inspect(gate)
       end
+    end
+
+    test "a run held for its runner reads in plain words, the reason line whole, and nothing after it" do
+      assert %{kind: "waiting_for_build", word: "Building the runner", cause: "Symphony is building the Linux runner for this version · since 09:12.", next: nil} =
+               compute(record(), [], gate_skip(:runner_building, "Symphony is building the Linux runner for this version · since 09:12"))
+
+      assert %{word: "Runner build failed", cause: "Symphony couldn't build the Linux runner: docker: cannot connect. It tries again at 09:22.", next: nil} =
+               compute(record(), [], gate_skip(:runner_build_failed, "Symphony couldn't build the Linux runner: docker: cannot connect. It tries again at 09:22"))
+
+      assert %{word: "No runner in this build", cause: "This Symphony build has no runner for Linux. Update Symphony.", next: nil} =
+               compute(record(), [], gate_skip(:no_runner, "This Symphony build has no runner for Linux. Update Symphony"))
+    end
+
+    test "a run held for want of an image pull credential says where to add it" do
+      assert %{word: "No image pull credential", cause: "Symphony can't pull the run image.", next: "Add the pull credential in Settings › Infrastructure."} =
+               compute(record(), [], gate_skip(:no_pull_credential, "Symphony can't pull the run image"))
     end
 
     test "a run held for want of a Claude connection says where to connect it" do

@@ -814,7 +814,8 @@ defmodule SymphonyElixir.Situation do
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
   # clone, a clone not on this Mac or no manifest, a kind no host takes, a capability no host has,
-  # every host of the kind full, a runner tarball of the build Symphony does not hold, a Claude Code
+  # every host of the kind full, a host that reports no platform, a runner tarball of the build
+  # Symphony does not hold (building it, its build failed, or a release that carries none), a Claude Code
   # its host does not hold yet or whose checksum does not match, a private run image the host
   # cannot pull, an address of Symphony a sandbox cannot reach (not HTTPS).
   defp skipped(:no_clone, skip, _ctx) do
@@ -844,9 +845,15 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
   end
 
-  defp skipped(:no_runner, skip, _ctx) do
-    base("waiting_for_build", "No runner build", skip_cause(skip), "It starts once Symphony holds the runner of its build (scripts/build-runner.sh).", skip[:since])
+  defp skipped(:no_platform, skip, _ctx) do
+    base("paused_by_rule", "No host platform", skip_cause(skip), "It starts once its host reports the platform its sandboxes run.", skip[:since])
   end
+
+  # The reason line says it all (`SymphonyElixir.Dispatch.HostHold`): since when the build runs,
+  # why it failed and when it is tried again, or that this build of Symphony carries no runner.
+  defp skipped(:runner_building, skip, _ctx), do: base("waiting_for_build", "Building the runner", skip_cause(skip), nil, skip[:since])
+  defp skipped(:runner_build_failed, skip, _ctx), do: base("waiting_for_build", "Runner build failed", skip_cause(skip), nil, skip[:since])
+  defp skipped(:no_runner, skip, _ctx), do: base("waiting_for_build", "No runner in this build", skip_cause(skip), nil, skip[:since])
 
   defp skipped(:no_claude_code, skip, _ctx) do
     base("waiting_for_build", "No Claude Code", skip_cause(skip), "It starts once its host has it.", skip[:since])
@@ -857,7 +864,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:no_pull_credential, skip, _ctx) do
-    base("paused_by_rule", "No image pull credential", skip_cause(skip), "It starts once an image pull credential is set in Settings › Infrastructure.", skip[:since])
+    base("paused_by_rule", "No image pull credential", skip_cause(skip), "Add the pull credential in Settings › Infrastructure.", skip[:since])
   end
 
   defp skipped(:pull_credential_refused, skip, _ctx) do

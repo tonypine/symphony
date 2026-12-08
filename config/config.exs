@@ -88,6 +88,11 @@ if config_env() == :test do
     # moves into Code Review or QA; off here, nothing asks it and no ticket is held for it. Its own
     # tests start it with fakes.
     qa_build: false,
+    # Symphony's build of a runner it does not hold (`SymphonyElixir.Infrastructure.RunnerBuild`)
+    # would run the real `scripts/build-runner.sh` from the checkout the tests run in; off here, the
+    # dispatch gate reads the runner as one this build carries none of. Its own tests start it with
+    # a fake checkout.
+    runner_build: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in
     # tests it reads none, so no epic waits, unless a test gives it its own options.

@@ -869,6 +869,16 @@ defmodule SymphonyElixir.InfrastructureTest do
       {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/image-pull:ghcr.io", "plain")
 
       assert Infrastructure.image_pull_credential(host.id, "run-1") == {:error, :no_pull_credential}
+      # What a host could not be handed is no credential to the dispatch gate either.
+      assert Infrastructure.image_pull_credential_state() == :not_set
+    end
+
+    test "a pull credential whose value the secret store no longer holds is not set" do
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      [secret] = read(fn -> Store.all(Secret) end)
+      :ok = SymphonyElixir.Infrastructure.Secrets.Store.delete(secret.id)
+
+      assert Infrastructure.image_pull_credential_state() == :not_set
     end
 
     test "host_capacity is nil for a host that never reported" do

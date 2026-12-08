@@ -11,12 +11,15 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarball do
   `scripts/build-runner.sh <platform>` builds a platform's tarball into `_build/runner-dist/` (a
   checkout); the release carries every platform's in its `priv/runner/`. The first folder that holds
   the tree's tarball answers. A folder configured under `:host_agent` `runner_dir` is the only one
-  searched. A run whose host's platform Symphony holds no tarball for waits.
+  searched. A run whose host's platform Symphony holds no tarball for waits; from a checkout,
+  Symphony builds it (`SymphonyElixir.Infrastructure.RunnerBuild`).
   """
 
   alias SymphonyElixir.BuildInfo
 
   @platforms %{linux: ~w(linux-amd64 linux-arm64), macos: ~w(darwin-arm64)}
+
+  @platform_names %{"linux-amd64" => "Linux", "linux-arm64" => "Linux (ARM)", "darwin-arm64" => "macOS"}
 
   @type host_kind :: :linux | :macos
 
@@ -27,6 +30,10 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarball do
   @doc "The platforms a host of `host_kind` may run on."
   @spec platforms(host_kind()) :: [String.t()]
   def platforms(host_kind), do: Map.fetch!(@platforms, host_kind)
+
+  @doc "`platform` in plain words, as a person reads it: Linux, Linux (ARM), macOS."
+  @spec platform_name(String.t()) :: String.t()
+  def platform_name(platform), do: Map.fetch!(@platform_names, platform)
 
   @doc "The tarball's file name for runner `tree` on `platform`, as `scripts/build-runner.sh` writes it."
   @spec file_name(String.t(), String.t()) :: String.t()

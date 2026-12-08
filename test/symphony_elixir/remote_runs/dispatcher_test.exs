@@ -4,10 +4,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions, Situation}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
@@ -283,13 +283,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       {:ok, _pending} = CommandStream.connect(host_id, nil)
       File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")))
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_runner, ["linux-arm64"]}}
-      assert Dispatcher.hold(@ticket) == {:no_runner, ["linux-arm64"]}
+      # The runner folder is configured, as a release's is: Symphony builds none into it.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_runner, "linux-arm64", :not_buildable}}
+      assert Dispatcher.hold(@ticket) == {:no_runner, "linux-arm64", :not_buildable}
       assert RunStore.get_run_spec("run-1") == nil
       refute_received {CommandStream, :command, %{type: "run.start"}}
 
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
-      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"Symphony holds no runner of its build for linux-arm64", :no_runner}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"This Symphony build has no runner for Linux (ARM). Update Symphony", :no_runner}
 
       # A linux-amd64 host's run needs only its own tarball.
       File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-amd64")))
@@ -298,13 +299,43 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert_receive {CommandStream, :command, %{type: "run.start", runner: %{platform: "linux-arm64"}}}
     end
 
+    test "from a source checkout, a run waits while Symphony builds the runner of its host's platform", %{root: root} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      # A checkout whose build script holds until the test lets it fail; no runner folder configured.
+      checkout = Path.join(root, "checkout")
+      script = Path.join(checkout, "scripts/build-runner.sh")
+      File.mkdir_p!(Path.dirname(script))
+      File.write!(script, "#!/bin/sh\nwhile [ ! -f \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho 'docker: cannot connect'\nexit 1\n")
+      File.chmod!(script, 0o755)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.delete(Application.get_env(:symphony_elixir, :host_agent), :runner_dir))
+      test = self()
+      start_supervised!({RunnerBuild, checkout: checkout, notify: fn -> send(test, :dispatch_cycle) end})
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert {:held, {:no_runner, "linux-arm64", {:building, since}}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert Dispatcher.hold(@ticket) == {:no_runner, "linux-arm64", {:building, since}}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony is building the Linux (ARM) runner for this version · since #{Situation.clock(since)}", :runner_building}
+
+      File.write!(Path.join(checkout, "scripts/go"), "")
+      assert_receive :dispatch_cycle
+      assert {:no_runner, "linux-arm64", {:failed, "docker: cannot connect", retry_at}} = Dispatcher.hold(@ticket)
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony couldn't build the Linux (ARM) runner: docker: cannot connect. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+    end
+
     test "a run waits while its host reports no platform" do
       _host_id = host!("linux", 2, 0, %{}, platform: nil)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_platform}
       assert Dispatcher.hold(@ticket) == :no_platform
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
-      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_runner}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_platform}
     end
 
     test "a run waits until its host reports the pinned Claude Code ready, with what the host said as the reason" do
@@ -354,7 +385,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
 
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
-               {"its host does not hold the run image, and no image pull credential is set", :no_pull_credential}
+               {"Symphony can't pull the run image", :no_pull_credential}
 
       refute_received {CommandStream, :command, %{type: "run.start"}}
 

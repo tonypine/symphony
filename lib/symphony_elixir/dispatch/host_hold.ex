@@ -9,8 +9,12 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
   full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
   declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
-  build), while Symphony does not hold the runner tarball of its build for the
-  host's platform, or the host reports none (`:no_runner`), which the host would fetch, while the
+  build), while the host reports no platform (`:no_platform`), while Symphony does not hold the
+  runner tarball of its build for the host's platform, which the host would fetch: Symphony is
+  building it (`:runner_building`, from a source checkout,
+  `SymphonyElixir.Infrastructure.RunnerBuild`), its build failed and is tried again later
+  (`:runner_build_failed`), or this Symphony build carries none and builds none (`:no_runner`, a
+  release: a defect of the install), while the
   host does not hold the pinned Claude Code yet (`:no_claude_code`: it is fetching it, or retrying
   a failed fetch, at the time it says) or what Anthropic serves is not the pinned checksum
   (`:claude_code_mismatch`, until another version is pinned), and while
@@ -20,7 +24,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
   (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
+  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No host platform", "Building the runner", "Runner build
+  failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
@@ -28,6 +33,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
 
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{Config, RunKind, Situation}
+  alias SymphonyElixir.Infrastructure.RunnerTarball
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
 
@@ -40,6 +46,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_capable_host
           | :no_free_slot
           | :start_refused
+          | :no_platform
+          | :runner_building
+          | :runner_build_failed
           | :no_runner
           | :no_claude_code
           | :claude_code_mismatch
@@ -90,10 +99,17 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
   defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
-  defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_runner}
-  defp line({:no_runner, platforms}), do: {"Symphony holds no runner of its build for #{Enum.join(platforms, ", ")}", :no_runner}
+  defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}
+
+  defp line({:no_runner, platform, {:building, since}}),
+    do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version · since #{Situation.clock(since)}", :runner_building}
+
+  defp line({:no_runner, platform, {:failed, why, retry_at}}),
+    do: {"Symphony couldn't build the #{RunnerTarball.platform_name(platform)} runner: #{why}. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
+
+  defp line({:no_runner, platform, :not_buildable}), do: {"This Symphony build has no runner for #{RunnerTarball.platform_name(platform)}. Update Symphony", :no_runner}
   defp line({:no_claude_code, status}), do: claude_code_line(status)
-  defp line(:no_pull_credential), do: {"its host does not hold the run image, and no image pull credential is set", :no_pull_credential}
+  defp line(:no_pull_credential), do: {"Symphony can't pull the run image", :no_pull_credential}
 
   defp line(:pull_credential_refused),
     do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}

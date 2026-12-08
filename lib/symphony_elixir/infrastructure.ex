@@ -974,13 +974,17 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Where the image pull credential stands: `:not_set`, `:set`, or `:refused` once a host said ghcr
   refused it (`refuse_image_pull_credential/3`), until a person puts another
-  (`put_image_pull_credential/2`).
+  (`put_image_pull_credential/2`). It reads as a host's ask does (`image_pull_credential/2`): one
+  whose value the secret store cannot hand over (its value gone, another shape, the store
+  unavailable) is not set, so the dispatch gate holds a run that needs a pull rather than send it
+  to a host whose ask would find none.
   """
   @spec image_pull_credential_state() :: :not_set | :set | :refused
   def image_pull_credential_state do
-    case Store.read(fn -> application_secret(@image_pull_credential) end) do
-      nil -> :not_set
-      secret -> if refused?(secret), do: :refused, else: :set
+    case stored_pull_credential() do
+      {:ok, _credential} -> :set
+      {:error, :pull_credential_refused} -> :refused
+      {:error, :no_pull_credential} -> :not_set
     end
   end
 

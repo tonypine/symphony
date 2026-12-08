@@ -124,7 +124,10 @@ defmodule SymphonyElixir.Application do
              qa_seed_child_spec(),
              # After the run store, where it keeps its records, and before the orchestrator, which
              # asks it for builds.
-             qa_build_child_spec()
+             qa_build_child_spec(),
+             # Before the orchestrator, whose dispatch gate asks it for a missing runner; its build's
+             # end asks the orchestrator for a cycle.
+             runner_build_child_spec()
            ] ++
            verification_child_specs(system_config) ++
            [
@@ -263,6 +266,12 @@ defmodule SymphonyElixir.Application do
   # Off in tests (`config/config.exs`): a test that moves a ticket would start a build.
   defp qa_build_child_spec do
     if Application.get_env(:symphony_elixir, :qa_build, true), do: SymphonyElixir.QaBuild
+  end
+
+  # Off in tests (`config/config.exs`): no test runs the real `scripts/build-runner.sh`; its own
+  # tests start it on a fake checkout.
+  defp runner_build_child_spec do
+    if Application.get_env(:symphony_elixir, :runner_build, true), do: SymphonyElixir.Infrastructure.RunnerBuild
   end
 
   # Off in tests (`config/config.exs`): its events would join the ones each test asserts.
