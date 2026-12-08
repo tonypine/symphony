@@ -1,7 +1,7 @@
 // A find's fields as one Playwright locator, from the page or from the element it is found within:
 // the role through getByRole (each ARIA role the protocol's role stands for, hidden elements
 // included, as getByTestId and getByText include them), the name as the accessible name getByRole
-// matches, the test id through getByTestId and the text through getByText, or, beside a role, as
+// matches (named: a shown element's without includeHidden, as look names it), the test id through getByTestId and the text through getByText, or, beside a role, as
 // the element's whole text. Every match is exact: whole string, case-sensitive, white space
 // trimmed and collapsed, as Playwright matches with `exact: true`.
 //
@@ -120,6 +120,18 @@ function withNoAriaRole(scope, role, name, testIdAttribute) {
   return [named, ...buttons];
 }
 
+// An element hidden from assistive technology: not shown, or under aria-hidden.
+const HIDDEN_FOR_ARIA = ':is([aria-hidden="true"], [aria-hidden="true"] *)';
+
+// The elements of an ARIA role named `name`. A shown element is named as Playwright's getByRole
+// names it, as look names it (accname: its aria-hidden and hidden children left out), so the
+// decorative icon of `<span aria-hidden="true">delete</span>Delete` is not in its name. A hidden
+// element, which getByRole only finds with includeHidden, is named the way includeHidden names it.
+function named(scope, ariaRole, name) {
+  const hidden = scope.getByRole(ariaRole, { name, exact: true, includeHidden: true });
+  return scope.getByRole(ariaRole, { name, exact: true }).or(hidden.filter({ visible: false }).or(hidden.and(scope.locator(HIDDEN_FOR_ARIA))));
+}
+
 // The locator of every element under `scope` matching the fields, or null when the role is one no
 // ARIA role stands for, which nothing matches. testIdAttribute is the target's.
 export function locatorOf(scope, { role, name, test_id: testId, text }, { testIdAttribute = null } = {}) {
@@ -127,8 +139,7 @@ export function locatorOf(scope, { role, name, test_id: testId, text }, { testId
   if (role !== undefined || name !== undefined) {
     const ariaRoles = role === undefined ? Object.values(ARIA_ROLES).flat() : ARIA_ROLES[role];
     if (!ariaRoles) return null;
-    const options = name === undefined ? { includeHidden: true } : { name, exact: true, includeHidden: true };
-    const byRole = ariaRoles.map((ariaRole) => scope.getByRole(ariaRole, options));
+    const byRole = ariaRoles.map((ariaRole) => (name === undefined ? scope.getByRole(ariaRole, { includeHidden: true }) : named(scope, ariaRole, name)));
     for (const ariaRole of ariaRoles.filter((each) => name !== undefined && NAMED_BY_CONTENT.has(each))) {
       byRole.push(scope.getByRole(ariaRole, { includeHidden: true }).filter({ hasText: wholeText(name) }));
     }

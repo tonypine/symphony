@@ -64,14 +64,20 @@ const PAGE = `<!doctype html><html><head><title>Roles</title></head><body>
 
 const flatten = (element) => [element, ...(element.children ?? []).flatMap(flatten)];
 
-test("find by role, and by role and name, agrees with look on every element of a page", async (t) => {
-  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(PAGE));
+// A driver started on a page served from this process, in the test's headless Chromium.
+async function startedOn(t, page) {
+  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(page));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
   const driver = createDriver({ playwright: { chromium, selectors }, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-roles-")), launchOptions });
   t.after(() => driver.stop());
   await driver.start({ target: { base_url: `http://127.0.0.1:${server.address().port}`, test_id_attribute: "data-cy" } });
+  return driver;
+}
+
+test("find by role, and by role and name, agrees with look on every element of a page", async (t) => {
+  const driver = await startedOn(t, PAGE);
 
   const looked = flatten((await driver.look({})).tree).filter((element) => element.test_id !== null);
   assert.ok(looked.length >= 45, `look gave ${looked.length} elements a role`);
@@ -99,4 +105,22 @@ test("find by role, and by role and name, agrees with look on every element of a
   assert.equal(looked.find((element) => element.test_id === "upper").name, "Save upper", "a name is the text as written, not as CSS transforms it");
   assert.equal(looked.find((element) => element.test_id === "row").name, "H C", "a row's cells are apart in its name");
   assert.equal(roleOf.get("header-in-main"), "group", "a header inside main is no banner, a group by its test id");
+});
+
+test("a name leaves out aria-hidden children in look and in find, and a hidden element is found by its name", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body>
+<button data-cy="icon-button"><span aria-hidden="true">delete</span>Delete</button>
+<button data-cy="starred">Save <span aria-hidden="true">*</span></button>
+<div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
+</body></html>`,
+  );
+  const nameOf = new Map(flatten((await driver.look({})).tree).map((element) => [element.test_id, element.name]));
+  assert.equal(nameOf.get("icon-button"), "Delete", "an aria-hidden icon is not in the name");
+  assert.equal(nameOf.get("starred"), "Save", "an aria-hidden mark is not in the name");
+  for (const [testId, name] of [["icon-button", "Delete"], ["starred", "Save"], ["hidden-button", "Hidden"]]) {
+    const found = await driver.find({ role: "button", name }).catch(() => ({ elements: [] }));
+    assert.deepEqual(found.elements.map((each) => each.test_id), [testId], `a button named ${name}`);
+  }
 });
