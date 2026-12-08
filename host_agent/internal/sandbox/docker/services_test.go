@@ -220,7 +220,7 @@ func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "mysql", Image: "mysql:8", Port: 3306}})
-	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 50ms: nothing answers on port 3306" {
+	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 50ms: nothing answers on port 3306 (bash: line 1: /dev/tcp/mysql/3306: Connection refused)" {
 		t.Fatalf("error %v", err)
 	}
 }
@@ -256,6 +256,20 @@ func TestAStartThatFailsBeforeItsFirstServiceRunsGivesTheSandboxItsSlotBackOnSto
 	updates := f.linesStarting(t, "update ")
 	if len(updates) != 3 || updates[1] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
+	}
+}
+
+func TestAProbeDockerFailsForAMomentIsTriedAgain(t *testing.T) {
+	f := setup(t)
+	shortBounds(t, time.Minute, time.Minute)
+	if err := os.WriteFile(filepath.Join(f.state, "probe-restarting"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}}); err != nil {
+		t.Fatal(err)
+	}
+	if probes := f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 bash"); len(probes) != 2 {
+		t.Fatalf("probed %q", probes)
 	}
 }
 

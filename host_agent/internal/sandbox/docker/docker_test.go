@@ -27,7 +27,9 @@ import (
 // $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
 // connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
 // exists, and the sandbox has no bash while $FAKE_DOCKER_STATE/no-bash does; a `run -d` fails
-// while $FAKE_RUN_FAILS is set, and `update` is only recorded. An image is held once pulled; the
+// while $FAKE_RUN_FAILS is set, the `rm` of a service while $FAKE_SERVICE_RM_FAILS is, the next
+// probe fails as docker does for a restarting sandbox once $FAKE_DOCKER_STATE/probe-restarting
+// exists, and `update` is only recorded. An image is held once pulled; the
 // pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
@@ -61,6 +63,7 @@ create)
 cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start) echo running > "$state/container-$last"; exit 0 ;;
 rm)
+  case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
     rm -f "$state/container-$argument" "$state/health-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
@@ -86,6 +89,7 @@ exec)
     # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
     name=""; previous=""
     for argument; do name="$previous"; previous="$argument"; done
+    [ -f "$state/probe-restarting" ] && { rm -f "$state/probe-restarting"; echo "Error response from daemon: Container symphony-sbx is restarting, wait until the container is running" >&2; exit 1; }
     [ -f "$state/no-bash" ] && { echo 'OCI runtime exec failed: exec: "bash": executable file not found in $PATH' >&2; exit 127; }
     [ -f "$state/closed-$name" ] && { printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
     exit 0 ;;
@@ -312,6 +316,56 @@ func TestCreateGivesASandboxItFindsItsSlotBackAndRemovesLeftOverServices(t *test
 	}
 	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
+	}
+}
+
+func TestCreateLeavesTheServicesOfARunWhoseRunnerStillAnswers(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The agent restarted under a live run: its runner still answers on the control socket.
+	listen(t, f, "formbricks-SY-1")
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if removed := f.linesStarting(t, "rm -f "); len(removed) != 0 {
+		t.Fatalf("removed a live run's services: %q", removed)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("resized a live run's sandbox: %q", updates)
+	}
+}
+
+func TestRemoveUpdatesNoLimitsAndRemovesTheRestWhenAServiceWillNotGo(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SERVICE_RM_FAILS", "removal of container is already in progress")
+	err = f.driver.Remove(ctx, box)
+	if err == nil || !strings.Contains(err.Error(), "removing the app services") {
+		t.Fatalf("error %v", err)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("a removal resized the sandbox: %q", updates)
+	}
+	for _, want := range []string{"rm -f symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm "} {
+		if len(f.linesStarting(t, want)) != 1 {
+			t.Fatalf("no %q in %q", want, f.commandLines(t))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.control, box.Key)); !os.IsNotExist(err) {
+		t.Fatalf("control folder left: %v", err)
 	}
 }
 

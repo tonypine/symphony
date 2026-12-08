@@ -95,7 +95,8 @@ func volumeName(ticket string) string    { return containerName(ticket) + "-work
 
 // Create makes the ticket's container, its volume and its network, or finds them; starts the
 // container when it is not running, and sets its egress to spec's allowlist. A container it finds
-// is given its slot again (spec.Limits) and loses any app services an earlier run left.
+// whose runner is not running is given its slot again (spec.Limits) and loses any app services an
+// earlier run left.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	ticket := spec.SandboxKey()
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -136,9 +137,17 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	}
 	// A container found, not made, may still be on the part of its slot an earlier run's app
 	// services left it, or have services of its own left over: they go, and it has its slot back.
+	// Not while its runner still answers (the agent restarted under a live run): those services
+	// are the run's.
 	if reused {
-		if err := (appServices{ticket: ticket, limits: spec.Limits}).Stop(ctx); err != nil {
+		state, err := d.Health(ctx, box)
+		if err != nil {
 			return box, err
+		}
+		if state != sandbox.StateRunning {
+			if err := (appServices{ticket: ticket, limits: spec.Limits}).Stop(ctx); err != nil {
+				return box, err
+			}
 		}
 	}
 	address := container.address(networkName(ticket))
@@ -415,24 +424,23 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 			d.Proxy.Forget(address)
 		}
 	}
-	if err := (appServices{ticket: ticket}).Stop(ctx); err != nil {
-		return err
-	}
+	// Services that would not go do not keep the rest: what is left is removed, and the error said.
+	servicesErr := (appServices{ticket: ticket}).removeServices(ctx)
 	for _, args := range [][]string{
 		{"rm", "-f", containerName(ticket)},
 		{"network", "rm", networkName(ticket)},
 		{"volume", "rm", volumeName(ticket)},
 	} {
 		if _, err := run(ctx, nil, nil, args...); err != nil && !isMissing(err) {
-			return err
+			return errors.Join(servicesErr, err)
 		}
 	}
 	if _, err := exec.LookPath(d.Firewall); err == nil {
 		if err := d.unfence(ctx, ticket); err != nil {
-			return err
+			return errors.Join(servicesErr, err)
 		}
 	}
-	return os.RemoveAll(filepath.Join(d.ControlRoot, ticket))
+	return errors.Join(servicesErr, os.RemoveAll(filepath.Join(d.ControlRoot, ticket)))
 }
 
 // Health is missing without a container, stopped when it does not run, running when a runner

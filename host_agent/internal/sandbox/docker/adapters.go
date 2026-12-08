@@ -242,7 +242,10 @@ func (p *adapterProcess) Stop() error {
 }
 
 // serveAgentSocket has the ticket's agent socket answer UI sessions and app services, once; the
-// services are held to limits, the sandbox's.
+// services are held to limits, the sandbox's. The limits are taken once per ticket, at its first
+// Create: a later spec with other limits has Create restore those, but the services are still cut
+// from the first. A ticket's host and slot do not change between its runs; passing the limits with
+// each start would need the services request to carry them.
 func (d *Driver) serveAgentSocket(ticket string, limits sandbox.Limits) error {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()

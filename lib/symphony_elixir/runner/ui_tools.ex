@@ -490,7 +490,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:environment, _started} -> {:ok, state}
       {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
-      {:error, {:missing_secrets, name, secrets}} -> secrets_missing(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
+      {:error, {:missing_secrets, name, secrets}} -> missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
       {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
     end
   end
@@ -500,7 +500,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp app_failed(state, product, fault), do: %{state | app_failures: Map.put(state.app_failures, product, fault)}
 
   # Secrets the run holds no value for: the agent's error too, kept by their names for a person.
-  defp secrets_missing(state, product, reason, secrets) do
+  defp missing_secrets(state, product, reason, secrets) do
     {:halt, {:error, "app_not_started", reason}, app_failed(state, product, %{"kind" => "secret", "detail" => reason, "secrets" => secrets})}
   end
 

@@ -2334,8 +2334,9 @@ its name, started before the walk and removed after it. A missing image is pulle
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
 `--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
 services starts none, naming why), and the sandbox is held to the other half while they run. Once
-they are removed, and whenever the host agent finds a sandbox it made before, the sandbox gets its
-whole slot back, even when no service ever ran. The walk waits, within 3 minutes, until each is
+they are removed, and whenever the host agent finds a sandbox it made before whose runner is not
+running, the sandbox gets its whole slot back, even when no service ever ran; removing a sandbox
+removes its services and changes no limits. The walk waits, within 3 minutes, until each is
 running, healthy where its image declares a healthcheck, and answering a TCP connect from the
 sandbox on the port it listens on inside its container (for a service the schema names, its
 image's own: `5432` for `postgres`, `6379` for `redis`, ...; for any other image, the manifest

@@ -280,7 +280,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp environment_text(@playbook), do: "The QA environment has no playbook for this change"
   defp environment_text(@ci_prefix <> check), do: "The QA environment cannot run the #{String.slice(check, 0, 120)} check"
   defp environment_text(@grant_prefix <> grant), do: "The QA machine lacks the #{String.slice(grant, 0, 120)} grant"
-  defp environment_text(@secrets_prefix <> secrets), do: "The QA run holds no value for the secrets #{String.slice(secrets, 0, 200)}"
+  defp environment_text(@secrets_prefix <> secrets), do: "The QA run holds no value for the secrets #{secrets}"
   defp environment_text(_component), do: "The QA environment is not ready"
 
   defp reconcile(issue, repo_key, attempts, outcome, opts) do
@@ -795,7 +795,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp component_for({:qa_host_fault, _kind, _product, _detail}), do: @default_component
   # Only a person gives a grant or a secret: the pause line names what it waits for.
   defp component_for({:qa_host_grant, grant, _product, _detail}), do: @grant_prefix <> grant
-  defp component_for({:qa_host_secrets, secrets, _product}), do: @secrets_prefix <> Enum.join(secrets, ", ")
+  defp component_for({:qa_host_secrets, secrets, _product}), do: @secrets_prefix <> (secrets |> Enum.join(", ") |> String.slice(0, 200))
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,14 +187,14 @@ func (s appServices) awaitReady(ready context.Context, service uisession.Service
 			}
 			switch {
 			case status == "running" && (health == "" || health == "healthy"):
-				answered, err := s.answers(ready, service)
+				waitingOn, err := s.answers(ready, service)
 				if err != nil {
 					return fmt.Errorf("app service %s (%s): the sandbox cannot probe port %d: %w", service.Name, service.Image, service.Port, err)
 				}
-				if answered {
+				if waitingOn == "" {
 					return nil
 				}
-				last = "nothing answers on port " + strconv.Itoa(service.Port)
+				last = waitingOn
 			case status == "exited" || status == "dead":
 				return fmt.Errorf("app service %s (%s) stopped before it was ready: it is %s", service.Name, service.Image, status)
 			case health == "unhealthy":
@@ -212,28 +213,40 @@ func (s appServices) awaitReady(ready context.Context, service uisession.Service
 	}
 }
 
-// answers is whether a connect from the sandbox to the service's port succeeds, within
-// servicePortProbe: the sandbox's bash opens /dev/tcp/<name>/<port>. A service with no port answers
-// at once. A port answers only once the service listens on it, past any start its image runs first
-// (Postgres's init listens on no TCP address). A probe that bash itself refused (its words name
-// /dev/tcp) or that ran out of time is a port not answering yet; any other failure (no bash, a
-// sandbox that is not running) is the error, so the start does not wait its bound on it.
-func (s appServices) answers(ready context.Context, service uisession.Service) (bool, error) {
+// answers probes a connect from the sandbox to the service's port, within servicePortProbe: the
+// sandbox's bash opens /dev/tcp/<name>/<port>. It gives what the start still waits on, "" once the
+// port answers (at once for a service with no port). A port answers only once the service listens
+// on it, past any start its image runs first (Postgres's init listens on no TCP address). The
+// probe's exit status tells the failures apart: 126 or 127 is a probe the sandbox cannot run (no
+// bash), the error, so the start does not wait its bound on it; any other (1 for the connect bash
+// refused, or docker's own for a sandbox restarting) and a probe out of time are tried again.
+func (s appServices) answers(ready context.Context, service uisession.Service) (string, error) {
 	if service.Port == 0 {
-		return true, nil
+		return "", nil
 	}
 	probe, cancel := context.WithTimeout(ready, servicePortProbe)
 	defer cancel()
 	_, err := run(probe, nil, nil, "exec", containerName(s.ticket), "bash", "-c", `exec 3<>"/dev/tcp/$0/$1"`, service.Name, strconv.Itoa(service.Port))
-	var failed *commandError
+	var exited *exec.ExitError
 	switch {
 	case err == nil:
-		return true, nil
-	case probe.Err() != nil, errors.As(err, &failed) && strings.Contains(failed.stderr, "/dev/tcp/"):
-		return false, nil
+		return "", nil
+	case probe.Err() == nil && errors.As(err, &exited) && (exited.ExitCode() == 126 || exited.ExitCode() == 127):
+		return "", err
 	default:
-		return false, err
+		return fmt.Sprintf("nothing answers on port %d (%s)", service.Port, probeFailure(err)), nil
 	}
+}
+
+// probeFailure is the last line the failed probe printed (bash's or docker's own words), else the error.
+func probeFailure(err error) string {
+	var failed *commandError
+	if errors.As(err, &failed) {
+		if lines := strings.Split(strings.TrimSpace(failed.stderr), "\n"); lines[len(lines)-1] != "" {
+			return lines[len(lines)-1]
+		}
+	}
+	return err.Error()
 }
 
 func inspectService(ctx context.Context, name string) (serviceState, error) {
@@ -252,6 +265,18 @@ func inspectService(ctx context.Context, name string) (serviceState, error) {
 // whether or not any service was found: a start that failed before its first service ran, or a
 // service removed by hand, has left the sandbox on the rest of the slot all the same.
 func (s appServices) Stop(ctx context.Context) error {
+	if err := s.removeServices(ctx); err != nil {
+		return err
+	}
+	if err := s.limitSandbox(ctx, s.limits); err != nil && !isMissing(err) {
+		return err
+	}
+	return nil
+}
+
+// removeServices removes every service container of the ticket and leaves the sandbox's limits
+// alone: a sandbox about to be removed has no slot to be given back.
+func (s appServices) removeServices(ctx context.Context) error {
 	output, err := run(ctx, nil, nil, "ps", "-aq", "--filter", "label=symphony.service", "--filter", "label=symphony.ticket="+s.ticket)
 	if err != nil {
 		return fmt.Errorf("listing the app services: %w", err)
@@ -260,9 +285,6 @@ func (s appServices) Stop(ctx context.Context) error {
 		if _, err := run(ctx, nil, nil, append([]string{"rm", "-f"}, ids...)...); err != nil && !isMissing(err) {
 			return fmt.Errorf("removing the app services: %w", err)
 		}
-	}
-	if err := s.limitSandbox(ctx, s.limits); err != nil && !isMissing(err) {
-		return err
 	}
 	return nil
 }

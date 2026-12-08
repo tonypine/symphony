@@ -461,6 +461,18 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert Enum.map(verdicts(), & &1.outcome) == ["blocked"]
     end
 
+    test "the hold on many missing secrets keeps its condition short" do
+      clone!()
+      names = for n <- 1..50, do: "A_SECRET_THE_APP_NEEDS_#{n}"
+      secret = %{"kind" => "secret", "product" => "Web", "detail" => "Web: missing", "secrets" => names}
+
+      capture_log(fn -> assert :ok = host_run(faulted([secret])) end)
+
+      {:ok, %{reasons: [%{waits_on: %{condition: "self_heal:qa_secrets:" <> named}}]}} = SymphonyElixir.Pauses.get({:ticket, @repo_key, @issue_id})
+      assert String.length(named) == 200
+      assert String.starts_with?(named, "A_SECRET_THE_APP_NEEDS_1, A_SECRET_THE_APP_NEEDS_2, ")
+    end
+
     test "a host fault behind an agent's block keeps the agent's words beside its own" do
       clone!()
       blocked = blocked_verdict(["Open the board"], "the page never loaded")
