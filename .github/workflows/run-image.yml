@@ -22,17 +22,38 @@ permissions:
   contents: read
 
 jobs:
+  # The tree names the image and keys the build's concurrency: two branches, or a branch and the
+  # release, that carry one images/run tree never build or push its tag at once.
+  tree:
+    name: run image tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Read the images/run tree
+        id: tree
+        run: |
+          tree="$(git rev-parse HEAD:images/run)"
+          echo "Run image tree $tree"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
   run-image:
     name: run image
+    needs: tree
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     timeout-minutes: 90
-    # A branch push and the release of one commit never build its tree twice: the second waits, then
-    # finds the tag published.
+    # One tree is built once: a second run of it waits, then finds the tag published.
     concurrency:
-      group: run-image-${{ github.sha }}
+      group: run-image-${{ needs.tree.outputs.tree }}
       cancel-in-progress: false
 
     steps:
@@ -43,10 +64,9 @@ jobs:
 
       - name: Name the image
         id: image
-        run: |
-          tree="$(git rev-parse HEAD:images/run)"
-          echo "Run image tree $tree"
-          echo "name=ghcr.io/tonypine/symphony-run:$tree" >> "$GITHUB_OUTPUT"
+        env:
+          TREE: ${{ needs.tree.outputs.tree }}
+        run: echo "name=ghcr.io/tonypine/symphony-run:$TREE" >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
         env:
@@ -54,8 +74,9 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
-      # Only an answer that the tag does not exist means "not published": any other failure (the
-      # registry down, a refused login) fails the job rather than build and push over a published tag.
+      # Only an answer that the tag, or the whole package (before the first push), does not exist
+      # means "not published": any other failure (the registry down, a refused login) fails the job
+      # rather than build and push over a published tag.
       - name: Look for the published image
         id: published
         env:
@@ -64,7 +85,7 @@ jobs:
           if answer="$(docker manifest inspect "$IMAGE" 2>&1 > /dev/null)"; then
             echo "$IMAGE is published already."
             echo "published=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$answer" | grep -Eqi 'manifest unknown|no such manifest'; then
+          elif printf '%s' "$answer" | grep -Eqi 'manifest unknown|no such manifest|name unknown'; then
             echo "$IMAGE is not published yet."
             echo "published=false" >> "$GITHUB_OUTPUT"
           else
