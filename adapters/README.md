@@ -59,6 +59,10 @@ to `registry.yml`.
 - Elements in the protocol's element model: a role from the closed list (mapped from the platform's,
   ARIA as the reference), name, test id, text, value, states, frame in screen points, and a handle.
 - A handle is valid for one view. After the view changes, the old handle answers `stale`.
+- `find` describes at most the first 20 elements its query matched (`FIND_LIMIT` in
+  `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
+  than that where its query can stop early, and read their attributes with its bulk call where it
+  has one.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.

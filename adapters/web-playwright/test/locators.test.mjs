@@ -11,40 +11,49 @@ function recordingScope(prefix = "page") {
     and: (other) => locator(`(${written} & ${other.written})`),
     filter: ({ hasText }) => locator(`${written}[text ${hasText}]`),
   });
+  const exact = (options) => (options.exact ? " exact" : "");
   return {
-    getByRole: (role, options = {}) => locator(options.name === undefined ? `${prefix}.role(${role})` : `${prefix}.role(${role}, ${options.name}${options.exact ? " exact" : ""})`),
-    getByText: (text, options = {}) => locator(`${prefix}.text(${text}${options.exact ? " exact" : ""})`),
+    getByRole: (role, options = {}) => locator(`${prefix}.role(${role}${options.name === undefined ? "" : `, ${options.name}${exact(options)}`}${options.includeHidden ? ", hidden" : ""})`),
+    getByText: (text, options = {}) => locator(`${prefix}.text(${text}${exact(options)})`),
+    getByLabel: (text, options = {}) => locator(`${prefix}.label(${text}${exact(options)})`),
+    getByTitle: (text, options = {}) => locator(`${prefix}.title(${text}${exact(options)})`),
     getByTestId: (id) => locator(`${prefix}.testId(${id})`),
     locator: (selector) => locator(`${prefix}.locator(${selector})`),
   };
 }
 
-test("a role and a name become getByRole for each ARIA role, matching the name exactly", () => {
+test("a role and a name become getByRole for each ARIA role, hidden elements included, matching the name exactly", () => {
   const scope = recordingScope();
-  assert.equal(locatorOf(scope, { role: "button", name: "Save" }).written, "page.role(button, Save exact)");
-  assert.equal(locatorOf(scope, { role: "textbox" }).written, "(page.role(textbox) | page.role(searchbox))");
+  assert.equal(locatorOf(scope, { role: "link", name: "Home" }).written, "page.role(link, Home exact, hidden)");
+  const textbox = locatorOf(scope, { role: "textbox" }).written;
+  for (const role of ["textbox", "searchbox", "spinbutton"]) assert.ok(textbox.includes(`page.role(${role}, hidden)`), role);
   assert.equal(locatorOf(scope, { role: "window" }), null);
+});
+
+test("a role look gives elements no ARIA role stands for is also their XPath, named by label or title", () => {
+  const scope = recordingScope();
+  const button = locatorOf(scope, { role: "button", name: "Save" }).written;
+  assert.ok(button.includes("page.role(button, Save exact, hidden)"));
+  assert.ok(button.includes("(page.locator(xpath=.//summary[not(@role)]) & (page.label(Save exact) | page.title(Save exact)))"));
+  assert.ok(locatorOf(scope, { role: "textbox" }).written.includes("page.locator(xpath=.//*[@contenteditable"));
+  assert.ok(!locatorOf(scope, { role: "group" }).written.includes("[@data-testid]"), "with no test id attribute, no test id group");
+  assert.ok(locatorOf(scope, { role: "group" }, { testIdAttribute: "data-testid" }).written.includes("[@data-testid][not(text()[normalize-space()])]"));
+  assert.ok(locatorOf(scope, { role: "text", text: "Ready" }).written.includes("][text()[normalize-space()]])"));
 });
 
 test("a name alone is any ARIA role with that name; a list item is also named by its whole text", () => {
   const written = locatorOf(recordingScope(), { name: "Item 30" }).written;
-  for (const role of Object.values(ARIA_ROLES).flat()) assert.ok(written.includes(`page.role(${role}, Item 30 exact)`), role);
-  assert.ok(written.includes("page.role(listitem)[text /^\\s*Item\\s+30\\s*$/]"));
+  for (const role of Object.values(ARIA_ROLES).flat()) assert.ok(written.includes(`page.role(${role}, Item 30 exact, hidden)`), role);
+  assert.ok(written.includes("page.role(listitem, hidden)[text /^\\s*Item\\s+30\\s*$/]"));
 });
 
 test("a test id is getByTestId, a text alone getByText exact, and the fields of one find all hold", () => {
   const scope = recordingScope();
   assert.equal(locatorOf(scope, { test_id: "save" }).written, "page.testId(save)");
   assert.equal(locatorOf(scope, { text: "Ready" }).written, "page.text(Ready exact)");
-  assert.equal(locatorOf(scope, { role: "button", name: "Save", test_id: "save" }).written, "(page.role(button, Save exact) & page.testId(save))");
-  assert.equal(locatorOf(scope, { role: "button", text: "a.b" }).written, "page.role(button)[text /^\\s*a\\.b\\s*$/]");
+  assert.equal(locatorOf(scope, { role: "link", name: "Home", test_id: "home" }).written, "(page.role(link, Home exact, hidden) & page.testId(home))");
+  assert.ok(locatorOf(scope, { role: "link", text: "a.b" }).written.endsWith("[text /^\\s*a\\.b\\s*$/]"));
   assert.equal(locatorOf(scope, {}).written, "page.locator(*)");
-});
-
-test("a text of role text is also a text with no ARIA role of its own, as a span is", () => {
-  const written = locatorOf(recordingScope(), { role: "text", text: "Ready" }).written;
-  assert.ok(written.includes("page.text(Ready exact)"));
-  assert.ok(written.includes("page.role(paragraph)"));
 });
 
 test("the element engine resolves a page id to its element while it is in the page, under the root", () => {

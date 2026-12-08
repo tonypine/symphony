@@ -116,6 +116,13 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "../1.png"))
     end
 
+    test "bounds a find's elements, and says with more that others matched" do
+      assert Protocol.find_limit() == 20
+      limited = List.duplicate(@element, Protocol.find_limit())
+      assert :ok = Protocol.validate_result("find", %{"elements" => limited, "more" => true})
+      assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [@element | limited]})
+    end
+
     test "refuses a find with no locator and a method the protocol lacks" do
       assert {:error, ["#: " <> _]} = Protocol.validate_params("find", %{"within" => "h1"})
       assert {:error, ["ui_wait_for is not a method of the protocol"]} = Protocol.validate_params("ui_wait_for", %{})

@@ -153,10 +153,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
-  1,000) and `match` (`:prefix` makes a find match the start of a value, a broken adapter).
+  1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
+  adapter), `textbox_named_by_value` (true names Name by its typed text, a broken adapter) and
+  `match` (`:prefix` makes a find match the start of a value, a broken adapter).
   """
 
-  alias SymphonyElixir.UiDriver.FakeAdapter
+  alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol}
 
   @marked_with "data-cy"
   @hang_ms 2_500
@@ -199,6 +201,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       stale_handles: Keyword.get(opts, :stale_handles, true),
       honour_gaps: Keyword.get(opts, :honour_gaps, true),
       crowd_limit: Keyword.get(opts, :crowd_limit),
+      find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
+      textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
       match: Keyword.get(opts, :match, :exact),
       crowd_folded: false,
       running: false,
@@ -298,7 +302,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, scope} <- subtree(params, state) do
       case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, state.match)) do
         [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
-        found -> {{:result, %{"elements" => found}}, state}
+        found -> {{:result, described(found, state.find_limit)}, state}
       end
     end
     |> reply(state)
@@ -571,7 +575,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
     [
       element(state, "save", "button", "Save"),
-      element(state, "name", "textbox", "Name", value: state.name_value),
+      element(state, "name", "textbox", textbox_name(state), value: state.name_value),
       element(state, "status", "text", nil, text: state.status_text),
       state |> element("items", "list", "Items") |> Map.put("children", items),
       element(state, "hang", "button", "Hang"),
@@ -594,6 +598,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     button = element(state, "crowd-button", "button", if(state.crowd_folded, do: "Expand crowd", else: "Collapse crowd"))
     state |> element("crowd", "group", "Crowd") |> Map.put("children", lines ++ [button])
   end
+
+  defp textbox_name(%{textbox_named_by_value: true, name_value: value}) when value != "", do: value
+  defp textbox_name(_state), do: "Name"
 
   defp menu_item(state), do: element(state, "copy", "menuitem", "Copy")
 
@@ -620,6 +627,17 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "frame" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 20},
       "handle" => handle(state, key)
     }
+  end
+
+  # The first limit elements found, and more when others matched too; limit nil describes them
+  # all, a broken adapter.
+  defp described(found, nil), do: %{"elements" => found}
+
+  defp described(found, limit) do
+    case Enum.split(found, limit) do
+      {elements, []} -> %{"elements" => elements}
+      {elements, _others} -> %{"elements" => elements, "more" => true}
+    end
   end
 
   defp handle(state, key), do: "#{state.generation}:#{key}"

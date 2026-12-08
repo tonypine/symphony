@@ -48,6 +48,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
+  @find_bound_ms div(@call_timeout_ms, 6)
   @settle_ms 5_000
   @follow_timeout_ms 90_000
   @drag_steps 10
@@ -90,7 +91,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc """
   A find within one container reaches the element after more than 1,000 siblings, through the
   platform's own query, and a click on it lands: the crowd's button is found by role and name
-  within the crowd, clicked, and then found reading Expand crowd.
+  within the crowd, clicked, and then found reading Expand crowd. It guards a platform whose
+  query sees a bounded number of one element's children: Android, and the fake with
+  `crowd_limit`. The web's query has no such bound, and macOS's lines sit in a group of their
+  own, under XCTest's 1,000 children (adapters/macos-appium/README.md).
   """
   def crowd(context) do
     in_crowd_app(context, fn session ->
@@ -102,6 +106,25 @@ defmodule SymphonyElixir.UiAdapterConformance do
         fn -> found_one(session, %{"role" => "button", "name" => "Expand crowd", "within" => crowd.handle}) != nil end,
         "the crowd's button still reads Collapse crowd"
       )
+    end)
+  end
+
+  @doc """
+  A broad find is bounded: every text in the crowd matches, and the find describes the first
+  `Protocol.find_limit/0` of them, says `more`, and answers within a sixth of a call's bound, so
+  `ui_wait_for` polls a broad locator many times before its deadline.
+  """
+  def find_limit(context) do
+    in_crowd_app(context, fn session ->
+      crowd = settle_value!(fn -> found_one(session, %{"test_id" => "crowd"}) end, "the fixture shows no crowd")
+      started = System.monotonic_time(:millisecond)
+      result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, @call_timeout_ms)
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert match?({:ok, %{"elements" => _elements}}, result), "a find of the crowd's lines failed: #{inspect(result)}"
+      {:ok, %{"elements" => elements} = found} = result
+      assert length(elements) == Protocol.find_limit(), "a find of the crowd's lines described #{length(elements)} of them"
+      assert found["more"] == true, "a find of the crowd's lines did not say more matched"
+      assert elapsed < @find_bound_ms, "a find of the crowd's lines took #{elapsed} ms"
     end)
   end
 
@@ -168,6 +191,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
       name = find!(session, %{"test_id" => "name"})
       call!(session, "type", %{"target" => %{"handle" => name.handle}, "text" => "Ada", "replace" => true})
       settle!(fn -> read!(session, name).value == "Ada" end, "Name never held the typed text")
+      assert found_one(session, %{"role" => "textbox", "name" => "Name"}), "Name was not found by its name once typed into"
+      assert found_one(session, %{"role" => "textbox", "name" => "Ada"}) == nil, "Name was found by its typed text as its name"
       call!(session, "key", %{"key" => "Tab"})
 
       items = find!(session, %{"test_id" => "items"})

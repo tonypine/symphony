@@ -4,7 +4,9 @@
 // (host.mjs startedEarly), the same ones for the adapter's life; `close` stops them.
 //
 // A find is WebDriverAgentMac's own: an NSPredicate (source_model.mjs predicateOf) matched from the
-// app, or from the `within` element, and each element found is read through its own attributes.
+// app, or from the `within` element, and each of the first FIND_LIMIT elements found is read
+// through its own attributes. WebDriverAgentMac has no call that reads several attributes or
+// elements at once, so the reads are sent together and the limit bounds them.
 // Handles are "<generation>.<id>": the id stands for the element's WebDriver element id, which
 // every later call acts on. A handle of a look stands for the look's node until its first use, when
 // WebDriverAgentMac's XPath finds it (boundQueryOf) and its element id is kept. The generation
@@ -34,6 +36,7 @@ import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
 import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
@@ -243,11 +246,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   }
 
-  // Elements found by a predicate, each with a handle on its element id.
-  async function foundElements(predicate, withinId = null) {
-    const elements = [];
-    for (const elementId of await elementsMatching(predicate, withinId)) elements.push({ ...(await nativeElement(elementId)), handle: handleFor({ elementId }) });
-    return elements;
+  // The first `limit` elements a predicate finds, each with a handle on its element id, and how
+  // many it found.
+  async function findElements(predicate, { withinId = null, limit = FIND_LIMIT } = {}) {
+    const found = await elementsMatching(predicate, withinId);
+    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId)), handle: handleFor({ elementId }) })));
+    return { elements, matched: found.length };
   }
 
   // The page source's node of a handle's element, for the calls that read a page source: a look's
@@ -507,7 +511,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   // XCTest has no scroll into view on macOS: the element's scroll area (from one page source, as
   // XCTest answers no element's parent) is scrolled toward it until XCTest can hit it.
-  async function revealed(handle) {
+  async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const hittable = async () => String(await bounded(running().getElementAttribute(elementId, "hittable"))) === "true";
     if (await hittable()) return;
@@ -537,8 +541,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // The elements of the types given that have a size: an open menu's items, the menu bar's.
-  function visibleOfTypes(types) {
-    return foundElements(`elementType IN {${typeCodesOf(types).join(", ")}} AND amRect.width > 0 AND amRect.height > 0`);
+  async function visibleOfTypes(types) {
+    const predicate = `elementType IN {${typeCodesOf(types).join(", ")}} AND amRect.width > 0 AND amRect.height > 0`;
+    return (await findElements(predicate, { limit: Infinity })).elements;
   }
 
   return {
@@ -645,9 +650,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     async find({ role, name, test_id: testId, text, within }) {
       const wanted = { role, name, test_id: testId, text };
-      const elements = await foundElements(predicateOf(wanted), within ? await elementIdOf(within) : null);
+      const { elements, matched } = await findElements(predicateOf(wanted), { withinId: within ? await elementIdOf(within) : null });
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      return { elements };
+      return findResult(elements, matched);
     },
 
     async read({ handle }) {
@@ -683,7 +688,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // scrolls a page at a time until the content stops moving, past every page the area loads.
     async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
       if (reveal) {
-        await revealed(reveal);
+        await revealElement(reveal);
         await pause(SETTLE_MS / 3);
         return {};
       }

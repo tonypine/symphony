@@ -4,8 +4,10 @@
 // the session. `servers` holds the servers (host.mjs startedEarly), the same ones for the adapter's
 // life; `close` stops Appium and leaves the emulator warm.
 //
-// A find is UiAutomator's own: UiSelectors (source_model.mjs selectorsOf) matched from the app's
-// root or from the `within` element, each element found read through its own attributes. Handles are
+// A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device,
+// from the app's root or from the `within` element. Its answer carries each element's attributes
+// and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
+// with no further call; were they missing, each element's are read, all at once. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
@@ -18,7 +20,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, selectorOfElement, selectorsOf } from "./source_model.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, scrollAreaOf, selectorOfElement, selectorOfScrollArea, xpathOf } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -30,7 +33,8 @@ const SETTLED_WITHIN_MS = 5_000;
 const UIAUTOMATOR = "-android uiautomator";
 // The most swipes UiScrollable makes looking for an element to reveal.
 const REVEAL_SWIPES = 20;
-const MENU_ITEM = 'new UiSelector().resourceId("android:id/title")';
+// What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
+const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
 // A drag's moves when the call names none, and how long they take together.
 const DRAG_STEPS = 10;
 const DRAG_MS = 300;
@@ -184,23 +188,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     return describeNative(attributes, rect);
   }
 
-  // The elements any of the selectors matches, from the root or from an element, each once (one
-  // node two selectors find reads alike), with a handle on its element id.
-  async function foundElements(selectors, withinId = null) {
+  // One element a find answered, as the protocol's: from the attributes the answer carries, else
+  // read from the element.
+  async function describeFound(found) {
+    const elementId = idOfFound(found);
+    const carried = RESPONSE_ATTRIBUTES.every((field) => field in found);
+    const element = carried ? describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`]])), found.rect) : await nativeElement(elementId);
+    return { ...element, handle: handleFor({ elementId }) };
+  }
+
+  // The first `limit` elements a find's fields match, from the root or from an element, each with
+  // a handle on its element id, and how many matched, counted up to one past the limit: the XPath
+  // asks the device for no more.
+  async function findElements(fields, { withinId = null, limit = FIND_LIMIT } = {}) {
+    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(limit) ? limit + 1 : null });
+    if (query === null) return { elements: [], matched: 0 };
     const session = await running();
-    const elements = [];
-    const seen = new Set();
-    for (const selector of selectors) {
-      const found = withinId === null ? await bounded(session.findElements(UIAUTOMATOR, selector)) : await bounded(session.findElementsFromElement(withinId, UIAUTOMATOR, selector));
-      for (const elementId of (Array.isArray(found) ? found : []).map(idOfFound).filter(Boolean)) {
-        const element = await nativeElement(elementId);
-        const same = JSON.stringify([element.role, element.test_id, element.name, element.text, element.frame]);
-        if (seen.has(same)) continue;
-        seen.add(same);
-        elements.push({ ...element, handle: handleFor({ elementId }) });
-      }
-    }
-    return elements;
+    const answer = withinId === null ? await bounded(session.findElements("xpath", query)) : await bounded(session.findElementsFromElement(withinId, "xpath", query));
+    const found = (Array.isArray(answer) ? answer : []).filter((each) => idOfFound(each) !== null);
+    return { elements: await Promise.all(found.slice(0, limit).map(describeFound)), matched: found.length };
   }
 
   // The page source's node of a handle's element, for look within: a look's node by its path, a
@@ -286,15 +292,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
   }
 
-  // UiScrollable's scrollIntoView, on the element's own selector (its class, resource-id and text
-  // or description): it scrolls the scrollable view, at most REVEAL_SWIPES swipes each way, until
-  // the element shows. An element it never finds is not_found, as UiAutomator2 reports it.
-  async function revealed(handle) {
-    const attributes = await nativeAttributes(await elementIdOf(handle));
+  // UiScrollable's scrollIntoView on the element's own scroll area (the nearest scrollable node
+  // holding it, from one page source), looking for the element's own selector (its class,
+  // resource-id and text or description): it scrolls that area, at most REVEAL_SWIPES swipes each
+  // way, until the element shows. The handle's element must then show, as itself: a scroll that
+  // found another element alike, or an element UiScrollable never finds, is not_found.
+  async function revealElement(handle) {
+    const elementId = await elementIdOf(handle);
+    const attributes = await nativeAttributes(elementId);
     if (String(attributes.displayed) === "true") return;
-    const scrolling = `new UiScrollable(new UiSelector().scrollable(true)).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
+    const root = await source();
+    const area = scrollAreaOf(await nodeOf(handle, root));
+    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
+    const scrolling = `new UiScrollable(${selectorOfScrollArea(root, area, target.app_package)}).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
     const shown = idOfFound(await bounded((await running()).findElement(UIAUTOMATOR, scrolling)));
     if (!shown) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
+    const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
+    const after = await nativeElement(elementId).catch(() => null);
+    const stillItself = after && ["role", "test_id", "name"].every((field) => after[field] === before[field]);
+    if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
   }
 
   return {
@@ -334,6 +350,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             // Every window the user can reach, so a menu or dialog the app opens never hides its view.
             "appium:settings[enableMultiWindows]": true,
             "appium:settings[waitForIdleTimeout]": 0,
+            // A find answers each element's attributes and rect with its id (findElements).
+            "appium:settings[shouldUseCompactResponses]": false,
+            "appium:settings[elementResponseAttributes]": RESPONSE_ATTRIBUTES.join(","),
           },
         });
       } catch (error) {
@@ -387,9 +406,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
     async find({ role, name, test_id: testId, text, within }) {
       const wanted = { role, name, test_id: testId, text };
-      const elements = await foundElements(selectorsOf(wanted, target.app_package), within ? await elementIdOf(within) : null);
+      const { elements, matched } = await findElements(wanted, { withinId: within ? await elementIdOf(within) : null });
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      return { elements };
+      return findResult(elements, matched);
     },
 
     async read({ handle }) {
@@ -430,7 +449,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
     async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
       if (reveal) {
-        await revealed(reveal);
+        await revealElement(reveal);
       } else {
         const where = await located(scrollTarget);
         const frame = where.elementId ? await rectOf(where.elementId) : null;
@@ -469,7 +488,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     async context_menu({ target: menuTarget }) {
       await execute("mobile: longClickGesture", await located(menuTarget));
       await pause(SETTLE_MS);
-      const items = (await foundElements([MENU_ITEM])).filter((item) => item.states.includes("visible"));
+      const items = (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
       return { items };
     },
 

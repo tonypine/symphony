@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
-import { flatten, frameOf, isVisible, nodeAt, parseSource, typeCodesOf } from "../lib/source_model.mjs";
+import { FIND_LIMIT } from "../lib/protocol.mjs";
+import { NATIVE_ATTRIBUTES, flatten, frameOf, isVisible, nodeAt, parseSource, typeCodesOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -165,8 +166,14 @@ function fakeSession(world) {
     findElement: async (using, query) => (using === "class name" ? { [ELEMENT_KEY]: `id:${parseSource(world.source).path}` } : findByXPath(world, query)),
     findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "-ios predicate string" ? findByPredicate(world, using, value) : []),
     findElementsFromElement: async (elementId, using, value) => findByPredicate(world, using, value, elementNode(world, elementId)),
-    getElementAttribute: async (elementId, name) => attributeOf(elementNode(world, elementId), name),
-    getElementRect: async (elementId) => frameOf(elementNode(world, elementId)),
+    getElementAttribute: async (elementId, name) => {
+      world.elementReads += 1;
+      return attributeOf(elementNode(world, elementId), name);
+    },
+    getElementRect: async (elementId) => {
+      world.elementReads += 1;
+      return frameOf(elementNode(world, elementId));
+    },
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
@@ -176,7 +183,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
@@ -285,6 +292,22 @@ test("an element found is clicked by its id; after a view change its handle is s
   await driver.open({ location: "qa-fixture://other" });
   assert.deepEqual(world.executed.at(-1), ["macos: deepLink", { url: "qa-fixture://other", bundleId: target.bundle_id }]);
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
+});
+
+test("a find reads the first FIND_LIMIT elements it matched, and says more matched", async () => {
+  const { driver, world } = await fixture();
+  const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
+  world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const readsBefore = world.elementReads;
+
+  const found = await driver.find({ role: "text", within: items.handle });
+  assert.equal(found.elements.length, FIND_LIMIT);
+  assert.equal(found.more, true);
+  assert.equal(found.elements[0].name, "Item 1");
+  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * (NATIVE_ATTRIBUTES.length + 1), "each element described costs its attributes and rect");
+  assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
 test("a find is WebDriverAgentMac's predicate, from the app or from the element within, and reads no page source", async () => {

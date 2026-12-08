@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver } from "../lib/driver.mjs";
+import { FIND_LIMIT } from "../lib/protocol.mjs";
 
 // A Playwright stand-in that records the calls the driver makes, in order.
 function fakePlaywright({ launchError, launched } = {}) {
@@ -396,19 +397,32 @@ test("open with back goes back in the tab's history; with no earlier page it is 
   assert.equal(playwright.tabs[0].url(), "/");
 });
 
-// A page whose queries are Playwright's own: each getBy call is recorded, and the locator it
-// builds answers the elements the test gives it, each described by the page.
+// A page whose queries are Playwright's own: each getBy call builds a locator answering the
+// elements the test gives its query (an or answers either's, an and both's), and a find's locator
+// describes them in the page in one call, recorded with the query it was built from.
 function queriedPlaywright(answers) {
   const queries = [];
   const evaluated = [];
-  const element = (described) => ({ evaluate: async (_inPage, args) => (evaluated.push(args.mode), described) });
-  const locator = (written) => ({
+  const locator = (written, matches = () => answers[written] ?? []) => ({
     written,
-    or: (other) => locator(`${written} | ${other.written}`),
-    and: (other) => locator(`${written} & ${other.written}`),
-    filter: () => locator(`${written} filtered`),
-    count: async () => (answers[written] ?? []).length,
-    elementHandles: async () => (queries.push(written), (answers[written] ?? []).map(element)),
+    matches,
+    or: (other) => locator(`${written} | ${other.written}`, () => [...new Set([...matches(), ...other.matches()])]),
+    and: (other) => locator(`${written} & ${other.written}`, () => matches().filter((each) => other.matches().includes(each))),
+    filter: () => locator(`${written} filtered`, matches),
+    count: async () => matches().length,
+    evaluateAll: async (_inPage, args) => {
+      queries.push(written);
+      evaluated.push(args.mode);
+      const found = matches();
+      return { elements: args.limit === null ? found : found.slice(0, args.limit), matched: found.length };
+    },
+  });
+  const scoped = (prefix) => ({
+    getByTestId: (id) => locator(`${prefix}testId(${id})`),
+    getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}` : ""})`),
+    getByText: (text) => locator(`${prefix}text(${text})`),
+    getByLabel: (label) => locator(`${prefix}label(${label})`),
+    getByTitle: (title) => locator(`${prefix}title(${title})`),
   });
   const page = {
     on: () => {},
@@ -417,10 +431,8 @@ function queriedPlaywright(answers) {
     evaluate: async () => {
       throw new Error("a find never reads the page model");
     },
-    getByTestId: (id) => locator(`testId(${id})`),
-    getByRole: (role, options = {}) => locator(`role(${role}${options.name ? `, ${options.name}` : ""})`),
-    getByText: (text) => locator(`text(${text})`),
-    locator: (selector) => ({ ...locator(selector), getByRole: (role, options = {}) => locator(`${selector} > role(${role}${options.name ? `, ${options.name}` : ""})`) }),
+    ...scoped(""),
+    locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
   const context = { setDefaultTimeout: () => {}, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
   const browser = { newContext: async () => context, close: async () => {} };
@@ -428,6 +440,18 @@ function queriedPlaywright(answers) {
 }
 
 const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, id: 4 };
+
+test("a find describes the first FIND_LIMIT elements its query matched, and says more matched", async () => {
+  const lines = Array.from({ length: FIND_LIMIT + 5 }, (_, index) => ({ ...save, role: "text", name: null, text: `Line ${index}`, id: 100 + index }));
+  const playwright = queriedPlaywright({ "role(paragraph)": lines, "testId(save)": [save] });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+
+  const found = await driver.find({ role: "text" });
+  assert.deepEqual([found.elements.length, found.more, found.elements[0].text], [FIND_LIMIT, true, "Line 0"]);
+  assert.equal(playwright.queries.length, 1, "one call describes them");
+  assert.equal((await driver.find({ test_id: "save" })).more, undefined);
+});
 
 test("find is Playwright's own query, from the page or from the element it is found within, and never reads the page", async () => {
   const playwright = queriedPlaywright({
@@ -442,8 +466,8 @@ test("find is Playwright's own query, from the page or from the element it is fo
   assert.deepEqual((await driver.find({ test_id: "save" })).elements.map(({ name, handle }) => [name, handle]), [["Save", "0.4"]]);
   assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, "0.4");
   assert.equal((await driver.find({ role: "button", name: "Save", within: "0.9" })).elements[0].handle, "0.4");
-  assert.deepEqual(playwright.queries, ["testId(save)", "role(button, Save)", "symphony-element=9 > role(button, Save)"]);
-  assert.deepEqual(new Set(playwright.evaluated), new Set(["describe"]));
+  assert.deepEqual(playwright.queries.map((query) => query.split(" | ")[0]), ["testId(save)", "role(button, Save)", "symphony-element=9 > role(button, Save)"]);
+  assert.deepEqual(new Set(playwright.evaluated), new Set(["describe_all"]), "a find's elements are described in one call");
 
   await assert.rejects(driver.find({ role: "button", name: "save" }), (error) => error.code === "not_found" && /"name":"save"/.test(error.detail));
   await assert.rejects(driver.find({ role: "window" }), (error) => error.code === "not_found");

@@ -24,6 +24,8 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @error_numbers Map.new(@document["errors"], fn {name, %{"number" => number}} -> {String.to_atom(name), number} end)
   @codes_by_number Map.new(@error_numbers, fn {code, number} -> {number, code} end)
 
+  @find_limit @document["definitions"]["find_result"]["properties"]["elements"]["allOf"] |> List.last() |> Map.fetch!("maxItems")
+
   @key {__MODULE__, :resolved}
 
   @typedoc "A method's name, such as `click`."
@@ -37,6 +39,10 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @doc "The protocol version this side speaks."
   @spec version() :: pos_integer()
   def version, do: @version
+
+  @doc "The most elements a find describes; `more` says whether others matched too."
+  @spec find_limit() :: pos_integer()
+  def find_limit, do: @find_limit
 
   @doc "Whether an adapter speaking `protocol` is accepted: this version or the one before it."
   @spec accepts?(term()) :: boolean()

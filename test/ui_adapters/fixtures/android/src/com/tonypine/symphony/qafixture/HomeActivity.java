@@ -58,8 +58,8 @@ public final class HomeActivity extends Activity {
 
     EditText name = new EditText(this);
     name.setId(R.id.name);
+    // Named by its hint alone, as most apps' fields are: a find by name must reach it after typing.
     name.setHint("Name");
-    name.setContentDescription("Name");
     name.setSingleLine(true);
 
     ScrollView items = new ScrollView(this);

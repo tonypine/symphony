@@ -69,6 +69,18 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     assert :ok = Cases.exact_match(context)
   end
 
+  test "a find of every line in the crowd describes the find limit's first and says more" do
+    assert :ok = Cases.find_limit(context())
+  end
+
+  test "an adapter that describes every element a broad find matched fails" do
+    assert_raise ExUnit.AssertionError, ~r/a find of the crowd's lines failed/, fn -> Cases.find_limit(context(find_limit: nil)) end
+  end
+
+  test "an adapter that names a text box by what was typed into it fails the core verbs" do
+    assert_raise ExUnit.AssertionError, ~r/Name was not found by its name once typed into/, fn -> Cases.core_verbs(context(textbox_named_by_value: true)) end
+  end
+
   test "an adapter that misses the crowd's button, or matches a part of a name, fails" do
     assert_raise ExUnit.AssertionError, ~r/find .*Collapse crowd.* failed: .*not_found/, fn -> Cases.crowd(context(crowd_limit: 1_000)) end
     assert_raise ExUnit.AssertionError, ~r/a find matches the whole value/, fn -> Cases.exact_match(context(match: :prefix)) end

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, nodeWithKey, parseSource, scrollAreaOf, selectorOfElement, selectorsOf, testIdOf } from "../lib/source_model.mjs";
+import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, nodeWithKey, parseSource, scrollAreaOf, selectorOfElement, selectorOfScrollArea, testIdOf, xpathOf, xpathString } from "../lib/source_model.mjs";
+import { evaluateXPath } from "./xpath.mjs";
 
 const PACKAGE = "com.tonypine.symphony.qafixture";
 
@@ -102,16 +103,53 @@ test("a node Android does not show, or with no size, is not visible; its scroll 
   assert.deepEqual(frameOf({ attributes: {}, children: [] }), { x: 0, y: 0, width: 0, height: 0 });
 });
 
-test("a find's fields are UiSelectors in the app's package, one per way they can hold, every match exact", () => {
+test("a find's XPath matches each node of the app by the role, name, test id and text describe gives it, exactly", () => {
+  const root = parseSource(SOURCE);
+  const app = flatten(root).filter((node) => node.type !== "hierarchy" && (node.attributes.package ?? PACKAGE) === PACKAGE && !flatten(root).some((window) => window.attributes.package === "com.android.systemui" && flatten(window).includes(node)));
+  assert.equal(app.length, 13, "both of the app's windows");
+  for (const node of app) {
+    const described = describe(node);
+    for (const field of ["role", "name", "test_id", "text"].filter((each) => described[each] !== null)) {
+      const found = evaluateXPath(xpathOf({ [field]: described[field] }, PACKAGE), root);
+      assert.ok(found.includes(node), `${node.path} is not found by its ${field} ${described[field]}`);
+      for (const other of found) assert.equal(describe(other)[field], described[field], `${other.path} is found by ${field} ${described[field]}`);
+    }
+  }
+  assert.deepEqual(evaluateXPath(xpathOf({ text: "8:09" }, PACKAGE), root), [], "the system bars are not the app's");
+  assert.deepEqual(evaluateXPath(xpathOf({ test_id: "sav" }, PACKAGE), root), []);
+  assert.deepEqual(evaluateXPath(xpathOf({ name: "save" }, PACKAGE), root), []);
+  assert.equal(xpathOf({ role: "heading" }, PACKAGE), null, "no view class is a heading");
+  const items = byTestId(root, "items");
+  assert.deepEqual(evaluateXPath(xpathOf({ role: "text" }, PACKAGE, { within: true }), root, items).map((node) => describe(node).text), ["Item 1", "Item 30 & more"]);
+  assert.equal(xpathOf({ role: "text" }, PACKAGE, { limit: 1 }), `(${xpathOf({ role: "text" }, PACKAGE)})[position() <= 1]`);
+  assert.deepEqual(evaluateXPath(xpathOf({ role: "text" }, PACKAGE, { within: true, limit: 1 }), root, items).map((node) => describe(node).text), ["Item 1"]);
+});
+
+test("a text box is named by its hint, never by what was typed into it", () => {
+  const typed = SOURCE.replace('text="Name" hint="Name"', 'text="Ada" hint="Name"').replace('content-desc="Name"', 'content-desc=""');
+  const root = parseSource(typed);
+  const name = byTestId(root, "name");
+  assert.deepEqual([describe(name).name, describe(name).value], ["Name", "Ada"]);
+  assert.deepEqual(evaluateXPath(xpathOf({ role: "textbox", name: "Name" }, PACKAGE), root), [name]);
+  assert.deepEqual(evaluateXPath(xpathOf({ name: "Ada" }, PACKAGE), root), []);
+});
+
+test("a find's strings are XPath literals, whatever quotes they hold", () => {
+  assert.equal(xpathString("Save"), '"Save"');
+  assert.equal(xpathString('Say "hi"'), `'Say "hi"'`);
+  const both = `Say "hi" \\ it's (1)`;
+  const root = parseSource(SOURCE.replace('text="Save"', `text="${both.replace(/"/g, "&quot;")}"`));
+  assert.equal(xpathString(both), `concat("Say ", '"', "hi", '"', " \\ it's (1)")`);
+  assert.deepEqual(evaluateXPath(xpathOf({ role: "button", name: both }, PACKAGE), root), [byTestId(root, "save")]);
+});
+
+test("an element's scroll area is a UiSelector of its class and resource-id, else its place among the app's alike", () => {
   const app = `new UiSelector().packageName("${PACKAGE}")`;
-  assert.deepEqual(selectorsOf({ role: "button", name: 'Say "hi"' }, PACKAGE), [
-    `${app}.classNameMatches("^(android\\\\.widget\\\\.Button|android\\\\.widget\\\\.ImageButton)$").description("Say \\"hi\\"")`,
-    `${app}.classNameMatches("^(android\\\\.widget\\\\.Button|android\\\\.widget\\\\.ImageButton)$").text("Say \\"hi\\"")`,
-  ]);
-  assert.deepEqual(selectorsOf({ test_id: "a.b" }, PACKAGE), [`${app}.resourceIdMatches("^(.+:id/)?a\\\\.b$")`]);
-  assert.deepEqual(selectorsOf({ role: "menuitem", text: "Copy" }, PACKAGE), [`${app}.resourceId("android:id/title").text("Copy")`, `${app}.resourceId("android:id/title").description("Copy")`]);
-  assert.equal(selectorsOf({ role: "list" }, PACKAGE).length, 2);
-  assert.deepEqual(selectorsOf({ role: "heading" }, PACKAGE), []);
+  const root = parseSource(SOURCE);
+  assert.equal(selectorOfScrollArea(root, byTestId(root, "items"), PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).resourceId("${PACKAGE}:id/items")`);
+  const unnamed = parseSource(SOURCE.replace(`resource-id="${PACKAGE}:id/items"`, 'resource-id=""'));
+  const area = scrollAreaOf(byText(unnamed, "Item 1"));
+  assert.equal(selectorOfScrollArea(unnamed, area, PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).instance(0)`);
   assert.equal(selectorOfElement({ class: "android.widget.TextView", "resource-id": "", text: "", "content-desc": "Items" }, PACKAGE), `${app}.className("android.widget.TextView").description("Items")`);
 });
 

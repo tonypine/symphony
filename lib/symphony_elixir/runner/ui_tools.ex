@@ -1137,7 +1137,13 @@ defmodule SymphonyElixir.Runner.UiTools do
         }
       )
 
-  defp tool_spec("ui_find"), do: spec("ui_find", "Elements matching a role, name, test id or text, with handles and frames.", @locator)
+  defp tool_spec("ui_find"),
+    do:
+      spec(
+        "ui_find",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name).",
+        @locator
+      )
 
   defp tool_spec("ui_click"),
     do:

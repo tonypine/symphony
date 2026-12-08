@@ -268,8 +268,11 @@
       "type": "object",
       "required": ["elements"],
       "additionalProperties": false,
-      "description": "At least one element: a locator nothing matches is a not_found error.",
-      "properties": { "elements": { "allOf": [{ "$ref": "#/definitions/elements" }, { "minItems": 1 }] } }
+      "description": "At least one element: a locator nothing matches is a not_found error. A find describes at most the first 20 elements that match, in the platform's order; more is true when others matched too, and a narrower locator (within, test_id, name) reaches them.",
+      "properties": {
+        "elements": { "allOf": [{ "$ref": "#/definitions/elements" }, { "minItems": 1, "maxItems": 20 }] },
+        "more": { "type": "boolean", "description": "True when more elements matched than the ones described." }
+      }
     },
     "click_params": {
       "type": "object",

@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
 
 const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
 const VIEWPORT = { width: 1280, height: 800 };
@@ -49,11 +50,11 @@ export function pathOf(url) {
 }
 
 // The Playwright libraries the element selector engine is registered with: once a process.
-const engineRegistered = new WeakSet();
+const registriesWithElementEngine = new WeakSet();
 
 async function registerElementEngine(playwright) {
-  if (engineRegistered.has(playwright.selectors)) return;
-  engineRegistered.add(playwright.selectors);
+  if (registriesWithElementEngine.has(playwright.selectors)) return;
+  registriesWithElementEngine.add(playwright.selectors);
   await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
 }
 
@@ -239,10 +240,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
   }
 
-  // The elements Playwright's query finds, described.
-  async function described(query) {
-    const nodes = query ? await answered(query.elementHandles()) : [];
-    return Promise.all(nodes.map(describe));
+  // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
+  // in one call, and how many it found.
+  async function describeElements(query, limit = FIND_LIMIT) {
+    if (!query) return { elements: [], matched: 0 };
+    const { elements, matched } = await answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
+    return { elements: elements.map(toWire), matched };
   }
 
   // Where a find starts: the page, or the element of the handle it is found within.
@@ -441,9 +444,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async find({ role, name, test_id: testId, text, within }) {
       const wanted = { role, name, test_id: testId, text };
-      const elements = await described(locatorOf(await scopeOf(within), wanted));
+      const { elements, matched } = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      return { elements };
+      return findResult(elements, matched);
     },
 
     async read({ handle }) {
@@ -515,8 +518,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const point = await center(menuTarget);
       await running().mouse.click(point.x, point.y, { button: "right" });
       await pause(100);
-      const items = await described(locatorOf(running(), { role: "menuitem" }));
-      return { items: items.filter((item) => item.states.includes("visible")) };
+      const { elements } = await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null);
+      return { items: elements.filter((item) => item.states.includes("visible")) };
     },
 
     async resize({ width, height }) {
