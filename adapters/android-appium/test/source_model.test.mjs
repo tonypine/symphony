@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodesAlike, nodeWithKey, parseSource, selectorOfElement, selectorOfScrollArea, testIdOf, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround, xpathOfScrollAreasOfClass, xpathString } from "../lib/source_model.mjs";
+import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodesAlike, nodeWithKey, parseSource, testIdOf, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround, xpathString } from "../lib/source_model.mjs";
 import { evaluateXPath } from "./xpath.mjs";
 
 const PACKAGE = "com.tonypine.symphony.qafixture";
@@ -141,15 +141,10 @@ test("a find's strings are XPath literals, whatever quotes they hold", () => {
   assert.deepEqual(evaluateXPath(xpathOf({ role: "button", name: both }, PACKAGE), root), [byTestId(root, "save")]);
 });
 
-test("an element's scroll area is found by XPath among its ancestors, and named by its class and resource-id, else its place among the app's alike", () => {
-  const app = `new UiSelector().packageName("${PACKAGE}")`;
+test("an element's scroll area is found by XPath among its ancestors", () => {
   const root = parseSource(SOURCE);
     assert.deepEqual(evaluateXPath(xpathOfScrollAreasAround(PACKAGE), root, byText(root, "Item 30 & more")), [byTestId(root, "items")]);
   assert.deepEqual(evaluateXPath(xpathOfScrollAreasAround(PACKAGE), root, byTestId(root, "save")), []);
-  assert.deepEqual(evaluateXPath(xpathOfScrollAreasOfClass("android.widget.ScrollView", PACKAGE), root), [byTestId(root, "items")]);
-  assert.equal(selectorOfScrollArea({ class: "android.widget.ScrollView", "resource-id": `${PACKAGE}:id/items` }, null, PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).resourceId("${PACKAGE}:id/items")`);
-  assert.equal(selectorOfScrollArea({ class: "android.widget.ScrollView", "resource-id": "" }, 1, PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).instance(1)`);
-  assert.equal(selectorOfElement({ class: "android.widget.TextView", "resource-id": "", text: "", "content-desc": "Items" }, PACKAGE), `${app}.className("android.widget.TextView").description("Items")`);
 });
 
 test("an element's own attributes read as the page source's node does; a look's node is found by its narrowed XPath", () => {

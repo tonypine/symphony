@@ -180,9 +180,6 @@ export function describeNative(attributes, rect) {
   return describe({ type: strings.class ?? "", attributes: strings, children: [] });
 }
 
-// A string as a Java string literal, as UiAutomator2's UiSelector parser reads it.
-const javaString = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-
 // A string as an XPath 1.0 literal: quoted by the kind of quote it does not hold, or joined with
 // concat() when it holds both.
 export function xpathString(text) {
@@ -243,18 +240,8 @@ export function xpathOf({ role, name, test_id: testId, text }, appPackage, { wit
   return limit === null ? all : `(${all})[position() <= ${limit}]`;
 }
 
-// The UiSelector of one element described natively: its class, resource-id and its text or
-// content description, as UiScrollable scrolls until it finds it.
-export function selectorOfElement(attributes, appPackage) {
-  let selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(attributes.class ?? "")})`;
-  if (attributes["resource-id"]) selector += `.resourceId(${javaString(attributes["resource-id"])})`;
-  if (attributes.text) selector += `.text(${javaString(attributes.text)})`;
-  else if (attributes["content-desc"]) selector += `.description(${javaString(attributes["content-desc"])})`;
-  return selector;
-}
-
 // What makes an element alike the one described natively, as XPath conditions: its class,
-// resource-id and text or content description, as selectorOfElement names it.
+// resource-id and text or content description.
 function alikeConditions(attributes) {
   const alike = [`@class=${xpathString(attributes.class ?? "")}`];
   if (attributes["resource-id"]) alike.push(`@resource-id=${xpathString(attributes["resource-id"])}`);
@@ -283,23 +270,10 @@ export function nodesAlike(root, attributes) {
 
 // The XPath of the scroll areas an element lies in, from the element itself: its app's scrollable
 // ancestors, outermost first, so the last is its own scroll area. UiAutomator2 evaluates it on the
-// device from the element's own node in the whole hierarchy (limitXPathContextScope false), so the
-// area is the element's by identity, not an area holding an element alike it.
+// device from the element's own node in the whole hierarchy (while limitXPathContextScope is false),
+// so the area is the element's by identity, not an area holding an element alike it.
 export function xpathOfScrollAreasAround(appPackage) {
   return `ancestor::*[@package=${xpathString(appPackage)} and @scrollable="true"]`;
-}
-
-// The XPath of the app's scrollable elements of one class, in the order UiSelector counts their
-// instances.
-export function xpathOfScrollAreasOfClass(type, appPackage) {
-  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and @class=${xpathString(type)}]`;
-}
-
-// The UiSelector of a scroll area described natively: its class and resource-id, else its class
-// and `instance`, its place among the app's scrollable elements of that class.
-export function selectorOfScrollArea(attributes, instance, appPackage) {
-  const selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(attributes.class ?? "")}).scrollable(true)`;
-  return attributes["resource-id"] ? `${selector}.resourceId(${javaString(attributes["resource-id"])})` : `${selector}.instance(${instance})`;
 }
 
 // An XPath string literal, or null for a text holding both kinds of quote.

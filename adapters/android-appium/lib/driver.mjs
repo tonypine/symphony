@@ -9,7 +9,8 @@
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
 // with no further call; were they missing, each element's are read, all at once. A reveal finds the
 // element's scroll area by XPath too, among the element's own ancestors, and scrolls it with
-// UiScrollable: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
+// UiAutomator2's scroll gesture toward the element until the element shows or the area can scroll
+// no more: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
@@ -23,7 +24,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround, xpathOfScrollAreasOfClass } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -32,9 +33,9 @@ const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
-const UIAUTOMATOR = "-android uiautomator";
-// The most swipes UiScrollable makes looking for an element to reveal.
+// The most scroll gestures a reveal makes, and how much of its area each one scrolls.
 const REVEAL_SWIPES = 20;
+const REVEAL_PERCENT = 0.75;
 // What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
 const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
 // A drag's moves when the call names none, and how long they take together.
@@ -54,7 +55,7 @@ export function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs = ACTION_TIMEOUT_MS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, logs = null, actionTimeoutMs = ACTION_TIMEOUT_MS }) {
   let browser = null;
   let emulator = null;
   let target = null;
@@ -320,21 +321,20 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
   }
 
-  // The UiSelector of an element's own scroll area: the innermost of its scrollable ancestors, which
-  // UiAutomator2's XPath finds from the element (xpathOfScrollAreasAround), named by its class and
-  // resource-id, else by its place among the app's scrollable elements of its class (UiSelector's
-  // instance, counted in the same order). Null when the element is in no scroll area; not_found
-  // when the device's answers cannot tell the area's place.
-  async function scrollAreaSelectorOf(elementId) {
+  // The element id of an element's own scroll area: the innermost of its scrollable ancestors,
+  // which UiAutomator2's XPath finds from the element (xpathOfScrollAreasAround); null when it is
+  // in no scroll area. An XPath from an element reaches its ancestors only while
+  // limitXPathContextScope is false, which makes UiAutomator2 dump the whole hierarchy for it, so
+  // the setting is false for this query only: every other find from an element stays within it.
+  async function scrollAreaOf(elementId) {
     const session = await running();
-    const around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
-    const innermost = around.filter((each) => idOfFound(each) !== null).at(-1);
-    if (!innermost) return null;
-    const area = await nativeFound(innermost);
-    if (area.attributes["resource-id"]) return selectorOfScrollArea(area.attributes, null, target.app_package);
-    const instance = await placeAmong(xpathOfScrollAreasOfClass(area.attributes.class, target.app_package), idOfFound(innermost), area.rect);
-    if (instance === -1) throw new AdapterError("not_found", `the scroll area holding the element cannot be told from the other ${area.attributes.class} areas`);
-    return selectorOfScrollArea(area.attributes, instance, target.app_package);
+    await bounded(session.updateSettings({ limitXPathContextScope: false }));
+    try {
+      const around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
+      return idOfFound(around.filter((each) => idOfFound(each) !== null).at(-1));
+    } finally {
+      await bounded(session.updateSettings({ limitXPathContextScope: true }));
+    }
   }
 
   // The app's page source, kept with the evidence, for a reveal that finds the element in no
@@ -345,24 +345,36 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     return name;
   }
 
-  // UiScrollable's scrollIntoView on the element's own scroll area (scrollAreaSelectorOf), looking
-  // for the element's own selector (its class, resource-id and text or description): it scrolls
-  // that area, at most REVEAL_SWIPES swipes each way, until the element shows. The handle's element
-  // must then show, as itself: a scroll that found another element alike, or an element
-  // UiScrollable never finds, is not_found.
+  // Which way an area scrolls to bring a hidden element into view: toward the side of the area
+  // the element lies past (a hidden element's bounds are clipped at the area's edge it lies beyond).
+  function directionToward(element, area) {
+    if (element.y >= area.y + area.height) return "down";
+    if (element.y + element.height <= area.y) return "up";
+    if (element.x >= area.x + area.width) return "right";
+    if (element.x + element.width <= area.x) return "left";
+    return "down";
+  }
+
+  // UiAutomator2's scroll gesture on the element's own scroll area (scrollAreaOf), toward the
+  // element, one gesture at a time until the element shows or the area answers it can scroll no
+  // more, at most REVEAL_SWIPES gestures. Each is one short call, so a reveal that fails leaves no
+  // scroll running on the device. The handle's element must then show, as itself.
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
     if (String(attributes.displayed) === "true") return;
-    const area = await scrollAreaSelectorOf(elementId);
-    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
-    const scrolling = `new UiScrollable(${area}).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
-    const shown = idOfFound(await bounded((await running()).findElement(UIAUTOMATOR, scrolling)));
-    if (!shown) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
+    const areaId = await scrollAreaOf(elementId);
+    if (!areaId) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
+    const direction = directionToward(await rectOf(elementId), await rectOf(areaId));
+    const session = await running();
+    for (let gesture = 0; gesture < REVEAL_SWIPES; gesture += 1) {
+      const more = await execute("mobile: scrollGesture", { elementId: areaId, direction, percent: REVEAL_PERCENT });
+      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true" || more === false) break;
+    }
     const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
     const after = await nativeElement(elementId).catch(() => null);
     const stillItself = after && ["role", "test_id", "name"].every((field) => after[field] === before[field]);
-    if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
+    if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area ${direction}`);
   }
 
   return {
@@ -399,9 +411,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             "appium:autoGrantPermissions": true,
             "appium:newCommandTimeout": 0,
             "appium:settings[allowInvisibleElements]": true,
-            // An XPath from an element reaches the whole hierarchy, so a reveal finds the element's
-            // own scroll area among its ancestors (xpathOfScrollAreasAround).
-            "appium:settings[limitXPathContextScope]": false,
             // Every window the user can reach, so a menu or dialog the app opens never hides its view.
             "appium:settings[enableMultiWindows]": true,
             "appium:settings[waitForIdleTimeout]": 0,
@@ -588,6 +597,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     async close() {
       await endApp();
       await endSession();
+      if (emulator && logs) await host.keepDeviceLog(emulator, join(logs, "logcat.log")).catch(() => {});
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
       downloads.clear();
