@@ -4,6 +4,7 @@ package console
 
 import (
 	"os/exec"
+	"reflect"
 	"syscall"
 	"testing"
 )
@@ -14,7 +15,7 @@ func TestHideWindowChangesNothingOutsideWindows(t *testing.T) {
 		t.Fatal("a command is not hidden before HideWindow")
 	}
 	HideWindow(command)
-	if !Hidden(command) || *command.SysProcAttr != (syscall.SysProcAttr{}) {
+	if !Hidden(command) || !reflect.DeepEqual(*command.SysProcAttr, syscall.SysProcAttr{}) {
 		t.Fatalf("SysProcAttr = %+v", command.SysProcAttr)
 	}
 	if err := command.Run(); err != nil {

@@ -168,8 +168,12 @@ jobs:
         working-directory: host_agent
 
     steps:
+      # Only the host agent and the root tool files: some fixture names elsewhere hold ':', which
+      # Windows refuses, so a full checkout fails there.
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: host_agent
 
       - name: Set up Go
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
