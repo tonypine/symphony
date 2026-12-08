@@ -6,7 +6,8 @@ import SwiftUI
 // View › Inbox (⌘1) and Back (⌘[), and Window › Close (⌘W); a label in the window shows the last
 // View command. The window also holds a SwiftUI pane, as the Director's pages are: a button, a list,
 // a link inside text and a button that opens a popover, with a label naming the last thing clicked.
-// A second window holds 1800 lines before a button whose title flips on a click.
+// A second window holds 1800 lines before a button whose title flips on a click, and a crowd of
+// 1800 flat lines before another.
 
 // What the pane shows.
 final class PaneState: ObservableObject {
@@ -54,8 +55,13 @@ struct ClickPane: View {
 // timeline (TP-1513). The lines are stacked on one point, so the window stays small. They
 // come in sections, as a timeline's events hold their own lines: 1800 siblings in one
 // element are no page's shape, and XCTest's snapshot keeps only 1000 children of one.
+//
+// Beside them, the crowd (`crowd`): 1800 flat lines in one container, then a button Collapse
+// crowd that reads Expand crowd once clicked. The conformance suite's crowd case finds that
+// button within the container through the platform's own query, past XCTest's 1000 children.
 final class DeepState: ObservableObject {
     @Published var folded = false
+    @Published var crowdFolded = false
 }
 
 struct DeepPane: View {
@@ -75,6 +81,17 @@ struct DeepPane: View {
             }
             .frame(width: 2, height: 2)
             Button(state.folded ? "Expand deep" : "Collapse deep") { state.folded.toggle() }
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack {
+                    ForEach(0..<1800, id: \.self) { line in
+                        Text("Line \(line)").font(.system(size: 1)).frame(width: 1, height: 1)
+                    }
+                }
+                .frame(width: 2, height: 2)
+                Button(state.crowdFolded ? "Expand crowd" : "Collapse crowd") { state.crowdFolded.toggle() }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("crowd")
         }
         .padding(8)
         .frame(width: 200, alignment: .leading)
@@ -138,7 +155,7 @@ final class KeyPad: NSObject, NSWindowDelegate {
         let stack = NSStackView(views: [status, field, NSHostingView(rootView: ClickPane(state: PaneState()))])
         stack.orientation = .vertical
         window.contentView = stack
-        deep = NSWindow(contentRect: NSRect(x: 720, y: 200, width: 220, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        deep = NSWindow(contentRect: NSRect(x: 720, y: 200, width: 220, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
         deep.title = "qa-key-deep"
         deep.isReleasedWhenClosed = false
         deep.contentView = NSHostingView(rootView: DeepPane(state: DeepState()))

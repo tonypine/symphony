@@ -146,9 +146,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   (`s`) and Large (`l`); and a link (`other-tab`) that opens `/other` in a new tab. An open of a
   location is kept in the tab's history, which `open` with `back` goes back through.
 
+  Home also holds the crowd (`crowd`): 1,800 lines, then a button Collapse crowd (`crowd-button`)
+  that reads Expand crowd once clicked.
+
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
-  working, a broken adapter) and `honour_gaps` (false makes unsupported tools work anyway).
+  working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
+  `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
+  1,000) and `match` (`:prefix` makes a find match the start of a value, a broken adapter).
   """
 
   alias SymphonyElixir.UiDriver.FakeAdapter
@@ -193,6 +198,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       evidence_directory: Keyword.fetch!(opts, :evidence_directory),
       stale_handles: Keyword.get(opts, :stale_handles, true),
       honour_gaps: Keyword.get(opts, :honour_gaps, true),
+      crowd_limit: Keyword.get(opts, :crowd_limit),
+      match: Keyword.get(opts, :match, :exact),
+      crowd_folded: false,
       running: false,
       view: "home",
       generation: 1,
@@ -288,7 +296,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     locator = Map.take(params, ~w(role name test_id text))
 
     with {:ok, scope} <- subtree(params, state) do
-      case Enum.filter(flatten([scope]), &matches?(&1, locator)) do
+      case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, state.match)) do
         [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
         found -> {{:result, %{"elements" => found}}, state}
       end
@@ -304,6 +312,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
         "hang" -> {{:result, %{}}, %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}}
         "delete" -> {{:result, %{}}, %{state | dialog_open: true}}
         "other-tab" -> {{:result, %{}}, %{state | tabs: state.tabs ++ ["/other"]}}
+        "crowd-button" -> {{:result, %{}}, %{state | crowd_folded: not state.crowd_folded}}
         _other -> {{:result, %{}}, state}
       end
     end
@@ -573,11 +582,18 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "answer", "text", nil, text: state.answer_text),
       element(state, "size", "other", "Size", value: state.size),
       element(state, "other-tab", "link", "Other in a new tab"),
-      element(state, "motion", "text", nil, text: state.motion_text)
+      element(state, "motion", "text", nil, text: state.motion_text),
+      crowd(state)
     ] ++ updater_elements(state)
   end
 
   defp elements(state), do: [element(state, "title", "heading", state.view)]
+
+  defp crowd(state) do
+    lines = for index <- 1..1_800, do: element(state, "line-#{index}", "text", nil, text: "Line #{index}")
+    button = element(state, "crowd-button", "button", if(state.crowd_folded, do: "Expand crowd", else: "Collapse crowd"))
+    state |> element("crowd", "group", "Crowd") |> Map.put("children", lines ++ [button])
+  end
 
   defp menu_item(state), do: element(state, "copy", "menuitem", "Copy")
 
@@ -608,7 +624,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp handle(state, key), do: "#{state.generation}:#{key}"
 
-  defp flatten(elements), do: Enum.flat_map(elements, &[&1 | flatten(Map.get(&1, "children", []))])
+  defp flatten(elements, limit \\ nil), do: Enum.flat_map(elements, &[&1 | flatten(children(&1, limit), limit)])
 
-  defp matches?(element, locator), do: Enum.all?(locator, fn {field, value} -> element[field] == value end)
+  defp children(element, nil), do: Map.get(element, "children", [])
+  defp children(element, limit), do: element |> Map.get("children", []) |> Enum.take(limit)
+
+  defp matches?(element, locator, match), do: Enum.all?(locator, fn {field, value} -> same?(element[field], value, match) end)
+
+  defp same?(found, wanted, :exact), do: found == wanted
+  defp same?(found, wanted, :prefix), do: is_binary(found) and String.starts_with?(found, wanted)
 end

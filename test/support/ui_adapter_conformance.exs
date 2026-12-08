@@ -34,6 +34,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
   `Motion: full` otherwise.
 
+  Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, then a
+  button Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
+  crowd is on one of its `window_pads` rather than its home view.
+
   Each case raises `ExUnit.AssertionError` when the adapter does not conform.
   """
 
@@ -80,6 +84,56 @@ defmodule SymphonyElixir.UiAdapterConformance do
       capabilities: capabilities,
       evidence_directory: evidence_directory
     }
+  end
+
+  @doc """
+  A find within one container reaches the element after more than 1,000 siblings, through the
+  platform's own query, and a click on it lands: the crowd's button is found by role and name
+  within the crowd, clicked, and then found reading Expand crowd.
+  """
+  def crowd(context) do
+    in_crowd_app(context, fn session ->
+      crowd = settle_value!(fn -> found_one(session, %{"test_id" => "crowd"}) end, "the fixture shows no crowd")
+      button = find!(session, %{"role" => "button", "name" => "Collapse crowd", "within" => crowd.handle})
+      call!(session, "click", %{"target" => %{"handle" => button.handle}})
+
+      settle!(
+        fn -> found_one(session, %{"role" => "button", "name" => "Expand crowd", "within" => crowd.handle}) != nil end,
+        "the crowd's button still reads Collapse crowd"
+      )
+    end)
+  end
+
+  defp in_crowd_app(%{fixture: %{"crowd_pad" => pad}} = context, fun) do
+    session = open!(context)
+
+    try do
+      start!(session, context, context.fixture["window_pads"][pad])
+      fun.(session)
+      :ok
+    after
+      Session.call(session, "stop", %{}, @call_timeout_ms)
+      Session.close(session)
+    end
+  end
+
+  defp in_crowd_app(context, fun), do: with_app(context, fun)
+
+  @doc """
+  A find matches exactly, as the platform's own query does with every adapter's options: the
+  whole name, text or test id, case-sensitive. Save is found by its name and status by its text,
+  and neither by a part of it or another case.
+  """
+  def exact_match(context) do
+    with_app(context, fn session ->
+      assert find!(session, %{"role" => "button", "name" => "Save"}).test_id == "save"
+      assert find!(session, %{"text" => "Ready"}).test_id == "status"
+
+      for locator <- [%{"name" => "save"}, %{"name" => "Sav"}, %{"role" => "button", "name" => "SAVE"}, %{"test_id" => "sav"}, %{"text" => "Read"}, %{"text" => "ready"}] do
+        assert match?({:error, %{code: :not_found}}, Session.call(session, "find", locator, @call_timeout_ms)),
+               "find #{inspect(locator)} matched: a find matches the whole value, case-sensitive"
+      end
+    end)
   end
 
   @doc "The groups after core, in the order the suite runs them."
@@ -619,6 +673,14 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp find!(session, locator) do
     %{"elements" => [first | _rest]} = call!(session, "find", locator)
     element!(first)
+  end
+
+  defp found_one(session, locator) do
+    case Session.call(session, "find", locator, @call_timeout_ms) do
+      {:ok, %{"elements" => [first | _rest]}} -> element!(first)
+      {:error, %{code: :not_found}} -> nil
+      {:error, error} -> flunk("find #{inspect(locator)} failed: #{inspect(error)}")
+    end
   end
 
   defp read!(session, %Element{handle: handle}), do: element!(call!(session, "read", %{"handle" => handle})["element"])
