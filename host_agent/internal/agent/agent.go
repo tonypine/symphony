@@ -62,7 +62,9 @@ type Agent struct {
 	// on a report from an agent started after it.
 	StartedAt time.Time
 
-	client        *channel.Client
+	client *channel.Client
+	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
+	hostID        string
 	commandStream *commands.Stream
 	runs          *Runs
 	applier       apply.Applier
@@ -150,6 +152,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// The machine's setup page reads the client beside the agent (ChangeVMSettings).
 	a.machine.mu.Lock()
 	a.client = channel.New(url, enrolled.Credential)
+	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.runs = &Runs{Sandboxes: a.Sandboxes, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log}

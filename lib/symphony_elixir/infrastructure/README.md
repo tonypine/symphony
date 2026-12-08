@@ -189,7 +189,11 @@ The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu
 cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,
 the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, started with Windows. The VM's
 folder (`C:\ProgramData\Symphony\agent\vm` by default) is locked down to SYSTEM and administrators, the
-switch, the NAT and the auto start are asserted again at every agent start. The cloud-init seed carries the
+switch, the NAT and the auto start are asserted again at every agent start. The VM's Hyper-V notes name the
+enrolment it was made for (`symphony-machine=<the machine's host id> symphony-host=<the host VM's host id>`);
+at every start a VM of that name whose notes name another machine, or none (an earlier pairing, another
+Symphony, one made by hand), is replaced: once the settings are chosen the agent enrols the host VM and
+recreates the VM with the fresh cloud-init, as a `vm.recreate` would. The cloud-init seed carries the
 host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
 is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
 PowerShell script block that stops at its first failure. Inside the VM the host agent enrols the

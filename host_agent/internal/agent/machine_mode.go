@@ -24,9 +24,9 @@ type VM interface {
 	EnsureNetwork(ctx context.Context) error
 	EnsureAutoStart(ctx context.Context) error
 	Inspect(ctx context.Context) (hyperv.State, error)
-	Create(ctx context.Context, userData string, settings hyperv.Settings) error
+	Create(ctx context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error
 	Restart(ctx context.Context) error
-	Recreate(ctx context.Context, userData string, settings hyperv.Settings) error
+	Recreate(ctx context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error
 	Reconfigure(ctx context.Context, settings hyperv.Settings) error
 	RemoveSeed(ctx context.Context) error
 }
@@ -260,8 +260,10 @@ func (a *Agent) awaitPairing(ctx context.Context) error {
 }
 
 // PrepareVM locks down the VM's folder, asserts the VM's network, creates the VM when there is none
-// (with a fresh enrolment of its host from Symphony) and asserts its auto start. The caller holds
-// machine.changing. A failure is reported and tried again after PrepareRetry.
+// (with a fresh enrolment of its host from Symphony), replaces one made for another enrolment (an
+// earlier pairing, another Symphony: its notes name another machine) the same way, and asserts the
+// auto start of the VM made for this one. The caller holds machine.changing. A failure is reported
+// and tried again after PrepareRetry.
 func (a *Agent) PrepareVM(ctx context.Context) {
 	err := a.prepareVM(ctx)
 	a.machine.mu.Lock()
@@ -301,25 +303,46 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state.Exists {
+	machineID := a.machineID()
+	if state.Exists && state.Owner.MachineID == machineID {
 		return a.VM.EnsureAutoStart(ctx)
 	}
 	settings, err := a.currentSettings()
 	if err != nil {
 		return err
 	}
-	a.Board.Doing("Creating VM")
+	if state.Exists {
+		a.Board.Doing("Replacing VM")
+	} else {
+		a.Board.Doing("Creating VM")
+	}
 	defer a.Board.Doing("")
 	enrolment, err := a.client.HostVMEnrolment(ctx)
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
-	if err := a.VM.Create(ctx, enrolment.UserData, settings); err != nil {
+	owner := hyperv.Owner{MachineID: machineID, HostID: enrolment.HostID}
+	if !state.Exists {
+		if err := a.VM.Create(ctx, enrolment.UserData, settings, owner); err != nil {
+			return err
+		}
+		a.Log.Printf("created the host VM for host %s", enrolment.HostID)
+		a.Board.Record("Created the host VM", "")
+		return nil
+	}
+	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, owner); err != nil {
 		return err
 	}
-	a.Log.Printf("created the host VM for host %s", enrolment.HostID)
-	a.Board.Record("Created the host VM", "")
+	a.Log.Printf("replaced the host VM made for machine %q with one for host %s", state.Owner.MachineID, enrolment.HostID)
+	a.Board.Record("Replaced the host VM", "It was made for an earlier pairing.")
 	return nil
+}
+
+// machineID is the machine's own host, as Symphony made it at pairing (or enrolment).
+func (a *Agent) machineID() string {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.hostID
 }
 
 // MachinePass prepares the VM again when it is due, then reports the machine and its VM's state,
@@ -496,11 +519,11 @@ func (a *Agent) recreate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	userData, err := a.hostVMUserData(ctx)
+	enrolment, err := a.client.HostVMEnrolment(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
-	return a.VM.Recreate(ctx, userData, settings)
+	return a.VM.Recreate(ctx, enrolment.UserData, settings, hyperv.Owner{MachineID: a.machineID(), HostID: enrolment.HostID})
 }
 
 // reconfigure gives the VM settings (stopped, changed, started again) and keeps them as its own. A
@@ -528,12 +551,4 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 		a.Board.SawSettings(&kept)
 	}
 	return nil
-}
-
-func (a *Agent) hostVMUserData(ctx context.Context) (string, error) {
-	enrolment, err := a.client.HostVMEnrolment(ctx)
-	if err != nil {
-		return "", fmt.Errorf("the host VM's enrolment: %w", err)
-	}
-	return enrolment.UserData, nil
 }

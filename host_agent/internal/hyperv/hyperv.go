@@ -63,6 +63,43 @@ type State struct {
 	CPUCores int `json:"cpu_cores"`
 	MemoryGB int `json:"memory_gb"`
 	DiskGB   int `json:"disk_gb"`
+	// Owner is the enrolment the VM was made for, read from its notes: zero for a VM whose notes
+	// name none (one made before owners were written, or by hand).
+	Owner Owner `json:"-"`
+}
+
+// Owner is the enrolment a VM was made for: the machine's host (its agent's identity, new at every
+// pairing) and the host VM's own host. Create writes it into the VM's notes, so an agent tells a VM
+// made for its own enrolment from one left by an earlier one (another pairing, another Symphony).
+type Owner struct {
+	MachineID string
+	HostID    string
+}
+
+// The keys of an Owner in the VM's notes.
+const (
+	machineKey = "symphony-machine"
+	hostKey    = "symphony-host"
+)
+
+// notes is owner as the VM's notes hold it: one line of key=value pairs.
+func (o Owner) notes() string {
+	return machineKey + "=" + o.MachineID + " " + hostKey + "=" + o.HostID
+}
+
+// ParseOwner is the Owner the VM's notes name; a key the notes lack is empty.
+func ParseOwner(notes string) Owner {
+	var owner Owner
+	for _, field := range strings.Fields(notes) {
+		key, value, _ := strings.Cut(field, "=")
+		switch key {
+		case machineKey:
+			owner.MachineID = value
+		case hostKey:
+			owner.HostID = value
+		}
+	}
+	return owner
 }
 
 // Settings are the cores, memory and disk the VM has now.
@@ -178,15 +215,16 @@ if ($LASTEXITCODE -ne 0) { throw "icacls could not lock down the host VM's folde
 	return nil
 }
 
-// Inspect is the VM's state as Hyper-V sees it, its cores, memory and disk, and whether the guest
-// answers a ping: one JSON document whether the VM exists or not.
+// Inspect is the VM's state as Hyper-V sees it, its cores, memory and disk, the enrolment it was
+// made for (its notes) and whether the guest answers a ping: one JSON document whether the VM
+// exists or not.
 func (v *VM) Inspect(ctx context.Context) (State, error) {
 	output, err := v.Run.Run(ctx, fmt.Sprintf(`$vm = Get-VM -Name %s -ErrorAction SilentlyContinue
 if ($vm) {
   $reachable = [bool](Test-Connection -ComputerName %s -Count 1 -Quiet -ErrorAction SilentlyContinue)
   $disk = Get-VHD -Path %s -ErrorAction SilentlyContinue
   $diskGB = if ($disk) { [int]($disk.Size / 1GB) } else { 0 }
-  @{exists = $true; state = "$($vm.State)"; heartbeat = "$($vm.Heartbeat)"; guest_reachable = $reachable; cpu_cores = $vm.ProcessorCount; memory_gb = [int]($vm.MemoryStartup / 1GB); disk_gb = $diskGB} | ConvertTo-Json -Compress
+  @{exists = $true; state = "$($vm.State)"; heartbeat = "$($vm.Heartbeat)"; guest_reachable = $reachable; cpu_cores = $vm.ProcessorCount; memory_gb = [int]($vm.MemoryStartup / 1GB); disk_gb = $diskGB; notes = "$($vm.Notes)"} | ConvertTo-Json -Compress
 } else {
   '{"exists":false}'
 }`,
@@ -194,18 +232,22 @@ if ($vm) {
 	if err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %w", err)
 	}
-	var state State
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &state); err != nil {
+	var found struct {
+		State
+		Notes string `json:"notes"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
 	}
-	return state, nil
+	found.State.Owner = ParseOwner(found.Notes)
+	return found.State, nil
 }
 
-// Create makes the VM with settings: the cloud image (downloaded once, checked), converted into its
-// disk, a cloud-init seed disk with userData and its static address, the VM on its switch, started
-// with Windows, then started. The seed's files are removed once the step ends, built or not; the
+// Create makes the VM with settings for owner: the cloud image (downloaded once, checked), converted
+// into its disk, a cloud-init seed disk with userData and its static address, the VM on its switch,
+// owner in its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
 // seed disk stays until the host has enrolled (RemoveSeed).
-func (v *VM) Create(ctx context.Context, userData string, settings Settings) error {
+func (v *VM) Create(ctx context.Context, userData string, settings Settings, owner Owner) error {
 	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
 		return err
 	}
@@ -238,12 +280,12 @@ Copy-Item -Path (Join-Path %[6]s '*') -Destination $drive
 Dismount-VHD -Path %[2]s
 
 New-VM -Name %[7]s -Generation 2 -MemoryStartupBytes %[8]dGB -VHDPath %[1]s -SwitchName %[9]s | Out-Null
-Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
+Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown -Notes %[11]s
 Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
 Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
 Start-VM -Name %[7]s`,
 		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
-		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores)
+		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.notes()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
@@ -261,9 +303,10 @@ Start-VM -Name %[1]s`, quote(v.Name))
 	return nil
 }
 
-// Recreate removes the VM and its disks and creates it again with userData and settings: the runs'
-// work is pushed or in sandboxes Symphony recorded as lost.
-func (v *VM) Recreate(ctx context.Context, userData string, settings Settings) error {
+// Recreate removes the VM and its disks and creates it again with userData and settings for owner:
+// the runs' work is pushed or in sandboxes Symphony recorded as lost. It replaces a VM made for
+// another enrolment as well.
+func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error {
 	script := fmt.Sprintf(`if (Get-VM -Name %[1]s -ErrorAction SilentlyContinue) {
   Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
   Remove-VM -Name %[1]s -Force
@@ -276,7 +319,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 	if err := v.EnsureNetwork(ctx); err != nil {
 		return err
 	}
-	return v.Create(ctx, userData, settings)
+	return v.Create(ctx, userData, settings, owner)
 }
 
 // Reconfigure gives the VM settings: it shuts the VM down, sets its cores and its memory, grows its

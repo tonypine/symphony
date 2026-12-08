@@ -59,8 +59,11 @@ func (r *seedRunner) Run(ctx context.Context, script string) (string, error) {
 
 func (f *fakeRunner) all() string { return strings.Join(f.scripts, "\n---\n") }
 
-// settings are what the machine gives the VM in these tests.
-var settings = Settings{CPUCores: 6, MemoryGB: 16, DiskGB: 100}
+// settings are what the machine gives the VM in these tests, and owner the enrolment it is made for.
+var (
+	settings = Settings{CPUCores: 6, MemoryGB: 16, DiskGB: 100}
+	owner    = Owner{MachineID: "hst_machine", HostID: "hst_vm"}
+)
 
 func testVM(t *testing.T, run Runner) (*VM, *int) {
 	t.Helper()
@@ -149,14 +152,14 @@ func TestEnsureAutoStart(t *testing.T) {
 }
 
 func TestInspect(t *testing.T) {
-	answer := `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true,"cpu_cores":4,"memory_gb":8,"disk_gb":100}`
+	answer := `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true,"cpu_cores":4,"memory_gb":8,"disk_gb":100,"notes":"symphony-machine=hst_machine symphony-host=hst_vm"}`
 	run := &fakeRunner{answers: map[string]string{"Get-VM": answer + "\r\n"}}
 	vm, _ := testVM(t, run)
 	state, err := vm.Inspect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, CPUCores: 4, MemoryGB: 8, DiskGB: 100, Owner: owner}) {
 		t.Fatalf("state = %+v", state)
 	}
 	if state.Settings() != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
@@ -165,6 +168,7 @@ func TestInspect(t *testing.T) {
 	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") ||
 		!strings.Contains(run.scripts[0], "cpu_cores = $vm.ProcessorCount") ||
 		!strings.Contains(run.scripts[0], "memory_gb = [int]($vm.MemoryStartup / 1GB)") ||
+		!strings.Contains(run.scripts[0], `notes = "$($vm.Notes)"`) ||
 		!strings.Contains(run.scripts[0], "Get-VHD -Path '"+filepath.Join(vm.Dir, vm.Name+".vhdx")+"'") {
 		t.Fatalf("script = %s", run.scripts[0])
 	}
@@ -188,14 +192,35 @@ func TestInspect(t *testing.T) {
 	}
 }
 
+// A VM's notes name the enrolment it was made for; notes that name none (a VM made by hand, or
+// before owners were written) are no one's.
+func TestTheVMsNotesNameItsOwner(t *testing.T) {
+	for notes, want := range map[string]Owner{
+		owner.notes():              owner,
+		"":                         {},
+		"made by hand for a test":  {},
+		"symphony-machine=hst_old": {MachineID: "hst_old"},
+		"symphony-host=hst_vm\r\nsymphony-machine=hst_machine": owner,
+	} {
+		if got := ParseOwner(notes); got != want {
+			t.Fatalf("ParseOwner(%q) = %+v, want %+v", notes, got, want)
+		}
+	}
+	// A VM without notes is no one's.
+	vm, _ := testVM(t, &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":true,"state":"Running","notes":""}`}})
+	if state, err := vm.Inspect(context.Background()); err != nil || state.Owner != (Owner{}) {
+		t.Fatalf("state = %+v, %v", state, err)
+	}
+}
+
 func TestCreate(t *testing.T) {
 	run := &seedRunner{}
 	vm, fetched := testVM(t, run)
 	run.dir = vm.Dir
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err != nil {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err != nil {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if *fetched != 1 {
@@ -212,6 +237,7 @@ func TestCreate(t *testing.T) {
 		"New-VM -Name 'symphony-host' -Generation 2 -MemoryStartupBytes 16GB",
 		"-SwitchName 'Symphony host'",
 		"-ProcessorCount 6 -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start",
+		"-AutomaticStopAction ShutDown -Notes 'symphony-machine=hst_machine symphony-host=hst_vm'",
 		"-SecureBootTemplate MicrosoftUEFICertificateAuthority",
 		"Start-VM -Name 'symphony-host'",
 	} {
@@ -239,7 +265,7 @@ func TestCreate(t *testing.T) {
 func TestAFailedScriptAbortsItsStep(t *testing.T) {
 	run := &fakeRunner{fail: "New-VM"}
 	vm, _ := testVM(t, run)
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(run.scripts) != 1 {
@@ -251,7 +277,7 @@ func TestAFailedScriptAbortsItsStep(t *testing.T) {
 
 	run = &fakeRunner{fail: "Remove-VM"}
 	vm, _ = testVM(t, run)
-	if err := vm.Recreate(context.Background(), "x", settings); err == nil || len(run.scripts) != 1 {
+	if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil || len(run.scripts) != 1 {
 		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
 	}
 }
@@ -308,18 +334,18 @@ func TestRemoveSeedDetachesAndDeletesTheSeedDisk(t *testing.T) {
 
 func TestCreateReportsWhatFails(t *testing.T) {
 	vm, _ := testVM(t, &fakeRunner{fail: "New-VM"})
-	if err := vm.Create(context.Background(), "x", settings); err == nil {
+	if err := vm.Create(context.Background(), "x", settings, owner); err == nil {
 		t.Fatal("a refused New-VM is an error")
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Fetch = func(context.Context, Image, string) error { return errors.New("offline") }
-	if err := vm.Create(context.Background(), "x", settings); err == nil || !strings.Contains(err.Error(), "offline") {
+	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("err = %v", err)
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Dir = filepath.Join(vm.Dir, "file")
 	os.WriteFile(vm.Dir, nil, 0o600)
-	if err := vm.Create(context.Background(), "x", settings); err == nil {
+	if err := vm.Create(context.Background(), "x", settings, owner); err == nil {
 		t.Fatal("a folder that cannot be made is an error")
 	}
 }
@@ -342,7 +368,7 @@ func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
 	vm, _ := testVM(t, run)
-	if err := vm.Recreate(context.Background(), "#cloud-config\n", settings); err != nil {
+	if err := vm.Recreate(context.Background(), "#cloud-config\n", settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if len(run.scripts) != 3 {
@@ -351,13 +377,13 @@ func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 	if !strings.Contains(run.scripts[0], "Remove-VM -Name 'symphony-host' -Force") || !strings.Contains(run.scripts[0], "symphony-host.vhdx") {
 		t.Fatalf("remove = %s", run.scripts[0])
 	}
-	if !strings.Contains(run.scripts[2], "New-VM") {
+	if !strings.Contains(run.scripts[2], "New-VM") || !strings.Contains(run.scripts[2], "-Notes 'symphony-machine=hst_machine symphony-host=hst_vm'") {
 		t.Fatalf("create = %s", run.scripts[2])
 	}
 
 	for _, fail := range []string{"Remove-VM", "Get-VMSwitch"} {
 		vm, _ = testVM(t, &fakeRunner{fail: fail})
-		if err := vm.Recreate(context.Background(), "x", settings); err == nil {
+		if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil {
 			t.Fatalf("a refused %s is an error", fail)
 		}
 	}
