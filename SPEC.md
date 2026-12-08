@@ -2360,7 +2360,19 @@ gave without a cause keeps its own words beside the fault's. A run
 whose agent turn a provider's usage limit ended, or whose agent could not reach or sign in to the
 model API, carries it in `run.finished` as `usage_limit` and is held exactly as on the Mac
 (Section 8.4.1): no verdict, no report, the ticket's state untouched, never a block and never a
-blocked attempt. The QA report lists the gaps under `### Gaps (not failures)`.
+blocked attempt. The QA report lists the gaps under `### Gaps (not failures)`. The pass's prompt
+ends with the products it drives: each product with an app environment, the UI adapter that drives
+it (its `ui.adapter`, else its platform's default), the tools that adapter declares `limited` or
+`unsupported` in its `capabilities.json` with the limit or reason, and its catalog, if any, listed
+with `ui_catalog_list` and opened with `ui_open` `{component, state}`.
+
+The epic review's pass goes to a host the same way when the products have an app environment
+(`QaPass.review_epic/3`): at the head of the base branch, which Symphony's clone keeps, with the
+epic review's prompt. Its run's end is not applied as a ticket's QA verdict: it is handed back to
+the epic review that waits on it, which judges it as a pass on the Mac (verdict, gaps, evidence, a
+host fault as the block's cause), and recorded as decided. A run that could not start or did not
+end as a pass is the review's error: no verdict is recorded and the epic stays in `Epic Review`
+to run again; a usage limit is held as on the Mac.
 
 Fields:
 
