@@ -6,9 +6,10 @@
 // with the adapter. The grants they need are checked first: one missing is an environment_fault
 // naming it, never a hang.
 import { execFile, spawn } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { closeSync, openSync } from "node:fs";
+import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
 // Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
@@ -94,6 +95,42 @@ export async function xctestrun(root = WDA_ROOT) {
   return join(products, found);
 }
 
+// The prebuilt test run with the runner's environment set to listen on host:port, written to
+// folder. The prebuilt file holds USE_PORT and USE_HOST empty (they were expanded from the build's
+// environment), and xcodebuild hands the runner only the file's environment, not its own: without
+// this, WebDriverAgentMac listens on its default port 10100, never on the port the adapter waits on.
+// __TESTROOT__ (the file's own folder) becomes the prebuilt products' folder, so the copy runs from
+// anywhere.
+export async function testRunOnPort({ testRun, host, port, folder, runTool = run }) {
+  const products = dirname(testRun);
+  const plan = JSON.parse(await runTool("/usr/bin/plutil", ["-convert", "json", "-o", "-", testRun]));
+  const rooted = (value) =>
+    typeof value === "string"
+      ? value.replaceAll("__TESTROOT__", products)
+      : Array.isArray(value)
+        ? value.map(rooted)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, rooted(each)]))
+          : value;
+  const planned = rooted(plan);
+  for (const [name, target] of Object.entries(planned)) {
+    if (name === "__xctestrun_metadata__" || !target || typeof target !== "object") continue;
+    target.EnvironmentVariables = { ...target.EnvironmentVariables, USE_PORT: String(port), USE_HOST: host };
+  }
+  const json = join(folder, `${basename(testRun)}.json`);
+  const copy = join(folder, basename(testRun));
+  await writeFile(json, JSON.stringify(planned));
+  await runTool("/usr/bin/plutil", ["-convert", "xml1", "-o", copy, json]);
+  return copy;
+}
+
+// A log of where `start` got to, one timestamped line per stage, in folder/stage.log; the
+// conformance suite prints its last lines when a start times out.
+export function stageLog(folder) {
+  const file = join(folder, "stage.log");
+  return (line) => appendFile(file, `${new Date().toISOString()} ${line}\n`).catch(() => {});
+}
+
 async function answers(url) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
@@ -113,35 +150,53 @@ async function waitFor(url, child, what, timeoutMs) {
   throw new AdapterError("environment_fault", `${what} did not answer within ${timeoutMs / 1000} s`);
 }
 
-// A child the adapter owns: stdout never reaches the protocol's stream.
-function child(file, args, env) {
-  return spawn(file, args, { env, stdio: ["ignore", "ignore", "ignore"] });
+// A child the adapter owns: its output goes to the file log (appended), never to the protocol's
+// stream.
+function child(file, args, env, log) {
+  const output = openSync(log, "a");
+  try {
+    return spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
 }
 
 // Starts WebDriverAgentMac and the Appium server, and answers where Appium listens, where
-// WebDriverAgentMac listens, and how to stop both.
-export async function startServers({ folder, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
+// WebDriverAgentMac listens, and how to stop both. Their output, the test run they were given and
+// xcodebuild's result bundle are kept in logs.
+export async function startServers({ folder, logs, stage = () => {}, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
+  stage("servers: checking Automation Mode");
   await checkAutomationMode();
   const testRun = await xctestrun(wdaRoot);
   const wdaPort = await freePort();
-  const wda = child("/usr/bin/xcodebuild", ["test-without-building", "-xctestrun", testRun, "-destination", "platform=macOS"], {
-    ...process.env,
-    USE_PORT: String(wdaPort),
-    USE_HOST: "127.0.0.1",
-  });
+  const startedAt = Date.now();
+  const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs });
+  const results = join(logs, `wda-${startedAt}.xcresult`);
+  stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
+  const wda = child(
+    "/usr/bin/xcodebuild",
+    ["test-without-building", "-xctestrun", planned, "-destination", "platform=macOS", "-resultBundlePath", results],
+    process.env,
+    join(logs, "xcodebuild.log"),
+  );
   const children = [wda];
   const stop = () => children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
   try {
     await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
+    stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
     const appiumPort = await freePort();
-    const appium = child(process.execPath, [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "error"], {
-      ...process.env,
-      APPIUM_HOME: folder,
-    });
+    const appium = child(
+      process.execPath,
+      [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "info", "--log-no-colors"],
+      { ...process.env, APPIUM_HOME: folder },
+      join(logs, "appium.log"),
+    );
     children.push(appium);
     await waitFor(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
+    stage(`servers: the Appium server answered on 127.0.0.1:${appiumPort} after ${Date.now() - startedAt} ms`);
     return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };
   } catch (error) {
+    stage(`servers: failed: ${error?.detail ?? error?.message ?? error}`);
     stop();
     throw error;
   }

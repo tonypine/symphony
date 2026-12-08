@@ -51,7 +51,7 @@ export function reportElements(report, generation) {
   });
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs = ACTION_TIMEOUT_MS, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   let pid = null;
@@ -281,7 +281,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       await endSession();
       target = appTarget;
       dark = false;
+      stage(`start ${target.bundle_id}: waiting for the servers`);
       const { appiumPort, wdaUrl } = await servers.get();
+      stage(`start ${target.bundle_id}: requesting a Mac2 session`);
       reportRoot = target.environment?.[REPORT_ROOT] ?? (await mkdtemp(join(tmpdir(), "macos-appium-report-")));
       let session;
       try {
@@ -302,7 +304,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
           },
         });
       } catch (error) {
-        throw new AdapterError("environment_fault", `the Mac2 session did not start: ${String(error?.message ?? error).trim()}`);
+        const detail = `the Mac2 session did not start: ${String(error?.message ?? error).trim()}`;
+        stage(`start ${target.bundle_id}: ${detail}`);
+        throw new AdapterError("environment_fault", detail);
       }
       if (stops !== stopsBefore) {
         await Promise.race([session.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
@@ -312,6 +316,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       await findPid();
       await checkAccessibility();
       newView();
+      stage(`start ${target.bundle_id}: running as pid ${pid}`);
       return { state: "running" };
     },
 

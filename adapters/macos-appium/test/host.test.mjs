@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appPid, checkAutomationMode, checkScreenCapture, freePort, grants, processName, startedEarly, xctestrun } from "../lib/host.mjs";
+import { appPid, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -90,4 +90,35 @@ test("Screen Recording not granted, or not known, is an environment_fault naming
       return true;
     });
   }
+});
+
+// The prebuilt file's runner environment holds USE_PORT and USE_HOST empty, and xcodebuild hands the
+// runner only that environment: the port reaches WebDriverAgentMac through the file or not at all.
+test("WebDriverAgentMac's test run listens where the adapter waits, from the prebuilt products", async () => {
+  const products = await mkdtemp(join(tmpdir(), "wda-products-"));
+  const testRun = join(products, "WebDriverAgentRunner_macosx27.0-arm64.xctestrun");
+  await copyFile(new URL("./fixtures/WebDriverAgentRunner_macosx27.0-arm64.xctestrun", import.meta.url), testRun);
+  const logs = await mkdtemp(join(tmpdir(), "wda-logs-"));
+
+  const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: 54321, folder: logs });
+
+  assert.equal(planned, join(logs, "WebDriverAgentRunner_macosx27.0-arm64.xctestrun"));
+  const plan = JSON.parse(await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", planned]));
+  const runner = plan.WebDriverAgentRunner;
+  assert.equal(runner.EnvironmentVariables.USE_PORT, "54321");
+  assert.equal(runner.EnvironmentVariables.USE_HOST, "127.0.0.1");
+  assert.equal(runner.TestHostPath, join(products, "Debug", "WebDriverAgentRunner-Runner.app"));
+  assert.ok(!JSON.stringify(plan).includes("__TESTROOT__"), "every __TESTROOT__ names the prebuilt products");
+  assert.equal(runner.TestBundlePath, "__TESTHOST__/Contents/PlugIns/WebDriverAgentRunner.xctest");
+  assert.deepEqual(plan.__xctestrun_metadata__, { ContainerInfo: { ContainerName: "WebDriverAgentMac", SchemeName: "WebDriverAgentRunner" }, FormatVersion: 1 });
+});
+
+test("the stage log keeps one timestamped line per stage", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "stage-"));
+  const stage = stageLog(folder);
+  await stage("servers: checking Automation Mode");
+  await stage("start com.example: waiting for the servers");
+  const lines = (await readFile(join(folder, "stage.log"), "utf8")).trim().split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^\d{4}-\d\d-\d\dT[\d:.]+Z start com\.example: waiting for the servers$/);
 });

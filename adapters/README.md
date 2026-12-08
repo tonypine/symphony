@@ -81,7 +81,11 @@ adapter is done when the whole suite passes.
 provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
 `/opt/symphony/wda-mac/<version>` signed with the host's own certificate, Automation Mode without a
 password, the Accessibility and Screen Recording grants), on
-the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
+the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps). The adapter keeps its
+logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `stage.log` (where `start` got to),
+`xcodebuild.log` and WebDriverAgentMac's result bundle (the runner's own output), `appium.log`, and
+the test run it gave WebDriverAgentMac, with the port it listens on. A `start` that times out in
+the suite prints their last lines; CI uploads them when the job fails.
 
 `android-appium`'s fixture is a small app built without Gradle
 (`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,

@@ -1,7 +1,7 @@
 // macos-appium: the UI driver protocol (priv/ui_driver/protocol.schema.json) on stdin and stdout,
 // driving a macOS app through an Appium server and its Mac2 driver, with WebdriverIO. Pictures and
 // reports go under $UI_EVIDENCE_DIR.
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,10 +25,16 @@ if (!evidenceDirectory) {
   process.exit(2);
 }
 
+// The adapter's own logs (stage.log, xcodebuild.log, appium.log, WebDriverAgentMac's result
+// bundle), one folder per adapter process, under the evidence directory.
+mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
+const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
+const stage = host.stageLog(logs);
+
 await serve({
   input: process.stdin,
   output: process.stdout,
   identity: { adapter: capabilities.adapter, version: `${ownVersion} (appium ${appiumVersion}, mac2 ${mac2Version})`, capabilities },
-  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder })), remote, evidenceDirectory, host }),
+  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage }),
 });
 process.exit(0);
