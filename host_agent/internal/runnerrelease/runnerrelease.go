@@ -1,9 +1,10 @@
 // Package runnerrelease is a host's cache of the runner release, the same on every host kind: a
 // run's runner is the release of the runner tree its spec names (SymphonyElixir.BuildInfo
 // .runner_tree), which the agent downloads from Symphony over the agent channel
-// (GET /agent/runner/<tree>/<platform>, with its own credential), checks against the SHA-256
-// run.start carries for its platform, and unpacks once per tree into <Root>/<tree>, root's and
-// readable by all. A Linux host's sandboxes mount Root read-only, a macOS host's read it under
+// (GET /agent/runner/<tree>/<platform>, with its own credential) for the platform the host reports,
+// checks against the SHA-256 run.start carries for that platform, and unpacks once per tree into
+// <Root>/<tree>, root's and readable by all, with the digest it was checked against beside it
+// (<tree>/.sha256). A Linux host's sandboxes mount Root read-only, a macOS host's read it under
 // their profile: the runner starts from <tree>/bin/symphony_runner. Prune drops the trees no
 // sandbox's latest run names.
 package runnerrelease
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,25 +30,27 @@ import (
 // Executable is the runner's command in a release, from the release's root.
 const Executable = "bin/symphony_runner"
 
-// maxReleaseBytes bounds a release's unpacked files: ERTS and Symphony's code, nothing else.
-const maxReleaseBytes = 1 << 30
+// digestRecord is the file of a release that holds the SHA-256 its tarball was checked against.
+const digestRecord = ".sha256"
 
-// Download writes the tarball of runner tree for platform into into: the agent channel's
+// maxReleaseBytes bounds a release's unpacked files: ERTS and Symphony's code, nothing else.
+var maxReleaseBytes int64 = 1 << 30
+
+// Download writes the tarball of runner tree for platform to out: the agent channel's
 // GET /agent/runner/<tree>/<platform> (channel.Client.Runner).
-type Download func(ctx context.Context, tree, platform string, into io.Writer) error
+type Download func(ctx context.Context, tree, platform string, out io.Writer) error
 
 // Cache holds the runner releases of a host, one folder per tree.
 type Cache struct {
 	// Root holds a folder per tree.
 	Root string
-	// Platform is the host's, as Symphony names its tarballs (Platform()); empty is this host's.
-	Platform string
 
 	mu sync.Mutex
 }
 
-// Platform is this host's platform as Symphony names a runner tarball: linux-amd64, linux-arm64,
-// darwin-arm64.
+// Platform is the platform of the agent's own binary as Symphony names a runner tarball:
+// linux-amd64, linux-arm64, darwin-arm64. A driver that knows better reports its sandboxes' own
+// (a Docker host's is its daemon's architecture).
 func Platform() string { return runtime.GOOS + "-" + runtime.GOARCH }
 
 var treeName = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -59,33 +63,26 @@ func CheckTree(tree string) error {
 	return nil
 }
 
-func (c *Cache) platform() string {
-	if c.Platform != "" {
-		return c.Platform
-	}
-	return Platform()
-}
-
 // Folder is the release of tree in the cache.
 func (c *Cache) Folder(tree string) string { return filepath.Join(c.Root, tree) }
 
-// Fetch answers the release of tree in the cache, downloading it with download and unpacking it
-// when it is not there. The tarball must match digests' SHA-256 for the host's platform: one
-// Symphony gave none for, or one that does not match, is refused and nothing is kept.
-func (c *Cache) Fetch(ctx context.Context, tree string, digests map[string]string, download Download) (string, error) {
+// Fetch answers the release of tree for platform in the cache. A release there that was checked
+// against digest, and holds its executable, is kept; any other (another digest, none recorded, a
+// folder left without the runner) is fetched again and replaced. The tarball must match digest,
+// its SHA-256: one that does not is refused and nothing is kept.
+func (c *Cache) Fetch(ctx context.Context, tree, platform, digest string, download Download) (string, error) {
 	if err := CheckTree(tree); err != nil {
 		return "", err
+	}
+	want := strings.ToLower(digest)
+	if want == "" {
+		return "", fmt.Errorf("Symphony gave no digest of runner %s for %s", tree, platform)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	folder := c.Folder(tree)
-	if _, err := os.Stat(filepath.Join(folder, Executable)); err == nil {
+	if c.holds(folder, want) {
 		return folder, nil
-	}
-	platform := c.platform()
-	want := strings.ToLower(digests[platform])
-	if want == "" {
-		return "", fmt.Errorf("Symphony gave no digest of runner %s for %s", tree, platform)
 	}
 	if download == nil {
 		return "", errors.New("no way to download the runner")
@@ -116,19 +113,52 @@ func (c *Cache) Fetch(ctx context.Context, tree string, digests map[string]strin
 	if err := os.RemoveAll(partial); err != nil {
 		return "", err
 	}
-	if err := unpack(tarball, partial); err != nil {
+	if err := c.settle(tarball, partial, tree, want); err != nil {
 		os.RemoveAll(partial)
-		return "", fmt.Errorf("unpacking runner %s: %w", tree, err)
+		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(partial, Executable)); err != nil {
-		os.RemoveAll(partial)
-		return "", fmt.Errorf("runner %s holds no %s", tree, Executable)
-	}
-	if err := os.Rename(partial, folder); err != nil {
+	if err := replace(folder, partial); err != nil {
 		os.RemoveAll(partial)
 		return "", err
 	}
 	return folder, nil
+}
+
+// holds says whether folder is a release checked against digest that still has its executable.
+func (c *Cache) holds(folder, digest string) bool {
+	if _, err := os.Stat(filepath.Join(folder, Executable)); err != nil {
+		return false
+	}
+	recorded, err := os.ReadFile(filepath.Join(folder, digestRecord))
+	return err == nil && strings.TrimSpace(string(recorded)) == digest
+}
+
+// settle unpacks the tarball into partial and records digest in it: a release that holds no
+// runner is refused.
+func (c *Cache) settle(tarball io.Reader, partial, tree, digest string) error {
+	if err := unpack(tarball, partial); err != nil {
+		return fmt.Errorf("unpacking runner %s: %w", tree, err)
+	}
+	if _, err := os.Stat(filepath.Join(partial, Executable)); err != nil {
+		return fmt.Errorf("runner %s holds no %s", tree, Executable)
+	}
+	return writeFile(filepath.Join(partial, digestRecord), strings.NewReader(digest+"\n"), 0o644)
+}
+
+// replace puts partial in folder's place: a folder already there (a release fetched for another
+// digest, or left without its runner) is moved aside first, then removed.
+func replace(folder, partial string) error {
+	if _, err := os.Lstat(folder); err == nil {
+		stale := folder + ".stale"
+		if err := os.RemoveAll(stale); err != nil {
+			return err
+		}
+		if err := os.Rename(folder, stale); err != nil {
+			return err
+		}
+		defer os.RemoveAll(stale)
+	}
+	return os.Rename(partial, folder)
 }
 
 // Prune removes from the cache every tree not in keep, and what an interrupted fetch left.
@@ -156,7 +186,9 @@ func (c *Cache) Prune(keep []string) error {
 }
 
 // unpack unpacks a gzipped tarball into folder: folders, files and links that stay inside it,
-// nothing else. Files are root's, readable by all, executable by all when the tarball's were.
+// nothing else. A symbolic link must resolve inside it once every entry is unpacked, its chain of
+// links followed: one that leads out, or nowhere, is refused. Files are root's, readable by all,
+// executable by all when the tarball's were; folders are open to all.
 func unpack(tarball io.Reader, folder string) error {
 	unzipped, err := gzip.NewReader(tarball)
 	if err != nil {
@@ -174,7 +206,7 @@ func unpack(tarball io.Reader, folder string) error {
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return settleTree(folder)
 		}
 		if err != nil {
 			return err
@@ -228,6 +260,27 @@ func unpack(tarball io.Reader, folder string) error {
 			return fmt.Errorf("%s is neither a folder, a file nor a link", relative)
 		}
 	}
+}
+
+// settleTree opens every folder under folder to all, whatever the umask took off, and refuses a
+// symbolic link that does not resolve inside folder.
+func settleTree(folder string) error {
+	return filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			return os.Chmod(path, 0o755)
+		case entry.Type()&fs.ModeSymlink != 0:
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil || !within(folder, resolved) {
+				relative, _ := filepath.Rel(folder, path)
+				return fmt.Errorf("%s links outside the release", relative)
+			}
+		}
+		return nil
+	})
 }
 
 func within(folder, path string) bool {

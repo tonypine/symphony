@@ -60,6 +60,9 @@ type Runs struct {
 	// fetches a release from Symphony into it.
 	Runners        *runnerrelease.Cache
 	DownloadRunner runnerrelease.Download
+	// PullCredential fetches from Symphony the credential of the pull a run's image needs, when
+	// the host does not hold it (a driver that pulls images: sandbox.ImagePuller).
+	PullCredential PullCredentialSource
 	Secret         RunSecretSource
 	Dir            string
 	Log            *log.Logger
@@ -80,15 +83,20 @@ type Runs struct {
 	starting map[string]bool
 }
 
+// PullCredentialSource is the credential of the pull run runID's image needs, which Symphony
+// hands over for that run only (channel.Client.ImagePullCredential).
+type PullCredentialSource func(ctx context.Context, runID string) (sandbox.RegistryCredential, error)
+
 // startCommand is what run.start carries beside its type: the run spec as Symphony built it, the
-// run's token, and the runner: its tree and the SHA-256 of its tarball for each platform of the
-// host's kind.
+// run's token, and the runner: its tree, the platform the host reported, and the SHA-256 of that
+// platform's tarball.
 type startCommand struct {
 	Spec     json.RawMessage `json:"spec"`
 	RunToken string          `json:"run_token"`
 	Runner   struct {
-		Tree   string            `json:"tree"`
-		SHA256 map[string]string `json:"sha256"`
+		Tree     string `json:"tree"`
+		Platform string `json:"platform"`
+		SHA256   string `json:"sha256"`
 	} `json:"runner"`
 }
 
@@ -180,7 +188,17 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if r.Runners == nil {
 		return errors.New("this host has no runner cache")
 	}
-	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, fields.Runner.SHA256, r.DownloadRunner); err != nil {
+	platform, err := HostPlatform(ctx, r.Sandboxes)
+	if err != nil {
+		return err
+	}
+	if fields.Runner.Platform != platform {
+		return fmt.Errorf("run.start for run %s carries the runner for %q, this host runs %s", spec.RunID, fields.Runner.Platform, platform)
+	}
+	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, platform, fields.Runner.SHA256, r.DownloadRunner); err != nil {
+		return err
+	}
+	if err := r.pullImage(ctx, spec); err != nil {
 		return err
 	}
 	env := map[string]string{runTokenVariable: fields.RunToken}
@@ -207,6 +225,36 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
 	r.prune(ctx)
 	return nil
+}
+
+// HostPlatform is the platform of the host's sandboxes, as Symphony names a runner tarball: the
+// driver's own (sandbox.PlatformReporter), else the agent binary's.
+func HostPlatform(ctx context.Context, driver sandbox.Driver) (string, error) {
+	if reporter, ok := driver.(sandbox.PlatformReporter); ok {
+		return reporter.Platform(ctx)
+	}
+	return runnerrelease.Platform(), nil
+}
+
+// pullImage pulls the run's image when the host's driver pulls images and the host does not hold
+// it, with the credential Symphony hands over for this run; an image held needs none.
+func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
+	puller, ok := r.Sandboxes.(sandbox.ImagePuller)
+	if !ok {
+		return nil
+	}
+	held, err := puller.HasImage(ctx, spec.Image)
+	if err != nil || held {
+		return err
+	}
+	if r.PullCredential == nil {
+		return errors.New("no way to fetch the image pull credential")
+	}
+	credential, err := r.PullCredential(ctx, spec.RunID)
+	if err != nil {
+		return fmt.Errorf("the image pull credential: %w", err)
+	}
+	return puller.PullImage(ctx, spec.Image, credential)
 }
 
 // prune drops the runner trees and the run images no sandbox's latest run names: the one just

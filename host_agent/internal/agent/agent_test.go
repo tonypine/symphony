@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -381,7 +382,7 @@ func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 }
 
 var twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\",\"run_token\":\"rt\",\"spec\":" + runSpec +
-	",\"runner\":{\"tree\":\"" + runnerTree + "\",\"sha256\":{\"" + testPlatform + "\":\"" + strings.Repeat("0", 64) + "\"}}}\n\n" +
+	",\"runner\":{\"tree\":\"" + runnerTree + "\",\"platform\":\"" + testPlatform + "\",\"sha256\":\"" + strings.Repeat("0", 64) + "\"}}\n\n" +
 	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\",\"answer\":{\"text\":\"yes\"}}\n\n"
 
 func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCapacity(t *testing.T) {
@@ -407,7 +408,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 		fake.mu.Unlock()
 		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 {
 			// 4 CPUs and 8 GB: two slots, one held by the ticket.
-			if last.Capacity.SlotsTotal != 2 || last.Capacity.HostKind != "linux" {
+			if last.Capacity.SlotsTotal != 2 || last.Capacity.HostKind != "linux" || last.Capacity.Platform != testPlatform || !reflect.DeepEqual(last.Capacity.RunImages, []string{"run:abc"}) {
 				t.Fatalf("capacity %+v", last.Capacity)
 			}
 			break
@@ -447,12 +448,16 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 // cachedRunner is a runner cache that holds the release of runnerTree already: no download.
 func cachedRunner(t *testing.T) *runnerrelease.Cache {
 	t.Helper()
-	cache := &runnerrelease.Cache{Root: filepath.Join(t.TempDir(), "runners"), Platform: testPlatform}
+	cache := &runnerrelease.Cache{Root: filepath.Join(t.TempDir(), "runners")}
 	executable := filepath.Join(cache.Folder(runnerTree), runnerrelease.Executable)
 	if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The digest twoCommands' run.start carries.
+	if err := os.WriteFile(filepath.Join(cache.Folder(runnerTree), ".sha256"), []byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return cache

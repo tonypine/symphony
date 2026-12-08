@@ -29,7 +29,7 @@ import (
 // exists, and the sandbox has no bash while $FAKE_DOCKER_STATE/no-bash does; a `run -d` fails
 // while $FAKE_RUN_FAILS is set, the `rm` of a service while $FAKE_SERVICE_RM_FAILS is, the next
 // probe fails as docker does for a restarting sandbox once $FAKE_DOCKER_STATE/probe-restarting
-// exists, and `update` is only recorded. An image is held once pulled; the
+// exists, and `update` is only recorded. An image is held once pulled (image-<name, / as _>); the
 // pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
 // `image ls` lists $FAKE_DOCKER_STATE/images, `ps -a` the images in used-images, and `image rm`
 // is only recorded.
@@ -43,10 +43,12 @@ case "$1 $2" in
   status=$(cat "$state/container-$last")
   health=""
   [ -f "$state/health-$last" ] && health=$(printf ',"Health":{"Status":"%s"}' "$(cat "$state/health-$last")")
-  printf '[{"State":{"Status":"%s"%s},"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$last"
+  mounts='{"Destination":"/opt/symphony/runners"}'
+  [ -f "$state/no-runners-mount-$last" ] && mounts=''
+  printf '[{"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
-  [ -f "$state/image-$last" ] || { echo "Error: No such image: $last" >&2; exit 1; }
+  [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
   exit 0 ;;
 "image ls") [ -f "$state/images" ] && cat "$state/images"; exit 0 ;;
 "image rm") exit 0 ;;
@@ -82,10 +84,20 @@ run)
   echo "${FAKE_SERVICE_STATUS:-running}" > "$state/container-$name"
   [ -n "$FAKE_SERVICE_HEALTH" ] && echo "$FAKE_SERVICE_HEALTH" > "$state/health-$name"
   exit 0 ;;
+version) [ -n "$FAKE_DAEMON_ARCH" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo "$FAKE_DAEMON_ARCH"; exit 0 ;;
+login)
+  # A login keeps its Docker config folder, its mode, and what came on stdin; it writes its auth there.
+  [ -n "$FAKE_LOGIN_FAILS" ] && { echo "Error response from daemon: unauthorized" >&2; exit 1; }
+  echo "$DOCKER_CONFIG" > "$state/login-config"
+  stat -f %Lp "$DOCKER_CONFIG" > "$state/login-mode" 2>/dev/null || stat -c %a "$DOCKER_CONFIG" > "$state/login-mode"
+  cat > "$state/login-stdin"
+  echo '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
+  exit 0 ;;
 pull)
+  [ -n "$DOCKER_CONFIG" ] && [ -f "$DOCKER_CONFIG/config.json" ] && echo "$DOCKER_CONFIG" > "$state/pull-config"
   [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
   [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
-  touch "$state/image-$last"; exit 0 ;;
+  touch "$state/image-$(echo "$last" | tr / _)"; exit 0 ;;
 ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
 update) exit 0 ;;
 exec)
@@ -250,6 +262,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"--pull never ",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
 	} {
 		if !strings.Contains(create+" ", want) {
@@ -284,6 +297,19 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 	}
 	if f.proxy.Allows("172.30.0.3", "api.anthropic.com:443") {
 		t.Error("another source is allowed")
+	}
+}
+
+func TestCreateDeclinesASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "no-runners-mount-symphony-sbx-formbricks-SY-1"), nil, 0o644)
+	_, err := f.driver.Create(ctx, parsedSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "made before the runner cache was mounted") {
+		t.Fatalf("err %v", err)
 	}
 }
 

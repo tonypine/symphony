@@ -110,10 +110,15 @@ type Machine struct {
 // Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
 // runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by; and what
 // its sandboxes offer a run beyond their kind (Capabilities: a runtime and its version, such as
-// node: "24", or a permission granted), which places the runs that require it.
+// node: "24", or a permission granted), which places the runs that require it. Platform is what
+// its sandboxes run, as Symphony names a runner tarball (linux-arm64): Symphony sends that
+// platform's runner. RunImages are the run images a host that pulls its own holds: a run on one of
+// them needs no image pull credential.
 type Capacity struct {
 	HostKind     string            `json:"host_kind"`
+	Platform     string            `json:"platform,omitempty"`
 	SlotsTotal   int               `json:"slots_total"`
 	SlotsUsed    int               `json:"slots_used"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
+	RunImages    []string          `json:"run_images,omitempty"`
 }

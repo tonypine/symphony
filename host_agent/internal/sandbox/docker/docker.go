@@ -10,7 +10,9 @@
 // The run image holds base tools only (images/run/Dockerfile), never the runner: the agent's runner
 // cache (runnerrelease), a release per tree fetched from Symphony, is mounted read-only at
 // /opt/symphony/runners, so a container made for one run starts the runner of the next run's tree
-// too. The container's own process only keeps it up; each run's runner is started in it with
+// too. The run image is private: the host pulls it itself (images.go, with the credential Symphony
+// hands over for that pull) before it makes a container, which never pulls. The container's own
+// process only keeps it up; each run's runner is started in it with
 // `docker exec -d -e NAME …`, its tree's bin/ first on the PATH, the values in the docker client's
 // environment, so a credential is never in the container's config, on a command line or on disk.
 // PruneImages removes the run images no container uses.
@@ -59,10 +61,14 @@ type Driver struct {
 	// KVMDevice is the host's KVM device: when it opens, every sandbox is given it, for the run
 	// image's Android emulator (adapters.go, Capabilities).
 	KVMDevice string
-	// Arch is the host's architecture, which picks its run image (runtime.GOARCH when empty).
+	// Arch is the host's architecture, which picks its run image and its runner (the Docker
+	// daemon's, asked once, when empty; runtime.GOARCH for the Android emulator's offer).
 	Arch string
 	// Log gets why the host offers no Android emulator (kvmOffer), when that changes.
 	Log *log.Logger
+
+	platformMu sync.Mutex
+	platform   string
 
 	agentMu        sync.Mutex
 	androidReason  string
@@ -129,6 +135,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	reused := container != nil
+	if reused && !container.mounts(runnersDir) {
+		return box, fmt.Errorf("sandbox %s was made before the runner cache was mounted in sandboxes: remove it, and its next run makes it again", ticket)
+	}
 	proxyAddress, err := d.listen(ctx, ticket, container == nil)
 	if err != nil {
 		return box, err
@@ -307,7 +316,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args = append(args,
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
-		"--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
+		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
 	_, err := run(ctx, nil, nil, args...)
 	return err
 }
@@ -524,11 +533,24 @@ type containerState struct {
 	State struct {
 		Status string `json:"Status"`
 	} `json:"State"`
+	Mounts []struct {
+		Destination string `json:"Destination"`
+	} `json:"Mounts"`
 	NetworkSettings struct {
 		Networks map[string]struct {
 			IPAddress string `json:"IPAddress"`
 		} `json:"Networks"`
 	} `json:"NetworkSettings"`
+}
+
+// mounts says whether the container has a mount at destination.
+func (c containerState) mounts(destination string) bool {
+	for _, mount := range c.Mounts {
+		if mount.Destination == destination {
+			return true
+		}
+	}
+	return false
 }
 
 func (c containerState) address(network string) string {

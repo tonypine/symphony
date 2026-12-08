@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -91,12 +92,12 @@ func serving(data []byte, calls *int) Download {
 }
 
 func TestFetchUnpacksTheReleaseOnceAndKeepsItReadableByAll(t *testing.T) {
-	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners"), Platform: platform}
+	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
 	data := release(t)
 	calls := 0
-	digests := map[string]string{platform: strings.ToUpper(digest(data)), "linux-arm64": "other"}
+	sum := strings.ToUpper(digest(data))
 
-	folder, err := cache.Fetch(context.Background(), tree, digests, serving(data, &calls))
+	folder, err := cache.Fetch(context.Background(), tree, platform, sum, serving(data, &calls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestFetchUnpacksTheReleaseOnceAndKeepsItReadableByAll(t *testing.T) {
 		t.Fatalf("hard link %q %v", body, err)
 	}
 
-	again, err := cache.Fetch(context.Background(), tree, digests, serving(data, &calls))
+	again, err := cache.Fetch(context.Background(), tree, platform, sum, serving(data, &calls))
 	if err != nil || again != folder || calls != 1 {
 		t.Fatalf("second fetch %s %v, %d downloads", again, err, calls)
 	}
@@ -128,36 +129,180 @@ func TestFetchUnpacksTheReleaseOnceAndKeepsItReadableByAll(t *testing.T) {
 
 func TestFetchRefusesARunnerItCannotTrustAndKeepsNothing(t *testing.T) {
 	data := release(t)
+	escaping := func(entries ...entry) struct {
+		digest   string
+		download Download
+	} {
+		data := tarball(t, entries...)
+		return struct {
+			digest   string
+			download Download
+		}{digest(data), writing(data)}
+	}
 	for name, c := range map[string]struct {
 		tree     string
-		digests  map[string]string
+		digest   string
 		download Download
 		want     string
 	}{
-		"not a tree":      {tree: "../x", digests: map[string]string{platform: digest(data)}, want: "not a runner tree"},
-		"no digest":       {tree: tree, digests: map[string]string{"linux-arm64": digest(data)}, want: "no digest"},
-		"wrong digest":    {tree: tree, digests: map[string]string{platform: digest([]byte("other"))}, download: writing(data), want: "SHA-256"},
-		"no download":     {tree: tree, digests: map[string]string{platform: digest(data)}, want: "no way to download"},
-		"download fails":  {tree: tree, digests: map[string]string{platform: digest(data)}, download: func(context.Context, string, string, io.Writer) error { return errors.New("refused: 404") }, want: "refused: 404"},
-		"not a tarball":   {tree: tree, digests: map[string]string{platform: digest([]byte("plain"))}, download: writing([]byte("plain")), want: "unpacking"},
-		"no executable":   {tree: tree, digests: map[string]string{platform: digest(tarball(t, entry{name: "lib/a", kind: tar.TypeReg, body: "a"}))}, download: writing(tarball(t, entry{name: "lib/a", kind: tar.TypeReg, body: "a"})), want: "holds no"},
-		"escaping link":   {tree: tree, digests: map[string]string{platform: digest(tarball(t, entry{name: "bin/x", kind: tar.TypeSymlink, linkname: "../../etc"}))}, download: writing(tarball(t, entry{name: "bin/x", kind: tar.TypeSymlink, linkname: "../../etc"})), want: "outside"},
-		"absolute link":   {tree: tree, digests: map[string]string{platform: digest(tarball(t, entry{name: "x", kind: tar.TypeSymlink, linkname: "/etc"}))}, download: writing(tarball(t, entry{name: "x", kind: tar.TypeSymlink, linkname: "/etc"})), want: "outside"},
-		"hard link out":   {tree: tree, digests: map[string]string{platform: digest(tarball(t, entry{name: "x", kind: tar.TypeLink, linkname: "missing"}))}, download: writing(tarball(t, entry{name: "x", kind: tar.TypeLink, linkname: "missing"})), want: "outside"},
-		"a device":        {tree: tree, digests: map[string]string{platform: digest(tarball(t, entry{name: "dev", kind: tar.TypeChar}))}, download: writing(tarball(t, entry{name: "dev", kind: tar.TypeChar})), want: "neither"},
-		"a broken stream": {tree: tree, digests: map[string]string{platform: digest(release(t)[:40])}, download: writing(release(t)[:40]), want: "unpacking"},
+		"not a tree":      {tree: "../x", digest: digest(data), want: "not a runner tree"},
+		"no digest":       {tree: tree, want: "no digest"},
+		"wrong digest":    {tree: tree, digest: digest([]byte("other")), download: writing(data), want: "SHA-256"},
+		"no download":     {tree: tree, digest: digest(data), want: "no way to download"},
+		"download fails":  {tree: tree, digest: digest(data), download: func(context.Context, string, string, io.Writer) error { return errors.New("refused: 404") }, want: "refused: 404"},
+		"not a tarball":   {tree: tree, digest: digest([]byte("plain")), download: writing([]byte("plain")), want: "unpacking"},
+		"a broken stream": {tree: tree, digest: digest(release(t)[:40]), download: writing(release(t)[:40]), want: "unpacking"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cache := &Cache{Root: filepath.Join(t.TempDir(), "runners"), Platform: platform}
-			_, err := cache.Fetch(context.Background(), c.tree, c.digests, c.download)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err %v, want %q", err, c.want)
+			refused(t, c.tree, c.digest, c.download, c.want)
+		})
+	}
+	for name, c := range map[string]struct {
+		entries []entry
+		want    string
+	}{
+		"no executable": {[]entry{{name: "lib/a", kind: tar.TypeReg, body: "a"}}, "holds no"},
+		"escaping link": {[]entry{{name: "bin/x", kind: tar.TypeSymlink, linkname: "../../etc"}}, "outside"},
+		"absolute link": {[]entry{{name: "x", kind: tar.TypeSymlink, linkname: "/etc"}}, "outside"},
+		"hard link out": {[]entry{{name: "x", kind: tar.TypeLink, linkname: "missing"}}, "outside"},
+		"a device":      {[]entry{{name: "dev", kind: tar.TypeChar}}, "neither"},
+		// Each link stays inside on its own; followed one after the other they lead out.
+		"chained links": {[]entry{
+			{name: "bin/symphony_runner", kind: tar.TypeReg, body: "#!/bin/sh\n", mode: 0o755},
+			{name: "a/b/s", kind: tar.TypeSymlink, linkname: "../.."},
+			{name: "x", kind: tar.TypeSymlink, linkname: "a/b/s/../../.."},
+		}, "x links outside"},
+		"a link to nowhere": {[]entry{
+			{name: "bin/symphony_runner", kind: tar.TypeReg, body: "#!/bin/sh\n", mode: 0o755},
+			{name: "x", kind: tar.TypeSymlink, linkname: "missing"},
+		}, "x links outside"},
+		// A link unpacked first, then a file written through it.
+		"a write through a chained link": {[]entry{
+			{name: "a/b/s", kind: tar.TypeSymlink, linkname: "../.."},
+			{name: "x", kind: tar.TypeSymlink, linkname: "a/b/s/../../.."},
+			{name: "x/escape", kind: tar.TypeReg, body: "x"},
+		}, "outside"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made := escaping(c.entries...)
+			refused(t, tree, made.digest, made.download, c.want)
+		})
+	}
+}
+
+// refused fetches tree into a new cache, wants an error saying want, and an empty cache.
+func refused(t *testing.T, tree, sum string, download Download, want string) {
+	t.Helper()
+	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
+	_, err := cache.Fetch(context.Background(), tree, platform, sum, download)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err %v, want %q", err, want)
+	}
+	entries, _ := os.ReadDir(cache.Root)
+	if len(entries) != 0 {
+		t.Fatalf("cache kept %v", entries)
+	}
+}
+
+func TestFetchKeepsNamesThatClimbInsideTheRelease(t *testing.T) {
+	data := tarball(t,
+		entry{name: "../../bin/symphony_runner", kind: tar.TypeReg, body: "#!/bin/sh\n", mode: 0o755},
+		entry{name: "/lib/../lib/app.beam", kind: tar.TypeReg, body: "beam"},
+		entry{name: "./", kind: tar.TypeDir},
+	)
+	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
+	folder, err := cache.Fetch(context.Background(), tree, platform, digest(data), writing(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{Executable, "lib/app.beam"} {
+		if _, err := os.Stat(filepath.Join(folder, name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cache.Root), "bin")); err == nil {
+		t.Fatal("a name climbed out of the release")
+	}
+}
+
+func TestFetchRefusesAReleaseLargerThanTheBound(t *testing.T) {
+	bound := maxReleaseBytes
+	maxReleaseBytes = 8
+	t.Cleanup(func() { maxReleaseBytes = bound })
+	data := tarball(t, entry{name: "bin/symphony_runner", kind: tar.TypeReg, body: "#!/bin/sh\nexit 0\n", mode: 0o755})
+	refused(t, tree, digest(data), writing(data), "larger than 8 bytes")
+}
+
+func TestFetchOpensTheReleaseFoldersToAllWhateverTheUmask(t *testing.T) {
+	previous := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(previous) })
+	data := tarball(t,
+		entry{name: "bin/symphony_runner", kind: tar.TypeReg, body: "#!/bin/sh\n", mode: 0o755},
+		entry{name: "lib/deep/app.beam", kind: tar.TypeReg, body: "beam"},
+		entry{name: "share/", kind: tar.TypeDir},
+	)
+	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
+	folder, err := cache.Fetch(context.Background(), tree, platform, digest(data), writing(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "bin", "lib", "lib/deep", "share"} {
+		if info, err := os.Stat(filepath.Join(folder, name)); err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("%q: %v %v", name, info, err)
+		}
+	}
+}
+
+func TestFetchReplacesACachedTreeThatDoesNotMatchTheDigest(t *testing.T) {
+	data := release(t)
+	for name, spoil := range map[string]func(folder string) error{
+		"another digest recorded": func(folder string) error {
+			return os.WriteFile(filepath.Join(folder, ".sha256"), []byte(digest([]byte("other"))+"\n"), 0o644)
+		},
+		"no digest recorded": func(folder string) error { return os.Remove(filepath.Join(folder, ".sha256")) },
+		"no runner left":     func(folder string) error { return os.Remove(filepath.Join(folder, Executable)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
+			calls := 0
+			folder, err := cache.Fetch(context.Background(), tree, platform, digest(data), serving(data, &calls))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := spoil(folder); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "leftover"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			again, err := cache.Fetch(context.Background(), tree, platform, digest(data), serving(data, &calls))
+			if err != nil || again != folder || calls != 2 {
+				t.Fatalf("second fetch %s %v, %d downloads", again, err, calls)
+			}
+			if _, err := os.Stat(filepath.Join(folder, "leftover")); err == nil {
+				t.Fatal("the old folder was kept")
+			}
+			if recorded, err := os.ReadFile(filepath.Join(folder, ".sha256")); err != nil || strings.TrimSpace(string(recorded)) != digest(data) {
+				t.Fatalf("recorded %q %v", recorded, err)
 			}
 			entries, _ := os.ReadDir(cache.Root)
-			if len(entries) != 0 {
-				t.Fatalf("cache kept %v", entries)
+			if len(entries) != 1 || entries[0].Name() != tree {
+				t.Fatalf("cache holds %v", entries)
 			}
 		})
+	}
+}
+
+func TestFetchNeverReusesAFolderWithoutTheRunner(t *testing.T) {
+	data := release(t)
+	cache := &Cache{Root: filepath.Join(t.TempDir(), "runners")}
+	// A folder left without the runner, and a download that fails: it is refused, not reused.
+	if err := os.MkdirAll(cache.Folder(tree), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refusing := func(context.Context, string, string, io.Writer) error { return errors.New("refused") }
+	if _, err := cache.Fetch(context.Background(), tree, platform, digest(data), refusing); err == nil {
+		t.Fatal("a folder without the runner was reused")
 	}
 }
 
@@ -199,13 +344,5 @@ func TestCheckTreeTakesOnlyAGitTreeHash(t *testing.T) {
 	}
 	if Platform() == "" || !strings.Contains(Platform(), "-") {
 		t.Fatalf("platform %q", Platform())
-	}
-}
-
-func TestFetchNamesThisHostsPlatformWhenTheCacheNamesNone(t *testing.T) {
-	cache := &Cache{Root: t.TempDir()}
-	_, err := cache.Fetch(context.Background(), tree, map[string]string{}, nil)
-	if err == nil || !strings.Contains(err.Error(), Platform()) {
-		t.Fatalf("err %v", err)
 	}
 }

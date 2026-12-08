@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
@@ -205,6 +207,59 @@ func TestRunnerStreamsTheTarballWithTheCredentialAndARefusalNamesItsCode(t *test
 	err := client.Runner(context.Background(), tree, "linux-arm64", &into)
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.Code != "not_built" || refused.Status != http.StatusNotFound {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunnerCancelsADownloadThatStopsSending(t *testing.T) {
+	tree := strings.Repeat("e", 40)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		// A slow stream that keeps moving is not cut short, then nothing comes.
+		for i := 0; i < 3; i++ {
+			_, _ = w.Write([]byte("part"))
+			w.(http.Flusher).Flush()
+			time.Sleep(30 * time.Millisecond)
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	client.RunnerStall = 80 * time.Millisecond
+	var into strings.Builder
+	started := time.Now()
+	err := client.Runner(context.Background(), tree, "linux-amd64", &into)
+	if err == nil || !strings.Contains(err.Error(), "sent nothing for 80ms") || into.String() != "partpartpart" {
+		t.Fatalf("runner = %q, %v", into.String(), err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+}
+
+func TestRunnerCancelsAServerThatNeverAnswers(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	client.RunnerStall = 50 * time.Millisecond
+	err := client.Runner(context.Background(), strings.Repeat("e", 40), "linux-amd64", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "sent nothing") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunnerReportsItsOwnCancelAsItIs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	client := server(t, func(w http.ResponseWriter, r *http.Request) { cancel(); <-r.Context().Done() })
+	err := client.Runner(ctx, strings.Repeat("e", 40), "linux-amd64", io.Discard)
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 }

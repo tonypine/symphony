@@ -42,6 +42,37 @@ type sandboxes struct {
 	release  chan struct{}
 	// keptImages is what each PruneImages was asked to keep.
 	keptImages [][]string
+	// platform is what the host's sandboxes run (testPlatform when empty); platformFails fails it.
+	platform      string
+	platformFails error
+	// imageMissing: the host holds no run image, and each pull is kept in pulled with its
+	// credential; pullFails fails it.
+	imageMissing bool
+	pulled       []string
+	pullFails    error
+}
+
+func (s *sandboxes) Platform(context.Context) (string, error) {
+	if s.platform == "" {
+		return testPlatform, s.platformFails
+	}
+	return s.platform, s.platformFails
+}
+
+func (s *sandboxes) RunImages(context.Context) ([]string, error) {
+	if s.imageMissing {
+		return nil, nil
+	}
+	return []string{"run:abc"}, nil
+}
+
+func (s *sandboxes) HasImage(context.Context, string) (bool, error) { return !s.imageMissing, nil }
+
+func (s *sandboxes) PullImage(_ context.Context, image string, credential sandbox.RegistryCredential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pulled = append(s.pulled, image+" "+credential.Username+":"+credential.Token)
+	return s.pullFails
 }
 
 func (s *sandboxes) PruneImages(_ context.Context, keep []string) error {
@@ -141,7 +172,7 @@ func start(t *testing.T, runID, spec string) commands.Command {
 		RunnerTree string `json:"runner_tree"`
 	}
 	_ = json.Unmarshal([]byte(spec), &named)
-	runner := map[string]any{"tree": named.RunnerTree, "sha256": map[string]string{testPlatform: runnerDigest(t)}}
+	runner := map[string]any{"tree": named.RunnerTree, "platform": testPlatform, "sha256": runnerDigest(t)}
 	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value", "runner": runner})
 }
 
@@ -191,7 +222,7 @@ func newRuns(t *testing.T, dir string) (*Runs, *sandboxes, *secrets, *bytes.Buff
 	t.Helper()
 	driver, source := &sandboxes{}, &secrets{}
 	var logs bytes.Buffer
-	runners := &runnerrelease.Cache{Root: filepath.Join(dir, "runners"), Platform: testPlatform}
+	runners := &runnerrelease.Cache{Root: filepath.Join(dir, "runners")}
 	fetch := &downloads{t: t}
 	return &Runs{
 		Sandboxes: driver, Runners: runners, DownloadRunner: fetch.download,
@@ -280,8 +311,9 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		"unsafe spec":    start(t, "run-1", strings.Replace(runSpec, `"formbricks"`, `"../x"`, 1)),
 		"missing secret": start(t, "run-1", strings.Replace(runSpec, `"DATABASE_URL"`, `"MISSING"`, 1)),
 		"another runner": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": strings.Repeat("b", 40)}}),
-		"no digest":      command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "sha256": map[string]string{"linux-arm64": runnerDigest(t)}}}),
-		"wrong digest":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "sha256": map[string]string{testPlatform: strings.Repeat("0", 64)}}}),
+		"no digest":      command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform}}),
+		"wrong digest":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": testPlatform, "sha256": strings.Repeat("0", 64)}}),
+		"other platform": command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec), "run_token": "rt", "runner": map[string]any{"tree": runnerTree, "platform": "linux-arm64", "sha256": runnerDigest(t)}}),
 	}
 	for name, c := range cases {
 		runs, driver, _, _ := newRuns(t, t.TempDir())
@@ -794,3 +826,84 @@ func sorted(values []string) []string {
 	sort.Strings(values)
 	return values
 }
+
+func TestRunStartPullsAnImageTheHostLacksWithTheCredentialSymphonyHandsOverForTheRun(t *testing.T) {
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	driver.imageMissing = true
+	var asked []string
+	runs.PullCredential = func(_ context.Context, runID string) (sandbox.RegistryCredential, error) {
+		asked = append(asked, runID)
+		return sandbox.RegistryCredential{Username: "puller", Token: "fake-pull-token"}, nil
+	}
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(asked, []string{"run-1"}) || !reflect.DeepEqual(driver.pulled, []string{"run:abc puller:fake-pull-token"}) {
+		t.Fatalf("asked %v, pulled %v", asked, driver.pulled)
+	}
+	if len(driver.started) != 1 {
+		t.Fatalf("calls %v", driver.calls)
+	}
+	if strings.Contains(logs.String(), "fake-pull-token") {
+		t.Fatalf("the token is in the logs: %q", logs.String())
+	}
+}
+
+func TestRunStartOnAnImageTheHostHoldsAsksNoCredential(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	runs.PullCredential = func(context.Context, string) (sandbox.RegistryCredential, error) {
+		t.Fatal("a credential was asked for an image the host holds")
+		return sandbox.RegistryCredential{}, nil
+	}
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.pulled) != 0 || len(driver.started) != 1 {
+		t.Fatalf("pulled %v, calls %v", driver.pulled, driver.calls)
+	}
+}
+
+func TestRunStartThatCannotGetItsImageOrPlatformIsDeclined(t *testing.T) {
+	for name, c := range map[string]struct {
+		arrange func(*Runs, *sandboxes)
+		want    string
+	}{
+		"no credential source": {func(r *Runs, d *sandboxes) { d.imageMissing = true }, "no way to fetch the image pull credential"},
+		"credential refused": {func(r *Runs, d *sandboxes) {
+			d.imageMissing = true
+			r.PullCredential = func(context.Context, string) (sandbox.RegistryCredential, error) {
+				return sandbox.RegistryCredential{}, errors.New("404 no_pull_credential")
+			}
+		}, "the image pull credential: 404 no_pull_credential"},
+		"pull fails": {func(r *Runs, d *sandboxes) {
+			d.imageMissing = true
+			d.pullFails = errors.New("pulling run:abc: denied")
+			r.PullCredential = func(context.Context, string) (sandbox.RegistryCredential, error) {
+				return sandbox.RegistryCredential{Username: "u", Token: "fake"}, nil
+			}
+		}, "denied"},
+		"platform unknown": {func(r *Runs, d *sandboxes) { d.platformFails = errors.New("the Docker daemon's architecture: down") }, "down"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs, driver, _, _ := newRuns(t, t.TempDir())
+			c.arrange(runs, driver)
+			err := runs.Handle(context.Background(), start(t, "run-1", runSpec))
+			if !declined(err) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+			if len(driver.started) != 0 {
+				t.Fatalf("started %v", driver.calls)
+			}
+		})
+	}
+}
+
+func TestHostPlatformIsTheAgentsOwnWhenTheDriverKnowsNone(t *testing.T) {
+	platform, err := HostPlatform(context.Background(), plainDriver{})
+	if err != nil || platform != runnerrelease.Platform() {
+		t.Fatalf("platform %q %v", platform, err)
+	}
+}
+
+// plainDriver is a driver that reports no platform and pulls no image.
+type plainDriver struct{ sandbox.Driver }

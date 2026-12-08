@@ -56,6 +56,31 @@ type ImagePruner interface {
 	PruneImages(ctx context.Context, keep []string) error
 }
 
+// PlatformReporter is a driver that knows the platform its sandboxes run, as Symphony names a
+// runner tarball (linux-amd64, linux-arm64, darwin-arm64): a Docker host's is its daemon's
+// architecture, not the agent binary's. The host reports it, and Symphony sends that platform's
+// runner.
+type PlatformReporter interface {
+	Platform(ctx context.Context) (string, error)
+}
+
+// ImagePuller is a driver whose sandboxes run from images it pulls itself (Docker) from a private
+// registry: RunImages are the run images the host holds, which it reports, so Symphony knows which
+// runs need no pull; PullImage pulls image with credential, which Symphony hands over for that
+// pull only and the driver never keeps. A driver never pulls an image on its own when it makes a
+// sandbox.
+type ImagePuller interface {
+	RunImages(ctx context.Context) ([]string, error)
+	HasImage(ctx context.Context, image string) (bool, error)
+	PullImage(ctx context.Context, image string, credential RegistryCredential) error
+}
+
+// RegistryCredential is a registry login: a user and a token that reads its packages.
+type RegistryCredential struct {
+	Username string `json:"username"`
+	Token    string `json:"token"`
+}
+
 // The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
 const (
 	ControlAnswer = "answer"

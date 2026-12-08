@@ -160,7 +160,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner,
-		Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
+		PullCredential: a.client.ImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
 	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
@@ -343,11 +343,30 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
 		}
+		a.reportImages(ctx, report.Capacity)
 	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	if _, err := a.client.Report(ctx, report); err != nil {
 		a.Log.Printf("report: %v", err)
+	}
+}
+
+// reportImages adds to capacity the platform of the host's sandboxes, which picks the runner
+// Symphony sends, and the run images the host holds, whose runs need no pull. What the driver
+// cannot tell is left out and logged.
+func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
+	platform, err := HostPlatform(ctx, a.Sandboxes)
+	if err != nil {
+		a.Log.Printf("report: the host's platform: %v", err)
+	}
+	capacity.Platform = platform
+	if puller, ok := a.Sandboxes.(sandbox.ImagePuller); ok {
+		images, err := puller.RunImages(ctx)
+		if err != nil {
+			a.Log.Printf("report: the run images: %v", err)
+		}
+		capacity.RunImages = images
 	}
 }
 

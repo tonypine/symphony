@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
 // ErrUnauthorized is Symphony refusing the credential or the token: retrying will not help.
@@ -58,7 +59,14 @@ type Client struct {
 	BaseURL    string
 	Credential string
 	HTTP       *http.Client
+	// RunnerStall is how long a runner download may go without a byte before it is cancelled
+	// (RunnerStallTimeout when zero).
+	RunnerStall time.Duration
 }
+
+// RunnerStallTimeout is how long a runner download may go without a byte: a stream that stalls
+// is cancelled, so the run.start waiting on it is declined rather than hold the host's commands.
+const RunnerStallTimeout = 60 * time.Second
 
 // New is a client of the channel at baseURL, with a timeout on every request.
 func New(baseURL, credential string) *Client {
@@ -178,10 +186,30 @@ func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, err
 	return answer.Value, err
 }
 
+// ImagePullCredential is the registry login run runID's image pull needs, which Symphony hands
+// over for a run placed on this host only (GET /agent/image_pull_credential). It is used for that
+// pull and never kept.
+func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox.RegistryCredential, error) {
+	var credential sandbox.RegistryCredential
+	query := url.Values{"run_id": {runID}}
+	err := c.do(ctx, http.MethodGet, "/image_pull_credential?"+query.Encode(), nil, true, &credential)
+	return credential, err
+}
+
 // Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
-// darwin-arm64) into into, as Symphony serves it (GET /agent/runner/<tree>/<platform>). The
-// download is bounded by ctx alone: a release is tens of megabytes, past the client's timeout.
-func (c *Client) Runner(ctx context.Context, tree, platform string, into io.Writer) error {
+// darwin-arm64) to out, as Symphony serves it (GET /agent/runner/<tree>/<platform>). A release is
+// tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,
+// cancelled once no byte came for RunnerStall.
+func (c *Client) Runner(ctx context.Context, tree, platform string, out io.Writer) error {
+	stall := c.RunnerStall
+	if stall <= 0 {
+		stall = RunnerStallTimeout
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stalled := fmt.Errorf("the runner download sent nothing for %s", stall)
+	watchdog := time.AfterFunc(stall, func() { cancel(stalled) })
+	defer watchdog.Stop()
 	path := "/runner/" + url.PathEscape(tree) + "/" + url.PathEscape(platform)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
@@ -191,15 +219,37 @@ func (c *Client) Runner(ctx context.Context, tree, platform string, into io.Writ
 	client := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return stallCause(ctx, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 		return refusal(http.MethodGet, path, response.StatusCode, data)
 	}
-	_, err = io.Copy(into, response.Body)
+	_, err = io.Copy(out, progress{response.Body, func() { watchdog.Reset(stall) }})
+	return stallCause(ctx, err)
+}
+
+// stallCause is err, or why ctx was cancelled when that was the download stalling.
+func stallCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); err != nil && cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
 	return err
+}
+
+// progress is a reader that calls moved each time a read brings bytes.
+type progress struct {
+	io.Reader
+	moved func()
+}
+
+func (p progress) Read(buffer []byte) (int, error) {
+	n, err := p.Reader.Read(buffer)
+	if n > 0 {
+		p.moved()
+	}
+	return n, err
 }
 
 // ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
