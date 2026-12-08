@@ -253,20 +253,46 @@ export function selectorOfElement(attributes, appPackage) {
   return selector;
 }
 
-// The XPath of the app's scroll areas holding an element alike the one described natively (its
-// class, resource-id and text or content description, as selectorOfElement names it), outermost
-// first: UiAutomator2 evaluates it on the device, so a reveal reads no page source.
-export function xpathOfScrollAreasHolding(attributes, appPackage) {
+// What makes an element alike the one described natively, as XPath conditions: its class,
+// resource-id and text or content description, as selectorOfElement names it.
+function alikeConditions(attributes) {
   const alike = [`@class=${xpathString(attributes.class ?? "")}`];
   if (attributes["resource-id"]) alike.push(`@resource-id=${xpathString(attributes["resource-id"])}`);
   if (attributes.text) alike.push(`@text=${xpathString(attributes.text)}`);
   else if (attributes["content-desc"]) alike.push(`@content-desc=${xpathString(attributes["content-desc"])}`);
-  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and .//*[${alike.join(" and ")}]]`;
+  return alike.join(" and ");
+}
+
+// The XPath of the app's elements alike one described natively, in document order.
+export function xpathOfElementsAlike(attributes, appPackage) {
+  return `//*[@package=${xpathString(appPackage)} and ${alikeConditions(attributes)}]`;
+}
+
+// The app's nodes of a page source (appWindowsOf) alike one described natively, in document order:
+// UiAutomator2 dumps the page source and evaluates xpathOfElementsAlike from the same tree, so the
+// n-th of these is the n-th element that XPath finds.
+export function nodesAlike(root, attributes) {
+  const same = (node, name) => (node.attributes[name] ?? "") === (attributes[name] ?? "");
+  return flatten(root).filter((node) => {
+    if ((node.attributes.class ?? node.type) !== (attributes.class ?? "")) return false;
+    if (attributes["resource-id"] && !same(node, "resource-id")) return false;
+    if (attributes.text) return same(node, "text");
+    return !attributes["content-desc"] || same(node, "content-desc");
+  });
+}
+
+// The XPath of the app's scroll areas holding an element alike the one described natively,
+// outermost first: UiAutomator2 evaluates it on the device, so a reveal reads no page source. The
+// last is the innermost scroll area holding the element itself, unless another scroll area later in
+// the view holds an element alike it (two lists with the same row): the reveal then scrolls that
+// one, and answers not_found when the element does not show.
+export function xpathOfScrollAreasHolding(attributes, appPackage) {
+  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and .//*[${alikeConditions(attributes)}]]`;
 }
 
 // The XPath of the app's scrollable elements of one class, in the order UiSelector counts their
 // instances.
-export function xpathOfScrollablesOf(type, appPackage) {
+export function xpathOfScrollAreasOfClass(type, appPackage) {
   return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and @class=${xpathString(type)}]`;
 }
 
@@ -291,18 +317,6 @@ export function boundQueryOf(node) {
   const [attribute, value] = resourceId !== null ? ["resource-id", resourceId] : ["text", shown];
   const quoted = value === null ? null : xpathLiteral(value);
   return quoted === null ? node.path : `${node.path}[@${attribute}=${quoted}]`;
-}
-
-const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => Math.round(one[key]) === Math.round(other[key]));
-
-// The node of a page source that stands for an element described natively: of its role, test id
-// and name, at its frame. A page source names no element's id, so this is how look within a found
-// element finds it in the source.
-export function nodeMatching(root, element) {
-  return flatten(root).find((node) => {
-    const described = describe(node);
-    return described.role === element.role && described.test_id === element.test_id && described.name === element.name && sameFrame(described.frame, element.frame);
-  }) ?? null;
 }
 
 // Every node under (and with) node, depth first.

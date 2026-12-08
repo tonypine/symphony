@@ -87,7 +87,9 @@ function fakeSession(world) {
     },
     getElementRect: async (elementId) => {
       world.elementReads += 1;
-      return frameOf(elementNode(world, elementId));
+      const frame = frameOf(elementNode(world, elementId));
+      // UiObject2's visible bounds, where they differ from the page source's for a hidden element.
+      return world.rectsDiffer ? { ...frame, x: frame.x + 1 } : frame;
     },
     takeScreenshot: async () => png(1080, 2400).toString("base64"),
     elementClear: record("elementClear"),
@@ -269,6 +271,17 @@ test("look writes the screenshot under the evidence directory, with the tree, wh
   const within = await driver.look({ within: items.handle, depth: 1 });
   assert.deepEqual([within.tree.role, within.tree.children], ["list", undefined]);
   assert.throws(() => pngSize(Buffer.from("nope")), (error) => error.code === "adapter_fault");
+});
+
+test("look within a found element finds its node by its place among the elements alike it, not by its frame", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.rectsDiffer = true;
+  world.finds = [];
+  const within = await driver.look({ within: last.handle });
+  assert.equal(within.tree.name, "Item 30 & more");
+  assert.deepEqual(world.finds, [['//*[@package="com.tonypine.symphony.qafixture" and @class="android.widget.TextView" and @text="Item 30 & more"]', null]]);
 });
 
 test("typing replaces a field's text through the element, or types keys into the focused one", async () => {

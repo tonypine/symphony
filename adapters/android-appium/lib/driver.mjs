@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfScrollAreasHolding, xpathOfScrollablesOf } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasHolding, xpathOfScrollAreasOfClass } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -217,11 +217,30 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     return { elements: await Promise.all(found.slice(0, limit).map(describeFound)), matched: found.length };
   }
 
-  // The page source's node of a handle's element, for look within: a look's node by its path, a
-  // found element by what it reads as (nodeMatching).
+  // The place of an element among the elements an XPath finds on the device: by its element id,
+  // else by its rect, the one element there (both UiAutomator2's own answers); -1 when neither tells.
+  async function placeAmong(query, elementId, rect) {
+    const found = ((await bounded((await running()).findElements("xpath", query))) ?? []).filter((each) => idOfFound(each) !== null);
+    const byId = found.findIndex((each) => idOfFound(each) === elementId);
+    if (byId !== -1) return byId;
+    const rects = await Promise.all(found.map(async (each) => (await nativeFound(each)).rect));
+    const sameRect = rects.map((each) => ["x", "y", "width", "height"].every((side) => each[side] === rect[side]));
+    return sameRect.filter(Boolean).length === 1 ? sameRect.indexOf(true) : -1;
+  }
+
+  // The page source's node of a handle's element, for look within: a look's node by its path; a
+  // found element as the one at its place among the elements alike it, which UiAutomator2's XPath
+  // finds on the device in the order of the page source it dumps (nodesAlike).
   async function nodeOf(handle, root) {
     const path = handles[parseHandle(handle)]?.path;
-    const node = path ? nodeAt(root, path) : nodeMatching(root, await nativeElement(await elementIdOf(handle)));
+    let node = null;
+    if (path) node = nodeAt(root, path);
+    else {
+      const elementId = await elementIdOf(handle);
+      const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+      const place = await placeAmong(xpathOfElementsAlike(attributes, target.app_package), elementId, rect);
+      node = place === -1 ? null : (nodesAlike(root, attributes)[place] ?? null);
+    }
     if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
     return node;
   }
@@ -303,7 +322,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   // The UiSelector of the scroll area holding an element alike the one described: the innermost of
   // the app's scrollable elements UiAutomator2's XPath finds holding one, named by its class and
   // resource-id, else by its place among the app's scrollable elements of its class (UiSelector's
-  // instance, counted in the same order). Null when no scroll area holds one.
+  // instance, counted in the same order). Null when no scroll area holds one; not_found when the
+  // device's answers cannot tell its place.
   async function scrollAreaSelectorOf(attributes) {
     const session = await running();
     const holding = (await bounded(session.findElements("xpath", xpathOfScrollAreasHolding(attributes, target.app_package)))) ?? [];
@@ -311,10 +331,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     if (!innermost) return null;
     const area = await nativeFound(innermost);
     if (area.attributes["resource-id"]) return selectorOfScrollArea(area.attributes, null, target.app_package);
-    const alike = (await bounded(session.findElements("xpath", xpathOfScrollablesOf(area.attributes.class, target.app_package)))) ?? [];
-    const rects = await Promise.all(alike.filter((each) => idOfFound(each) !== null).map(async (each) => (await nativeFound(each)).rect));
-    const sameRect = (rect) => ["x", "y", "width", "height"].every((side) => rect[side] === area.rect[side]);
-    return selectorOfScrollArea(area.attributes, Math.max(0, rects.findIndex(sameRect)), target.app_package);
+    const instance = await placeAmong(xpathOfScrollAreasOfClass(area.attributes.class, target.app_package), idOfFound(innermost), area.rect);
+    if (instance === -1) throw new AdapterError("not_found", `the scroll area holding the element cannot be told from the other ${area.attributes.class} areas`);
+    return selectorOfScrollArea(area.attributes, instance, target.app_package);
   }
 
   // UiScrollable's scrollIntoView on the element's own scroll area (scrollAreaSelectorOf), looking

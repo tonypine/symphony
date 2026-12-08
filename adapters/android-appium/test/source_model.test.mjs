@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, nodeWithKey, parseSource, selectorOfElement, selectorOfScrollArea, testIdOf, xpathOf, xpathOfScrollAreasHolding, xpathOfScrollablesOf, xpathString } from "../lib/source_model.mjs";
+import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodesAlike, nodeWithKey, parseSource, selectorOfElement, selectorOfScrollArea, testIdOf, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasHolding, xpathOfScrollAreasOfClass, xpathString } from "../lib/source_model.mjs";
 import { evaluateXPath } from "./xpath.mjs";
 
 const PACKAGE = "com.tonypine.symphony.qafixture";
@@ -148,7 +148,7 @@ test("an element's scroll area is found by XPath, and named by its class and res
   assert.deepEqual(evaluateXPath(xpathOfScrollAreasHolding(last, PACKAGE), root), [byTestId(root, "items")]);
   assert.deepEqual(evaluateXPath(xpathOfScrollAreasHolding({ class: "android.widget.Button", "resource-id": `${PACKAGE}:id/save`, text: "Save" }, PACKAGE), root), []);
   assert.deepEqual(evaluateXPath(xpathOfScrollAreasHolding({ ...last, text: "", "content-desc": "Item 30 & more" }, PACKAGE), root), []);
-  assert.deepEqual(evaluateXPath(xpathOfScrollablesOf("android.widget.ScrollView", PACKAGE), root), [byTestId(root, "items")]);
+  assert.deepEqual(evaluateXPath(xpathOfScrollAreasOfClass("android.widget.ScrollView", PACKAGE), root), [byTestId(root, "items")]);
   assert.equal(selectorOfScrollArea({ class: "android.widget.ScrollView", "resource-id": `${PACKAGE}:id/items` }, null, PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).resourceId("${PACKAGE}:id/items")`);
   assert.equal(selectorOfScrollArea({ class: "android.widget.ScrollView", "resource-id": "" }, 1, PACKAGE), `${app}.className("android.widget.ScrollView").scrollable(true).instance(1)`);
   assert.equal(selectorOfElement({ class: "android.widget.TextView", "resource-id": "", text: "", "content-desc": "Items" }, PACKAGE), `${app}.className("android.widget.TextView").description("Items")`);
@@ -161,5 +161,11 @@ test("an element's own attributes read as the page source's node does; a look's 
   assert.deepEqual(describeNative(attributes, { x: 42, y: 42, width: 258, height: 126 }), describe(save));
   assert.equal(boundQueryOf(save), `${save.path}[@resource-id="${PACKAGE}:id/save"]`);
   assert.equal(boundQueryOf(byText(root, "Item 1")), `${byText(root, "Item 1").path}[@text="Item 1"]`);
-  assert.equal(nodeMatching(root, describe(save)), save);
+  const app = appWindowsOf(parseSource(SOURCE), PACKAGE);
+  for (const node of flatten(app).filter((each) => each.type !== "hierarchy")) {
+    const attributes = { class: node.attributes.class ?? node.type, "resource-id": node.attributes["resource-id"] ?? "", text: node.attributes.text ?? "", "content-desc": node.attributes["content-desc"] ?? "" };
+    const paths = (nodes) => nodes.map((each) => each.path);
+    assert.deepEqual(paths(nodesAlike(app, attributes)), paths(evaluateXPath(xpathOfElementsAlike(attributes, PACKAGE), root)), "the app's nodes alike an element are those its XPath finds on the whole source, in order");
+    assert.ok(nodesAlike(app, attributes).includes(node));
+  }
 });
