@@ -28,9 +28,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
+  alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, RunSpec, RunToken, TicketContext}
+  alias SymphonyElixir.Repo.Fetcher
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -48,7 +49,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   build's runner tree, `BuildInfo.run_image/1`; none for a macOS host) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
   `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
-  or its manifest cannot be read or the command cannot be kept.
+  or its manifest cannot be read or the command cannot be kept. A pull request's run (`subject`)
+  names its head branch as `branch`: its head is fetched into Symphony's clone first, and
+  `{:error, {:pull_request_head_unreachable, branch, output}}`,
+  `{:error, {:pull_request_head_moved, branch, expected, found}}` or
+  `{:error, :pull_request_head_unnamed}` say why it could not be.
   """
   @spec dispatch(ticket(), RunKind.t(), keyword()) ::
           {:ok, String.t()} | {:held, :no_manifest | :no_host | :no_free_slot} | {:error, term()}
@@ -56,6 +61,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     run_id = Keyword.fetch!(opts, :run_id)
 
     with {:ok, place} <- place(ticket, Keyword.take(opts, [:subject])),
+         :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
          {:ok, symphony_url} <- symphony_url(opts) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
@@ -267,6 +273,33 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp remember(read, key, base_commit) do
     if !match?({:error, {:git, _output}}, read), do: :persistent_term.put(key, {base_commit, read})
     read
+  end
+
+  # A pull request's run starts from the pull request's head: GitHub's head branch is fetched into
+  # Symphony's clone as its own branch, which is the branch the runner clones and checks out
+  # (`SymphonyElixir.Runner.Prepare`) and the one its pushes fast-forward. A head GitHub no longer
+  # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts
+  # from the base in its place.
+  defp fetch_pull_request_head(clone, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
+    refspec = "+refs/heads/#{branch}:refs/heads/#{branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end
+
+    with {_output, 0} <- Fetcher.fetch(clone, fetch),
+         {:ok, head} <- read_commit(clone, "refs/heads/#{branch}") do
+      if is_nil(head_sha) or head == head_sha,
+        do: :ok,
+        else: {:error, {:pull_request_head_moved, branch, head_sha, head}}
+    else
+      {output, status} when is_integer(status) -> {:error, {:pull_request_head_unreachable, branch, String.trim(output)}}
+    end
+  end
+
+  defp fetch_pull_request_head(_clone, {:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
+  defp fetch_pull_request_head(_clone, _ticket_subject, _branch), do: :ok
+
+  defp read_commit(clone, ref) do
+    {sha, 0} = System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "#{ref}^{commit}"])], stderr_to_stdout: true)
+    {:ok, String.trim(sha)}
   end
 
   # A pull request's run has a sandbox of its own, so no host to go back to.

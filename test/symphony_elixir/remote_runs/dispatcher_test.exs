@@ -48,7 +48,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     :ok = WorkflowSource.refresh_all(system_config)
     :ok = put_ticket_record(@issue_id, "web")
 
-    %{clone: clone, base_commit: base_commit}
+    %{root: root, clone: clone, base_commit: base_commit}
   end
 
   describe "dispatch/3" do
@@ -199,11 +199,13 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host_id}
     end
 
-    test "a pull request's run goes on its head branch to the roomiest host, never back to its last, and its sandbox is removed once it ended" do
+    test "a pull request's run goes on its head branch to the roomiest host, never back to its last, and its sandbox is removed once it ended",
+         %{root: root, clone: clone} do
       full = host!("linux", 1, 0)
       roomy = host!("linux", 3, 0)
       ledger = %{repo_key: "web", issue_id: "pr:web:7", identifier: "PR-7"}
-      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: String.duplicate("d", 40)}}
+      head_sha = pull_request_head!(root, "fix-it")
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: head_sha}}
       {:ok, _pending} = CommandStream.connect(roomy, nil)
       # A run.dispatched on its ledger names the full host: a ticket would go back there, a pull request's run does not.
       {:ok, _event} = TicketEvents.record("web", "pr:web:7", "run.dispatched", %{run_id: "pr-web-7-0", host_id: full, kind: "implementation"}, run_id: "pr-web-7-0")
@@ -215,12 +217,42 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^roomy, subject: %{type: "pull_request", repository: "acme/web", number: 7}, repo: %{branch: "fix-it"}} = spec
       assert RunSpec.subject(spec) == subject
 
+      # The runner clones Symphony's clone and checks out the head branch as `origin` has it: the
+      # pull request's head, never the base.
+      work = Path.join(root, "runner-clone")
+      git!(root, ["clone", "-q", clone, work])
+      assert rev_parse!(work, "refs/remotes/origin/fix-it") == head_sha
+      refute head_sha == spec.repo.base_commit
+
       assert Dispatcher.remove_pull_request_sandbox(spec) == :ok
       assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "pr-web-7-1"}}
       assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "pr-web-7-1"}}
       assert [%{payload: %{run_id: "pr-web-7-1", host_id: ^roomy}}] = TicketEvents.query("pr:web:7", types: ["run.removed"])
       assert RunStore.get_run_spec("pr-web-7-1") == nil
       assert Dispatcher.remove_pull_request_sandbox(%{spec | host_id: nil}) == :ok
+    end
+
+    test "a pull request's run whose head the clone cannot get, or whose head moved, or that names no head branch, is not dispatched",
+         %{root: root} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ledger = %{repo_key: "web", issue_id: "pr:web:8", identifier: "PR-8"}
+      head_sha = pull_request_head!(root, "moved")
+      subject = fn sha -> {:pull_request, %{repository: "acme/web", number: 8, head_sha: sha}} end
+      stale = String.duplicate("a", 40)
+
+      assert {:error, {:pull_request_head_unreachable, "gone", output}} =
+               Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-1", subject: subject.(stale), branch: "gone")
+
+      assert output =~ "gone"
+
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-2", subject: subject.(stale), branch: "moved") ==
+               {:error, {:pull_request_head_moved, "moved", stale, head_sha}}
+
+      unnamed = Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-3", subject: subject.(head_sha))
+      assert unnamed == {:error, :pull_request_head_unnamed}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+      assert RunStore.get_run_spec("pr-web-8-2") == nil
     end
 
     test "no address a host can reach Symphony at is an error" do
@@ -449,6 +481,23 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     """)
 
     Cache.clear()
+  end
+
+  # A pull request's head branch on `origin`, one commit past its base: its head commit.
+  defp pull_request_head!(root, branch) do
+    seed = Path.join(root, "seed")
+    git!(seed, ["checkout", "-q", "-B", branch, "main"])
+    File.write!(Path.join(seed, "#{branch}.txt"), "work\n")
+    git!(seed, ["add", "."])
+    git!(seed, ["commit", "-q", "-m", branch])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), branch])
+    git!(seed, ["checkout", "-q", "main"])
+    rev_parse!(seed, branch)
+  end
+
+  defp rev_parse!(dir, ref) do
+    {sha, 0} = System.cmd("git", ["-C", dir, "rev-parse", ref], env: @git_env)
+    String.trim(sha)
   end
 
   defp git!(dir, args) do
