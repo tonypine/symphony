@@ -56,17 +56,17 @@ public struct InfrastructurePageView: View {
     /// The engine's refusal of the last Check again or Remove.
     let notice: InfrastructureNotice?
     let actions: InfrastructurePageActions
-    /// Whether the run image's pull credential is set; nil draws no Run image group (a Symphony older than it).
-    let pullCredentialSet: Bool?
+    /// Where the run image's pull credential stands; nil draws no Run image group (a Symphony older than it).
+    let pullCredential: PullCredentialState?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, pullCredentialSet: Bool? = nil, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, scrolls: Bool = true
     ) {
         self.page = page
-        self.pullCredentialSet = pullCredentialSet
+        self.pullCredential = pullCredential
         self.selection = selection
         self.acting = acting
         self.notice = notice
@@ -112,8 +112,8 @@ public struct InfrastructurePageView: View {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
             list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
-            if let pullCredentialSet {
-                runImage(pullCredentialSet)
+            if let pullCredential {
+                runImage(pullCredential)
             }
         }
         .onMoveCommand { direction in
@@ -125,17 +125,17 @@ public struct InfrastructurePageView: View {
         .accessibilityLabel(SettingsSection.infrastructure.title)
     }
 
-    /// The run image's pull credential: set or not set, never its value, with Set… or Replace….
-    private func runImage(_ set: Bool) -> some View {
+    /// The run image's pull credential: set, not set or refused, never its value, with Set… or Replace….
+    private func runImage(_ state: PullCredentialState) -> some View {
         VStack(alignment: .leading, spacing: ZoneTitle.gap) {
             ZoneTitle(InfrastructurePage.runImageTitle)
             SettingsGroup {
                 SettingsRow(InfrastructurePage.pullCredentialLabel) {
                     HStack(spacing: DesignTokens.Space.s3) {
-                        Text(InfrastructurePage.pullCredentialState(set))
+                        Text(InfrastructurePage.pullCredentialState(state))
                             .textStyle(.body)
                             .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                        Button(set ? InfrastructurePage.replaceTitle : InfrastructurePage.setTitle, action: actions.setPullCredential)
+                        Button(state == .notSet ? InfrastructurePage.setTitle : InfrastructurePage.replaceTitle, action: actions.setPullCredential)
                             .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                             .fixedSize()
                             .qaName("infrastructure-pull-credential-set")

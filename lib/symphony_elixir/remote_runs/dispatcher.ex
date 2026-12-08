@@ -25,7 +25,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run image the host does not
   hold while no image pull credential is set (`:no_pull_credential`: the image is private, and the
   host pulls it with the credential Symphony hands over,
-  `SymphonyElixir.Infrastructure.image_pull_credential/2`) hold the ticket (`hold/2` reads which,
+  `SymphonyElixir.Infrastructure.image_pull_credential/2`) or while ghcr refused the one set
+  (`:pull_credential_refused`, until a person replaces it) hold the ticket (`hold/2` reads which,
   as the dispatch gate does).
 
   A QA run goes to a host only when the manifest has a product with an app environment
@@ -74,6 +75,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_runner, [String.t()]}
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
+          | :pull_credential_refused
+          | :pull_credential_refused
   @type held ::
           :no_manifest
           | :no_host
@@ -146,7 +149,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
-  it is set); nil when it can go, and when the repository cannot be read, which its dispatch
+  it is set) or `:pull_credential_refused` (ghcr refused the one set); nil when it can go, and when the repository cannot be read, which its dispatch
   then reports. Option `base_commit`: the base commit the caller read for this pass
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
@@ -405,16 +408,17 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp pinned_status(_nothing), do: nil
 
   # The run image is private: a host that does not hold it pulls it with the credential Symphony
-  # hands over, so the run waits while none is set. A host that holds it needs none.
+  # hands over, so the run waits while none is set, or while the one set is one ghcr refused, until
+  # a person replaces it. A host that holds it needs none.
   defp image_pull(nil, _capacity), do: :ok
 
   defp image_pull(image, capacity) do
-    cond do
-      image in Map.get(capacity, "run_images", []) -> :ok
-      Infrastructure.image_pull_credential_set?() -> :ok
-      true -> {:held, :no_pull_credential}
-    end
+    if image in Map.get(capacity, "run_images", []), do: :ok, else: pull_credential(Infrastructure.image_pull_credential_state())
   end
+
+  defp pull_credential(:set), do: :ok
+  defp pull_credential(:refused), do: {:held, :pull_credential_refused}
+  defp pull_credential(:not_set), do: {:held, :no_pull_credential}
 
   defp clone(repo_key) do
     case Config.repo(repo_key) do

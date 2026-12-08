@@ -77,11 +77,17 @@ type ImagePuller interface {
 	PullImage(ctx context.Context, image string, credential RegistryCredential) error
 }
 
-// RegistryCredential is a registry login: a user and a token that reads its packages.
+// RegistryCredential is a registry login: a user and a token that reads its packages, and when
+// it was set (SetAt, as Symphony gives it), which names this credential when the registry refuses it.
 type RegistryCredential struct {
 	Username string `json:"username"`
 	Token    string `json:"token"`
+	SetAt    string `json:"set_at"`
 }
+
+// ErrPullRefused is a pull the registry refused the credential of (unauthorized, denied): a
+// person must replace it, so trying again with it cannot work.
+var ErrPullRefused = errors.New("the registry refused the image pull credential")
 
 // The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
 const (

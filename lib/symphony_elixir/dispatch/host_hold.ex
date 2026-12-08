@@ -11,10 +11,11 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a failed fetch, at the time it says) or what Anthropic serves is not the pinned checksum
   (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
-  (`:no_pull_credential`). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
+  (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
+  replaces it). The status reads the gate (`SymphonyElixir.Situation`): "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "No runner build", "No Claude
-  Code", "Claude Code checksum mismatch", "No image pull credential". A run of any other kind starts
-  on the Mac and is never held here, and so does a QA pass that does not go to a host
+  Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
+  credential refused". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
   (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
   """
 
@@ -33,6 +34,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_claude_code
           | :claude_code_mismatch
           | :no_pull_credential
+          | :pull_credential_refused
 
   @doc """
   Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
@@ -66,6 +68,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:no_runner, platforms}), do: {"Symphony holds no runner of its build for #{Enum.join(platforms, ", ")}", :no_runner}
   defp line({:no_claude_code, status}), do: claude_code_line(status)
   defp line(:no_pull_credential), do: {"its host does not hold the run image, and no image pull credential is set", :no_pull_credential}
+
+  defp line(:pull_credential_refused),
+    do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
 
   # What the host said of the pinned Claude Code, as the reason line and the gate.
   defp claude_code_line(%{"state" => "mismatch", "version" => version}),

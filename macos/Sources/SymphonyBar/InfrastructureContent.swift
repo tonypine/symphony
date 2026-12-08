@@ -15,7 +15,7 @@ struct InfrastructureContent: View {
             if let page = settings.page {
                 InfrastructurePageView(
                     page: page, selection: settings.selection, acting: settings.acting, notice: settings.notice,
-                    actions: Self.actions(settings), pullCredentialSet: settings.pullCredentialSet
+                    actions: Self.actions(settings), pullCredential: settings.pullCredential
                 )
             } else if let error = settings.readError {
                 EmptyState(title: Self.title(error), symbol: error == .unsupported ? EndpointPlaceholder.updateSymbol : "exclamationmark.triangle")

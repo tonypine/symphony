@@ -504,6 +504,15 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
     }
 
+    func testAPullCredentialGhcrRefusedReadsAsRefusedAndAnOlderSymphonysAsSetOrNot() {
+        func state(_ json: String) -> PullCredentialState? { InfrastructureSettings.credentialState(Data(json.utf8)) }
+        XCTAssertEqual(state(#"{"set":true,"refused":true}"#), .refused)
+        XCTAssertEqual(state(#"{"set":true,"refused":false}"#), .set)
+        XCTAssertEqual(state(#"{"set":false,"refused":false}"#), .notSet)
+        XCTAssertEqual(state(#"{"set":true}"#), .set)
+        XCTAssertNil(state(#"{}"#))
+    }
+
     func testThePullCredentialShowsOnlyWhetherItIsSetAndSaveSendsItOnceAndReadsAgain() async throws {
         var set = false
         var sent: [[String: String]] = []
@@ -531,8 +540,8 @@ final class InfrastructurePageTests: XCTestCase {
             copy: { _ in }
         )
         await settings.read()
-        XCTAssertEqual(settings.pullCredentialSet, false)
-        XCTAssertEqual(InfrastructurePage.pullCredentialState(false), "Not set")
+        XCTAssertEqual(settings.pullCredential, .notSet)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.notSet), "Not set")
 
         settings.openPullCredential()
         guard case let .pullCredential(empty)? = settings.sheet else { return XCTFail("no sheet") }
@@ -551,8 +560,9 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.submitPullCredential()
         XCTAssertNil(settings.sheet)
         XCTAssertEqual(sent.last, ["username": "fake-user", "token": "fake-token"])
-        XCTAssertEqual(settings.pullCredentialSet, true)
-        XCTAssertEqual(InfrastructurePage.pullCredentialState(true), "Set")
+        XCTAssertEqual(settings.pullCredential, .set)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.set), "Set")
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.refused), "Refused")
         XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").path, InfrastructureControl.prefix + "image_pull_credential")
         XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").failurePrefix, "Couldn't set the pull credential")
 

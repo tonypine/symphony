@@ -194,6 +194,13 @@ func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox
 	return credential, err
 }
 
+// RefuseImagePullCredential tells Symphony the registry refused the image pull credential set at
+// setAt, for run runID's pull (POST /agent/image_pull_credential/refused): Symphony stops handing
+// it out and holds the runs that need a pull until a person replaces it.
+func (c *Client) RefuseImagePullCredential(ctx context.Context, runID, setAt string) error {
+	return c.do(ctx, http.MethodPost, "/image_pull_credential/refused", map[string]string{"run_id": runID, "set_at": setAt}, true, nil)
+}
+
 // Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
 // darwin-arm64) to out, as Symphony serves it (GET /agent/runner/<tree>/<platform>). A release is
 // tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,

@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
-      GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool}: never the credential
+      GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
@@ -19,7 +19,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
-      POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with
+      POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -38,7 +38,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{DirectorMoves, Infrastructure}
+  alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
   alias SymphonyElixir.Infrastructure.{AgentUrl, HostVmSettings, Payload}
 
   @kinds %{
@@ -99,7 +99,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def environments(conn, _params), do: json(conn, %{environments: Enum.map(Infrastructure.environments(:all), &Payload.environment/1)})
 
   @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
-  def image_pull_credential(conn, _params), do: json(conn, %{set: Infrastructure.image_pull_credential_set?()})
+  def image_pull_credential(conn, _params) do
+    state = Infrastructure.image_pull_credential_state()
+    json(conn, %{set: state != :not_set, refused: state == :refused})
+  end
 
   # Control
 
@@ -208,6 +211,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     with {:ok, username} <- field(params, "username"),
          {:ok, token} <- field(params, "token"),
          :ok <- Infrastructure.put_image_pull_credential(username, token) do
+      # The runs it held (none set, or one refused) start without waiting for a poll.
+      _cycle = Orchestrator.queue_changed()
       {:ok, %{set: true}}
     end
     |> answer(conn)

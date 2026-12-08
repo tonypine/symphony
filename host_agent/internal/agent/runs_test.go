@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -922,6 +923,34 @@ func TestRunStartPullsAnImageTheHostLacksWithTheCredentialSymphonyHandsOverForTh
 	}
 	if strings.Contains(logs.String(), "fake-pull-token") {
 		t.Fatalf("the token is in the logs: %q", logs.String())
+	}
+}
+
+func TestARefusedPullCredentialIsToldToSymphonyAndTheStartDeclined(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	driver.imageMissing = true
+	driver.pullFails = fmt.Errorf("pulling run:abc: %w: unauthorized", sandbox.ErrPullRefused)
+	runs.PullCredential = func(context.Context, string) (sandbox.RegistryCredential, error) {
+		return sandbox.RegistryCredential{Username: "u", Token: "fake", SetAt: "2026-12-08T09:00:00Z"}, nil
+	}
+	var told []string
+	runs.PullRefused = func(_ context.Context, runID, setAt string) error {
+		told = append(told, runID+" "+setAt)
+		return errors.New("Symphony is down")
+	}
+	err := runs.Handle(context.Background(), start(t, "run-1", runSpec))
+	if !declined(err) || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("err %v", err)
+	}
+	if !reflect.DeepEqual(told, []string{"run-1 2026-12-08T09:00:00Z"}) {
+		t.Fatalf("told %v", told)
+	}
+
+	// Another failure of the pull is no refusal of the credential.
+	told = nil
+	driver.pullFails = errors.New("pulling run:abc: no space left on device")
+	if err := runs.Handle(context.Background(), start(t, "run-2", runSpec)); !declined(err) || len(told) != 0 {
+		t.Fatalf("err %v, told %v", err, told)
 	}
 }
 

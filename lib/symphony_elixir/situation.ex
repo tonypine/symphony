@@ -847,6 +847,10 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "No image pull credential", skip_cause(skip), "It starts once an image pull credential is set in Settings › Infrastructure.", skip[:since])
   end
 
+  defp skipped(:pull_credential_refused, skip, _ctx) do
+    base("paused_by_rule", "Image pull credential refused", skip_cause(skip), "It starts once the image pull credential is replaced in Settings › Infrastructure.", skip[:since])
+  end
+
   # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).
   defp skipped(:host_run, skip, _ctx), do: base("working", "Working on a host", skip_cause(skip), "Symphony decides what comes next when the run ends.", skip[:since])
 

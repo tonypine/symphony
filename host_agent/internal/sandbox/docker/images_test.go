@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -166,27 +167,36 @@ func TestAPullThatStallsIsCancelledAndOneTheDaemonRefusesSaysWhy(t *testing.T) {
 	}
 
 	for name, c := range map[string]struct {
-		serve func(w http.ResponseWriter)
-		want  string
+		serve   func(w http.ResponseWriter)
+		want    string
+		refused bool
 	}{
 		"refused": {func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = io.WriteString(w, `{"message":"Head \"https://ghcr.io/v2/tonypine/symphony-run/manifests/abc\": denied"}`)
-		}, "the Docker daemon answered 500: Head"},
+		}, "the Docker daemon answered 500: Head", true},
 		"refused in plain text": {func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, "page not found")
-		}, "answered 404: page not found"},
+		}, "answered 404: page not found", false},
 		"failed on the way": {func(w http.ResponseWriter) {
 			progressLine(w, `{"status":"Downloading","id":"l1"}`)
 			progressLine(w, `{"error":"unauthorized: authentication required","errorDetail":{"message":"unauthorized"}}`)
-		}, "pulling " + runImage + ": unauthorized: authentication required"},
-		"unreadable": {func(w http.ResponseWriter) { progressLine(w, `{"status":`) }, "pulling " + runImage},
+		}, "unauthorized: authentication required", true},
+		"unreadable": {func(w http.ResponseWriter) { progressLine(w, `{"status":`) }, "pulling " + runImage, false},
+		"failed for another reason": {func(w http.ResponseWriter) {
+			progressLine(w, `{"error":"write /var/lib/docker/tmp: no space left on device"}`)
+		}, "no space left on device", false},
 	} {
 		fake := &daemon{serve: c.serve}
 		f.driver.DockerSocket = fake.listen(t)
-		if err := f.driver.PullImage(ctx, runImage, credential); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), fakeToken) {
+		err := f.driver.PullImage(ctx, runImage, credential)
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), fakeToken) {
 			t.Errorf("%s: %v", name, err)
+		}
+		// Only the registry refusing the credential is one a person must replace.
+		if errors.Is(err, sandbox.ErrPullRefused) != c.refused {
+			t.Errorf("%s: refused %v, want %v", name, errors.Is(err, sandbox.ErrPullRefused), c.refused)
 		}
 	}
 

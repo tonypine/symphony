@@ -671,16 +671,50 @@ defmodule SymphonyElixir.InfrastructureTest do
     end
 
     test "the image pull credential is put trimmed, refused blank or flag-like, and read back only as set" do
-      refute Infrastructure.image_pull_credential_set?()
+      assert Infrastructure.image_pull_credential_state() == :not_set
       assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential(" ", "fake-pull-token")
       assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential("-u", "fake-pull-token")
       assert {:error, {:missing_field, "token"}} = Infrastructure.put_image_pull_credential("puller", "  ")
-      refute Infrastructure.image_pull_credential_set?()
+      assert Infrastructure.image_pull_credential_state() == :not_set
 
       assert :ok = Infrastructure.put_image_pull_credential(" puller ", " fake-pull-token ")
-      assert Infrastructure.image_pull_credential_set?()
+      assert Infrastructure.image_pull_credential_state() == :set
       assert [%{name: "@symphony/image-pull:ghcr.io", id: id}] = read(fn -> Store.all(Secret) end)
       assert {:ok, %{"username" => "puller", "token" => "fake-pull-token"}} = Vault.fetch(id)
+    end
+
+    test "a credential ghcr refused is handed out no more, until a person puts another" do
+      host = owned_host!()
+      other = owned_host!("lab")
+      image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, image: image})
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      assert {:ok, %{"set_at" => set_at}} = Infrastructure.image_pull_credential(host.id, "run-1")
+
+      # Another host, a run it does not hold, or a credential put since: nothing is refused.
+      assert Infrastructure.refuse_image_pull_credential(other.id, "run-1", set_at) == {:error, :not_found}
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", "2026-01-01T00:00:00Z") == :ok
+      assert Infrastructure.image_pull_credential_state() == :set
+
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", set_at) == :ok
+      assert Infrastructure.image_pull_credential_state() == :refused
+      assert Infrastructure.image_pull_credential(host.id, "run-1") == {:error, :pull_credential_refused}
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_refused")) == 1
+
+      # Said again, it is one refusal.
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", set_at) == :ok
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_refused")) == 1
+
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-new-token")
+      assert Infrastructure.image_pull_credential_state() == :set
+      assert {:ok, %{"token" => "fake-new-token"}} = Infrastructure.image_pull_credential(host.id, "run-1")
+    end
+
+    test "a pull credential stored before a refusal was recorded reads as set" do
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/image-pull:ghcr.io", %{"username" => "u", "token" => "fake"})
+      [secret] = read(fn -> Store.all(Secret) end)
+      :ok = :mnesia.dirty_write({Secret.table(), secret.id, Map.delete(secret, :refused_at)})
+      assert Infrastructure.image_pull_credential_state() == :set
     end
 
     test "a stored pull credential of another shape is no credential" do

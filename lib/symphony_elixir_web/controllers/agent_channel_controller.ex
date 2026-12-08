@@ -15,11 +15,17 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
-      GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token"}
+      GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token", "set_at"}
+      POST /agent/image_pull_credential/refused {run_id, set_at} (ghcr refused it) -> {"refused": true}
 
   A host's report is answered with the Claude Code Symphony pins for the platform it reported
   (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
   fetches ahead of its runs and reports how it stands with (`capacity.claude_code`).
+
+  The image pull credential is answered `409` `pull_credential_refused` once a host said ghcr
+  refused it (`Infrastructure.refuse_image_pull_credential/3`): it is handed out no more until a
+  person replaces it. A report that first says the pinned Claude Code is ready runs a dispatch cycle at
+  once (`SymphonyElixir.Orchestrator.queue_changed/1`), so the runs it held start.
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
@@ -43,7 +49,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{DirectorMoves, Infrastructure}
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
   alias SymphonyElixir.Infrastructure.{AgentBinary, RunnerTarball}
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
@@ -120,6 +127,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec report(Conn.t(), map()) :: Conn.t()
   def report(conn, params) do
+    was_ready = claude_code_ready?(Infrastructure.host_capacity(conn.assigns.host.id))
+
     case Infrastructure.report_host(conn.assigns.host.id, params) do
       {:ok, %{kind: "machine"} = host} ->
         json(conn, %{
@@ -130,6 +139,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
         })
 
       {:ok, host} ->
+        if not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id)), do: Orchestrator.queue_changed()
         json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
 
       {:error, reason} ->
@@ -185,11 +195,26 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   def image_pull_credential(conn, %{"run_id" => run_id}) when is_binary(run_id) do
     case Infrastructure.image_pull_credential(conn.assigns.host.id, run_id) do
       {:ok, credential} -> json(conn, credential)
+      {:error, :pull_credential_refused} -> refuse(conn, 409, :pull_credential_refused)
       {:error, reason} -> refuse(conn, 404, reason)
     end
   end
 
   def image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
+
+  @spec refuse_image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def refuse_image_pull_credential(conn, %{"run_id" => run_id, "set_at" => set_at}) when is_binary(run_id) and is_binary(set_at) do
+    case Infrastructure.refuse_image_pull_credential(conn.assigns.host.id, run_id, set_at) do
+      :ok -> json(conn, %{refused: true})
+      {:error, reason} -> refuse(conn, 404, reason)
+    end
+  end
+
+  def refuse_image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
+
+  # Whether a host's capacity says it holds the pinned Claude Code.
+  defp claude_code_ready?(%{"claude_code" => %{"version" => version, "state" => "ready"}}), do: version == Release.version()
+  defp claude_code_ready?(_capacity), do: false
 
   defp refuse(conn, status, reason) do
     code = if is_tuple(reason), do: elem(reason, 0), else: reason

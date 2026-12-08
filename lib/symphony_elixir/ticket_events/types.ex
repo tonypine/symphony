@@ -1302,6 +1302,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [owner_id: :string, name: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.secret_refused" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, name: :string, host_id: :string],
+      optional: [run_id: :string] ++ @signal,
+      idempotency: :writer
+    },
     "note.read" => %{
       writers: [:machine],
       run_kinds: [],

@@ -276,6 +276,29 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute start |> inspect(limit: :infinity, printable_limit: :infinity) |> String.contains?("fake-pull-token")
     end
 
+    test "a run that needs a pull waits while ghcr refused the credential, and goes once a person replaces it" do
+      host_id = host!("linux", 2, 0, %{}, run_images: [])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ticket = %{repo_key: "web", issue_id: @issue_id}
+      placed = %{run_id: "run-0", host_id: host_id, ticket: ticket, image: BuildInfo.run_image()}
+      :ok = RunStore.put_run_spec("run-0", placed)
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      {:ok, %{"set_at" => set_at}} = Infrastructure.image_pull_credential(host_id, "run-0")
+      assert :ok = Infrastructure.refuse_image_pull_credential(host_id, "run-0", set_at)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :pull_credential_refused}
+      assert Dispatcher.hold(@ticket) == :pull_credential_refused
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-new-token")
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
     test "a kind whose hosts are all full is held for a slot" do
       _full = host!("linux", 1, 1)
 

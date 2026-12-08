@@ -10,6 +10,11 @@ import Foundation
 // read; the page computes only words and ages.
 
 /// The page drawn from one read of the providers and one of the hosts.
+/// Where the run image's pull credential stands: not set, set, or refused by ghcr until a person replaces it.
+public enum PullCredentialState: Equatable {
+    case notSet, set, refused
+}
+
 public struct InfrastructurePage: Equatable {
     public let providers: InfrastructureProviders
     public let hosts: InfrastructureHosts
@@ -44,7 +49,13 @@ public struct InfrastructurePage: Equatable {
     public static let replaceTitle = "Replace…"
 
     /// The pull credential's one word: the app never holds the credential itself.
-    public static func pullCredentialState(_ set: Bool) -> String { set ? "Set" : "Not set" }
+    public static func pullCredentialState(_ state: PullCredentialState) -> String {
+        switch state {
+        case .notSet: "Not set"
+        case .set: "Set"
+        case .refused: "Refused"
+        }
+    }
 
     /// One List card: the account's name, its one fact (its hosts, machines or zones) and its check.
     public struct Card: Equatable, Identifiable {
@@ -561,10 +572,11 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var acting: String?
     /// The engine's refusal of the last Check again or Remove, on the account it was for.
     @Published public private(set) var notice: InfrastructureNotice?
-    /// Whether the run image's pull credential is set; nil from a Symphony older than it, which draws no row for it.
-    @Published public private(set) var pullCredentialSet: Bool?
+    /// Where the run image's pull credential stands; nil from a Symphony older than it, which draws no row for it.
+    @Published public private(set) var pullCredential: PullCredentialState?
 
-    /// The read of whether the pull credential is set: `{"set": bool}`, never the credential.
+    /// The read of whether the pull credential is set, and whether ghcr refused it: `{"set": bool, "refused": bool}`,
+    /// never the credential.
     public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
 
     private let api: InfrastructureAPI
@@ -584,7 +596,7 @@ public final class InfrastructureSettings: ObservableObject {
         async let hosts = api.read(InfrastructureHosts.path)
         async let pullCredential = api.read(Self.pullCredentialPath)
         let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
-        pullCredentialSet = (try? pullCredentialRead.get()).flatMap(Self.credentialSet)
+        self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
             guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData) else {
@@ -806,11 +818,15 @@ public final class InfrastructureSettings: ObservableObject {
 
     public var now: Date { clock() }
 
-    static func credentialSet(_ data: Data) -> Bool? {
+    static func credentialState(_ data: Data) -> PullCredentialState? {
         struct Payload: Decodable {
             let set: Bool
+            /// Absent from a Symphony older than the refusal.
+            let refused: Bool?
         }
-        return (try? JSONDecoder().decode(Payload.self, from: data))?.set
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return nil }
+        if payload.refused == true { return .refused }
+        return payload.set ? .set : .notSet
     }
 
     static func accountID(_ data: Data) -> String? {

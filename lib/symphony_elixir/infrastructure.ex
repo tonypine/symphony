@@ -680,7 +680,8 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Keeps the image pull credential: a GitHub user and a token that reads the private run image
   (`read:packages`), Symphony's own application secret. A second put replaces it. It is never read
-  back to a person (`image_pull_credential_set?/0` says whether there is one); a host gets it for a
+  back to a person (`image_pull_credential_state/0` says whether there is one, and whether ghcr
+  refused it); a host gets it for a
   pull only (`image_pull_credential/2`).
   """
   @spec put_image_pull_credential(String.t(), String.t()) :: :ok | error()
@@ -719,9 +720,52 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  @doc "Whether the image pull credential is set (`put_image_pull_credential/2`)."
-  @spec image_pull_credential_set?() :: boolean()
-  def image_pull_credential_set?, do: Store.read(fn -> application_secret(@image_pull_credential) end) != nil
+  @doc """
+  Where the image pull credential stands: `:not_set`, `:set`, or `:refused` once a host said ghcr
+  refused it (`refuse_image_pull_credential/3`), until a person puts another
+  (`put_image_pull_credential/2`).
+  """
+  @spec image_pull_credential_state() :: :not_set | :set | :refused
+  def image_pull_credential_state do
+    case Store.read(fn -> application_secret(@image_pull_credential) end) do
+      nil -> :not_set
+      secret -> if refused?(secret), do: :refused, else: :set
+    end
+  end
+
+  @doc """
+  Records that ghcr refused the image pull credential a host pulled run `run_id`'s image with
+  (`POST /agent/image_pull_credential/refused`): the run must be placed on `host_id` with a run
+  image, as for `image_pull_credential/2`, and `set_at` must name the credential still set (when it
+  was put, as `image_pull_credential/2` answered it), so a refusal of one a person has replaced
+  since changes nothing. A refused credential is handed out no more and holds the runs that need a
+  pull (`:pull_credential_refused`) until a person puts another. `:not_found` for any other run.
+  """
+  @spec refuse_image_pull_credential(String.t(), String.t(), String.t()) :: :ok | {:error, :not_found} | error()
+  def refuse_image_pull_credential(host_id, run_id, set_at) when is_binary(host_id) and is_binary(run_id) and is_binary(set_at) do
+    now = now()
+
+    with {:ok, _image} <- run_image_of(host_id, run_id),
+         {:ok, :ok, _events} <- Store.write(fn -> refuse_pull_credential(host_id, run_id, set_at, now) end) do
+      :ok
+    end
+  end
+
+  # A secret stored before `refused_at` was a field has none.
+  defp refused?(secret), do: is_binary(Map.get(secret, :refused_at))
+
+  # Marks the credential put at `set_at` refused; one put since, or refused already, stays as it is.
+  defp refuse_pull_credential(host_id, run_id, set_at, now) do
+    case application_secret(@image_pull_credential) do
+      %{updated_at: ^set_at} = secret ->
+        {:ok, _secret} = Store.update(Secret, secret.id, %{refused_at: DateTime.to_iso8601(now)}, now)
+        payload = %{secret_id: secret.id, name: secret.name, host_id: host_id, run_id: run_id}
+        {:ok, :ok, [event("infrastructure.secret_refused", payload, now)]}
+
+      _replaced_or_refused ->
+        {:ok, :ok, []}
+    end
+  end
 
   @doc """
   The image pull credential (`username`, `token`) a host asks for to pull a run's image
@@ -730,25 +774,34 @@ defmodule SymphonyElixir.Infrastructure do
   `:no_pull_credential` when none is set.
   """
   @spec image_pull_credential(String.t(), String.t()) ::
-          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential}
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential | :pull_credential_refused}
   def image_pull_credential(host_id, run_id) when is_binary(host_id) and is_binary(run_id) do
+    with {:ok, _image} <- run_image_of(host_id, run_id), do: stored_pull_credential()
+  end
+
+  # The run image of run `run_id`, placed on `host_id`; `:not_found` for any other run.
+  defp run_image_of(host_id, run_id) do
     with {:ok, %{host_id: ^host_id, image: image}} when is_binary(image) <- RunSpec.stored(run_id),
          true <- String.starts_with?(image, BuildInfo.run_image_repository() <> ":") do
-      stored_pull_credential()
+      {:ok, image}
     else
       _none -> {:error, :not_found}
     end
   end
 
+  # The credential and when it was put (`set_at`, which a refusal names it by); one ghcr refused
+  # is handed out no more.
   defp stored_pull_credential do
     case Store.read(fn -> application_secret(@image_pull_credential) end) do
-      %{id: secret_id} -> pull_credential_value(Vault.fetch(secret_id))
+      %{id: secret_id, updated_at: set_at} = secret -> if refused?(secret), do: {:error, :pull_credential_refused}, else: pull_credential_value(Vault.fetch(secret_id), set_at)
       nil -> {:error, :no_pull_credential}
     end
   end
 
-  defp pull_credential_value({:ok, %{"username" => username, "token" => token}}), do: {:ok, %{"username" => username, "token" => token}}
-  defp pull_credential_value(_none), do: {:error, :no_pull_credential}
+  defp pull_credential_value({:ok, %{"username" => username, "token" => token}}, set_at),
+    do: {:ok, %{"username" => username, "token" => token, "set_at" => set_at}}
+
+  defp pull_credential_value(_none, _set_at), do: {:error, :no_pull_credential}
 
   defp run_application_secret(repo_key, name, spec) do
     fallback = "#{@symphony_scope}/#{name}"
@@ -1407,8 +1460,9 @@ defmodule SymphonyElixir.Infrastructure do
     with :ok <- Store.insert(Secret, secret), do: {:ok, secret.id, [event]}
   end
 
+  # A secret put again is a new value: a refusal of the one it replaces no longer holds.
   defp index_secret(_existing, secret, event, now) do
-    with {:ok, _updated} <- Store.update(Secret, secret.id, %{}, now), do: {:ok, secret.id, [event]}
+    with {:ok, _updated} <- Store.update(Secret, secret.id, %{refused_at: nil}, now), do: {:ok, secret.id, [event]}
   end
 
   # Keeps `value` under `secret_id` in the secret store, then runs `write` (`Store.write/1`): the

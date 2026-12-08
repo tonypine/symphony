@@ -186,6 +186,23 @@ func TestChangeVMSettingsPutsThemWithTheCredential(t *testing.T) {
 	}
 }
 
+func TestARefusedPullCredentialIsPostedWithTheRunAndWhenItWasSet(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/agent/image_pull_credential/refused" || r.Header.Get("Authorization") != "Bearer agc_1.secret" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["run_id"] != "run-1" || body["set_at"] != "2026-12-08T09:00:00Z" || len(body) != 2 {
+			t.Errorf("body = %v", body)
+		}
+		_, _ = w.Write([]byte(`{"refused":true}`))
+	})
+	if err := client.RefuseImagePullCredential(context.Background(), "run-1", "2026-12-08T09:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunnerStreamsTheTarballWithTheCredentialAndARefusalNamesItsCode(t *testing.T) {
 	tree := strings.Repeat("e", 40)
 	client := server(t, func(w http.ResponseWriter, r *http.Request) {

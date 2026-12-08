@@ -72,6 +72,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/report", AgentChannelController, :report, log: false)
     get("/runner/:tree/:platform", AgentChannelController, :runner, log: false)
     get("/image_pull_credential", AgentChannelController, :image_pull_credential, log: false)
+    post("/image_pull_credential/refused", AgentChannelController, :refuse_image_pull_credential, log: false)
     post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
     put("/vm_settings", AgentChannelController, :vm_settings, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)

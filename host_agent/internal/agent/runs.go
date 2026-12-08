@@ -69,9 +69,13 @@ type Runs struct {
 	// PullCredential fetches from Symphony the credential of the pull a run's image needs, when
 	// the host does not hold it (a driver that pulls images: sandbox.ImagePuller).
 	PullCredential PullCredentialSource
-	Secret         RunSecretSource
-	Dir            string
-	Log            *log.Logger
+	// PullRefused tells Symphony the registry refused the credential set at setAt
+	// (channel.Client.RefuseImagePullCredential), so it holds the host's runs until a person
+	// replaces it rather than hand it out again.
+	PullRefused PullRefusedSink
+	Secret      RunSecretSource
+	Dir         string
+	Log         *log.Logger
 
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
@@ -92,6 +96,10 @@ type Runs struct {
 // PullCredentialSource is the credential of the pull run runID's image needs, which Symphony
 // hands over for that run only (channel.Client.ImagePullCredential).
 type PullCredentialSource func(ctx context.Context, runID string) (sandbox.RegistryCredential, error)
+
+// PullRefusedSink tells Symphony the registry refused the pull credential set at setAt, for run
+// runID's pull.
+type PullRefusedSink func(ctx context.Context, runID, setAt string) error
 
 // startCommand is what run.start carries beside its type: the run spec as Symphony built it, the
 // run's token, the runner (its tree, the platform the host reported, and the SHA-256 of that
@@ -284,7 +292,13 @@ func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
 	if err != nil {
 		return fmt.Errorf("the image pull credential: %w", err)
 	}
-	return puller.PullImage(ctx, spec.Image, credential)
+	err = puller.PullImage(ctx, spec.Image, credential)
+	if errors.Is(err, sandbox.ErrPullRefused) && r.PullRefused != nil {
+		if told := r.PullRefused(ctx, spec.RunID, credential.SetAt); told != nil {
+			r.Log.Printf("telling Symphony the image pull credential was refused: %v", told)
+		}
+	}
+	return err
 }
 
 // prune drops the runner trees, the Claude Code versions and the run images no sandbox's latest run
@@ -307,12 +321,13 @@ func (r *Runs) prune(ctx context.Context) {
 			images = append(images, spec.Image)
 		}
 	}
-	if r.PinnedClaudeCode != nil {
-		if pinned := r.PinnedClaudeCode(); pinned != "" {
-			trees = append(trees, pinned)
+	keep := func() []string {
+		if r.PinnedClaudeCode == nil {
+			return trees
 		}
+		return append(trees, r.PinnedClaudeCode())
 	}
-	if err := r.Runners.Prune(trees); err != nil {
+	if err := r.Runners.Prune(keep); err != nil {
 		r.Log.Printf("pruning the runner cache: %v", err)
 	}
 	if pruner, ok := r.Sandboxes.(sandbox.ImagePruner); ok {

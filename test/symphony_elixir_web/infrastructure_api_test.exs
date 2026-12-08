@@ -9,6 +9,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.{Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -383,7 +384,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   describe "the image pull credential" do
     test "the Mac app sets it through the control API and reads back only whether it is set" do
-      assert read!("image_pull_credential") == %{"set" => false}
+      assert read!("image_pull_credential") == %{"set" => false, "refused" => false}
       assert fixture("image_pull_credential") == read!("image_pull_credential")
 
       log =
@@ -392,8 +393,18 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         end)
 
       refute log =~ "fake-pull-token"
-      assert read!("image_pull_credential") == %{"set" => true}
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => false}
       refute Jason.encode!(read!("image_pull_credential")) =~ "fake-pull-token"
+    end
+
+    test "a credential ghcr refused reads as refused until the Mac app puts another" do
+      :ok = Infrastructure.put_image_pull_credential("fake-user", "fake-pull-token")
+      [secret] = Store.read(fn -> Store.all(Secret) end)
+      :ok = :mnesia.dirty_write({Secret.table(), secret.id, %{secret | refused_at: "2026-12-08T09:00:00Z"}})
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => true}
+
+      assert ok!("/image_pull_credential", %{"username" => "fake-user", "token" => "fake-new-token"}) == %{"set" => true}
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => false}
     end
 
     test "a missing field is refused as 422, and a write without the control token as 401" do
@@ -402,7 +413,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure/image_pull_credential", "{}")
       assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
-      assert read!("image_pull_credential") == %{"set" => false}
+      assert read!("image_pull_credential") == %{"set" => false, "refused" => false}
     end
 
     test "the read route answers 405 to another method" do

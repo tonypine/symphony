@@ -234,7 +234,16 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "no_pull_credential"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(404)
       assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
 
-      assert %{"username" => "puller", "token" => "fake-pull-token"} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
+      assert %{"username" => "puller", "token" => "fake-pull-token", "set_at" => set_at} =
+               agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
+
+      # ghcr refused it: it is handed out no more until a person replaces it.
+      assert %{"error" => %{"code" => "not_found"}} = post_json("/agent/image_pull_credential/refused", %{run_id: "run-9", set_at: set_at}, credential) |> json_response(404)
+      assert %{"error" => %{"code" => "missing_run_id"}} = post_json("/agent/image_pull_credential/refused", %{run_id: "run-1"}, credential) |> json_response(422)
+      assert %{"refused" => true} = post_json("/agent/image_pull_credential/refused", %{run_id: "run-1", set_at: set_at}, credential) |> json_response(200)
+      assert %{"error" => %{"code" => "pull_credential_refused"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(409)
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      assert %{"token" => "fake-pull-token"} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
 
       for run_id <- ~w(run-2 run-3 run-4 run-9) do
         assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: run_id}) |> json_response(404)

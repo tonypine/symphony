@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/download"
@@ -127,7 +128,7 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 			if json.Unmarshal(body, &refusal) != nil || refusal.Message == "" {
 				refusal.Message = strings.TrimSpace(string(body))
 			}
-			return fmt.Errorf("the Docker daemon answered %d: %s", response.StatusCode, refusal.Message)
+			return refused(fmt.Errorf("the Docker daemon answered %d: %s", response.StatusCode, refusal.Message))
 		}
 		progress := json.NewDecoder(download.Progress{Reader: response.Body, Moved: moved})
 		for {
@@ -140,7 +141,7 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 				return err
 			}
 			if message.Error != "" {
-				return errors.New(message.Error)
+				return refused(errors.New(message.Error))
 			}
 		}
 	})
@@ -148,6 +149,19 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 		return fmt.Errorf("pulling %s: %w", image, err)
 	}
 	return nil
+}
+
+// registryRefusal is how the daemon words a registry's refusal of the credential: ghcr answers
+// unauthorized (a wrong or expired token) or denied (a token that cannot read the package).
+var registryRefusal = regexp.MustCompile(`(?i)\b(unauthorized|denied|authentication required)\b`)
+
+// refused marks err as the registry refusing the credential (sandbox.ErrPullRefused) when the
+// daemon's words say so; the daemon gives the registry's answer as text only.
+func refused(err error) error {
+	if registryRefusal.MatchString(err.Error()) {
+		return fmt.Errorf("%w: %w", sandbox.ErrPullRefused, err)
+	}
+	return err
 }
 
 // dockerSocket is the Docker daemon's socket: DockerSocket, else DOCKER_HOST's unix:// path, else
