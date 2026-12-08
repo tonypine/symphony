@@ -455,13 +455,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp request(state, entry, method, params, timeout_ms \\ nil) do
-    case Session.call(entry.session, method, params, timeout_ms || state.call_timeout_ms) do
+    case Session.call(entry.session, method, params, timeout_ms || call_timeout_ms(state, entry, method)) do
       {:ok, result} -> {{:ok, result}, state}
       {:error, %{code: :environment_fault} = error} -> add_fault(state, entry.product.name, adapter_fault_kind(error), error)
       {:error, %{code: :gap, detail: reason}} -> add_gap(state, %{"gap" => Protocol.tool(method), "adapter" => entry.adapter, "reason" => reason})
       {:error, %{code: code, detail: detail}} -> {{:error, Atom.to_string(code), detail}, state}
     end
   end
+
+  # A call's bound: the pass's, or the longest one call takes when the adapter declares the tool
+  # slower than that (its max_ms), so the runner waits as long as conformance holds it to.
+  defp call_timeout_ms(state, entry, method), do: max(state.call_timeout_ms, Capabilities.max_ms(entry.capabilities, Protocol.tool(method)) || 0)
 
   defp add_gap(state, gap) do
     if gap in state.gaps do

@@ -124,7 +124,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
       started = System.monotonic_time(:millisecond)
       result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, max(@call_timeout_ms, bound_ms + @find_bound_ms))
       elapsed = System.monotonic_time(:millisecond) - started
-      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms (bound #{bound_ms} ms)")
+      described = if match?({:ok, %{"elements" => _elements}}, result), do: length(elem(result, 1)["elements"]), else: 0
+      per_element = if described > 0, do: "#{div(elapsed, described)} ms per element", else: "no element described"
+      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms, #{per_element} (bound #{bound_ms} ms)")
       assert match?({:ok, %{"elements" => _elements}}, result), "a find of the crowd's lines failed: #{inspect(result)}"
       {:ok, %{"elements" => elements} = found} = result
       assert length(elements) == Protocol.find_limit(), "a find of the crowd's lines described #{length(elements)} of them"

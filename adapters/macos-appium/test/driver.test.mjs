@@ -7,7 +7,7 @@ import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
-import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, describeNative, flatten, frameOf, isVisible, nodeAt, parseSource, remainingAttributes, typeCodesOf } from "../lib/source_model.mjs";
+import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, attributesFixedBy, describeNative, flatten, frameOf, isVisible, nodeAt, parseSource, remainingAttributes, typeCodesOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -322,9 +322,9 @@ test("a find reads the first FIND_LIMIT elements it matched, and says more match
   assert.equal(found.elements.length, FIND_LIMIT);
   assert.equal(found.more, true);
   assert.equal(found.elements[0].name, "Item 1");
-  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * (FIRST_ATTRIBUTES.length + 2), "a labelled text costs its first attributes, its rect and its value");
+  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * 5, "a labelled text costs its rect, test id, label, hittable and value: its role fixed its type, and a text is never disabled");
   assert.ok(world.mostReadsInFlight <= 4, `at most 4 reads in flight at once, not ${world.mostReadsInFlight}`);
-  assert.match(stages.at(-1), /^find: 42 matched, 20 described with 1 \+ 140 calls in \d+ ms$/);
+  assert.match(stages.at(-1), /^find: 42 matched, 20 described with 1 \+ 100 calls in \d+ ms$/);
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
@@ -339,6 +339,34 @@ test("a find whose read failed sends none of its reads still queued, so later ca
   world.failReads = true;
   await assert.rejects(driver.find({ role: "text", within: items.handle }), (error) => error.code === "timeout");
   assert.ok(world.elementReads - readsBefore <= 4, `only the reads already in flight were sent, not ${world.elementReads - readsBefore}`);
+});
+
+test("a find Symphony cancels sends none of its reads still queued", async () => {
+  const { driver, world } = await fixture();
+  const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
+  world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const readsBefore = world.elementReads;
+
+  const cancel = new AbortController();
+  const finding = driver.find({ role: "text", within: items.handle }, { signal: cancel.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  cancel.abort();
+  await assert.rejects(finding, (error) => error.code === "timeout" && /gave up/.test(error.message));
+  assert.ok(world.elementReads - readsBefore <= 8, `only the reads already in flight were sent, not ${world.elementReads - readsBefore}`);
+});
+
+test("what a find's fields fix of an element is not read, and describes it as the read would", () => {
+  assert.deepEqual(attributesFixedBy({ role: "text", test_id: "status" }), { elementType: String(typeCodesOf(["StaticText"])[0]), identifier: "status" });
+  assert.deepEqual(attributesFixedBy({ role: "button", name: "Save" }), {}, "a button is one of several element types");
+  for (const node of flatten(parseSource(SOURCE)).filter((each) => each.type === "StaticText")) {
+    const all = Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, attributeOf(node, name)]));
+    const fixed = attributesFixedBy({ role: "text", test_id: all.identifier ?? undefined });
+    const first = { ...fixed, ...Object.fromEntries(FIRST_ATTRIBUTES.filter((name) => !(name in fixed)).map((name) => [name, all[name]])) };
+    const read = { ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...Object.fromEntries(remainingAttributes(first).map((name) => [name, all[name]])) };
+    assert.deepEqual(describeNative(read, frameOf(node)), describeNative(all, frameOf(node)), node.attributes.label);
+  }
 });
 
 test("the attributes a description reads describe every element as all its attributes do", () => {

@@ -42,7 +42,7 @@ import { FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, remainingAttributes, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
+import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, attributesFixedBy, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, remainingAttributes, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -260,28 +260,31 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // One read of an element through WebDriverAgentMac, queued in elementReads; its timer starts
-  // when it is sent. The read of a find whose earlier read failed is never sent: WebDriverAgentMac
-  // answers one request at a time, so a failed find's reads left in the queue would hold every
-  // later call (on ci-macos, the next tests' calls timed out behind one).
-  function readOf(elementId, name, find = null) {
+  // when it is sent. The read of a find that failed is never sent: a find fails when one of its
+  // reads did, or when Symphony cancelled the call (its signal). WebDriverAgentMac answers one
+  // request at a time, so a failed find's reads left in the queue would hold every later call (on
+  // ci-macos, the next tests' calls timed out behind one).
+  function readOf(elementId, name, findState = null) {
     return elementReads(async () => {
-      if (find?.failed) throw find.failed;
+      if (findState?.failed) throw findState.failed;
       readsSent += 1;
       const session = running();
       try {
         return await bounded(name === "rect" ? session.getElementRect(elementId) : session.getElementAttribute(elementId, name));
       } catch (error) {
-        if (find) find.failed ??= error;
+        if (findState) findState.failed ??= error;
         throw error;
       }
     });
   }
 
   // One element as the protocol's, from its own attributes and rect: the ones every element needs,
-  // then the ones its role and those leave open (remainingAttributes).
-  async function nativeElement(elementId, find = null) {
-    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name, find)])));
-    const { rect, ...first } = await read(["rect", ...FIRST_ATTRIBUTES]);
+  // but those its find fixed (attributesFixedBy), then the ones its role and those leave open
+  // (remainingAttributes).
+  async function nativeElement(elementId, findState = null, fixed = {}) {
+    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name, findState)])));
+    const { rect, ...firstRead } = await read(["rect", ...FIRST_ATTRIBUTES.filter((name) => !(name in fixed))]);
+    const first = { ...fixed, ...firstRead };
     const rest = await read(remainingAttributes(first));
     return describeNative({ ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...rest }, rect);
   }
@@ -293,12 +296,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   // The first `limit` elements a predicate finds, each with a handle on its element id, and how
   // many it found. The stage log gets each find's calls and time, as WebDriverAgentMac spends them.
-  async function findElements(predicate, { withinId = null, limit = FIND_LIMIT } = {}) {
+  async function findElements(predicate, { withinId = null, limit = FIND_LIMIT, fixed = {}, signal = null } = {}) {
     const startedAt = Date.now();
     const readsBefore = readsSent;
     const found = await elementsMatching(predicate, withinId);
-    const find = { failed: null };
-    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId, find)), handle: handleFor({ elementId }) })));
+    const findState = { failed: null };
+    const cancelled = () => (findState.failed ??= new AdapterError("timeout", "Symphony gave up on this find"));
+    if (signal?.aborted) cancelled();
+    signal?.addEventListener("abort", cancelled, { once: true });
+    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId, findState, fixed)), handle: handleFor({ elementId }) }))).finally(() => signal?.removeEventListener("abort", cancelled));
     stage(`find: ${found.length} matched, ${elements.length} described with 1 + ${readsSent - readsBefore} calls in ${Date.now() - startedAt} ms`);
     return { elements, matched: found.length };
   }
@@ -697,9 +703,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { ...(await screenshot(crop)), tree };
     },
 
-    async find({ role, name, test_id: testId, text, within }) {
+    async find({ role, name, test_id: testId, text, within }, { signal } = {}) {
       const wanted = { role, name, test_id: testId, text };
-      const { elements, matched } = await findElements(predicateOf(wanted), { withinId: within ? await elementIdOf(within) : null });
+      const { elements, matched } = await findElements(predicateOf(wanted), { withinId: within ? await elementIdOf(within) : null, fixed: attributesFixedBy(wanted), signal });
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
       return findResult(elements, matched);
     },

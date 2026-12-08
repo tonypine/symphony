@@ -389,6 +389,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {[], _state} = UiTools.take_evidence(state)
   end
 
+  test "a tool the adapter declares slow (max_ms) is waited for that long; a tool it does not is bound by the call timeout", context do
+    capabilities = FakeAdapter.capabilities(%{"ui_find" => %{"status" => "supported", "max_ms" => 1_000, "limit" => "one snapshot per read"}})
+
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello(capabilities)}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "find", _params, state -> {{:later, 200, {:result, %{"elements" => [element("1.1")]}}}, state}
+          "read", _params, state -> {{:later, 200, {:result, %{"element" => %{}}}}, state}
+        end,
+        nil
+      )
+
+    state = new_state(context, [web("Web")], %{"Web" => fake}, call_timeout_ms: 50)
+    {_status, true, state} = call!(state, "ui_start_app")
+    {_found, true, state} = call!(state, "ui_find", %{"role" => "text"})
+    {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_read", %{"handle" => "1.1"})
+  end
+
   test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do
     fake =
       FakeAdapter.start(

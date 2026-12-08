@@ -218,14 +218,26 @@ export function describe(node) {
 export const NATIVE_ATTRIBUTES = ["elementType", "identifier", "label", "title", "value", "placeholderValue", "enabled", "selected", "hittable", "focused"];
 
 // The attributes every element's description needs, read first: its type, test id, label, and
-// what its states need of every element.
-export const FIRST_ATTRIBUTES = ["elementType", "identifier", "label", "enabled", "hittable"];
+// whether it shows (hittable: XCTest's own answer, which no other read gives).
+export const FIRST_ATTRIBUTES = ["elementType", "identifier", "label", "hittable"];
+// The roles XCTest never answers disabled for: their enabled is not read.
+const ALWAYS_ENABLED_ROLES = new Set(["text", "image"]);
+
+// What a find's fields already fix of every element WebDriverAgentMac's predicate matches, so it
+// is not read again: its type, when the role is one element type, and its test id.
+export function attributesFixedBy({ role, test_id: testId }) {
+  const fixed = {};
+  const types = role === undefined || role === "other" ? [] : typesWithRole(role);
+  if (types.length === 1) fixed.elementType = String(typeCodesOf(types)[0]);
+  if (testId !== undefined) fixed.identifier = testId;
+  return fixed;
+}
 // The roles an element can be selected or focused in; a text, an image or a group never is.
 const STATEFUL_ROLES = new Set(["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "other"]);
 
 // The attributes the description of an element still needs once FIRST_ATTRIBUTES are read: its
 // value where its role has a text or value, its title and placeholder where it has no label, and
-// the states its role can be in. The rest are left unread (null), as describeNative reads them.
+// the states its role can be in (enabled, unless XCTest never disables it). The rest are left unread (null), as describeNative reads them.
 export function remainingAttributes(first) {
   const role = ROLES[typeNameOf(first.elementType)] ?? "other";
   const labelled = first.label !== null && first.label !== undefined && first.label !== "";
@@ -233,6 +245,7 @@ export function remainingAttributes(first) {
   if (TEXT_ROLES.has(role) || VALUE_ROLES.has(role)) remaining.push("value");
   if (!labelled) remaining.push("title");
   if (!labelled && role === "textbox") remaining.push("placeholderValue");
+  if (!ALWAYS_ENABLED_ROLES.has(role)) remaining.push("enabled");
   if (STATEFUL_ROLES.has(role)) remaining.push("selected", "focused");
   return remaining;
 }

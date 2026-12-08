@@ -11,9 +11,9 @@ prove and ship an adapter is in [../README.md](../README.md).
   find within the specific container, as QaFixture's `crowd` does.
 - A broad `ui_find` is slow on a large view (declared: `ui_find` `max_ms`). WebDriverAgentMac
   resolves an element again for every attribute read, taking a snapshot of the whole app each
-  time, and has no batch read but the page source. On ci-macos one read took about 45 ms on a
-  small pad and about 1.7 s on the key pad (about 3,600 elements, the crowd among them). A find
-  describes up to 20 elements in about 7 reads each, and WebDriverAgentMac answers one request at
-  a time, so a find of the crowd's lines takes about 4 minutes, and `ui_wait_for` on a broad locator
-  over such a view never answers before its deadline. Find within a small container, or by text,
-  where few elements match.
+  time, and has no batch read but the page source. A find reads what its fields leave open: about
+  5 reads for a text (rect, test id, label, hittable, value), more for a control. The 200,000 ms
+  bound is an estimate until CI measures it (the find_limit case prints its time per element): 20
+  texts × 5 reads × an estimated 1.7 s per read on the key pad, whose view holds about 3,600 elements, plus
+  a margin. `ui_wait_for` on a broad locator over such a view cannot answer before its deadline.
+  Find within a small container, or by text, where few elements match.
