@@ -31,6 +31,9 @@ type sandboxes struct {
 	failWith  error
 	// startFails fails StartRunner only.
 	startFails error
+	// creating, when set, is told each Create, which then waits for release.
+	creating chan string
+	release  chan struct{}
 }
 
 func (s *sandboxes) record(call string) error {
@@ -41,6 +44,10 @@ func (s *sandboxes) record(call string) error {
 }
 
 func (s *sandboxes) Create(_ context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
+	if s.creating != nil {
+		s.creating <- spec.RunID
+		<-s.release
+	}
 	s.mu.Lock()
 	s.created = append(s.created, spec)
 	s.mu.Unlock()
@@ -215,6 +222,33 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 	driver.failWith = errors.New("docker: no space left")
 	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); err == nil || !strings.Contains(err.Error(), "no space left") {
 		t.Fatalf("err %v", err)
+	}
+	if got := runs.Reported(context.Background(), time.Now()); len(got) != 0 {
+		t.Fatalf("a refused start is still reported: %v", got)
+	}
+}
+
+func TestARunWhoseStartIsBeingCarriedOutIsReportedStartingNeverGone(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	driver.creating, driver.release = make(chan string), make(chan struct{})
+	driver.state = sandbox.StateIdle
+	ctx := context.Background()
+	done := make(chan error)
+	go func() { done <- runs.Handle(ctx, start(t, "run-1", runSpec)) }()
+
+	// Its image is being pulled: the run is the host's, on its way.
+	<-driver.creating
+	later := time.Now().Add(RunnerStartGrace * 10)
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", Starting: true}}) {
+		t.Fatalf("starting: %v", got)
+	}
+	close(driver.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Started: reported as any started run is.
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", RunnerGone: true}}) {
+		t.Fatalf("started: %v", got)
 	}
 }
 

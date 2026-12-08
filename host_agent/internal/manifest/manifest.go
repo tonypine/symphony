@@ -56,10 +56,13 @@ type Report struct {
 	Error string `json:"error,omitempty"`
 }
 
-// Run is a run the host started: its id, and whether its runner is gone (its sandbox runs no
-// runner past the start's grace, so the run cannot report again).
+// Run is a run the host holds: its id, whether its run.start is still being carried out
+// (Starting: its sandbox being made, its image pulled, its runner started), and whether its runner
+// is gone (its sandbox runs no runner past the start's grace, so the run cannot report again). A
+// starting run's runner is never gone.
 type Run struct {
 	RunID      string `json:"run_id"`
+	Starting   bool   `json:"starting"`
 	RunnerGone bool   `json:"runner_gone"`
 }
 

@@ -59,7 +59,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     # Its runner answers: the run goes on.
     assert finished("run-2") == []
     assert %{run_id: "run-2"} = RunStore.get_run_spec("run-2")
-    assert %{last_report: %{"runs" => [%{"run_id" => "run-1", "runner_gone" => true}, %{"run_id" => "run-2", "runner_gone" => false}]}} = Store.read(fn -> Store.get(Host, host_id) end)
+
+    assert %{last_report: %{"runs" => [%{"run_id" => "run-1", "runner_gone" => true}, %{"run_id" => "run-2", "starting" => false}]}} =
+             Store.read(fn -> Store.get(Host, host_id) end)
   end
 
   test "a run the host does not list is lost once its start no longer waits and its grace passed", %{host_id: host_id, host: host} do
@@ -80,6 +82,19 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     capture_log(fn -> assert RunnerLoss.after_host_report(host, [], later(600)) == :ok end)
     assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
     assert error =~ "has no run run-1"
+  end
+
+  test "a run the host lists as starting is never lost, however long its start takes and with no run.start pending", %{host_id: host_id} do
+    run!("run-1", host_id)
+    refute CommandStream.pending?(host_id, "run-1", "run.start")
+
+    # Symphony restarted while the host pulled the run's image: its report says the run is on its way.
+    assert {:ok, _host} = report(host_id, [%{run_id: "run-1", starting: true, runner_gone: false}])
+    host = Store.read(fn -> Store.get(Host, host_id) end)
+    assert %{last_report: %{"runs" => [%{"run_id" => "run-1", "starting" => true, "runner_gone" => false}]}} = host
+    assert RunnerLoss.after_host_report(host, host.last_report["runs"], later(3_600)) == :ok
+    assert finished("run-1") == []
+    assert %{run_id: "run-1"} = RunStore.get_run_spec("run-1")
   end
 
   test "a host that says nothing of its runs, a run of another host and a run whose dispatch is not recorded end nothing", %{host_id: host_id, host: host} do

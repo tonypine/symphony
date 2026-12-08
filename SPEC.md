@@ -5243,8 +5243,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.
-- A host's agent reports, with each heartbeat, the runs it started (each sandbox's latest) and
-  whether each one's runner is gone: its sandbox runs no runner past a two-minute start grace. A run
+- A host's agent reports, with each heartbeat, the runs whose `run.start` it is carrying out
+  (`starting`: its sandbox being made, its image pulled), and the runs it started (each sandbox's
+  latest) and whether each one's runner is gone: its sandbox runs no runner past a two-minute start
+  grace. A run the host lists as starting is never lost, so a restart of Symphony during a slow
+  start neither ends it nor starts it twice. A run
   with a live spec on that host whose runner is gone, or that the host does not list once its
   `run.start` is no longer waiting in the host's command stream and two minutes passed since its
   dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends

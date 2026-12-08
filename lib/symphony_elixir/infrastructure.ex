@@ -292,9 +292,10 @@ defmodule SymphonyElixir.Infrastructure do
   the `capabilities` it offers runs, such as `node` with its version), the
   `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
-  `address`). A host with sandboxes reports the runs it started (`runs`: each sandbox's latest, its
-  `run_id` and whether its `runner_gone`), which ends a run whose runner is gone, or that the host
-  does not have, as lost (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+  `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
+  its run.start is still `starting`, and for each sandbox's latest started run whether its
+  `runner_gone`), which ends a run whose runner is gone, or that the host does not have, as lost
+  (`SymphonyElixir.RemoteRuns.RunnerLoss`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
@@ -1113,11 +1114,12 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
   defp capabilities(_capabilities), do: %{}
 
-  # The runs the host started, each saying whether its runner is gone; an entry that is not one is
-  # dropped. nil when the report has none: an agent before it says nothing of its runs.
+  # The runs the host holds, each saying whether it is starting and whether its runner is gone; an
+  # entry that is not one is dropped. nil when the report has none: an agent before it says nothing
+  # of its runs.
   defp runs(runs) when is_list(runs) do
     for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
-      %{"run_id" => run_id, "runner_gone" => attr(run, :runner_gone) == true}
+      %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
     end
   end
 

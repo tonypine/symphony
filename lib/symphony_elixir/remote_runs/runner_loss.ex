@@ -3,8 +3,12 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   Ends as lost a remote run whose runner is gone, from what its host reports: the run cannot report
   again, so nothing else would end it.
 
-  A host's agent reports the runs it started (`runs`: each sandbox's latest run and whether its
-  runner is gone, past the start's grace), and each report goes through `after_host_report/3`. A
+  A host's agent reports the runs it holds (`runs`: each run whose `run.start` it is carrying out,
+  `starting`, then each sandbox's latest started run and whether its runner is gone, past the
+  start's grace), and each report goes through `after_host_report/3`. A run the host lists as
+  starting (its sandbox being made, its image pulled) is the host's, however long that takes, and is
+  never lost: after Symphony's restart lost the command stream, the host's report says the run is
+  on its way, so it is neither ended nor started a second time. A
   run Symphony keeps a spec for (`SymphonyElixir.RunStore.list_run_specs/0`: its `run.finished` is
   not applied yet) on that host is ended lost (`SymphonyElixir.RemoteRuns.Report.lost/2`, which
   records its `run.finished` and has `SymphonyElixir.RemoteRuns.FinishedRun` decide what comes

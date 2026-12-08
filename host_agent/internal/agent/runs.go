@@ -61,6 +61,14 @@ type Runs struct {
 	// steered are the steers that reached their runner. It is held in memory only: after the agent
 	// restarts, a steer Symphony sends again because its ack was lost reaches the runner again.
 	steered map[string]bool
+
+	// startingMu guards starting apart from mu, which a run.start holds while it works, so Reported
+	// reads it without waiting.
+	startingMu sync.Mutex
+	// starting are the runs whose run.start is being carried out. It is held in memory only: a
+	// run.start the agent's restart cut short was not acked, and Symphony sends it again to the
+	// agent's next start.
+	starting map[string]bool
 }
 
 // startCommand is what run.start carries beside its type: the run spec as Symphony built it and
@@ -125,6 +133,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		r.Log.Printf("run.start for run %s: started before", spec.RunID)
 		return nil
 	}
+	r.markStarting(spec.RunID, true)
+	defer r.markStarting(spec.RunID, false)
 	if latest := r.latestRun(key); latest != "" {
 		if latest != spec.RunID {
 			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key})
@@ -291,20 +301,26 @@ func (r *Runs) SlotsUsed() int {
 	return len(entries)
 }
 
-// Reported is what the host reports of its runs at now: each sandbox's latest run that was
-// started, and whether its runner is gone: the sandbox's health is not running, past the start's
-// grace (RunnerStartGrace). A health the driver cannot read says nothing: the runner is not gone.
-// It reads Dir without waiting for a command being carried out, as SlotsUsed does.
+// Reported is what the host reports of its runs at now: the runs whose run.start is being carried
+// out (starting), then each sandbox's latest run that was started, and whether its runner is gone:
+// the sandbox's health is not running, past the start's grace (RunnerStartGrace). A health the
+// driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
+// command being carried out, as SlotsUsed does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 	reported := []manifest.Run{}
 	if r.Sandboxes == nil {
 		return reported
 	}
+	listed := map[string]bool{}
+	for _, runID := range r.startingRuns() {
+		listed[runID] = true
+		reported = append(reported, manifest.Run{RunID: runID, Starting: true})
+	}
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
 	for _, key := range keys {
 		runID := r.latestRun(key.Name())
 		started, err := os.Stat(filepath.Join(r.Dir, "started", runID))
-		if runID == "" || err != nil {
+		if runID == "" || err != nil || listed[runID] {
 			continue
 		}
 		gone := false
@@ -381,6 +397,29 @@ func (r *Runs) forgetRun(runID string) error {
 		}
 	}
 	return nil
+}
+
+func (r *Runs) markStarting(runID string, starting bool) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	if r.starting == nil {
+		r.starting = map[string]bool{}
+	}
+	if starting {
+		r.starting[runID] = true
+	} else {
+		delete(r.starting, runID)
+	}
+}
+
+func (r *Runs) startingRuns() []string {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	runIDs := make([]string, 0, len(r.starting))
+	for runID := range r.starting {
+		runIDs = append(runIDs, runID)
+	}
+	return runIDs
 }
 
 // markStarted records that the run's runner was started: the run is never started twice.
