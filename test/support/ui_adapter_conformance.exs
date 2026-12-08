@@ -48,6 +48,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
+  # The web fixture's hang starts on the page's next task, so a look right after the click can beat it.
+  @hang_start_ms 300
   @find_bound_ms div(@call_timeout_ms, 6)
   @settle_ms 5_000
   @follow_timeout_ms 90_000
@@ -527,6 +529,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   def bounded_timeout(context) do
     with_app(context, fn session ->
       call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}})
+      Process.sleep(@hang_start_ms)
       started = System.monotonic_time(:millisecond)
       assert {:error, %{code: :timeout}} = Session.call(session, "look", %{}, @bounded_timeout_ms)
       assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
