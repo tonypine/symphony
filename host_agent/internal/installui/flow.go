@@ -2,6 +2,7 @@ package installui
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -18,27 +19,39 @@ type Agent interface {
 // it finished.
 type Installer func(ctx context.Context, report func(Event)) error
 
-// Flow is the install window's state and what it does: it installs the agent when none answers,
-// sends the code once the agent waits for one, and otherwise shows the agent's own progress, read
-// every Every. The window may close at any time: the agent goes on, and a window opened later shows
-// where it is.
+// Flow is the install window's state and what it does: it installs the agent when none is
+// installed, sends the code once the agent waits for one, and otherwise shows the agent's own
+// progress, read every Every. An installed agent that does not answer for a while (its service
+// starting, restarting) is waited for, its last answer kept. The window may close at any time but
+// during the install and a code's trade: the agent goes on, and a window opened later shows where
+// it is.
 type Flow struct {
 	Agent   Agent
 	Install Installer
-	// Installed runs after an install that finished: the tray icon, as the person.
-	Installed func()
-	Every     time.Duration
+	// AgentInstalled is whether the agent is installed (its service exists), answering or not; nil
+	// reads as not installed.
+	AgentInstalled func() bool
+	// AfterInstall runs after an install that finished: the tray icon, as the person.
+	AfterInstall func()
+	Every        time.Duration
 	// Changed is called, from any goroutine, when View changes.
 	Changed func()
 
-	mu          sync.Mutex
-	checked     bool
-	local       Local
-	agent       *status.Snapshot
+	mu      sync.Mutex
+	checked bool
+	local   Local
+	// agent is the agent's last answer; nil before one, or once the agent is not installed.
+	agent *status.Snapshot
+	// misses counts the reads in a row the installed agent did not answer.
+	misses      int
 	code        string
 	codeProblem string
 	restart     bool
 }
+
+// silentAfter is how many reads in a row an installed agent may miss before the window says it
+// does not answer.
+const silentAfter = 10
 
 // Action is the window's main button.
 type Action string
@@ -70,12 +83,23 @@ type View struct {
 func (f *Flow) Run(ctx context.Context) {
 	for {
 		agent, err := f.Agent.Snapshot(ctx)
-		if err != nil {
-			agent = nil
+		if err == nil && agent == nil {
+			err = errors.New("the agent answered nothing")
 		}
+		installed := err == nil || (f.AgentInstalled != nil && f.AgentInstalled())
 		f.mu.Lock()
-		f.checked, f.agent = true, agent
-		pair := agent != nil && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
+		f.checked = true
+		f.local.AgentInstalled = installed
+		switch {
+		case err == nil:
+			f.agent, f.misses = agent, 0
+		case !f.local.AgentInstalled:
+			f.agent, f.misses = nil, 0
+		default:
+			f.misses++
+		}
+		f.local.AgentSilent = f.misses >= silentAfter
+		pair := err == nil && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
 		if pair {
 			f.local.Pairing = true
 		}
@@ -143,8 +167,8 @@ func (f *Flow) install(ctx context.Context) {
 		f.mu.Unlock()
 		f.changed()
 	})
-	if err == nil && f.Installed != nil {
-		f.Installed()
+	if err == nil && f.AfterInstall != nil {
+		f.AfterInstall()
 	}
 	var agent *status.Snapshot
 	if err == nil {
@@ -154,9 +178,11 @@ func (f *Flow) install(ctx context.Context) {
 	f.local.Installing, f.local.InstallDoing = false, ""
 	if err != nil {
 		f.local.InstallError = err.Error()
+	} else {
+		f.local.AgentInstalled = true
 	}
 	if agent != nil {
-		f.agent = agent
+		f.agent, f.misses = agent, 0
 	}
 	pair := agent != nil && agent.WaitingForPairing && f.code != ""
 	if pair {
@@ -179,7 +205,7 @@ func (f *Flow) pair(ctx context.Context, code string) {
 		f.local.PairError = plainError(err)
 	}
 	if agent != nil {
-		f.agent = agent
+		f.agent, f.misses = agent, 0
 	}
 	f.mu.Unlock()
 	f.changed()
@@ -193,14 +219,17 @@ func (f *Flow) View() View {
 }
 
 func (f *Flow) view() View {
-	view := View{Steps: Steps(f.local, f.agent), CodeProblem: f.codeProblem, RestartNeeded: f.restart, CanClose: !f.local.Installing}
+	// Closing during a code's trade would leave the person not knowing whether it was used.
+	view := View{Steps: Steps(f.local, f.agent), CodeProblem: f.codeProblem, RestartNeeded: f.restart, CanClose: !f.local.Installing && !f.local.Pairing}
 	view.Joined = Joined(view.Steps)
 	switch {
 	case !f.checked || f.local.Installing || f.local.Pairing:
 	case f.agent == nil && f.local.InstallError != "":
 		view.Action, view.CodeOpen = ActionRetry, true
-	case f.agent == nil:
+	case f.agent == nil && !f.local.AgentInstalled:
 		view.Action, view.CodeOpen = ActionInstall, true
+	case f.agent == nil || f.local.AgentSilent:
+		// Installed and not answering: its service is starting; nothing to do but wait.
 	case f.agent.WaitingForPairing && f.local.PairError != "":
 		view.Action, view.CodeOpen = ActionRetry, true
 	case f.agent.WaitingForPairing:

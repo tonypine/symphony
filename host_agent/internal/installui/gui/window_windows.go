@@ -8,18 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Colours, as COLORREF (0x00BBGGRR): the Mac app's light tokens (tokens.css).
-const (
-	colorPrimary   = 0x001D1616 // --text-primary #16161d
-	colorSecondary = 0x006E5C5C // --text-secondary #5c5c6e
-	colorTertiary  = 0x00A89898 // --text-tertiary #9898a8
-	colorWorking   = 0x00FF8C1D // --status-working #1d8cff
-	colorDone      = 0x0057A918 // --status-done #18a957
-	colorProblem   = 0x004C3AEC // --status-problem #ec3a4c
-	colorYou       = 0x00008AF0 // --status-you #f08a00
-	colorWhite     = 0x00FFFFFF // --surface-content
-)
-
 // window is one top-level window of standard controls, laid out in device-independent pixels.
 type window struct {
 	hwnd      uintptr
@@ -56,7 +44,7 @@ func newWindow(title string, width, height int32) *window {
 		w.dpi = 96
 	}
 	w.font, w.heading = systemFonts()
-	w.brush, _, _ = procCreateSolidBrush.Call(colorWhite)
+	w.brush, _, _ = procCreateSolidBrush.Call(uintptr(colorSurface))
 
 	currentLock.Lock()
 	current = w
@@ -213,7 +201,7 @@ func windowProc(hwnd, message, wParam, lParam uintptr) uintptr {
 				color = colorPrimary
 			}
 			procSetTextColor.Call(wParam, uintptr(color))
-			procSetBkColor.Call(wParam, colorWhite)
+			procSetBkColor.Call(wParam, uintptr(colorSurface))
 			return w.brush
 		case wmApp:
 			if w.onRefresh != nil {

@@ -2,6 +2,7 @@ package installui
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,11 +33,46 @@ func TestRemovingAFolderKeepsTheEntryAsked(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("still there: %v", err)
 	}
+	if err := removePath("Symphony", ""); err == nil {
+		t.Fatal("a path that is not a full one is refused")
+	}
+}
+
+// A running installer copy (a Start menu window) is moved aside, and the new one written.
+func TestReplacingARunningProgramMovesItAside(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "new.exe"), filepath.Join(dir, "setup.exe")
+	_ = os.WriteFile(from, []byte("new"), 0o755)
+	ping, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "PING.EXE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(to, ping, 0o755)
+	running := exec.Command(to, "-n", "30", "127.0.0.1")
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = running.Process.Kill()
+		_ = running.Wait()
+	}()
+	if err := copyFile(from, to); err == nil {
+		t.Fatal("a running program cannot be written")
+	}
+	if err := replaceFile(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(to); string(data) != "new" {
+		t.Fatalf("to = %q", data)
+	}
 }
 
 func TestTheDefaultPathsAreTheScriptsOwn(t *testing.T) {
-	paths := DefaultPaths()
-	if !strings.HasSuffix(paths.Program, `\Symphony`) || !strings.HasSuffix(paths.Data, `\Symphony`) || !strings.HasSuffix(paths.Shortcut, `\Programs\Symphony agent.lnk`) {
+	paths, err := DefaultPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(paths.Program) || !strings.HasSuffix(paths.Program, `\Symphony`) || !strings.HasSuffix(paths.Data, `\Symphony`) || !strings.HasSuffix(paths.Shortcut, `\Programs\Symphony agent.lnk`) {
 		t.Fatalf("%+v", paths)
 	}
 }

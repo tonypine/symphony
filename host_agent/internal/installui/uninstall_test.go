@@ -16,6 +16,7 @@ func TestAnUninstallLeavesTheHostVMAloneUnlessTicked(t *testing.T) {
 	agent := []Removal{
 		{Step: UninstallStepAgent, Kind: ActStopService, Target: "symphony-agent"},
 		{Step: UninstallStepAgent, Kind: ActStopProcesses, Target: "symphony-agent.exe"},
+		{Step: UninstallStepAgent, Kind: ActStopProcesses, Target: "symphony-agent-setup.exe"},
 		{Step: UninstallStepAgent, Kind: ActDeleteRunValue, Target: "Symphony agent"},
 	}
 	files := []Removal{

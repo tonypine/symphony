@@ -31,6 +31,7 @@ func (a *fakeAgent) Snapshot(context.Context) (*status.Snapshot, error) {
 		snapshot.Settings = &channel.VMSettings{Current: &chosen}
 		snapshot.VM = status.VM{Exists: true, State: "Running", GuestReachable: true}
 		snapshot.HostVM = &status.HostVM{LastReportedAt: "2026-12-08T10:00:00Z"}
+		snapshot.HostVMReported = true
 	}
 	return snapshot, nil
 }
@@ -94,7 +95,7 @@ func TestACodeTypedAtInstallIsSentOnceTheAgentWaitsForIt(t *testing.T) {
 	agent := &fakeAgent{}
 	flow, installs := flowFor(agent, nil)
 	trayStarted := make(chan struct{}, 1)
-	flow.Installed = func() { trayStarted <- struct{}{} }
+	flow.AfterInstall = func() { trayStarted <- struct{}{} }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go flow.Run(ctx)
@@ -197,4 +198,115 @@ func TestAWindowOpenedOnAJoinedMachineOnlyShowsTheAgentsProgress(t *testing.T) {
 	if len(agent.codes) != 0 || len(changes) == 0 {
 		t.Fatalf("codes %v, changes %d", agent.codes, len(changes))
 	}
+}
+
+// An installed agent that does not answer (its service starting after a restart, restarted after a
+// failure) is waited for: the window keeps its last answer and never offers the install again.
+func TestAnInstalledAgentThatDoesNotAnswerIsWaitedFor(t *testing.T) {
+	agent := &fakeAgent{}
+	flow, installs := flowFor(agent, nil)
+	flow.AgentInstalled = func() bool { return true }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+
+	view := waitFor(t, flow, "the agent is waited for", func(v View) bool { return v.Steps[0].Detail == AgentStarting })
+	if view.Action != ActionNone || view.CodeOpen || view.Steps[0].State != Running {
+		t.Fatalf("view %+v", view)
+	}
+	view = waitFor(t, flow, "the agent does not answer", func(v View) bool { return v.Steps[0].State == Failed })
+	if view.Action != ActionNone || view.Steps[0].Detail != AgentNotAnswering {
+		t.Fatalf("view %+v", view)
+	}
+
+	agent.mu.Lock()
+	agent.installed, agent.paired = true, true
+	agent.mu.Unlock()
+	waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
+	agent.mu.Lock()
+	agent.installed = false
+	agent.mu.Unlock()
+	view = waitFor(t, flow, "the agent stopped answering", func(v View) bool { return v.Steps[0].State == Failed })
+	if view.Action != ActionNone || view.Joined || shown(view.Steps[1:]) != "enrolled:done size:done image:done created:done booting:done reporting:done" {
+		t.Fatalf("the last answer is kept: %+v", view)
+	}
+	if *installs != 0 {
+		t.Fatalf("installs %d", *installs)
+	}
+}
+
+// A read that fails once changes nothing on screen.
+func TestOneReadTheAgentMissesChangesNothing(t *testing.T) {
+	agent := &fakeAgent{installed: true, paired: true}
+	flow, _ := flowFor(agent, nil)
+	flow.AgentInstalled = func() bool { return true }
+	flow.Agent = &missOnce{fakeAgent: agent, after: 3}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		view := flow.View()
+		if view.Action != ActionNone || view.CodeOpen {
+			t.Fatalf("view %+v", view)
+		}
+		if flow.Agent.(*missOnce).done() && view.Joined {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never joined past the miss: %+v", view)
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+}
+
+// missOnce is the agent missing its read number after, once.
+type missOnce struct {
+	*fakeAgent
+	reads, after int
+}
+
+func (m *missOnce) Snapshot(ctx context.Context) (*status.Snapshot, error) {
+	m.mu.Lock()
+	m.reads++
+	miss := m.reads == m.after
+	m.mu.Unlock()
+	if miss {
+		return nil, errors.New("timeout")
+	}
+	return m.fakeAgent.Snapshot(ctx)
+}
+
+func (m *missOnce) done() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reads > m.after
+}
+
+// The window cannot close while a code is traded: Symphony may have taken it.
+func TestAWindowCannotCloseWhileACodeIsTraded(t *testing.T) {
+	agent := &fakeAgent{installed: true}
+	flow, _ := flowFor(agent, nil)
+	release := make(chan struct{})
+	flow.Agent = &slowPair{fakeAgent: agent, release: release}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	waitFor(t, flow, "the code is asked for", func(v View) bool { return v.Action == ActionJoin })
+	flow.Submit(ctx, "B9QT-AK8C")
+	if view := flow.View(); view.CanClose || view.Steps[1].State != Running {
+		t.Fatalf("while pairing: %+v", view)
+	}
+	close(release)
+	waitFor(t, flow, "joined", func(v View) bool { return v.Joined && v.CanClose })
+}
+
+// slowPair is the agent holding a pairing until release is closed.
+type slowPair struct {
+	*fakeAgent
+	release chan struct{}
+}
+
+func (s *slowPair) Pair(ctx context.Context, code string) error {
+	<-s.release
+	return s.fakeAgent.Pair(ctx, code)
 }

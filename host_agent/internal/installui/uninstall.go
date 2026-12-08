@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/installer"
 )
 
 // The steps of an uninstall, as the window shows them.
@@ -55,13 +56,16 @@ const (
 	RunValue     = "Symphony agent"
 )
 
-// Plan is what an uninstall does: it stops the agent (its service and its tray icon), removes its
-// files, its Start menu shortcut and its Add/Remove Programs entry. The host VM, its disks and its
-// network stay unless withVM: a person who kept it can still start it from Hyper-V.
+// Plan is what an uninstall does: it stops the agent (its service, its tray icon and any install
+// window opened from the Start menu), removes its files, its Start menu shortcut and its
+// Add/Remove Programs entry. The host VM, its disks and its network stay unless withVM: a person
+// who kept it can still start it from Hyper-V.
 func Plan(paths Paths, withVM bool) []Removal {
 	actions := []Removal{
 		{Step: UninstallStepAgent, Kind: ActStopService, Target: ServiceName},
 		{Step: UninstallStepAgent, Kind: ActStopProcesses, Target: AgentProgram},
+		// A window opened from the Start menu holds the agent's folder; the uninstall runs from a copy.
+		{Step: UninstallStepAgent, Kind: ActStopProcesses, Target: installer.SetupProgram},
 		{Step: UninstallStepAgent, Kind: ActDeleteRunValue, Target: RunValue},
 	}
 	if withVM {

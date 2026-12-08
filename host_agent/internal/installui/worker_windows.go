@@ -21,17 +21,55 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 )
 
-// DefaultPaths is where the install script puts the agent.
-func DefaultPaths() Paths {
-	programs, err := windows.KnownFolderPath(windows.FOLDERID_CommonPrograms, 0)
+// DefaultPaths is where the install script puts the agent, from Windows' known folders (never the
+// environment, which the uninstall would delete under).
+func DefaultPaths() (Paths, error) {
+	folder := func(id *windows.KNOWNFOLDERID) (string, error) {
+		path, err := windows.KnownFolderPath(id, 0)
+		if err == nil && !filepath.IsAbs(path) {
+			err = fmt.Errorf("Windows named a folder that is not a full path: %q", path)
+		}
+		return path, err
+	}
+	programFiles, err := folder(windows.FOLDERID_ProgramFiles)
 	if err != nil {
-		programs = filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`)
+		return Paths{}, err
+	}
+	programData, err := folder(windows.FOLDERID_ProgramData)
+	if err != nil {
+		return Paths{}, err
+	}
+	programs, err := folder(windows.FOLDERID_CommonPrograms)
+	if err != nil {
+		return Paths{}, err
 	}
 	return Paths{
-		Program:  filepath.Join(os.Getenv("ProgramFiles"), "Symphony"),
-		Data:     filepath.Join(os.Getenv("ProgramData"), "Symphony"),
+		Program:  filepath.Join(programFiles, "Symphony"),
+		Data:     filepath.Join(programData, "Symphony"),
 		Shortcut: filepath.Join(programs, installer.ShortcutName),
+	}, nil
+}
+
+// AgentInstalled is whether the agent's service exists, running or not. Any answer but "no such
+// service" reads as installed: the window then waits for the agent rather than install it again.
+func AgentInstalled() bool {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
 	}
+	defer windows.CloseServiceHandle(manager)
+	name, err := windows.UTF16PtrFromString(ServiceName)
+	if err != nil {
+		return false
+	}
+	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false
+	}
+	if err == nil {
+		windows.CloseServiceHandle(service)
+	}
+	return true
 }
 
 // InstallAsAdministrator is the elevated install: it puts the installer's own copy in the agent's
@@ -42,13 +80,16 @@ func InstallAsAdministrator(ctx context.Context, self, address string, events *E
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
-	paths := DefaultPaths()
+	paths, err := DefaultPaths()
+	if err != nil {
+		return fail(err)
+	}
 	if err := os.MkdirAll(paths.Program, 0o755); err != nil {
 		return fail(err)
 	}
 	setup := filepath.Join(paths.Program, installer.SetupProgram)
 	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(setup)) {
-		if err := copyFile(self, setup); err != nil {
+		if err := replaceFile(self, setup); err != nil {
 			return fail(fmt.Errorf("copying the installer: %w", err))
 		}
 	}
@@ -87,6 +128,22 @@ func InstallAsAdministrator(ctx context.Context, self, address string, events *E
 	}
 	events.Emit(Event{Kind: EventDone})
 	return nil
+}
+
+// replaceFile copies from over to. A to that is running (a window opened from the Start menu)
+// cannot be written but can be renamed: it is moved aside, removed when Windows next starts.
+func replaceFile(from, to string) error {
+	if err := copyFile(from, to); err == nil {
+		return nil
+	}
+	aside := fmt.Sprintf("%s.%d.old", to, time.Now().UnixNano())
+	if err := os.Rename(to, aside); err != nil {
+		return err
+	}
+	if path, err := windows.UTF16PtrFromString(aside); err == nil {
+		_ = windows.MoveFileEx(path, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+	}
+	return copyFile(from, to)
 }
 
 func copyFile(from, to string) error {
@@ -132,8 +189,13 @@ func writeEntry(values []Value) error {
 // UninstallAsAdministrator is the elevated uninstall: Plan, step by step, then the installer's own
 // copy at self (in the temporary folder) is removed when Windows next starts.
 func UninstallAsAdministrator(ctx context.Context, self string, withVM bool, events *EventFile) error {
+	paths, err := DefaultPaths()
+	if err != nil {
+		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
+		return err
+	}
 	step := ""
-	for _, removal := range Plan(DefaultPaths(), withVM) {
+	for _, removal := range Plan(paths, withVM) {
 		if removal.Step != step {
 			step = removal.Step
 			events.Emit(Event{Kind: EventStep, Text: step})
@@ -214,8 +276,12 @@ func removeService(name string) error {
 }
 
 // removePath removes path, all of it or all but its entry keep, trying a few times while a
-// stopped process lets go of its files.
+// stopped process lets go of its files. A path that is not a full one is refused: it would be
+// removed under whatever folder the process runs in.
 func removePath(path, keep string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("refusing to remove %q: not a full path", path)
+	}
 	var err error
 	for try := 0; try < 5; try++ {
 		if err = removeOnce(path, keep); err == nil {

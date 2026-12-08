@@ -55,14 +55,18 @@ type Step struct {
 	Detail string
 }
 
-// Local is what the window itself knows: the elevated install it started and the code it sent.
-// Everything after the install is the agent's own state.
+// Local is what the window itself knows: the elevated install it started, the code it sent, and
+// whether the agent is installed and answers. Everything after the install is the agent's own state.
 type Local struct {
 	Installing   bool
 	InstallDoing string
 	InstallError string
 	Pairing      bool
 	PairError    string
+	// AgentInstalled: the agent's service exists, whether it answers or not.
+	AgentInstalled bool
+	// AgentSilent: the installed agent has not answered for a while.
+	AgentSilent bool
 }
 
 // Texts the steps show while they wait for the person.
@@ -71,10 +75,16 @@ const (
 	WaitingForSize = "Choose VM size in Symphony"
 )
 
+// Texts the agent's step shows while the installed agent does not answer.
+const (
+	AgentStarting     = "Starting"
+	AgentNotAnswering = "Not answering. Restart Windows if it stays so."
+)
+
 // Steps is every step of joining, from what the window did (local) and the agent's status page
-// (agent, nil while it does not answer). Each step after the install is read from the agent, which
-// does the work; a step is done only when the agent says so, and the last only once the host VM's
-// own agent has reported to Symphony.
+// (agent: its last answer, nil before one). Each step after the install is read from the agent,
+// which does the work; a step is done only when the agent says so, and the last only once the agent
+// says the host VM's own agent has reported to Symphony since the VM was made.
 func Steps(local Local, agent *status.Snapshot) []Step {
 	steps := make([]Step, len(stepTitles))
 	for i, s := range stepTitles {
@@ -95,10 +105,22 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	case agent == nil && local.InstallError != "":
 		set(StepAgent, Failed, local.InstallError)
 		return steps
+	case agent == nil && local.AgentInstalled && local.AgentSilent:
+		set(StepAgent, Failed, AgentNotAnswering)
+		return steps
+	case agent == nil && local.AgentInstalled:
+		set(StepAgent, Running, AgentStarting)
+		return steps
 	case agent == nil:
 		return steps
 	}
 	set(StepAgent, Done, "")
+	// An agent that stopped answering is shown with its last answer, its own step failed.
+	defer func() {
+		if local.AgentSilent {
+			set(StepAgent, Failed, AgentNotAnswering)
+		}
+	}()
 
 	switch {
 	case !agent.WaitingForPairing:
@@ -115,7 +137,9 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	}
 
 	stage := agent.VMStage
-	if !agent.VM.Exists && stage == nil && (agent.Settings == nil || agent.Settings.Current == nil) {
+	// A VM made for another pairing is replaced: until then this machine has none of its own.
+	ours := agent.VM.Exists && agent.VM.State != status.ForeignVM
+	if !ours && stage == nil && (agent.Settings == nil || agent.Settings.Current == nil) {
 		set(StepSize, Waiting, WaitingForSize)
 		return steps
 	}
@@ -127,19 +151,22 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 		set(StepCreated, Running, "")
 	case stage != nil:
 		set(StepImage, Running, percent(stage))
-	case agent.VM.Exists:
+	case !ours:
+		// Settings chosen, no VM of its own yet: the agent is about to make one.
+		set(StepImage, Running, "")
+	default:
 		set(StepImage, Done, "")
 		set(StepCreated, Done, "")
-		reporting := agent.HostVM != nil && agent.HostVM.LastReportedAt != ""
+		symphonySays := hostStatus(agent)
 		switch {
-		case reporting:
-			set(StepBooting, Done, "")
-			set(StepReporting, Done, "")
-		case agent.VM.GuestReachable:
-			set(StepBooting, Done, "")
-			set(StepReporting, Running, hostStatus(agent))
 		case agent.VM.State != "" && agent.VM.State != "Running":
 			set(StepBooting, Running, "VM "+agent.VM.State)
+		case agent.HostVMReported && symphonySays == "":
+			set(StepBooting, Done, "")
+			set(StepReporting, Done, "")
+		case agent.HostVMReported || agent.VM.GuestReachable:
+			set(StepBooting, Done, "")
+			set(StepReporting, Running, symphonySays)
 		default:
 			set(StepBooting, Running, "")
 		}
@@ -165,7 +192,8 @@ func percent(stage *status.VMStage) string {
 	return fmt.Sprintf("%d%%", stage.Done*100/stage.Total)
 }
 
-// hostStatus is what Symphony says of the host VM while it waits for its first report.
+// hostStatus is what Symphony says of the host VM beside its heartbeat ("Restarting host"), empty
+// when nothing is wrong.
 func hostStatus(agent *status.Snapshot) string {
 	if agent.HostVM != nil {
 		return agent.HostVM.Status

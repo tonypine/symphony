@@ -38,10 +38,11 @@ func main() {
 			os.Exit(1)
 		}
 		gui.RunInstall(address, &installui.Flow{
-			Agent:     installui.NewAgentPage(),
-			Install:   installui.ElevatedInstaller(self),
-			Installed: startTray,
-			Every:     time.Second,
+			Agent:          installui.NewAgentPage(),
+			Install:        installui.ElevatedInstaller(self),
+			AgentInstalled: installui.AgentInstalled,
+			AfterInstall:   startTray,
+			Every:          time.Second,
 		})
 	}
 }
@@ -72,7 +73,11 @@ func elevated(self string, invocation installui.Invocation) int {
 
 // startTray starts the agent's tray icon as the person (the install runs as administrator).
 func startTray() {
-	command := exec.Command(filepath.Join(installui.DefaultPaths().Program, installui.AgentProgram), "tray")
+	paths, err := installui.DefaultPaths()
+	if err != nil {
+		return
+	}
+	command := exec.Command(filepath.Join(paths.Program, installui.AgentProgram), "tray")
 	console.HideWindow(command)
 	_ = command.Start()
 }
