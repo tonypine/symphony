@@ -71,7 +71,8 @@ defmodule SymphonyElixir.Runner.Runtimes do
     with {:ok, body} <- File.read(known), {:ok, %{} = runtimes} <- Jason.decode(body), do: runtimes, else: (_none -> %{})
   end
 
-  @type command_runner :: (String.t(), Path.t(), timeout() -> {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()})
+  @type command_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
+  @type command_runner :: (String.t(), Path.t(), timeout() -> command_result())
 
   @doc "The tool's spec, as the runner lists it beside Symphony's tools."
   @spec tool_spec() :: map()
