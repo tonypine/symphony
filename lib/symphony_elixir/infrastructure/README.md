@@ -200,7 +200,8 @@ PowerShell script block that stops at its first failure, run with no window on t
 (`CREATE_NO_WINDOW`, `-WindowStyle Hidden`), as is the installer's request for administrator rights; the
 install itself shows its steps in the elevated installer's one console. Inside the VM the host agent enrols the
 VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
-(Hyper-V's state, its heartbeat, whether the guest answers); the machine takes no run (no `capacity`).
+(Hyper-V's state, its heartbeat, whether the guest answers) and its own CPU and memory use, which Windows
+answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no `capacity`).
 
 **Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/3`, one transaction with
 the step's event), never the agent:

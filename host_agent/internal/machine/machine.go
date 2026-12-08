@@ -1,6 +1,7 @@
 // Package machine reads what the host is and how much of it is in use, from /proc, /sys and the root
-// filesystem, for the report. A Mac has no /proc: its memory comes from the kernel, and its CPU and
-// memory use are not read.
+// filesystem, for the report. Windows and a Mac have no /proc: Windows answers its CPU times and
+// memory use itself (GetSystemTimes, GlobalMemoryStatusEx); a Mac's memory comes from the kernel,
+// and its CPU and memory use are not read.
 package machine
 
 import (
@@ -14,7 +15,8 @@ import (
 	"sync"
 )
 
-// CPUTimes is the cumulative idle and total jiffies of /proc/stat's first line.
+// CPUTimes is the cumulative idle and total CPU time, in the platform's ticks: the jiffies of
+// /proc/stat's first line, or Windows' 100 ns units.
 type CPUTimes struct {
 	Idle  uint64
 	Total uint64
@@ -50,25 +52,16 @@ type Figures struct {
 // Read is the host's figures now.
 func (s *Sampler) Read() Figures {
 	figures := Figures{VCPU: runtime.NumCPU(), VMPlatform: readVMPlatform(s.Proc, s.Sys)}
-	if file, err := os.Open(s.Proc + "/meminfo"); err == nil {
-		total, available := ParseMeminfo(file)
-		file.Close()
-		figures.RAMGB = round(float64(total) / (1 << 20))
-		figures.RAMUsedMB = round(float64(total-available) / (1 << 10))
-	} else if total, ok := totalMemory(); ok {
-		figures.RAMGB = round(float64(total) / (1 << 30))
+	if memory, ok := s.readMemory(); ok {
+		figures.setMemory(memory)
 	}
-	if file, err := os.Open(s.Proc + "/stat"); err == nil {
-		now, ok := ParseStat(file)
-		file.Close()
-		if ok {
-			s.mu.Lock()
-			if s.last != nil {
-				figures.CPUPercent = CPUPercent(*s.last, now)
-			}
-			s.last = &now
-			s.mu.Unlock()
+	if now, ok := s.readCPUTimes(); ok {
+		s.mu.Lock()
+		if s.last != nil {
+			figures.CPUPercent = CPUPercent(*s.last, now)
 		}
+		s.last = &now
+		s.mu.Unlock()
 	}
 	if total, used, ok := disk(s.Disk); ok {
 		figures.DiskGB = round(float64(total) / (1 << 30))
@@ -77,6 +70,52 @@ func (s *Sampler) Read() Figures {
 	}
 	return figures
 }
+
+// memoryReading is the host's memory and how much of it is available, in bytes; availableKnown is
+// false where the platform does not say (a Mac).
+type memoryReading struct {
+	total          uint64
+	available      uint64
+	availableKnown bool
+}
+
+// readMemory reads /proc/meminfo, or asks the kernel where there is none.
+func (s *Sampler) readMemory() (memoryReading, bool) {
+	file, err := os.Open(s.Proc + "/meminfo")
+	if err != nil {
+		return kernelMemory()
+	}
+	defer file.Close()
+	total, available := ParseMeminfo(file)
+	return memoryReading{total: total << 10, available: available << 10, availableKnown: true}, true
+}
+
+// setMemory sets the figures' memory and, when it is known, how much of it is used.
+func (f *Figures) setMemory(memory memoryReading) {
+	f.RAMGB = round(float64(memory.total) / (1 << 30))
+	if memory.availableKnown && memory.available <= memory.total {
+		f.RAMUsedMB = round(float64(memory.total-memory.available) / (1 << 20))
+	}
+}
+
+// readCPUTimes reads /proc/stat, or asks the kernel where there is none.
+func (s *Sampler) readCPUTimes() (CPUTimes, bool) {
+	file, err := os.Open(s.Proc + "/stat")
+	if err != nil {
+		return kernelCPUTimes()
+	}
+	defer file.Close()
+	return ParseStat(file)
+}
+
+// SystemTimesCPUTimes is the CPU times of Windows' GetSystemTimes: its kernel time counts the idle
+// time too, so the total is kernel and user time.
+func SystemTimesCPUTimes(idle, kernel, user uint64) CPUTimes {
+	return CPUTimes{Idle: idle, Total: kernel + user}
+}
+
+// FiletimeTicks is a Windows FILETIME's two halves as one count of 100 ns ticks.
+func FiletimeTicks(high, low uint32) uint64 { return uint64(high)<<32 | uint64(low) }
 
 // ParseMeminfo is MemTotal and MemAvailable in kB.
 func ParseMeminfo(r io.Reader) (total, available uint64) {

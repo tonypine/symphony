@@ -135,3 +135,37 @@ func TestReadNamesTheVMPlatformFromProcAndSys(t *testing.T) {
 		t.Fatalf("vm platform without /proc or /sys %q", got)
 	}
 }
+
+// Windows' GetSystemTimes counts the idle time in the kernel time: the total is kernel and user.
+func TestSystemTimesGiveTheCPUUse(t *testing.T) {
+	if got := FiletimeTicks(1, 2); got != 1<<32+2 {
+		t.Fatalf("ticks = %d", got)
+	}
+	before := SystemTimesCPUTimes(700, 800, 200)
+	if before != (CPUTimes{Idle: 700, Total: 1000}) {
+		t.Fatalf("before = %+v", before)
+	}
+	// 1000 ticks later, 250 of them busy (in the kernel or not), 750 idle.
+	after := SystemTimesCPUTimes(700+750, 800+850, 200+150)
+	if got := CPUPercent(before, after); got != 25 {
+		t.Fatalf("cpu = %v", got)
+	}
+}
+
+func TestMemoryInUseIsSetWhereThePlatformSaysWhatIsAvailable(t *testing.T) {
+	var figures Figures
+	figures.setMemory(memoryReading{total: 16 << 30, available: 6 << 30, availableKnown: true})
+	if figures.RAMGB != 16 || figures.RAMUsedMB != 10240 {
+		t.Fatalf("figures = %+v", figures)
+	}
+	figures = Figures{}
+	figures.setMemory(memoryReading{total: 16 << 30})
+	if figures.RAMGB != 16 || figures.RAMUsedMB != 0 {
+		t.Fatalf("a Mac's use is not read: %+v", figures)
+	}
+	figures = Figures{}
+	figures.setMemory(memoryReading{total: 1 << 30, available: 2 << 30, availableKnown: true})
+	if figures.RAMUsedMB != 0 {
+		t.Fatalf("more available than there is: %+v", figures)
+	}
+}
