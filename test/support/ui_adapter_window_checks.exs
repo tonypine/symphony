@@ -301,12 +301,25 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp text_shown?(session, wanted), do: text_element(session, wanted) != nil
 
   defp shown!(session, wanted) do
-    settle!(fn -> text_shown?(session, wanted) end, "#{inspect(wanted)} never showed")
+    wait_text!(session, wanted)
     text_element!(session, wanted)
   end
 
   defp wait_text!(session, wanted) do
-    settle!(fn -> text_shown?(session, wanted) end, "#{inspect(wanted)} never showed")
+    settle!(fn -> text_shown?(session, wanted) end, fn -> "#{inspect(wanted)} never showed; #{texts_shown(session)}" end)
+  end
+
+  # What did show, for a failure's message only: the texts that show of the first
+  # `Protocol.find_limit/0` the platform's query finds, so its cost is bounded and paid only then.
+  defp texts_shown(session) do
+    case Session.call(session, "find", %{"role" => "text"}, @call_timeout_ms) do
+      {:ok, %{"elements" => elements}} ->
+        shown = for element <- Enum.map(elements, &element!/1), :visible in element.states, do: text_of(element)
+        "the texts that show (of the first #{length(elements)}): #{inspect(shown)}"
+
+      {:error, error} ->
+        "the texts that show could not be listed: #{inspect(error)}"
+    end
   end
 
   defp window?(session, title), do: found(session, %{"role" => "window", "name" => title}) != []
@@ -373,7 +386,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
         :ok
 
       waited >= @settle_ms ->
-        flunk(message)
+        flunk(if is_function(message, 0), do: message.(), else: message)
 
       true ->
         Process.sleep(100)
