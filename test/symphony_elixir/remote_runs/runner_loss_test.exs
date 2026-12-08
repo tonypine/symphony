@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
-  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, RunnerLoss, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, RefusedReports, RunnerLoss, RunToken}
 
   @repo_key "web"
   @issue_id "issue-1"
@@ -181,6 +181,25 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
       assert RunnerLoss.start_silence_check(since: DateTime.add(now, -1, :hour)) == :ok
       assert_eventually(fn -> finished("run-2") != [] end)
     end)
+  end
+
+  test "a run whose reports Symphony refused past the window ends lost; a refusal of an ended run is forgotten", %{host_id: host_id} do
+    now = DateTime.utc_now()
+    token = run!("run-refused", host_id)
+    run!("run-recent", host_id)
+    :ok = RefusedReports.refused("run-refused", DateTime.add(now, -11, :minute))
+    :ok = RefusedReports.refused("run-recent", DateTime.add(now, -1, :minute))
+    :ok = RefusedReports.refused("run-ended", DateTime.add(now, -11, :minute))
+
+    # The host reports: only the refusal ends the run.
+    capture_log(fn -> assert RunnerLoss.after_silence(now) == :ok end)
+    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-refused")
+    assert error == "Symphony could not store the reports of run run-refused for 11 minutes: the run cannot report its end."
+    assert RunToken.verify("run-refused", token) == :error
+    assert finished("run-recent") == []
+    refute Map.has_key?(RefusedReports.all(), "run-ended")
+
+    for run_id <- ["run-refused", "run-recent"], do: RefusedReports.taken(run_id)
   end
 
   test "a stop a silent host cannot hear ends its run stopped; a host that reports hears it", %{host_id: host_id} do

@@ -36,7 +36,9 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   report's `seq` as its idempotency key, so a crash between the event and the `seq` does not record
   it twice. A storage failure stops the batch where it is: what was applied stays, the `seq` is not
   advanced past a report that was not applied, and the answer is `{:error, {:unavailable, applied_through}}`
-  for the runner to resend.
+  for the runner to resend. Symphony keeps since when it refuses a run's reports
+  (`SymphonyElixir.RemoteRuns.RefusedReports`) until it takes them again, so a run it keeps
+  refusing is ended rather than held (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
 
   A batch that applied the run's `run.finished` ends the run's stay on its host
   (`SymphonyElixir.RemoteRuns.Dispatcher.finish/1`): its token is revoked, its spec and how far its
@@ -49,7 +51,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, RefusedReports, RunSpec}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
@@ -102,7 +104,18 @@ defmodule SymphonyElixir.RemoteRuns.Report do
           | {:error, {:invalid, [problem()]}}
           | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    in_run_lock(run_id, fn -> apply_in_lock(run_id, reports) end)
+    run_id |> in_run_lock(fn -> apply_in_lock(run_id, reports) end) |> note_refusal(run_id)
+  end
+
+  # Symphony keeps which runs' reports it could not store, and since when (`RefusedReports`).
+  defp note_refusal({:error, {:unavailable, _applied}} = refused, run_id) do
+    :ok = RefusedReports.refused(run_id)
+    refused
+  end
+
+  defp note_refusal(answer, run_id) do
+    :ok = RefusedReports.taken(run_id)
+    answer
   end
 
   # One run's reports are applied one batch at a time, Symphony's own ends (`ended/3`) included.

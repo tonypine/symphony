@@ -37,6 +37,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   on a host silent past Placement's window) ends its run `stopped` at once. If the host comes back,
   the runner's token is revoked: its next report is refused and it stops.
 
+  A run whose reports Symphony keeps refusing (it could not store them,
+  `SymphonyElixir.RemoteRuns.RefusedReports`) cannot report its end either: `after_silence/2` ends it
+  lost once they have been refused for as long, so its ticket goes on.
+
   A host whose agent says nothing of its runs (an agent before the report carried them, or a host
   with no sandbox driver) ends none. A loss that could not be recorded is tried again at the host's
   next report, as the run's spec still lives.
@@ -55,7 +59,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.{Placement, Report}
+  alias SymphonyElixir.RemoteRuns.{Placement, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
@@ -104,20 +108,42 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   @doc """
-  Ends lost every run on a host silent longer than `@silent_run_seconds` at `now` (see the
-  moduledoc). Options: `since`, the earliest time silence counts from (Symphony's start by default).
+  Ends lost every run on a host silent longer than `@silent_run_seconds` at `now`, and every run
+  whose reports Symphony has refused for as long (see the moduledoc). Options: `since`, the
+  earliest time silence counts from (Symphony's start by default).
   """
   @spec after_silence(DateTime.t(), keyword()) :: :ok
   def after_silence(%DateTime{} = now, opts \\ []) do
     since = Keyword.get_lazy(opts, :since, &started_at/0)
     hosts = Map.new(List.wrap(Infrastructure.list_hosts()), &{&1.id, &1})
+    specs = for %{host_id: host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()), is_binary(run_id), do: {run_id, host_id}
 
-    for %{host_id: host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()),
-        is_binary(run_id),
+    for {run_id, host_id} <- specs,
         %{} = host <- [hosts[host_id]],
         seconds = silent_seconds(host, since, now),
         seconds > @silent_run_seconds do
       end_lost(run_id, host_id, "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach.")
+    end
+
+    after_refusals(Map.new(specs), now)
+  end
+
+  # A run whose reports Symphony keeps refusing cannot report its end: it ends lost. A refusal of a
+  # run that has ended is forgotten.
+  defp after_refusals(specs, now) do
+    for {run_id, refused_since} <- RefusedReports.all() do
+      seconds = DateTime.diff(now, refused_since)
+
+      case specs do
+        %{^run_id => host_id} when seconds > @silent_run_seconds ->
+          end_lost(run_id, host_id, "Symphony could not store the reports of run #{run_id} for #{div(seconds, 60)} minutes: the run cannot report its end.")
+
+        %{^run_id => _host_id} ->
+          :ok
+
+        _ended ->
+          RefusedReports.taken(run_id)
+      end
     end
 
     :ok

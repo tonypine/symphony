@@ -91,6 +91,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.Infrastructure.Secrets.Store,
           # What Symphony sends each host's agent, kept until the agent acks it.
           SymphonyElixir.Infrastructure.CommandStream,
+          # The remote runs whose reports Symphony could not store, and since when, in memory.
+          SymphonyElixir.RemoteRuns.RefusedReports,
           # The pairing codes not yet used and the addresses that sent wrong ones, in memory.
           SymphonyElixir.Infrastructure.Pairing,
           SymphonyElixir.DirectorMoves,

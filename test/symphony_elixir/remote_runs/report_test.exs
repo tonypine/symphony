@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
-  alias SymphonyElixir.RemoteRuns.{Report, RunToken}
+  alias SymphonyElixir.RemoteRuns.{RefusedReports, Report, RunToken}
 
   @repo_key "symphony"
   @issue_id "issue-1"
@@ -367,10 +367,15 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert Report.apply(@run_id, reports) == {:error, {:unavailable, 1}}
       assert texts() == ["seq 1"]
       assert %{applied_through: 1} = RunStore.get_run_reports(@run_id)
+      # Symphony keeps since when it refuses the run's reports, from the first refusal.
+      assert %{@run_id => refused_since} = RefusedReports.all()
+      assert Report.apply(@run_id, reports) == {:error, {:unavailable, 1}}
+      assert %{@run_id => ^refused_since} = RefusedReports.all()
 
       File.rm!(artifacts_dir)
       assert Report.apply(@run_id, reports) == {:ok, 3}
       assert texts() == ["seq 1", "seq 2", "seq 3"]
+      refute Map.has_key?(RefusedReports.all(), @run_id)
     end
 
     test "a store that cannot read the run's progress or the run answers unavailable, not unknown" do
