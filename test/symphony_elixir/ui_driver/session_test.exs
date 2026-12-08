@@ -3,11 +3,11 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, FakeAdapter, Session}
+  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, FakeAdapter, Protocol, Session}
 
   @status_ok {"status", {:result, %{"state" => "running"}}}
 
-  defp hello(protocol \\ 1), do: {"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), protocol)}}
+  defp hello(protocol \\ Protocol.version()), do: {"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), protocol)}}
 
   defp open!(script) do
     fake = FakeAdapter.scripted([hello() | script])
@@ -19,12 +19,12 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
   describe "open/2" do
     test "says hello and keeps what the adapter said" do
       {fake, session} = open!([])
-      assert %{protocol: 1, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
-      assert [{"hello", %{"protocol" => 1}}] = FakeAdapter.calls(fake)
+      assert %{protocol: 2, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
+      assert [{"hello", %{"protocol" => 2}}] = FakeAdapter.calls(fake)
     end
 
     test "accepts the protocol before this one" do
-      fake = FakeAdapter.scripted([hello(0)])
+      fake = FakeAdapter.scripted([hello(Protocol.version() - 1)])
       assert {:ok, session} = Session.open(fake.connect)
       Session.close(session)
     end

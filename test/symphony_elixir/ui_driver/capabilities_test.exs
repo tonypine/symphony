@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter}
+  alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Protocol}
 
   @schema_path Path.expand("../../../priv/ui_driver/capabilities.schema.json", __DIR__)
 
@@ -20,10 +20,14 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
     |> Map.merge(%{"adapter" => "macos-appium", "requires" => %{"xcode" => "16", "accessibility-grant" => true}})
   end
 
+  test "declares the protocol versions a session accepts: the current one and the one before it" do
+    assert @schema_path |> File.read!() |> Jason.decode!() |> get_in(["properties", "protocol", "enum"]) == [Protocol.version() - 1, Protocol.version()]
+  end
+
   test "loads a capabilities file" do
     assert {:ok, capabilities} = Capabilities.load(write(macos_capabilities()))
     assert capabilities.adapter == "macos-appium"
-    assert capabilities.protocol == 1
+    assert capabilities.protocol == Protocol.version()
     assert Capabilities.status(capabilities, "ui_look") == :supported
     assert Capabilities.status(capabilities, "ui_resize") == {:limited, "via AppleScript"}
     assert Capabilities.status(capabilities, "ui_device") == {:unsupported, "a desktop has no device settings"}

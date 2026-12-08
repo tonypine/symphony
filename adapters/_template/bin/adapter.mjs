@@ -40,7 +40,7 @@ function toolsOf(method, params) {
 
 // What the adapter answers: a result, or an error [code, detail].
 function answer(method, params) {
-  if (method === "hello") return { result: { protocol: 1, adapter: capabilities.adapter, version, capabilities } };
+  if (method === "hello") return { result: { protocol: 2, adapter: capabilities.adapter, version, capabilities } };
   if (!(method in TOOLS)) return { error: ["invalid_params", `${method} is not a method of the protocol`] };
 
   const gap = toolsOf(method, params).map((tool) => capabilities.tools[tool]).find((each) => each?.status === "unsupported");

@@ -1,6 +1,6 @@
 {
   "adapter": "android-appium",
-  "protocol": 1,
+  "protocol": 2,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },

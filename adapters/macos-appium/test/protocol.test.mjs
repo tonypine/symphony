@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { answer, TOOLS } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, answer, TOOLS } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "macos-appium", version: "1.0.0", capabilities };
@@ -39,4 +39,10 @@ test("the adapter needs Xcode, the desktop user, Node 22 and its three grants on
     "screen-capture-grant": true,
     "automation-mode-grant": true,
   });
+});
+
+test("the protocol version and the find limit are the schema's", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
+  assert.equal(PROTOCOL, schema.protocol);
+  assert.equal(FIND_LIMIT, schema.definitions.find_result.properties.elements.allOf[1].maxItems);
 });

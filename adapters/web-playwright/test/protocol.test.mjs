@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromPlaywright } from "../lib/errors.mjs";
-import { answer, gapReason, serve } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, answer, gapReason, serve } from "../lib/protocol.mjs";
 
 const capabilities = {
   adapter: "web-playwright",
-  protocol: 1,
+  protocol: 2,
   tools: {
     ui_look: { status: "supported" },
     ui_device: { status: "unsupported", reason: "no device on a desktop browser" },
@@ -51,7 +52,7 @@ test("a declared gap answers gap with its reason and never reaches the driver", 
 });
 
 test("hello answers the protocol, the adapter and its capabilities", async () => {
-  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 1 } }), { protocol: 1, ...identity });
+  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 2 } }), { protocol: 2, ...identity });
   await assert.rejects(answer({ identity, driver: {} }, { method: "fly", params: {} }), (error) => error.code === "invalid_params");
 });
 
@@ -108,4 +109,10 @@ test("a call that never answers holds neither stop nor the end of the session", 
   input.end();
   await served;
   assert.equal(closed, true);
+});
+
+test("the protocol version and the find limit are the schema's", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
+  assert.equal(PROTOCOL, schema.protocol);
+  assert.equal(FIND_LIMIT, schema.definitions.find_result.properties.elements.allOf[1].maxItems);
 });

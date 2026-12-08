@@ -6,7 +6,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 // The most elements a find describes (protocol.schema.json, find_result): the first ones the
 // platform's query matched.

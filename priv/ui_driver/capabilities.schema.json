@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "adapter": { "type": "string", "pattern": "^[a-z]+-[a-z0-9]+$", "description": "<platform>-<tool>, the adapter's folder name." },
-    "protocol": { "const": 1 },
+    "protocol": { "enum": [1, 2], "description": "The protocol version the adapter speaks: the current one (protocol.schema.json) or the one before it." },
     "tools": {
       "type": "object",
       "additionalProperties": false,

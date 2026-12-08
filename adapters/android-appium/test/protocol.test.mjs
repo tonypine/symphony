@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { answer, TOOLS } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, answer, TOOLS } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "android-appium", version: "1.0.0", capabilities };
@@ -32,4 +32,10 @@ test("every method of the protocol is declared, and each unsupported tool gives 
 
 test("the adapter needs an Android emulator and Node 22 on its host, and no desktop", () => {
   assert.deepEqual(capabilities.requires, { "android-emulator": true, node: "22" });
+});
+
+test("the protocol version and the find limit are the schema's", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
+  assert.equal(PROTOCOL, schema.protocol);
+  assert.equal(FIND_LIMIT, schema.definitions.find_result.properties.elements.allOf[1].maxItems);
 });
