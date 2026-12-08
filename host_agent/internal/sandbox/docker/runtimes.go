@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
 // The host's runtime cache: the repository's runtimes (the manifest's toolchain runtimes, name ->
@@ -121,19 +123,33 @@ func (d *Driver) fillRuntimes(ctx context.Context, image string, runtimes map[st
 		return err
 	}
 	for _, name := range names {
-		if err := d.fillRuntime(ctx, folders, image, name, runtimes[name]); err != nil {
+		// core:node is node: one tool, one cache folder, one list of filled versions.
+		if err := d.fillRuntime(ctx, folders, image, strings.TrimPrefix(name, "core:"), runtimes[name]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkRuntime refuses a runtime that cannot be one argument of `mise install`.
+// coreRuntimes are mise's core backends (`mise plugins ls --core`): the only runtimes a fill
+// installs. They download a release of the runtime itself; any other backend (npm:, cargo:, go:,
+// ubi:, github:, aqua:, ref:, a registry name such as pnpm) runs install code the repository
+// chooses, which a fill on Docker's default network must not run.
+var coreRuntimes = map[string]bool{
+	"bun": true, "deno": true, "dotnet": true, "elixir": true, "erlang": true, "go": true, "java": true,
+	"node": true, "python": true, "ruby": true, "rust": true, "swift": true, "zig": true,
+}
+
+// checkRuntime refuses a runtime that is not a mise core backend, or that cannot be one argument
+// of `mise install`.
 func checkRuntime(name, version string) error {
 	for _, value := range []string{name, version} {
 		if value == "" || strings.HasPrefix(value, "-") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-			return fmt.Errorf("the run spec's runtime %q@%q is not a runtime mise installs", name, version)
+			return &sandbox.RuntimeError{Reason: fmt.Sprintf("the run spec's runtime %q@%q is not a runtime mise installs", name, version)}
 		}
+	}
+	if !coreRuntimes[strings.TrimPrefix(name, "core:")] {
+		return &sandbox.RuntimeError{Reason: fmt.Sprintf("runtime %s uses a mise backend runs cannot install yet; only core runtimes are cached", name)}
 	}
 	return nil
 }
@@ -155,7 +171,7 @@ func (d *Driver) fillRuntime(ctx context.Context, folders runtimeFolders, image,
 	}
 	versions = append(versions, version)
 	if err := d.runFill(ctx, folders, image, name, versions); err != nil {
-		return fmt.Errorf("could not install %s %s for runs: %w", name, version, err)
+		return &sandbox.RuntimeError{Reason: fmt.Sprintf("could not install %s %s for runs: %v", name, version, err)}
 	}
 	if err := os.MkdirAll(toolFilled, 0o700); err != nil {
 		return err

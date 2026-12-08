@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,7 +143,8 @@ func TestAFailedFillFailsTheStartAndCountsNothingInstalled(t *testing.T) {
 	f := setup(t)
 	t.Setenv("FAKE_FILL_FAILS", "mise ERROR Failed to install core:node@24: no such version")
 	_, err := f.driver.Create(context.Background(), parsedSpec(t))
-	if err == nil || err.Error() != "could not install node 24 for runs: mise ERROR Failed to install core:node@24: no such version" {
+	var refusal *sandbox.RuntimeError
+	if !errors.As(err, &refusal) || refusal.Reason != "could not install node 24 for runs: mise ERROR Failed to install core:node@24: no such version" {
 		t.Fatalf("err %v", err)
 	}
 	if creates := f.linesStarting(t, "create "); len(creates) != 0 {
@@ -204,6 +206,31 @@ func TestARuntimeThatIsNotOneArgumentIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.state, "argv")); err == nil {
 		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+}
+
+func TestOnlyMiseCoreRuntimesAreFilled(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	image := "ghcr.io/tonypine/symphony-run:abc"
+	for _, name := range []string{"node", "python", "go", "erlang", "elixir", "ruby", "bun", "java", "deno", "core:node"} {
+		if err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// core:node is node, filled already.
+	if fills := f.fills(t); len(fills) != 9 {
+		t.Fatalf("fills %v", fills)
+	}
+	for _, name := range []string{"npm:prettier", "cargo:ripgrep", "ubi:cli/cli", "github:cli/cli", "ref:node", "go:example.com/tool", "aqua:cli/cli", "pnpm"} {
+		err := f.driver.fillRuntimes(ctx, image, map[string]string{name: "1"})
+		var refusal *sandbox.RuntimeError
+		if !errors.As(err, &refusal) || refusal.Reason != "runtime "+name+" uses a mise backend runs cannot install yet; only core runtimes are cached" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if fills := f.fills(t); len(fills) != 9 {
+		t.Fatalf("a refused runtime was filled: %v", fills)
 	}
 }
 

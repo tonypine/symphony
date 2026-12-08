@@ -387,6 +387,15 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		t.Fatalf("a declined start is still reported: %v", got)
 	}
 
+	// A runtime the host could not install: declined with the reason as the driver gave it.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	driver.failWith = &sandbox.RuntimeError{Reason: "could not install node 24 for runs: mise ERROR no such version"}
+	err := runs.Handle(context.Background(), start(t, "run-1", runSpec))
+	var refusal *commands.Declined
+	if !errors.As(err, &refusal) || refusal.Permanent || refusal.Reason != "could not install node 24 for runs: mise ERROR no such version" {
+		t.Fatalf("runtime: %v", err)
+	}
+
 	// One the agent's own stop cut short is refused, not declined: it comes again at its next start.
 	runs, driver, _, _ = newRuns(t, t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())

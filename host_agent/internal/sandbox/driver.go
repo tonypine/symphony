@@ -89,6 +89,15 @@ type RegistryCredential struct {
 // person must replace it, so trying again with it cannot work.
 var ErrPullRefused = errors.New("the registry refused the image pull credential")
 
+// RuntimeError is a runtime of the run's manifest the host cannot give its sandbox (one it may not
+// install, or whose install failed): Reason is the run's reason as it stands, which the agent
+// declines the start with unwrapped.
+type RuntimeError struct {
+	Reason string
+}
+
+func (e *RuntimeError) Error() string { return e.Reason }
+
 // The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
 const (
 	ControlAnswer = "answer"

@@ -256,6 +256,10 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		env[name] = value
 	}
 	box, err := r.Sandboxes.Create(ctx, spec)
+	var runtimeErr *sandbox.RuntimeError
+	if errors.As(err, &runtimeErr) {
+		return runtimeErr
+	}
 	if err != nil {
 		return fmt.Errorf("sandbox %s: %w", spec.SandboxKey(), err)
 	}
