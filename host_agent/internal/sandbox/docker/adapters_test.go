@@ -1,0 +1,152 @@
+package docker
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
+)
+
+const adapterTree = "0123456789abcdef0123456789abcdef01234567"
+
+// artifact is the folder a fake adapter image holds at /adapter.
+func artifact(t *testing.T, withExecutable bool) string {
+	t.Helper()
+	folder := filepath.Join(t.TempDir(), "adapter")
+	if err := os.MkdirAll(filepath.Join(folder, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if withExecutable {
+		if err := os.WriteFile(filepath.Join(folder, "bin", "adapter"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return folder
+}
+
+func openSession(t *testing.T, socket, body string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	connection, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: agent\r\nContent-Length: %d\r\n\r\n%s", uisession.Path, len(body), body)
+	reader := bufio.NewReader(connection)
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("status %q", status)
+	}
+	for line := ""; line != "\r\n"; {
+		if line, err = reader.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return connection, reader
+}
+
+func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(f.control, box.Key, "agent.sock")
+
+	connection, reader := openSession(t, socket, `{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{}}`)
+	fmt.Fprintln(connection, `{"jsonrpc":"2.0","id":1,"method":"hello"}`)
+	if line, err := reader.ReadString('\n'); err != nil || line != `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n" {
+		t.Fatalf("relayed %q %v", line, err)
+	}
+	folder := "/opt/symphony/adapters/web-playwright-" + adapterTree
+	launch := f.linesStarting(t, "exec -i -u runner -e UI_EVIDENCE_DIR=/tmp/symphony-ui-evidence -w "+folder+" symphony-sbx-formbricks-SY-1 setsid ")
+	if len(launch) != 1 || !strings.HasSuffix(launch[0], folder+"/bin/adapter") {
+		t.Fatalf("launch %v", f.commandLines(t))
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree, "bin", "adapter")); err != nil {
+		t.Fatal("the adapter is not in the cache")
+	}
+
+	// A dropped connection kills the adapter's whole session in the container.
+	connection.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 sh -c ")) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter's session was not killed: %v", f.commandLines(t))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := net.Dial("unix", socket); err == nil {
+		t.Fatal("the agent socket still answers")
+	}
+}
+
+func TestAnAdapterIsFetchedOncePerTree(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	fetcher := f.driver.fetcher()
+	for range 2 {
+		folder, err := fetcher.Fetch(context.Background(), "web-playwright", adapterTree)
+		if err != nil || folder != filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree) {
+			t.Fatalf("folder %q %v", folder, err)
+		}
+	}
+	if creates := f.linesStarting(t, "create ghcr.io/tonypine/symphony-ui-adapter-web-playwright:"+adapterTree); len(creates) != 1 {
+		t.Fatalf("creates %v", creates)
+	}
+	if removes := f.linesStarting(t, "rm -f adapter-box"); len(removes) != 1 {
+		t.Fatalf("removes %v", removes)
+	}
+}
+
+func TestAnArtifactWithoutAnAdapterIsRefused(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, false))
+	if _, err := f.driver.fetcher().Fetch(context.Background(), "web-playwright", adapterTree); err == nil {
+		t.Fatal("an empty artifact was accepted")
+	}
+	if entries, _ := os.ReadDir(f.driver.AdapterRoot); len(entries) != 0 {
+		t.Fatalf("the cache kept %v", entries)
+	}
+	t.Setenv("FAKE_ADAPTER", "")
+	if _, err := f.driver.fetcher().Fetch(context.Background(), "web-playwright", adapterTree); err == nil {
+		t.Fatal("a missing artifact was accepted")
+	}
+}
+
+func TestTheLauncherRunsOnlyAdaptersInTheCache(t *testing.T) {
+	launcher := adapterLauncher{root: "/var/cache/adapters", container: "symphony-sbx-x"}
+	for _, folder := range []string{"/etc", "/var/cache/adapters/a/b", "/var/cache/other"} {
+		if _, err := launcher.Launch(context.Background(), folder, "/tmp/e"); err == nil {
+			t.Errorf("%s was launched", folder)
+		}
+	}
+}
+
+func TestALinuxHostOffersTheRunImagesNode(t *testing.T) {
+	if got := New(nil).Capabilities(); got["node"] != CapabilityNode {
+		t.Fatalf("capabilities %v", got)
+	}
+	dockerfile, err := os.ReadFile("../../../../images/run/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "\nARG NODE_VERSION="+CapabilityNode+"\n") {
+		t.Fatalf("the run image's Node is not %s", CapabilityNode)
+	}
+}

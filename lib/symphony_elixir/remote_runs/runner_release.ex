@@ -26,4 +26,20 @@ defmodule SymphonyElixir.RemoteRuns.RunnerRelease do
       _none -> nil
     end
   end
+
+  @doc """
+  The git tree hash of the folder at `path` in `source_dir`'s `HEAD` (Symphony's own source by
+  default), such as a UI adapter's folder (`adapters/web-playwright`); nil when the folder is not
+  in `HEAD` or `source_dir` is no git checkout.
+  """
+  @spec folder_tree(String.t(), Path.t()) :: String.t() | nil
+  def folder_tree(path, source_dir \\ @source_dir) do
+    with true <- File.dir?(source_dir),
+         {output, 0} <- System.cmd("git", ["-C", source_dir | GitConfigCommands.subcommand_args(["ls-tree", "-d", "HEAD", "--", path])], stderr_to_stdout: true),
+         [_mode, "tree", tree, ^path] <- String.split(output, ~r/\s+/, trim: true) do
+      tree
+    else
+      _none -> nil
+    end
+  end
 end

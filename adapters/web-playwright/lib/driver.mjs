@@ -1,0 +1,313 @@
+// The protocol's methods on Chromium, through the Playwright library. One driver drives one app:
+// `start` launches a headless Chromium on the target's base URL, `stop` closes it.
+//
+// Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs) and the view's
+// generation, which every navigation of the page's main frame moves on. A handle of an earlier
+// generation is stale, never looked up again.
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { AdapterError } from "./errors.mjs";
+import { inPage } from "./page_model.mjs";
+
+const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
+const VIEWPORT = { width: 1280, height: 800 };
+// How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
+const ACTION_TIMEOUT_MS = 15_000;
+const RESPONSIVE_WITHIN_MS = 2_000;
+const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta" };
+const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
+const API_REQUESTS = new Set(["fetch", "xhr"]);
+
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {} }) {
+  let browser = null;
+  let context = null;
+  let page = null;
+  let target = null;
+  let attribute = DEFAULT_TEST_ID_ATTRIBUTE;
+  let generation = 0;
+  let crashed = false;
+  let requests = [];
+  let logs = [];
+  let pictures = 0;
+
+  function running() {
+    if (!page) throw new AdapterError("app_crashed", "the app is not started: call start first");
+    if (crashed) throw new AdapterError("app_crashed", "the page crashed");
+    return page;
+  }
+
+  async function launch() {
+    try {
+      return await playwright.chromium.launch({ headless: true, ...launchOptions });
+    } catch (error) {
+      // A host without Chromium's libraries, or without the browser build, is the host's fault.
+      throw new AdapterError("environment_fault", `Chromium cannot start on this host: ${String(error?.message ?? error).trim()}`);
+    }
+  }
+
+  // A new context and page on the target: the test id attribute is set first, so no page ever
+  // opens reading another.
+  async function openApp() {
+    playwright.selectors.setTestIdAttribute(attribute);
+    context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
+    context.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    page = await context.newPage();
+    crashed = false;
+    requests = [];
+    logs = [];
+    watch(page);
+    await go("/");
+    return { state: "running" };
+  }
+
+  function watch(watched) {
+    watched.on("framenavigated", (frame) => {
+      if (frame === watched.mainFrame()) generation += 1;
+    });
+    watched.on("crash", () => (crashed = true));
+    watched.on("console", (message) => {
+      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: message.text(), source: "console" });
+    });
+    watched.on("pageerror", (error) => logs.push({ level: "error", text: String(error?.message ?? error), source: "page" }));
+    watched.on("requestfinished", (request) => record(request, false));
+    watched.on("requestfailed", (request) => record(request, true));
+  }
+
+  async function record(request, failed) {
+    if (!API_REQUESTS.has(request.resourceType())) return;
+    const timing = request.timing();
+    const response = failed ? null : await request.response().catch(() => null);
+    requests.push({
+      method: request.method(),
+      url: request.url(),
+      status: response ? response.status() : null,
+      duration_ms: timing.responseEnd >= 0 ? timing.responseEnd : null,
+    });
+  }
+
+  async function go(location) {
+    let response;
+    try {
+      response = await page.goto(location);
+    } catch (error) {
+      throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
+    }
+    if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
+  }
+
+  function model(args) {
+    return { attribute, ...args };
+  }
+
+  // The page model of the whole page: page.evaluate hands a function only its argument, so the
+  // model is sent as an expression that calls it with no element.
+  function pageModel(args) {
+    return running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`);
+  }
+
+  function toWire(described) {
+    const { id, children, ...element } = described;
+    const wire = { ...element, handle: `${generation}.${id}` };
+    if (children) wire.children = children.map(toWire);
+    return wire;
+  }
+
+  function idOf(handle) {
+    const match = /^(\d+)\.(\d+)$/.exec(handle);
+    if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
+    if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
+    return Number(match[2]);
+  }
+
+  async function element(handle) {
+    const live = running();
+    const id = idOf(handle);
+    const found = await live.evaluateHandle((wanted) => {
+      const node = window.__symphonyElements?.elements.get(wanted);
+      return node?.isConnected ? node : null;
+    }, id);
+    const node = found.asElement();
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    return node;
+  }
+
+  async function describe(node) {
+    return toWire(await node.evaluate(inPage, model({ mode: "describe" })));
+  }
+
+  async function center(targetParams) {
+    if (targetParams.point) return targetParams.point;
+    const box = await (await element(targetParams.handle)).boundingBox();
+    if (!box) throw new AdapterError("not_found", `${targetParams.handle} is not shown`);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }
+
+  async function picture(prefix, options) {
+    await mkdir(evidenceDirectory, { recursive: true });
+    pictures += 1;
+    const name = `${prefix}-${process.pid}-${pictures}.png`;
+    await running().screenshot({ path: join(evidenceDirectory, name), timeout: ACTION_TIMEOUT_MS, ...options });
+    return name;
+  }
+
+  async function closeBrowser() {
+    const closing = browser;
+    browser = context = page = null;
+    if (closing) await closing.close().catch(() => {});
+  }
+
+  const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  return {
+    async start({ target: appTarget }) {
+      await closeBrowser();
+      target = appTarget;
+      attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
+      browser = await launch();
+      return openApp();
+    },
+
+    async stop() {
+      await closeBrowser();
+      return { state: "stopped" };
+    },
+
+    async status() {
+      if (!page) return { state: "stopped" };
+      if (crashed) return { state: "crashed", detail: "the page crashed" };
+      const answered = await Promise.race([page.evaluate(() => true).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
+      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
+      return answered ? { state: "running" } : { state: "crashed", detail: "the page is gone" };
+    },
+
+    async relaunch() {
+      running();
+      await context.close().catch(() => {});
+      return openApp();
+    },
+
+    async open({ location }) {
+      running();
+      await go(location);
+      return {};
+    },
+
+    async look({ within, depth, crop }) {
+      const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
+      if (!tree) throw new AdapterError("not_found", `${within} is no longer in the view`);
+      const options = crop ? { clip: crop } : {};
+      const name = await picture("look", options);
+      const size = crop ? { width: Math.max(1, Math.round(crop.width)), height: Math.max(1, Math.round(crop.height)) } : page.viewportSize();
+      return { picture: name, width: size.width, height: size.height, tree: toWire(tree) };
+    },
+
+    async find({ role, name, test_id: testId, text, within }) {
+      let found;
+      if (testId !== undefined && within === undefined) {
+        // The target's test id attribute, through Playwright's own test id lookup.
+        const nodes = await running().getByTestId(testId).elementHandles();
+        found = await Promise.all(nodes.map(describe));
+      } else {
+        const all = await pageModel({ mode: "flat", within: within ? idOf(within) : null });
+        if (!all) throw new AdapterError("not_found", `${within} is no longer in the view`);
+        found = all.map(toWire);
+      }
+      const wanted = { role, name, test_id: testId, text };
+      const elements = found.filter((each) => Object.entries(wanted).every(([field, value]) => value === undefined || each[field] === value));
+      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      return { elements };
+    },
+
+    async read({ handle }) {
+      return { element: await describe(await element(handle)) };
+    },
+
+    async click({ target: clickTarget, button = "left", count = 1 }) {
+      if (clickTarget.handle) await (await element(clickTarget.handle)).click({ button, clickCount: count });
+      else await running().mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count });
+      return {};
+    },
+
+    async type({ target: typeTarget, text, replace = false }) {
+      const keyboard = running().keyboard;
+      if (typeTarget?.handle) {
+        const node = await element(typeTarget.handle);
+        if (replace) await node.fill("");
+        else await node.focus();
+      } else {
+        if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
+        if (replace) await keyboard.press("ControlOrMeta+A");
+      }
+      await keyboard.type(text);
+      return {};
+    },
+
+    async key({ key, modifiers = [] }) {
+      await running().keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+"));
+      return {};
+    },
+
+    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
+      if (reveal) {
+        await (await element(reveal)).scrollIntoViewIfNeeded();
+        return {};
+      }
+      const point = await center(scrollTarget);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel(x, y);
+      await pause(100);
+      return {};
+    },
+
+    async drag({ from, to, hold_ms: holdMs = 0, steps = 10 }) {
+      const start = await center(from);
+      const end = await center(to);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await pause(holdMs);
+      await page.mouse.move(end.x, end.y, { steps });
+      await page.mouse.up();
+      return {};
+    },
+
+    async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
+      const point = await center(hoverTarget);
+      await running().mouse.move(point.x, point.y);
+      await pause(holdMs);
+      return {};
+    },
+
+    // The menu the page draws itself on a right click; the browser's own menu is not in the page.
+    async context_menu({ target: menuTarget }) {
+      const point = await center(menuTarget);
+      await running().mouse.click(point.x, point.y, { button: "right" });
+      await pause(100);
+      const items = await pageModel({ mode: "flat", roles: ["menuitem"] });
+      return { items: items.filter((item) => item.states.includes("visible")).map(toWire) };
+    },
+
+    async resize({ width, height }) {
+      await running().setViewportSize({ width, height });
+      return { width, height };
+    },
+
+    async appearance({ mode }) {
+      await running().emulateMedia({ colorScheme: mode });
+      return { mode };
+    },
+
+    async requests() {
+      running();
+      return { requests: [...requests] };
+    },
+
+    async logs() {
+      running();
+      return { entries: [...logs] };
+    },
+
+    async close() {
+      await closeBrowser();
+    },
+  };
+}

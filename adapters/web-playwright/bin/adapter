@@ -1,0 +1,8 @@
+#!/bin/sh
+# The adapter's executable (SymphonyElixir.UiDriver.Adapter): the UI driver protocol on stdin and
+# stdout. Chromium is the build this folder's Playwright pins, installed inside the folder
+# (PLAYWRIGHT_BROWSERS_PATH=0, scripts/build-adapter.sh), so nothing outside it is read.
+here="$(cd "$(dirname "$0")" && pwd -P)"
+PLAYWRIGHT_BROWSERS_PATH=0
+export PLAYWRIGHT_BROWSERS_PATH
+exec node "$here/adapter.mjs"

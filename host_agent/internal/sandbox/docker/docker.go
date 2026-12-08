@@ -25,10 +25,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // Driver makes the sandboxes as containers through the machine's docker CLI.
@@ -44,6 +46,13 @@ type Driver struct {
 	Runner string
 	// Firewall is the host's iptables, which fences each sandbox network in.
 	Firewall string
+	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
+	// /opt/symphony/adapters in every sandbox (adapters.go).
+	AdapterRoot string
+
+	agentMu        sync.Mutex
+	agentServers   map[string]*uisession.Server
+	adapterFetcher *adapterFetcher
 }
 
 // The sandbox's side of its mounts.
@@ -64,6 +73,7 @@ func New(proxy *egress.Proxy) *Driver {
 		ProxyPort:   3128,
 		Runner:      "symphony_runner",
 		Firewall:    "iptables",
+		AdapterRoot: "/var/cache/symphony-adapters",
 	}
 }
 
@@ -117,6 +127,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, fmt.Errorf("container %s has no address on %s", containerName(ticket), networkName(ticket))
 	}
 	d.Proxy.Allow(address, spec.Allowlist())
+	if err := d.serveAgentSocket(ticket); err != nil {
+		return box, err
+	}
 	return box, nil
 }
 
@@ -232,6 +245,10 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		"--mount", "type=volume,src=" + volumeName(ticket) + ",dst=" + workDir,
 		"--mount", "type=bind,src=" + control + ",dst=" + controlDir,
 	}
+	if err := os.MkdirAll(d.AdapterRoot, 0o755); err != nil {
+		return err
+	}
+	args = append(args, "--mount", "type=bind,src="+d.AdapterRoot+",dst="+adaptersDir+",readonly")
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
 		cache := filepath.Join(d.CacheRoot, hash)
@@ -368,6 +385,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	if connection, err := d.dialControl(ctx, ticket); err == nil {
 		_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
 	}
+	d.closeAgentSocket(ticket)
 	container, err := d.inspect(ctx, ticket)
 	if err != nil {
 		return err

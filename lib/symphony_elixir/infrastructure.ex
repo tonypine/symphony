@@ -288,7 +288,8 @@ defmodule SymphonyElixir.Infrastructure do
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
   `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}), the
-  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`), the
+  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, and
+  the `capabilities` it offers runs, such as `node` with its version), the
   `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
   `address`).
@@ -977,10 +978,15 @@ defmodule SymphonyElixir.Infrastructure do
     used = attr(capacity, :slots_used)
 
     if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0,
-      do: %{"host_kind" => kind, "slots_total" => total, "slots_used" => used}
+      do: %{"host_kind" => kind, "slots_total" => total, "slots_used" => used, "capabilities" => capabilities(attr(capacity, :capabilities))}
   end
 
   defp capacity(_capacity), do: nil
+
+  # What the host offers runs beyond its kind (`node` => "24", `accessibility-grant` => "true"),
+  # which placement checks a run's needs against; a value that is not text is dropped.
+  defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
+  defp capabilities(_capabilities), do: %{}
 
   defp put_capacity(last_report, nil), do: last_report
   defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)

@@ -192,8 +192,32 @@ defmodule SymphonyElixir.MixProject do
       sha: sha,
       repo: System.get_env("SYMPHONY_BUILD_REPO"),
       number: System.get_env("SYMPHONY_BUILD_NUMBER"),
-      runner_tree: System.get_env("SYMPHONY_RUNNER_TREE") || tree_of(sha)
+      runner_tree: System.get_env("SYMPHONY_RUNNER_TREE") || tree_of(sha),
+      adapter_trees: adapter_trees(sha)
     ]
+  end
+
+  # The tree of each UI adapter's folder (`adapters/<name>`, not `_template`) at `sha`: the tree its
+  # artifact is published under (`SymphonyElixir.BuildInfo.adapter_tree/1`).
+  defp adapter_trees(sha) when is_binary(sha) and sha != "" do
+    for name <- File.ls!("adapters"),
+        not String.starts_with?(name, "_"),
+        tree = folder_tree(sha, "adapters/" <> name),
+        into: %{},
+        do: {name, tree}
+  rescue
+    _no_git_or_folder -> %{}
+  end
+
+  defp adapter_trees(_sha), do: %{}
+
+  defp folder_tree(sha, path) do
+    with {line, 0} <- System.cmd("git", ["ls-tree", "-d", sha, "--", path], stderr_to_stdout: true),
+         [_mode, "tree", tree, ^path] <- String.split(line) do
+      tree
+    else
+      _no_tree -> nil
+    end
   end
 
   defp tree_of(sha) when is_binary(sha) and sha != "" do

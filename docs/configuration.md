@@ -4372,7 +4372,8 @@ the step passes. A check, or one step of one, that only CI can prove is not run:
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared
 in Symphony (`Phases.ci_only_checks/0`), short, and shown in the Director's Settings › Phases with the
 CI fix list: `dialyzer` (its full run), `protected-paths-check` and `pr-description-check` (they read the
-pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), and the Mac checks' QA signing
+pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), the `ui-adapters-ci` gate (it sums up the UI
+adapters' conformance jobs), and the Mac checks' QA signing
 identity and update tests (they change the machine they run on). A check that only adds up the
 results of other jobs, as backend-ci's "Summarize gate results" does, is not run either: Symphony reads
 the workspace's workflow files (`.github/workflows`), and a job that `needs` other jobs and whose

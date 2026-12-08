@@ -232,6 +232,11 @@ func Status(services map[string]string) (status, cause string) {
 	return manifest.StatusLive, ""
 }
 
+// capabilityOffering is a sandbox driver whose sandboxes offer a run more than their kind.
+type capabilityOffering interface {
+	Capabilities() map[string]string
+}
+
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
@@ -240,6 +245,9 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
 		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
+		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
+			report.Capacity.Capabilities = offering.Capabilities()
+		}
 	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)

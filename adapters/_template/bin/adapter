@@ -1,0 +1,4 @@
+#!/bin/sh
+# The adapter's executable: the UI driver protocol on stdin and stdout (adapters/README.md).
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec node "$here/adapter.mjs"

@@ -1,0 +1,198 @@
+// The page's elements as the protocol's element model, built inside the page. `inPage` is sent to
+// the page whole (Playwright serializes its source), so it uses nothing from outside itself.
+//
+// Roles come from ARIA: an explicit role first, else the element's implicit one, mapped onto the
+// protocol's closed list. Elements with no role of their own (a plain div or span) are left out
+// and their children lifted, unless they carry the target's test id attribute or text of their
+// own. Each element gets an id the page keeps until it navigates; the adapter turns it into a
+// handle with the view's generation.
+export function inPage(element, { mode, attribute, within = null, depth = null, roles = null }) {
+  const state = (window.__symphonyElements ??= { ids: new WeakMap(), elements: new Map(), next: 1 });
+
+  const explicitRoles = {
+    button: "button", link: "link", textbox: "textbox", searchbox: "textbox", combobox: "other",
+    checkbox: "checkbox", radio: "other", switch: "switch", menu: "menu", menubar: "menu",
+    menuitem: "menuitem", menuitemcheckbox: "menuitem", menuitemradio: "menuitem",
+    list: "list", listbox: "list", listitem: "listitem", option: "listitem", row: "row",
+    cell: "cell", gridcell: "cell", columnheader: "cell", rowheader: "cell", tab: "tab",
+    dialog: "dialog", alertdialog: "dialog", img: "image", image: "image", heading: "heading",
+    paragraph: "text", status: "text", alert: "text", note: "text", group: "group", region: "group",
+    form: "group", navigation: "group", main: "group", banner: "group", contentinfo: "group",
+    complementary: "group", search: "group", toolbar: "group", tablist: "group", tabpanel: "group",
+    grid: "group", table: "group", article: "group", document: "group", application: "group",
+  };
+  const transparentRoles = new Set(["generic", "none", "presentation"]);
+  const namedFromContent = new Set(["button", "link", "listitem", "menuitem", "tab", "heading", "cell", "checkbox", "switch", "row"]);
+  const withText = new Set(["text", "heading", "listitem", "cell", "button", "link", "menuitem", "tab"]);
+  const textInputs = new Set(["", "text", "email", "search", "password", "tel", "url", "number"]);
+
+  const squeeze = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+
+  function idOf(node) {
+    let id = state.ids.get(node);
+    if (!id) {
+      id = state.next++;
+      state.ids.set(node, id);
+      state.elements.set(id, node);
+    }
+    return id;
+  }
+
+  function implicitRole(node) {
+    const tag = node.tagName.toLowerCase();
+    if (tag === "a" && node.hasAttribute("href")) return "link";
+    if (tag === "button" || tag === "summary") return "button";
+    if (tag === "input") {
+      const type = (node.getAttribute("type") ?? "").toLowerCase();
+      if (type === "checkbox") return "checkbox";
+      if (["button", "submit", "reset", "image"].includes(type)) return "button";
+      if (type === "hidden") return null;
+      return textInputs.has(type) ? "textbox" : "other";
+    }
+    if (tag === "textarea") return "textbox";
+    if (tag === "select") return "other";
+    if (tag === "img") return "image";
+    if (/^h[1-6]$/.test(tag)) return "heading";
+    if (tag === "ul" || tag === "ol") return "list";
+    if (tag === "li") return "listitem";
+    if (tag === "tr") return "row";
+    if (tag === "td" || tag === "th") return "cell";
+    if (tag === "dialog") return "dialog";
+    if (tag === "p") return "text";
+    if (["nav", "main", "section", "form", "fieldset", "article", "aside", "header", "footer", "table"].includes(tag)) return "group";
+    if (node.isContentEditable && node.parentElement && !node.parentElement.isContentEditable) return "textbox";
+    return null;
+  }
+
+  function ownText(node) {
+    return squeeze(Array.from(node.childNodes, (child) => (child.nodeType === Node.TEXT_NODE ? child.textContent : "")).join(" "));
+  }
+
+  // The element's role in the protocol's list; null for an element left out of the tree.
+  function roleOf(node) {
+    const tag = node.tagName.toLowerCase();
+    if (["script", "style", "template", "noscript", "head", "meta", "link"].includes(tag)) return null;
+    const explicit = (node.getAttribute("role") ?? "").trim().split(/\s+/)[0];
+    if (explicit && !transparentRoles.has(explicit)) return explicitRoles[explicit] ?? "other";
+    const role = transparentRoles.has(explicit) ? null : implicitRole(node);
+    if (role) return role;
+    if (attribute && node.hasAttribute(attribute)) return ownText(node) ? "text" : "group";
+    return ownText(node) ? "text" : null;
+  }
+
+  function nameOf(node, role) {
+    const label = node.getAttribute("aria-label");
+    if (label) return squeeze(label);
+    const labelledBy = node.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const text = squeeze(labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" "));
+      if (text) return text;
+    }
+    if (node.labels?.length) return squeeze(Array.from(node.labels, (each) => each.textContent).join(" "));
+    if (role === "image") return node.getAttribute("alt") || null;
+    if (namedFromContent.has(role)) return squeeze(node.textContent).slice(0, 200) || null;
+    return node.getAttribute("title") || null;
+  }
+
+  function valueOf(node) {
+    const tag = node.tagName.toLowerCase();
+    if (tag === "input" && ["checkbox", "radio"].includes((node.type ?? "").toLowerCase())) return null;
+    if (tag === "input" || tag === "textarea") return node.value;
+    if (tag === "select") return node.selectedOptions[0]?.textContent ?? null;
+    if (node.isContentEditable) return node.textContent;
+    return null;
+  }
+
+  function isVisible(node) {
+    if (!node.isConnected) return false;
+    const style = getComputedStyle(node);
+    if (style.visibility === "hidden" || style.display === "none") return false;
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    let box = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    const clip = (other) => {
+      box = { left: Math.max(box.left, other.left), top: Math.max(box.top, other.top), right: Math.min(box.right, other.right), bottom: Math.min(box.bottom, other.bottom) };
+    };
+    for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      const ancestorStyle = getComputedStyle(ancestor);
+      if (ancestorStyle.display === "none") return false;
+      if (/(auto|scroll|hidden|clip)/.test(ancestorStyle.overflowX + ancestorStyle.overflowY)) clip(ancestor.getBoundingClientRect());
+    }
+    clip({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
+    return box.right > box.left && box.bottom > box.top;
+  }
+
+  function statesOf(node) {
+    const states = [];
+    if (!node.disabled && node.getAttribute("aria-disabled") !== "true") states.push("enabled");
+    if (node.getAttribute("aria-selected") === "true" || node.selected === true) states.push("selected");
+    if (document.activeElement === node) states.push("focused");
+    if (node.getAttribute("aria-expanded") === "true" || (node.tagName === "DETAILS" && node.open)) states.push("expanded");
+    if (node.checked === true || node.getAttribute("aria-checked") === "true") states.push("checked");
+    if (isVisible(node)) states.push("visible");
+    return states;
+  }
+
+  function describe(node, role = roleOf(node) ?? "group") {
+    const rect = node.getBoundingClientRect();
+    const testId = attribute ? node.getAttribute(attribute) : null;
+    return {
+      role,
+      name: nameOf(node, role),
+      test_id: testId || null,
+      text: withText.has(role) ? squeeze(node.textContent).slice(0, 2000) || null : null,
+      value: valueOf(node),
+      states: statesOf(node),
+      frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      id: idOf(node),
+    };
+  }
+
+  // The described children of node: its children with a role, and the children of those without.
+  function childrenOf(node, levels) {
+    const found = [];
+    for (const child of node.children) {
+      const role = roleOf(child);
+      if (role) found.push(tree(child, role, levels));
+      else found.push(...childrenOf(child, levels));
+    }
+    return found;
+  }
+
+  function tree(node, role, levels) {
+    const described = describe(node, role);
+    if (levels === null || levels > 1) described.children = childrenOf(node, levels === null ? null : levels - 1);
+    return described;
+  }
+
+  function flatten(described) {
+    return [described, ...(described.children ?? []).flatMap(flatten)];
+  }
+
+  const resolve = (id) => {
+    const node = state.elements.get(id);
+    return node?.isConnected ? node : null;
+  };
+
+  switch (mode) {
+    case "describe":
+      return describe(element);
+    case "tree": {
+      const root = within === null ? null : resolve(within);
+      if (within !== null && root === null) return null;
+      if (root) return tree(root, roleOf(root) ?? "group", depth);
+      const window_ = { role: "window", name: document.title || null, test_id: null, text: null, value: null, states: ["enabled", "visible"], id: idOf(document.documentElement) };
+      window_.frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+      if (depth === null || depth > 1) window_.children = childrenOf(document.body, depth === null ? null : depth - 1);
+      return window_;
+    }
+    case "flat": {
+      const root = within === null ? document.body : resolve(within);
+      if (root === null) return null;
+      const all = within === null ? childrenOf(root, null).flatMap(flatten) : flatten(tree(root, roleOf(root) ?? "group", null));
+      return all.filter((each) => roles === null || roles.includes(each.role)).map(({ children, ...each }) => each);
+    }
+    default:
+      throw new Error(`unknown page model mode ${mode}`);
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "symphony-ui-adapter-platform-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The template of a Symphony UI adapter: copy it to adapters/<platform>-<tool>/ and fill it in (adapters/README.md).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {}
+}

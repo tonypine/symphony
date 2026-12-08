@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { errorObject, fromPlaywright } from "../lib/errors.mjs";
+import { answer, gapReason, serve } from "../lib/protocol.mjs";
+
+const capabilities = {
+  adapter: "web-playwright",
+  protocol: 1,
+  tools: {
+    ui_look: { status: "supported" },
+    ui_device: { status: "unsupported", reason: "no device on a desktop browser" },
+    "ui_look.crop": { status: "supported" },
+    "ui_look.app_report": { status: "unsupported", reason: "no app report on the web" },
+  },
+  requires: { node: "22" },
+};
+const identity = { adapter: "web-playwright", version: "1.0.0", capabilities };
+
+function playwrightError(name, message) {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+test("a Playwright error's text reaches the result only as the detail", () => {
+  const text = "locator.click: Element is not attached to the DOM\nCall log:\n  - waiting for locator('#save')";
+  const error = errorObject(playwrightError("Error", text));
+
+  assert.deepEqual(error, { code: -32603, message: "adapter_fault", data: { detail: text } });
+});
+
+test("Playwright's errors map onto the protocol's codes", () => {
+  assert.equal(fromPlaywright(playwrightError("TimeoutError", "page.screenshot: Timeout 15000ms exceeded.")).code, "timeout");
+  assert.equal(fromPlaywright(new Error("page.goto: Target page, context or browser has been closed")).code, "app_crashed");
+  assert.equal(fromPlaywright(new Error('keyboard.press: Unknown key: "Tabb"')).code, "invalid_params");
+  assert.equal(fromPlaywright("thrown as a string").detail, "thrown as a string");
+});
+
+test("a declared gap answers gap with its reason and never reaches the driver", async () => {
+  const driver = { device: () => assert.fail("the driver was called"), look: async () => ({ looked: true }) };
+
+  assert.equal(gapReason(capabilities, "look", { app_report: true }), "no app report on the web");
+  assert.equal(gapReason(capabilities, "look", { crop: { x: 0, y: 0, width: 1, height: 1 } }), null);
+  await assert.rejects(answer({ identity, driver }, { method: "device", params: { appearance: "dark" } }), (error) => {
+    assert.equal(error.code, "gap");
+    assert.equal(error.detail, "no device on a desktop browser");
+    return true;
+  });
+  assert.deepEqual(await answer({ identity, driver }, { method: "look", params: {} }), { looked: true });
+});
+
+test("hello answers the protocol, the adapter and its capabilities", async () => {
+  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 1 } }), { protocol: 1, ...identity });
+  await assert.rejects(answer({ identity, driver: {} }, { method: "fly", params: {} }), (error) => error.code === "invalid_params");
+});
+
+test("serve answers in order, one line per answer, and closes the driver when its input ends", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let closed = false;
+  const driver = {
+    look: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { first: true };
+    },
+    status: async () => ({ state: "running" }),
+    close: async () => (closed = true),
+  };
+  const lines = [];
+  output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
+
+  const served = serve({ input, output, identity, driver });
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write("not json\n\n");
+  input.write('{"jsonrpc":"2.0","id":2,"method":"status","params":{}}\n');
+  input.end();
+  await served;
+
+  assert.deepEqual(lines.map((line) => JSON.parse(line)), [
+    { jsonrpc: "2.0", id: 1, result: { first: true } },
+    { jsonrpc: "2.0", id: 2, result: { state: "running" } },
+  ]);
+  assert.equal(closed, true);
+});

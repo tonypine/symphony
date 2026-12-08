@@ -116,6 +116,14 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert macos.image == nil and macos.runner_tree == "tree-123"
   end
 
+  test "a spec carries the UI adapters its QA tools drive, each with its tree and artifact in this build", %{manifest: manifest} do
+    spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :adapters, ["web-playwright"]))
+
+    assert spec.adapters == [%{name: "web-playwright", tree: BuildInfo.adapter_tree("web-playwright"), artifact: BuildInfo.adapter_artifact("web-playwright")}]
+    assert RunSpec.build(@ticket, :implementation, manifest, options()).adapters == []
+    assert %{"adapters" => [%{"name" => "web-playwright"}]} = spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+  end
+
   test "this engine speaks protocol 1 and accepts the one before it" do
     assert RunSpec.protocol() == 1
     assert RunSpec.accepted_protocols() == [1, 0]

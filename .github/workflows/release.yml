@@ -9,6 +9,9 @@ name: release
 # Remote runs run the runner of this commit's tree (`SymphonyElixir.BuildInfo.runner_tree/0`): the
 # `run-image` job publishes the run image ghcr.io/tonypine/symphony-run:<tree> for Linux hosts, and
 # the release's priv/runner/ carries the runner tarball for macOS hosts (scripts/build-runner.sh).
+# QA's UI adapters (adapters/) prove themselves in the gate (`ui adapters`, ui-adapters-ci.yml) and the
+# `adapter-images` job publishes each one's artifact, ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>
+# (`SymphonyElixir.BuildInfo.adapter_artifact/1`), for linux/amd64 and linux/arm64.
 #
 # Versioning (monotonic and machine-comparable):
 #   CFBundleVersion            = github.run_number            e.g. 42
@@ -76,6 +79,71 @@ jobs:
       update: true
       smoke: true
       installer: true
+
+  # Every UI adapter's conformance against its fixture app (ui-adapters-ci.yml, all of them): no
+  # adapter image is published from a commit where one fails.
+  ui-adapters:
+    name: ui adapters
+    uses: ./.github/workflows/ui-adapters-ci.yml
+    permissions:
+      contents: read
+    with:
+      all: true
+
+  # Each UI adapter's artifact (scripts/build-adapter.sh): its folder at /adapter in an image of
+  # nothing else, pushed as ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>, <tree> being
+  # adapters/<adapter>'s git tree, the artifact the released app's runs name. One build per tree: a
+  # tree already published is not built again. adapters/_template is no adapter.
+  adapter-images:
+    name: adapter images
+    needs: [gate, ui-adapters]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      # arm64 builds under QEMU on this x86_64 runner.
+      - name: Prepare the builders
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+          docker buildx create --name adapter-images --driver docker-container --use
+
+      - name: Build and push each adapter's image
+        run: |
+          for folder in adapters/*/; do
+            adapter="$(basename "$folder")"
+            case "$adapter" in _*) continue ;; esac
+            tree="$(git rev-parse "HEAD:adapters/$adapter")"
+            image="ghcr.io/tonypine/symphony-ui-adapter-$adapter:$tree"
+            if docker manifest inspect "$image" > /dev/null 2>&1; then
+              echo "$image is published already."
+              continue
+            fi
+            context="$(mktemp -d)"
+            for platform in linux-amd64 linux-arm64; do
+              tarball="$(scripts/build-adapter.sh "$adapter" "$platform" "$context")"
+              mv "$tarball" "$context/adapter-${platform#linux-}.tar.gz"
+            done
+            printf '%s\n' 'FROM scratch' 'ARG TARGETARCH' 'ADD adapter-${TARGETARCH}.tar.gz /adapter/' > "$context/Dockerfile"
+            docker buildx build --platform linux/amd64,linux/arm64 --tag "$image" --push "$context"
+          done
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io
 
   # The run image of this commit's runner tree (images/run/Dockerfile): the runner release built for
   # Linux x86_64 and arm64 in Docker (scripts/build-runner.sh), pushed as
@@ -154,7 +222,7 @@ jobs:
 
   release:
     name: release
-    needs: [gate, run-image]
+    needs: [gate, run-image, adapter-images]
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.

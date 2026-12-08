@@ -2,7 +2,7 @@
 #
 # The run image: the container a Linux host runs a remote run in (the host agent's Docker driver,
 # `host_agent/internal/sandbox/docker`). Debian slim with git, mise, Node and pnpm, Claude Code and
-# the runner release, `symphony_runner` on the PATH. One image per runner tree, tagged
+# the runner release, `symphony_runner` on the PATH, and the libraries headless Chromium needs. One image per runner tree, tagged
 # ghcr.io/tonypine/symphony-run:<tree> (`SymphonyElixir.BuildInfo.run_image/0`) by the release
 # workflow. A repository's own runtimes come from its manifest through mise at prepare.
 #
@@ -32,6 +32,15 @@ ENV LANG=C.UTF-8 \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git libssl3 libncurses6 libstdc++6 zlib1g xz-utils bzip2 unzip procps \
+ && rm -rf /var/lib/apt/lists/*
+
+# The libraries headless Chromium links against, for QA's web UI adapter (adapters/web-playwright),
+# which carries its own Chromium in its artifact: the libraries only, no browser.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 libxkbcommon0 \
+      libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libpango-1.0-0 libcairo2 \
+      libatspi2.0-0 libx11-6 libxcb1 libxext6 fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
