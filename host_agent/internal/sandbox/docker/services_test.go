@@ -215,12 +215,13 @@ func TestAServiceWithNoHealthcheckIsReadyOnlyOnceItsPortAnswers(t *testing.T) {
 
 func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
 	f := setup(t)
-	shortBounds(t, time.Minute, 50*time.Millisecond)
+	// Wide enough that the deadline never cancels the last probe before it reports the refusal.
+	shortBounds(t, time.Minute, 500*time.Millisecond)
 	if err := os.WriteFile(filepath.Join(f.state, "closed-mysql"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "mysql", Image: "mysql:8", Port: 3306}})
-	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 50ms: nothing answers on port 3306 (bash: line 1: /dev/tcp/mysql/3306: Connection refused)" {
+	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 500ms: nothing answers on port 3306 (bash: line 1: /dev/tcp/mysql/3306: Connection refused)" {
 		t.Fatalf("error %v", err)
 	}
 }
