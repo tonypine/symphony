@@ -92,16 +92,46 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux, now: DateTime.add(now, 190, :second)) == {:error, :no_host}
   end
 
+  test "a run that requires node 22 skips a host without it, and one with an older node" do
+    _bare = host!("bare", "linux", 8, 0)
+    _old = host!("old", "linux", 8, 0, %{"node" => "20.11.1"})
+    with_node = host!("with-node", "linux", 2, 1, %{"node" => "24"})
+
+    assert Placement.pick(@ticket, :linux, requires: %{"node" => "22"}) == {:ok, with_node}
+    assert Placement.pick(@ticket, :linux) != {:ok, with_node}
+  end
+
+  test "a ticket's last host that lacks a required capability is passed over" do
+    last = host!("last", "linux", 8, 0)
+    granted = host!("granted", "linux", 2, 1, %{"accessibility-grant" => "true", "node" => "v22.3.0"})
+    dispatched!(@ticket, "run-0", last)
+
+    assert Placement.pick(@ticket, :linux, requires: %{"accessibility-grant" => true, "node" => "22.3"}) == {:ok, granted}
+  end
+
+  test "no host with every required capability is held, naming what the nearest host lacks" do
+    _bare = host!("bare", "linux", 8, 0, "not a map")
+    named = host!("named", "linux", 8, 0, %{"node" => "lts", "xcode" => 26})
+
+    assert Placement.pick(@ticket, :linux, requires: %{"node" => "22", "xcode" => true}) == {:error, {:missing, ["node 22", "xcode"]}}
+    assert Placement.pick(@ticket, :linux, requires: %{"node" => "lts"}) == {:ok, named}
+    assert Placement.missing_status(["node 22", "xcode"]) == "No host with node 22, xcode"
+  end
+
   test "no enrolled host of the kind is no host" do
     _linux = host!("linux", "linux", 2, 0)
 
     assert Placement.pick(@ticket, :macos) == {:error, :no_host}
   end
 
-  defp host!(name, host_kind, slots_total, slots_used) do
+  defp host!(name, host_kind, slots_total, slots_used, capabilities \\ %{}) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.1.4"})
-    capacity = if host_kind, do: %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used}
+
+    capacity =
+      if host_kind,
+        do: %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}
+
     {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
     host.id
   end

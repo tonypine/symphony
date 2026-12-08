@@ -67,4 +67,22 @@ defmodule SymphonyElixir.BuildInfoTest do
     assert BuildInfo.run_image("abc123") == "ghcr.io/tonypine/symphony-run:abc123"
     assert BuildInfo.run_image(nil) == nil
   end
+
+  test "a released build runs the adapter trees it recorded, each from its artifact" do
+    Application.put_env(:symphony_elixir, :build, adapter_trees: %{"web-playwright" => " #{@tree} "})
+
+    assert BuildInfo.adapter_tree("web-playwright") == String.downcase(@tree)
+    assert BuildInfo.adapter_artifact("web-playwright") == "ghcr.io/tonypine/symphony-ui-adapter-web-playwright:" <> String.downcase(@tree)
+  end
+
+  test "a build from a checkout runs the tree of the adapter's folder in HEAD; an unknown adapter has none" do
+    for build <- [[adapter_trees: %{}], [adapter_trees: %{"web-playwright" => "main"}], []] do
+      Application.put_env(:symphony_elixir, :build, build)
+      assert BuildInfo.adapter_tree("web-playwright") == RunnerRelease.folder_tree("adapters/web-playwright")
+    end
+
+    Application.put_env(:symphony_elixir, :build, adapter_trees: %{"web-selenium" => @tree})
+    assert BuildInfo.adapter_tree("web-selenium") == nil
+    assert BuildInfo.adapter_artifact("web-selenium") == nil
+  end
 end

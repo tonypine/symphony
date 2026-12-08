@@ -2191,6 +2191,7 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "protected-paths-check", step: nil, why: "it reads the pull request's author and reviews on GitHub"},
       %{check: "pr-description-check", step: nil, why: "it reads the pull request's description on GitHub"},
       %{check: "macos-ci", step: nil, why: "it only sums up the Mac checks, which the step runs itself"},
+      %{check: "ui-adapters-ci", step: nil, why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"},
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]

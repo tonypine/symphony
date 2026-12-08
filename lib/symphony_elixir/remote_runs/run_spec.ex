@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `subject`, the ticket and repository it works on, the run `kind` and its prompt and plan, the agent that runs it (`agent`: the harness,
   model and effort of the kind's `runs.<kind>` entry, `SymphonyElixir.Config.Runs`), the repository's manifest, the central step
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
-  runner tree it runs from, the dependency caches its lockfiles key, the NAMES of the credentials the runner asks Symphony for, and the
+  runner tree it runs from, the dependency caches its lockfiles key, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
   host the run is placed on (`host_id`), whose command stream carries what Symphony sends the run,
@@ -50,6 +50,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             runner_tree: nil,
             credentials: [],
             caches: [],
+            adapters: [],
             session: %{resume_id: nil},
             host_id: nil,
             api_url: nil,
@@ -78,6 +79,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           runner_tree: String.t() | nil,
           credentials: [String.t()],
           caches: [%{path: String.t(), sha256: String.t()}],
+          adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           host_id: String.t() | nil,
           api_url: String.t() | nil,
@@ -101,7 +103,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   run on a macOS host has none (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
   `model` and `effort`; anything else it carries is left out), `egress`,
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
-  `SymphonyElixir.RemoteRuns.Lockfiles`), `resume_id`, `host_id` and `api_url` (the run's Run API address,
+  `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
+  drive apps with, each carried with its tree and artifact in this build), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
@@ -129,12 +132,17 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       runner_tree: runner_tree,
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
+      adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
   end
+
+  # A UI adapter the run drives an app with: the tree of its folder in this build and the artifact
+  # the host fetches it from (`BuildInfo.adapter_tree/1`).
+  defp adapter(name), do: %{name: name, tree: BuildInfo.adapter_tree(name), artifact: BuildInfo.adapter_artifact(name)}
 
   defp context({:pull_request, _pull_request}, _ticket, _kind, _opts), do: TicketContext.empty()
   defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))

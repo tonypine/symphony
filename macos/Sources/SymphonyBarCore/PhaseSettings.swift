@@ -427,6 +427,7 @@ public enum PhaseDefaults {
         CIOnlyCheck(check: "protected-paths-check", why: "it reads the pull request's author and reviews on GitHub"),
         CIOnlyCheck(check: "pr-description-check", why: "it reads the pull request's description on GitHub"),
         CIOnlyCheck(check: "macos-ci", why: "it only sums up the Mac checks, which the step runs itself"),
+        CIOnlyCheck(check: "ui-adapters-ci", why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"),
         CIOnlyCheck(check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"),
         CIOnlyCheck(
             check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"

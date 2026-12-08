@@ -16,7 +16,8 @@
   "capacity": {
     "host_kind": "linux",
     "slots_total": 2,
-    "slots_used": 1
+    "slots_used": 1,
+    "capabilities": {"node": "24"}
   },
   "agent_version": "0.1.0"
 }
