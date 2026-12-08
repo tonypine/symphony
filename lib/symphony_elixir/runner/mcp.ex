@@ -83,12 +83,13 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   @doc """
   The settings a harness session launches with in the runner: Claude Code (`claude` on the
-  sandbox's PATH) with the defaults for everything else. The sandbox the host provides is the
-  agent's sandbox, so no workspace root or Mac sandbox setting applies.
+  sandbox's PATH), asking no permission, as a run on the Mac does, with the defaults for everything
+  else. The sandbox the host provides is the agent's sandbox, so no workspace root or Mac sandbox
+  setting applies.
   """
   @spec harness_settings() :: Schema.t()
   def harness_settings do
-    {:ok, settings} = Schema.parse(%{"execution" => %{"harnesses" => %{"claude" => %{"command" => "claude"}}}})
+    {:ok, settings} = Schema.parse(%{"execution" => %{"harnesses" => %{"claude" => %{"command" => "claude --dangerously-skip-permissions --verbose"}}}})
     settings
   end
 
