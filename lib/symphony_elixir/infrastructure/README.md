@@ -158,7 +158,7 @@ Other pieces:
 - `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with; `write/2` takes other rows of the
   same shape (the QA seed's accounts and hosts).
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
-  `memory_key.ex`).
+  `key_file.ex`, `memory_key.ex`).
 - `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
 - `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
   its password from a file).
@@ -297,9 +297,16 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
 
 - The store is one AES-256-GCM file, `<state root>/infrastructure/secrets.enc` (the state root is
   `~/Library/Application Support/symphony`), written whole and renamed into place, mode 0600.
-- Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`), made on
-  the first start, read once at boot by `Secrets.Store` and held only in that process's memory (redacted
-  from its status). The new key reaches `security` on its standard input (`security -i`), never on a
+- Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`) on a
+  Mac, and a file, `<state root>/infrastructure/secrets.key` (mode 0600, the key in hex), on any other
+  machine (`Secrets.KeyFile`). The boot environment variable `SYMPHONY_SECRETS_KEY_SOURCE` (`keychain`
+  or `file`) overrides that choice; any other value stops the boot, saying so. The key is read once at
+  boot by `Secrets.Store` and held only in that process's memory (redacted from its status), never
+  logged.
+- A key is made, at random, only while no store file exists. When the store file is there and its key is
+  not (the Keychain item or the key file deleted), the store makes no new key and writes nothing: every
+  call answers `:key_missing` ("Symphony's saved secrets were locked with a key it can no longer
+  find."), and the file stays as it was. The new key reaches `security` on its standard input (`security -i`), never on a
   command line. A key source that fails or raises leaves the store unavailable (every call answers why)
   and the engine running. Tests configure `Secrets.MemoryKey` (`config/config.exs`) and never touch the
   Keychain.
