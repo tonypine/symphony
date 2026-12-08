@@ -232,7 +232,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     end)
 
     System.put_env("HTTPS_PROXY", "http://proxy.test:3128")
-    System.put_env("https_proxy", "http://proxy.test:3128")
+    System.put_env("https_proxy", "http://user:fake-pass@proxy.test:3128")
     System.put_env("SYMPHONY_RUN_TOKEN", "fake-run-token")
     System.put_env("ANTHROPIC_API_KEY", "fake-model-key")
 
@@ -243,7 +243,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     variables = root |> Path.join("app.env") |> File.read!() |> String.split("\n", trim: true) |> Map.new(&List.to_tuple(String.split(&1, "=", parts: 2)))
 
     assert variables["HTTPS_PROXY"] == "http://proxy.test:3128"
-    assert variables["https_proxy"] == "http://proxy.test:3128"
+    refute Map.has_key?(variables, "https_proxy")
     refute Map.has_key?(variables, "SYMPHONY_RUN_TOKEN")
     refute Map.has_key?(variables, "ANTHROPIC_API_KEY")
     assert :ok = AppEnvironment.stop(environment)

@@ -17,7 +17,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
   `TMPDIR`, `LANG`, `LC_*`, and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
   lowercase forms: in the sandbox the only way out is the host agent's proxy, and they hold no
-  credential), the product's `app.env`, the step's own `env`, and the secrets named
+  credential; one whose URL carries userinfo is dropped), the product's `app.env`, the step's own `env`, and the secrets named
   in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
   (its run token, the model's credentials) reaches the app. What leaves this module of the app's
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
@@ -28,6 +28,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   (`SymphonyElixir.Runner.AppServices`): this module starts none.
   """
 
+  alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.Prepare
@@ -164,10 +165,15 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   def missing_secrets_text(secrets), do: "the run holds no value for the secrets #{Enum.join(secrets, ", ")}"
 
   defp unset_variables(set) do
-    for {name, _value} <- System.get_env(), not kept?(name), name not in set, do: {String.to_charlist(name), false}
+    for {name, value} <- System.get_env(),
+        not kept?(name, value),
+        name not in set,
+        do: {String.to_charlist(name), false}
   end
 
-  defp kept?(name), do: name in @kept_variables or String.starts_with?(name, "LC_")
+  defp kept?(name, value) do
+    (name in @kept_variables or String.starts_with?(name, "LC_")) and not AgentEnv.credentialed_proxy?(name, value)
+  end
 
   defp run_steps([], _label, _started, _options), do: :ok
 
