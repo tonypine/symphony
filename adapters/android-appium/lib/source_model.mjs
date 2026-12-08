@@ -283,7 +283,7 @@ export function nodesAlike(root, attributes) {
 
 // The XPath of the scroll areas an element lies in, from the element itself: its app's scrollable
 // ancestors, outermost first, so the last is its own scroll area. UiAutomator2 evaluates it on the
-// device from the element's own node in the whole hierarchy (limitXpathContextScope false), so the
+// device from the element's own node in the whole hierarchy (limitXPathContextScope false), so the
 // area is the element's by identity, not an area holding an element alike it.
 export function xpathOfScrollAreasAround(appPackage) {
   return `ancestor::*[@package=${xpathString(appPackage)} and @scrollable="true"]`;

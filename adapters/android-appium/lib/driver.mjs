@@ -401,7 +401,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
             "appium:settings[allowInvisibleElements]": true,
             // An XPath from an element reaches the whole hierarchy, so a reveal finds the element's
             // own scroll area among its ancestors (xpathOfScrollAreasAround).
-            "appium:settings[limitXpathContextScope]": false,
+            "appium:settings[limitXPathContextScope]": false,
             // Every window the user can reach, so a menu or dialog the app opens never hides its view.
             "appium:settings[enableMultiWindows]": true,
             "appium:settings[waitForIdleTimeout]": 0,

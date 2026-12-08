@@ -80,11 +80,11 @@ function fakeSession(world) {
       return world.answers.scrollIntoView?.(value) ?? { error: "no such element" };
     },
     findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "xpath" ? findByXPathAll(world, value) : []),
-    // An XPath from an element reaches above it only with limitXpathContextScope false: by default
+    // An XPath from an element reaches above it only with limitXPathContextScope false: by default
     // UiAutomator2 evaluates it over the element's own subtree.
     findElementsFromElement: async (elementId, using, value) => {
       if (using !== "xpath") return [];
-      const whole = world.sessions.at(-1).capabilities["appium:settings[limitXpathContextScope]"] === false;
+      const whole = world.sessions.at(-1).capabilities["appium:settings[limitXPathContextScope]"] === false;
       return whole || !value.startsWith("ancestor::") ? findByXPathAll(world, value, elementNode(world, elementId)) : [];
     },
     getElementAttribute: async (elementId, name) => {
@@ -160,7 +160,7 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.equal(capabilities["appium:appPackage"], target.app_package);
   assert.equal(capabilities["appium:appActivity"], ".HomeActivity");
   assert.equal(capabilities["appium:settings[allowInvisibleElements]"], true, "an item scrolled out of view is still found");
-  assert.equal(capabilities["appium:settings[limitXpathContextScope]"], false, "an XPath from an element reaches its ancestors");
+  assert.equal(capabilities["appium:settings[limitXPathContextScope]"], false, "an XPath from an element reaches its ancestors");
   assert.equal(capabilities["appium:settings[enableMultiWindows]"], true, "a menu over the app does not hide its view");
   assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
   assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
@@ -382,7 +382,7 @@ test("a reveal finds the element's own scroll area among its ancestors, and keep
   await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found" && !/not in a scroll area/.test(error.message));
   assert.match(world.finds[1][0], /resourceId\("com\.tonypine\.symphony\.qafixture:id\/items"\)/);
 
-  world.sessions.at(-1).capabilities["appium:settings[limitXpathContextScope]"] = true;
+  world.sessions.at(-1).capabilities["appium:settings[limitXPathContextScope]"] = true;
   let detail = "";
   await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => ((detail = error.message), error.code === "not_found" && /not in a scroll area/.test(error.message)));
   const [, kept] = /the page source: ([^)]+)\)/.exec(detail);
