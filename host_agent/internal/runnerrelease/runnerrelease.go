@@ -243,13 +243,14 @@ func replace(folder, partial string) error {
 	return os.Rename(partial, folder)
 }
 
-// Prune removes from the cache every folder not in keep (runner trees, ClaudeCodeFolder names),
-// and what an interrupted fetch left.
-func (c *Cache) Prune(keep []string) error {
+// Prune removes from the cache every folder not named by keep (runner trees, ClaudeCodeFolder
+// names), and what an interrupted fetch left. keep is read under the cache's lock, which a fetch
+// holds too: a folder named only once its fetch began (a new pin) is never pruned under it.
+func (c *Cache) Prune(keep func() []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kept := map[string]bool{}
-	for _, name := range keep {
+	for _, name := range keep() {
 		kept[name] = true
 	}
 	entries, err := os.ReadDir(c.Root)

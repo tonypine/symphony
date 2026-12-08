@@ -295,7 +295,7 @@ func writing(data []byte) Download {
 func TestPruneKeepsOnlyTheNamedTrees(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "runners")
 	cache := &Cache{Root: root}
-	if err := cache.Prune(nil); err != nil {
+	if err := cache.Prune(func() []string { return nil }); err != nil {
 		t.Fatalf("a missing cache: %v", err)
 	}
 	for _, name := range []string{tree, other, other + ".partial", ".download-1"} {
@@ -303,7 +303,7 @@ func TestPruneKeepsOnlyTheNamedTrees(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cache.Prune([]string{tree}); err != nil {
+	if err := cache.Prune(func() []string { return []string{tree} }); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(root)

@@ -110,6 +110,9 @@ func (k *ClaudeCodeKeeper) Run(ctx context.Context) {
 		if pin.Version != "" && pin != fetched {
 			if pin != attempted {
 				attempted, backoff = pin, minimum
+			} else {
+				// A retry: the status says it is fetching again, not a next attempt now past.
+				k.settle(pin, manifest.ClaudeCodeStatus{State: manifest.ClaudeCodeFetching})
 			}
 			_, err := k.Cache.FetchClaudeCode(ctx, pin.Version, pin.Platform, pin.SHA256, k.Download)
 			if ctx.Err() != nil {

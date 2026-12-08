@@ -121,7 +121,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
-	if a.Sandboxes != nil && a.Runners != nil {
+	if a.keepsClaudeCode() {
 		var keeping sync.WaitGroup
 		keeping.Add(1)
 		go func() {
@@ -183,7 +183,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: a.askReport, Log: a.Log}
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
-		PullCredential: a.client.ImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
+		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
 		PinnedClaudeCode: a.claudeCode.Folder,
 	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
@@ -283,6 +283,11 @@ func (a *Agent) beat(ctx context.Context) {
 
 // askReport asks the heartbeat to report now: what the host reports changed between passes. A
 // request already waiting covers it.
+// keepsClaudeCode says whether the agent keeps the pinned Claude Code (ClaudeCodeKeeper): a host
+// with sandboxes and a runner cache to fetch it into. One without reports no Claude Code at all,
+// never a fetch that does not happen.
+func (a *Agent) keepsClaudeCode() bool { return a.Sandboxes != nil && a.Runners != nil }
+
 func (a *Agent) askReport() {
 	select {
 	case a.reportNow <- struct{}{}:
@@ -387,7 +392,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.Log.Printf("report: %v", err)
 		return
 	}
-	if a.Sandboxes != nil {
+	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)
 	}
 }

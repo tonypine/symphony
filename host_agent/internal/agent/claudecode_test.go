@@ -112,6 +112,13 @@ func TestThePinnedClaudeCodeIsFetchedOnceAndReady(t *testing.T) {
 func TestAFailedFetchIsTriedAgainWithABackoffThatTheStatusShows(t *testing.T) {
 	fake := &anthropic{failures: 3}
 	k, _, logs := keeper(t, fake)
+	var statesMu sync.Mutex
+	var states []string
+	k.Changed = func() {
+		statesMu.Lock()
+		defer statesMu.Unlock()
+		states = append(states, k.Status().State)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -129,6 +136,13 @@ func TestAFailedFetchIsTriedAgainWithABackoffThatTheStatusShows(t *testing.T) {
 	waitFor(t, k, manifest.ClaudeCodeReady)
 	if fake.count() != 4 || !strings.Contains(logs.String(), "again at") {
 		t.Fatalf("asked %d", fake.count())
+	}
+	// Each retry first says it is fetching again: no next attempt stays reported once past.
+	statesMu.Lock()
+	reported := strings.Join(states, " ")
+	statesMu.Unlock()
+	if !strings.Contains(reported, "retrying fetching retrying fetching") || !strings.HasSuffix(reported, "fetching ready") {
+		t.Fatalf("reported %s", reported)
 	}
 	cancel()
 	<-done
@@ -189,5 +203,21 @@ func TestARetryWaitEndsWithTheAgent(t *testing.T) {
 	idle.Run(stopped)
 	if got := reason(errors.New(strings.Repeat("x", 400))); len(got) > maxClaudeCodeError+len("…") {
 		t.Fatalf("reason of %d bytes", len(got))
+	}
+}
+
+func TestOnlyAHostWithARunnerCacheKeepsClaudeCode(t *testing.T) {
+	cache := &runnerrelease.Cache{Root: t.TempDir()}
+	for _, c := range []struct {
+		agent *Agent
+		keeps bool
+	}{
+		{&Agent{}, false},
+		{&Agent{Sandboxes: plainDriver{}}, false},
+		{&Agent{Sandboxes: plainDriver{}, Runners: cache}, true},
+	} {
+		if c.agent.keepsClaudeCode() != c.keeps {
+			t.Errorf("%+v keeps %v", c.agent, !c.keeps)
+		}
 	}
 }
