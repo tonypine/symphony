@@ -12,7 +12,8 @@
 #   the build products folder.
 # - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeDragTests.
 # - SymphonyWindowTests: one UI testing bundle: HomeDragTests, the end-to-end suite, and the QA
-#   driver's classes, which CI runs.
+#   driver's classes. CI runs only QaAppearanceTests: the others need an Accessibility grant a CI
+#   runner cannot give its UI test runner, and run as Mac2 conformance cases in ui-adapters-ci.
 name: SymphonyWindowTests
 options:
   bundleIdPrefix: com.tonypine.symphony

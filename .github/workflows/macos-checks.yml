@@ -6,7 +6,8 @@ name: macos-checks
 # Mac jobs run at once, one on each:
 #   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
 #                       update test, the install script, and the scripts' tests that need a Mac.
-#   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA driver.
+#   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA
+#                       appearance library.
 #   macos checks (scripts) on ubuntu-latest: the Xcode selection script and the shared test helpers.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs under the desktop lock (scripts/ci/desktop-lock.sh,
@@ -57,7 +58,7 @@ on:
         type: boolean
         default: false
       driver:
-        description: The QA driver's own tests (appearance, scrolling, key shortcuts).
+        description: The QA appearance library's test. The QA driver's scrolling and key tests need an Accessibility grant a CI runner cannot give its UI test runner; their checks run as Mac2 conformance cases in ui-adapters-ci.
         type: boolean
         default: false
       update:
@@ -325,7 +326,7 @@ jobs:
           bash scripts/ci/build-store.sh space "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
   # The Swift tests and the builds beside the app's: the debug build, the gallery on it, the
-  # agent-sandbox build, and the QA driver's tests.
+  # agent-sandbox build, and the QA appearance library's test.
   tests:
     name: macos checks (tests)
     if: ${{ inputs.unit || inputs.build || inputs.sandbox || inputs.driver }}
@@ -419,7 +420,8 @@ jobs:
           $store save "$SYMPHONY_CI_REF" sandbox
 
       # The XCUITest classes in UITests/ (Symphony.app's end-to-end suite, the manifest's
-      # products[].e2e, and the QA driver's classes); XcodeGen
+      # products[].e2e, and the QA driver's classes, of which CI runs only QaAppearanceTests: the
+      # others need an Accessibility grant the runner cannot give its UI test runner); XcodeGen
       # makes their project, which is generated, never committed. Homebrew's bin goes last on this
       # step's PATH only (the runner's service has none of it), so its Python never shadows Xcode's.
       - name: Make the window tests' project
@@ -438,24 +440,6 @@ jobs:
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
         run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaAppearanceTests
-
-      # `qa_scroll`: the QA driver scrolls a SwiftUI ScrollView that loads pages at its end and a
-      # List to their last rows, and by a delta, in a fixture app with a window.
-      - name: Test the QA driver's scrolling
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaScrollTests
-
-      # `qa_key`: the QA driver's ⌘ shortcuts reach a fixture app's menu (Back, Inbox, Settings,
-      # Close), and a plain key still types into the focused field.
-      - name: Test the QA driver's key shortcuts
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaKeyTests
 
       - name: Tidy the build cache
         if: ${{ always() }}
