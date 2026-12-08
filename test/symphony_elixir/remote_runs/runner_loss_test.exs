@@ -163,6 +163,17 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert error =~ "has not reported for 11 minutes"
     assert finished("run-reporting") == []
 
+    # By default silence counts from Symphony's start, a moment ago here; a host that never
+    # reported counts from it too.
+    run!("run-never", host_id)
+    never = %{last_reported_at: nil, enrolled_at: nil}
+    {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, never, now), do: {:ok, host, []} end)
+    assert RunnerLoss.after_silence(DateTime.utc_now()) == :ok
+    assert finished("run-never") == []
+    capture_log(fn -> assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour)) == :ok end)
+    assert [%{payload: %{outcome: "lost"}}] = finished("run-never")
+    silent_since!(host_id, DateTime.add(now, -11, :minute))
+
     # The poll's trigger, in a task.
     run!("run-2", host_id)
 
