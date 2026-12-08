@@ -376,6 +376,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     test "a store that cannot read the run's progress or the run answers unavailable, not unknown" do
       ticket_table_unreadable(:symphony_run_store_totals, [:key, :record], [], fn ->
         assert Report.apply(@run_id, [report(1)]) == {:error, {:unavailable, nil}}
+        # Nor its spec: Symphony's end of it is not recorded, and is tried again.
+        assert {:error, _unreadable} = Report.lost(@run_id, "Host h1 was recreated.")
       end)
 
       ticket_table_unreadable(:symphony_run_store_runs, [:key, :repo_key, :run_id, :record], [index: [:repo_key]], fn ->
