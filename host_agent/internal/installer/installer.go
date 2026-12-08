@@ -145,17 +145,53 @@ try {
   # The download is checked against the build Symphony serves before it replaces anything: a
   # mismatch leaves the agent in place as it was.
   $Download = "$Agent.download"
-  Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Download
-  $Served = ([string](Invoke-RestMethod -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64/sha256")).Trim().ToLowerInvariant()
-  $Downloaded = (Get-FileHash -Algorithm SHA256 -Path $Download).Hash.ToLowerInvariant()
-  if ($Downloaded -ne $Served) {
-    Remove-Item -Force $Download
-    throw "The downloaded agent is not the build Symphony serves (SHA-256 $Downloaded, Symphony's $Served)."
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Download
+    $Served = ([string](Invoke-RestMethod -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64/sha256")).Trim().ToLowerInvariant()
+    $Downloaded = (Get-FileHash -Algorithm SHA256 -Path $Download).Hash.ToLowerInvariant()
+    if ($Downloaded -ne $Served) {
+      throw "The downloaded agent is not the build Symphony serves (SHA-256 $Downloaded, Symphony's $Served)."
+    }
+  } catch {
+    Remove-Item -Force -ErrorAction SilentlyContinue $Download
+    throw
   }
   $Service = Get-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue
-  if ($Service) { Stop-Service -Name 'symphony-agent' -Force }
-  Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue | Stop-Process -Force
-  Move-Item -Force -Path $Download -Destination $Agent
+  $ServiceWasRunning = $Service -and $Service.Status -eq 'Running'
+  $Aside = $null
+  try {
+    if ($Service) { Stop-Service -Name 'symphony-agent' -Force }
+    Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue | Stop-Process -Force
+    # Stop-Process returns before the process has exited, and Windows keeps the image of a running
+    # program: replacing it now finds the old file still there.
+    $Deadline = (Get-Date).AddSeconds(30)
+    while (Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue) {
+      if ((Get-Date) -gt $Deadline) { throw 'the running agent did not exit within 30 seconds' }
+      Start-Sleep -Milliseconds 250
+    }
+    try {
+      Move-Item -Force -Path $Download -Destination $Agent
+    } catch {
+      # The old file cannot be overwritten: move it aside, removed when Windows next starts.
+      if (-not (Test-Path $Agent)) { throw }
+      $Aside = "$Agent.$([DateTime]::UtcNow.Ticks).old"
+      Move-Item -Force -Path $Agent -Destination $Aside
+      Move-Item -Force -Path $Download -Destination $Agent
+    }
+    if ($Aside) {
+      Add-Type -Namespace Symphony -Name Native -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int flags);'
+      [Symphony.Native]::MoveFileEx($Aside, $null, 4) | Out-Null
+    }
+  } catch {
+    $Reason = $_.Exception.Message
+    Remove-Item -Force -ErrorAction SilentlyContinue $Download
+    if ($Aside -and (Test-Path $Aside)) {
+      Remove-Item -Force -ErrorAction SilentlyContinue $Agent
+      Move-Item -Force -Path $Aside -Destination $Agent -ErrorAction SilentlyContinue
+    }
+    if ($ServiceWasRunning) { Start-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue }
+    throw "The agent could not be replaced ($Reason); the previous agent was put back and started again."
+  }
   Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
 
   Say doing 'Starting the agent'
