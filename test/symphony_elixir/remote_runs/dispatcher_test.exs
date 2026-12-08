@@ -184,8 +184,9 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       log =
         capture_log(fn ->
-          assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials) == {:held, :no_claude_token}
-          assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1", credentials: credentials) == {:held, :no_claude_token}
+          options = [run_id: "run-1", credentials: credentials]
+          assert Dispatcher.dispatch(@ticket, :implementation, options) == {:held, :no_claude_token}
+          assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, options) == {:held, :no_claude_token}
         end)
 
       assert Dispatcher.hold(@ticket) == :no_claude_token
