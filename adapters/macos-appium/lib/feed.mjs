@@ -110,8 +110,8 @@ export async function startFeed(folder, { mode = "publish" } = {}) {
       if (!route.startsWith(release.prefix)) continue;
       const name = decodeURIComponent(route.slice(release.prefix.length));
       if (name === "release") return respond(request, response, 200, `<html><body>Release ${release.tag}</body></html>\n`, "text/html");
-      if (name in release.generated) return respond(request, response, 200, release.generated[name]);
-      if (name in release.files) {
+      if (Object.hasOwn(release.generated, name)) return respond(request, response, 200, release.generated[name]);
+      if (Object.hasOwn(release.files, name)) {
         const file = release.files[name];
         return respond(request, response, 200, (out) => (request.method === "HEAD" ? out.end() : createReadStream(file).pipe(out)), "application/octet-stream");
       }

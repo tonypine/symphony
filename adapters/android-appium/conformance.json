@@ -4,6 +4,7 @@
       "target": {
         "app_package": "com.tonypine.symphony.qafixture",
         "app_activity": ".HomeActivity",
+        "app_path": "/tmp/symphony-qa-fixture/qa-fixture.apk",
         "builds": { "main": "/tmp/symphony-qa-fixture/qa-fixture.apk" }
       },
       "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" },

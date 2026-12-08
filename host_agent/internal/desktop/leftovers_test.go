@@ -4,25 +4,38 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	osuser "os/user"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
-func TestPsLinesBecomeProcessesWithPathsThatHoldSpaces(t *testing.T) {
-	out := "  101 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n" +
-		"  202 /tmp/qa/Symphony QA.app/Contents/MacOS/Symphony\n" +
-		"not a line\n\n"
-	want := []Process{
-		{PID: 101, Path: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"},
-		{PID: 202, Path: "/tmp/qa/Symphony QA.app/Contents/MacOS/Symphony"},
+func TestEachListedPidBecomesAProcessAtTheKernelsExecPathLeavingOutTheAgentAndTheEnded(t *testing.T) {
+	pids := parsePIDs("  101\n  202\n  303\n  404\nnot a pid\n\n")
+	paths := map[int]string{
+		101: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+		202: "/tmp/qa/Symphony QA.app/Contents/MacOS/Symphony",
+		303: "/Users/sym-1/agent",
 	}
-	if got := parseProcesses(out); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parsed %v, want %v", got, want)
+	pathOf := func(pid int) (string, error) {
+		if path, found := paths[pid]; found {
+			return path, nil
+		}
+		return "", errors.New("no such process")
+	}
+	want := []Process{
+		{PID: 101, Path: paths[101]},
+		{PID: 202, Path: paths[202]},
+	}
+	if got := processesOf(pids, 303, pathOf); !reflect.DeepEqual(got, want) {
+		t.Fatalf("resolved %v, want %v", got, want)
 	}
 }
 
@@ -149,19 +162,75 @@ func TestWithoutAProcessListAPassEndsNothing(t *testing.T) {
 	}
 }
 
-func TestUserProcessesListsTheUsersOwnProcessesWithPs(t *testing.T) {
+// The sweep judges a process by the executable the kernel ran, never by its argv[0]: a relative
+// argv[0], or one spoofed to a system path, is still swept; a system executable is not, whatever
+// its argv[0] says.
+func TestUserProcessesNamesTheKernelsExecutableWhateverArgv0Says(t *testing.T) {
 	user, err := osuser.Current()
 	if err != nil {
 		t.Skip(err)
 	}
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(folder, "sleeper")
+	contents, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Skip(err)
+	}
+	if err := os.WriteFile(copied, contents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "darwin" {
+		// A platform binary copied out of its system folder is killed at exec unless re-signed.
+		if out, err := exec.Command("codesign", "-f", "-s", "-", copied).CombinedOutput(); err != nil {
+			t.Skipf("codesign: %v %s", err, out)
+		}
+	}
+	relative := sleeping(t, copied, "sleeper")
+	spoofed := sleeping(t, copied, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")
+	system := sleeping(t, "/bin/sleep", "sleeper")
+
 	processes, err := UserProcesses(user.Username)(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
+	paths := map[int]string{}
 	for _, process := range processes {
-		if process.PID == os.Getpid() {
-			return
+		paths[process.PID] = process.Path
+	}
+	if _, found := paths[os.Getpid()]; found {
+		t.Fatal("the agent's own process is listed")
+	}
+	for _, pid := range []int{relative, spoofed} {
+		if paths[pid] != copied {
+			t.Fatalf("pid %d resolved to %q, want %q", pid, paths[pid], copied)
 		}
 	}
-	t.Fatalf("the test's own process is not among %d listed", len(processes))
+	if paths[system] != "/bin/sleep" {
+		t.Fatalf("the system sleep resolved to %q", paths[system])
+	}
+	swept := map[int]bool{}
+	for _, process := range leftovers(processes) {
+		swept[process.PID] = true
+	}
+	if !swept[relative] || !swept[spoofed] || swept[system] {
+		t.Fatalf("swept %v: want %d and %d, not %d", swept, relative, spoofed, system)
+	}
+}
+
+// sleeping starts path with argv[0] set to name, ended with the test.
+func sleeping(t *testing.T, path, name string) int {
+	t.Helper()
+	command := exec.Command(path, "30")
+	command.Args[0] = name
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	})
+	return command.Process.Pid
 }

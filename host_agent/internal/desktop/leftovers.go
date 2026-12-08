@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -28,27 +29,43 @@ const leftoverStopGrace = 2 * time.Second
 // leftoverPoll is how often the leftovers are listed again while they end.
 var leftoverPoll = 100 * time.Millisecond
 
-// UserProcesses lists user's processes with ps: each one's pid and executable path.
+// UserProcesses lists user's processes, the agent's own left out: each one's pid and the path of
+// its executable as the kernel holds it. argv[0] is the process's to choose (a relative name, or a
+// system path it is not), so it never names the executable.
 func UserProcesses(user string) func(ctx context.Context) ([]Process, error) {
 	return func(ctx context.Context) ([]Process, error) {
-		out, err := exec.CommandContext(ctx, "ps", "-U", user, "-o", "pid=,comm=").Output()
+		out, err := exec.CommandContext(ctx, "ps", "-U", user, "-o", "pid=").Output()
 		if err != nil {
 			return nil, err
 		}
-		return parseProcesses(string(out)), nil
+		return processesOf(parsePIDs(string(out)), os.Getpid(), execPath), nil
 	}
 }
 
-// parseProcesses reads ps's "pid comm" lines; a path may hold spaces.
-func parseProcesses(out string) []Process {
-	var processes []Process
+// parsePIDs reads ps's one pid per line.
+func parsePIDs(out string) []int {
+	var pids []int
 	for _, line := range strings.Split(out, "\n") {
-		pid, path, found := strings.Cut(strings.TrimSpace(line), " ")
-		number, err := strconv.Atoi(pid)
-		if !found || err != nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(line)); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// processesOf resolves each pid's executable path, leaving out own and the pids whose path cannot
+// be read (a process that ended since the listing).
+func processesOf(pids []int, own int, pathOf func(pid int) (string, error)) []Process {
+	var processes []Process
+	for _, pid := range pids {
+		if pid == own {
 			continue
 		}
-		processes = append(processes, Process{PID: number, Path: strings.TrimSpace(path)})
+		path, err := pathOf(pid)
+		if err != nil || path == "" {
+			continue
+		}
+		processes = append(processes, Process{PID: pid, Path: path})
 	}
 	return processes
 }

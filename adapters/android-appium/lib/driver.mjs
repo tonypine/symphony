@@ -47,7 +47,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let ids = new Map();
   let paths = [];
   let pictures = 0;
-  // The packages this session installed, uninstalled at close, and the target's app_path installed.
+  // The packages on the emulator when the session started, the ones it installed that were not
+  // among them (uninstalled at close: a package the session found stays), and the target's
+  // app_path installed.
+  let present = null;
   const installed = new Set();
   let installedFrom = null;
 
@@ -168,7 +171,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   // The device as every session starts it: upright, the default font scale, light.
   async function installArtifact(artifact) {
     const apks = await host.apksOf(artifact);
-    installed.add(target.app_package);
+    if (!present.has(target.app_package)) installed.add(target.app_package);
     await host.installApks(emulator, target.app_package, apks);
   }
 
@@ -221,6 +224,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       target = appTarget;
       const started = await servers.get();
       emulator = started.emulator;
+      present ??= new Set([...(await host.installedPackages(emulator))].map(host.packageOfLine));
       await resetDevice();
       if (target.app_path && installedFrom !== target.app_path) {
         await installArtifact(target.app_path);
@@ -412,7 +416,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
       return { installed: build };
     },
 
-    // The session's installs leave with it: the apps it installed are uninstalled.
+    // The session's installs leave with it: the apps it installed that the emulator did not hold
+    // when it started are uninstalled.
     async close() {
       await endApp();
       await endSession();

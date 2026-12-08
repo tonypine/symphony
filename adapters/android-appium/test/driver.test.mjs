@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { apksOf, installApks, startedEarly } from "../lib/host.mjs";
+import { apksOf, installApks, packageOfLine, startedEarly } from "../lib/host.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -49,7 +49,7 @@ function fakeSession(world) {
 
 async function fixture() {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
+  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -65,6 +65,8 @@ async function fixture() {
     apksOf,
     installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
     uninstallPackages: async (_emulator, packages) => world.uninstalled.push(...packages),
+    installedPackages: async () => new Set(world.preinstalled.map((name) => `package:/data/app/${name}/base.apk=${name}`)),
+    packageOfLine,
   };
   const servers = startedEarly(async () => {
     world.serversStarted += 1;
@@ -265,7 +267,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -273,7 +275,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });
@@ -300,6 +302,23 @@ test("install replaces the app with the build's APKs and starts it again", async
   await assert.rejects(driver.install({ build: "other" }), (error) => error.code === "invalid_params");
   await driver.close();
   assert.deepEqual(world.uninstalled, [target.app_package], "the pass's app leaves with it");
+});
+
+test("close keeps a package the emulator held when the session started, and removes one new to it", async () => {
+  const { driver, world } = await fixture();
+  world.preinstalled = [target.app_package];
+  const build = await mkdtemp(join(tmpdir(), "android-appium-kept-"));
+  await writeFile(join(build, "app.apk"), "");
+  await driver.start({ target: { ...target, builds: { main: build } } });
+  await driver.install({ build: "main" });
+  await driver.close();
+  assert.deepEqual(world.uninstalled, [], "the package the session found survives close");
+
+  const fresh = await fixture();
+  await fresh.driver.start({ target: { ...target, builds: { main: build } } });
+  await fresh.driver.install({ build: "main" });
+  await fresh.driver.close();
+  assert.deepEqual(fresh.world.uninstalled, [target.app_package], "the package new to the session leaves with it");
 });
 
 test("start installs the target's app_path once, and close uninstalls it", async () => {

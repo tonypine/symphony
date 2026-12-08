@@ -366,10 +366,15 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp check("ui_scroll.lines", _status, result, _context), do: assert(get_in(result, ["moved", "y"]) > 0, "scrolling 3 lines down moved nothing: #{inspect(result)}")
 
-  defp check("ui_drag", _status, result, _context) do
-    assert result["via"] in ["hid", "synthetic"], "the drag does not say how its events were sent: #{inspect(result)}"
+  defp check("ui_drag", _status, result, context) do
+    assert result["via"] in drag_events(context), "the drag's events were not sent as #{context.platform} needs: #{inspect(result)}"
     assert result["moves"] >= @drag_steps, "the drag sent #{inspect(result["moves"])} moves, not the #{@drag_steps} steps asked"
   end
+
+  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
+  # or an emulator also takes synthetic ones.
+  defp drag_events(%{platform: "macos"}), do: ["hid"]
+  defp drag_events(_context), do: ["hid", "synthetic"]
 
   defp check("ui_catalog_draw", _status, result, context), do: Enum.each(result["pictures"], &assert_file(context, &1))
   defp check("ui_appearance", _status, result, _context), do: assert(result["mode"] == "dark")

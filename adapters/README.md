@@ -115,7 +115,9 @@ the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps).
 (`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,
 `qa-fixture://home` and `qa-fixture://other`), installed on an emulator booted first with
 `node adapters/android-appium/bin/emulator.mjs boot` and `install <apk>`, and copied to
-`/tmp/symphony-qa-fixture/qa-fixture.apk`, the build `ui_install` installs. The suite needs KVM, so it
+`/tmp/symphony-qa-fixture/qa-fixture.apk`, the build `ui_install` installs and the target's `app_path`
+each case starts from. A session uninstalls at close only the packages it installed that the emulator
+did not hold when it started, so the fixture installed first outlives every case. The suite needs KVM, so it
 runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
 
 ## A desktop adapter on a host
@@ -125,7 +127,8 @@ An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as th
 anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
 pass's sessions) until its last session closes, crashes or the run stops. When the pass takes the
 desktop and again before it gives it back, every `symphony-desktop` process outside its login session
-(an executable outside the system's folders) is ended, TERM then KILL: an app the adapter opened
+(an executable outside the system's folders, by the path the kernel ran it from, never its argv[0],
+which a process sets itself; the agent's own process is never one) is ended, TERM then KILL: an app the adapter opened
 through Launch Services is not in the adapter's process group, and must not live on into the next
 ticket's home. While the pass holds the
 desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter

@@ -304,6 +304,25 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "build_failed"}}, false, _state} = call!(state, "ui_start_app")
   end
 
+  test "ui_catalog_draw waits for the gallery's answer past the call timeout, as the adapter does; a list does not", context do
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "catalog_draw", _params, state -> {{:later, 300, {:error, :not_found, "drawn late: no such entry"}}, state}
+          "catalog_list", _params, state -> {{:later, 300, {:result, %{"entries" => []}}}, state}
+        end,
+        nil
+      )
+
+    app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, draw_args: ["--shot", "{component}"]})
+    state = new_state(context, [app], %{"Symphony.app" => fake}, call_timeout_ms: 50)
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_catalog_list")
+  end
+
   test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
     catalog = %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--open"], draw_args: ["--shot", "{component}"]}
     {app_fake, gallery_fake} = {fixture(context), fixture(context)}

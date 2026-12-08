@@ -55,6 +55,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
   # the app's updater, up to its wait_seconds.
   @install_timeout_ms 180_000
+  # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
+  @catalog_draw_timeout_ms 125_000
   @follow_wait_default_s 60
   @follow_slack_ms 30_000
   @wait_default_ms 10_000
@@ -562,6 +564,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   # The catalog a product draws itself, when its catalog names no other product.
+  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(method)) |> keep_pictures(entry)
+
+  defp catalog_timeout("catalog_draw"), do: @catalog_draw_timeout_ms
+  defp catalog_timeout(_method), do: nil
+
   defp own_catalog(%{catalog: %{product: catalog_name} = catalog, name: name}) when catalog_name in [nil, name], do: catalog
   defp own_catalog(_product), do: nil
 
@@ -575,13 +582,13 @@ defmodule SymphonyElixir.Runner.UiTools do
         add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
 
       %{product: catalog_name} when catalog_name in [nil, product.name] ->
-        on_session(state, primary, tool, [], &(&2 |> request(&1, method, params) |> keep_pictures(&1)))
+        on_session(state, primary, tool, [], &catalog_request(&1, &2, method, params))
 
       %{product: catalog_name} = catalog ->
         with {:ok, catalog_product} <- find_product(state, catalog_name),
              :ok <- same_host(state, product, catalog_product),
              {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
-          on_session(state, entry, tool, [], &(&2 |> request(&1, method, params) |> keep_pictures(&1)))
+          on_session(state, entry, tool, [], &catalog_request(&1, &2, method, params))
         else
           {:error, code, detail} -> {{:error, code, detail}, state}
           {:halt, body, state} -> {body, state}
