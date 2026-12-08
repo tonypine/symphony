@@ -62,6 +62,7 @@ function fakeSession(world) {
 async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
+  const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
   const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows, "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
@@ -93,8 +94,8 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
     world.alive = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, clickAnswerWaitMs, crashReports });
-  return { driver, world, evidenceDirectory, crashReports };
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, clickAnswerWaitMs, previousAppearanceFile, crashReports });
+  return { driver, world, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
 const target = { bundle_id: "com.tonypine.symphony.qa-fixture", launch_arguments: ["-QaFixturePad", "conformance"] };
@@ -322,22 +323,60 @@ test("an app that went away is crashed, with its crash reports kept", async () =
   await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
 });
 
-test("resize answers the window's new size; appearance forces dark or light whatever the system's, and none sets nothing", async () => {
-  const { driver, world } = await fixture();
+test("resize answers the window's new size", async () => {
+  const { driver } = await fixture();
   await driver.start({ target });
-  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
 
   assert.deepEqual(await driver.resize({ width: 800, height: 600 }), { width: 800, height: 600 });
-  assert.deepEqual(world.sessions[0].capabilities["appium:arguments"], target.launch_arguments, "no appearance asked for: none given");
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+});
 
-  assert.deepEqual(launches(), [
-    [...target.launch_arguments, "-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
-    [...target.launch_arguments, "-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
-  ]);
+// The desktop user's global defaults as `defaults` keeps them, and the theme-changed posts.
+function globalDefaults(world, style) {
+  world.globalStyle = style;
+  world.themeChanges = 0;
+  world.toolAnswers = {
+    "/usr/bin/defaults": async ([verb, , , value]) => {
+      if (verb === "read") return world.globalStyle === null ? Promise.reject(new Error("does not exist")) : `${world.globalStyle}\n`;
+      if (verb === "write") world.globalStyle = value;
+      if (verb === "delete") world.globalStyle = null;
+      return "";
+    },
+    "/usr/bin/osascript": async () => void (world.themeChanges += 1),
+  };
+}
+
+test("appearance sets the desktop user's global appearance and relaunches the app; start and close put the user's back", async () => {
+  const { driver, world } = await fixture();
   await driver.start({ target });
-  assert.deepEqual(world.sessions[1].capabilities["appium:arguments"], target.launch_arguments, "a new start forgets the appearance");
+  globalDefaults(world, null);
+  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
+
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.equal(world.globalStyle, "Dark");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.equal(world.globalStyle, null);
+  assert.deepEqual(launches(), [target.launch_arguments, target.launch_arguments], "relaunched on each, with no appearance arguments");
+  assert.equal(world.themeChanges, 2);
+
+  await driver.appearance({ mode: "dark" });
+  await driver.start({ target });
+  assert.equal(world.globalStyle, null, "a new start puts back the user's light appearance");
+
+  world.globalStyle = "Dark";
+  await driver.appearance({ mode: "light" });
+  await driver.close();
+  assert.equal(world.globalStyle, "Dark", "close puts back the user's dark appearance");
+});
+
+test("start puts back the appearance an adapter killed before its close left recorded", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, "Dark");
+  await writeFile(previousAppearanceFile, JSON.stringify({ style: null }));
+
+  await driver.start({ target });
+
+  assert.equal(world.globalStyle, null);
+  await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
 });
 
 test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in steps, released", async () => {

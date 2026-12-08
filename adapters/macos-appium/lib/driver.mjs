@@ -31,6 +31,7 @@ import { LSREGISTER, installBuild } from "./install.mjs";
 import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
 import { startFeed } from "./feed.mjs";
+import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
 import { describe, flatten, frameOf, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, roleOf, scrollAreaOf, signatureOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
@@ -49,12 +50,8 @@ const WINDOW_TYPES = new Set(["Window"]);
 // The variable a QA-mode Symphony app (and the fixture) writes its element report under.
 const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
-// The launch arguments that force an appearance on the app whatever the system's: the argument
-// domain comes before the global one, so the system's own appearance is never read.
-const APPEARANCE_ARGUMENTS = {
-  dark: ["-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
-  light: ["-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
-};
+// Where the desktop user's appearance from before the session's first change is recorded.
+const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearance.json");
 // How long a click waits for its answer. XCTest answers a click only once the app is idle again,
 // so a click on a button that hangs the app would wait out the hang and hide it from the next
 // call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
@@ -93,14 +90,13 @@ export function reportElements(report, generation) {
   });
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   let pid = null;
   let processName = null;
   let launchedAt = 0;
   let reportRoot = null;
-  let appearanceMode = null;
   let stops = 0;
   let generation = 0;
   let ids = new Map();
@@ -112,6 +108,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // The copies install registered with Launch Services, unregistered at close: a copy left
   // registered is a second app of the bundle id, which a later launch by bundle id may pick.
   const registered = new Set();
+  const systemAppearance = createSystemAppearance({ runTool: host.run, previousAppearanceFile });
   let catalogEntry = null;
   let roots = [];
   let feed = null;
@@ -268,8 +265,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   function launchArguments() {
-    const given = [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
-    return appearanceMode ? [...given, ...APPEARANCE_ARGUMENTS[appearanceMode]] : given;
+    return [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
   }
 
   // The app's copy to launch: the installed build's, the target's built app, or the one Launch
@@ -505,7 +501,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         await stopFeed();
       }
       target = appTarget;
-      appearanceMode = null;
+      await systemAppearance.restore();
       catalogEntry = null;
       await endInstances(target.bundle_id);
       stage(`start ${target.bundle_id}: waiting for the servers`);
@@ -695,11 +691,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { width: Math.round(rect.width), height: Math.round(rect.height) };
     },
 
-    // The app follows the system's appearance; the adapter relaunches it with the appearance
-    // forced by its arguments, light as well as dark, so the change never reaches another app or
-    // the next session, and the system's own appearance never shows through.
+    // The app follows the desktop user's appearance, which the adapter sets (system_appearance.mjs)
+    // and puts back at the next start and at close. The app is relaunched on it: an app that did
+    // not take the theme-changed notification reads it as it launches.
     async appearance({ mode }) {
-      appearanceMode = mode;
+      await systemAppearance.force(mode);
       await relaunchApp();
       return { mode };
     },
@@ -774,6 +770,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await stopFeed();
       for (const app of registered) await host.run(LSREGISTER, ["-u", app]).catch(() => {});
       registered.clear();
+      await systemAppearance.restore().catch((error) => stage(`close: the appearance was not put back: ${error.message}`));
       await servers.stop();
     },
   };
