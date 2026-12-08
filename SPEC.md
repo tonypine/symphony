@@ -5242,6 +5242,12 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   never per ticket. A runner started behind a proxy with an address that is not `https://`, or with
   a proxy variable that is not a plain `http://<host>:<port>` (credentials in it included), exits at
   once, saying so, rather than call Symphony directly or wait on calls that cannot leave.
+- Every run sent to a host names the credential `CLAUDE_CODE_OAUTH_TOKEN` (the name, never a value);
+  the runner asks Symphony for it (`GET /agent/secrets`) and gives it to Claude Code. Its value is
+  Symphony's own secret, the content of the file `claude_token` in the state directory, read each
+  time and never cached, unless a repository secret of that name is put. While there is no token, a
+  run that would go to a host is held, not sent ("No Claude token for runs"), and goes at the next
+  poll once the file exists. The value is never logged, put in an event or shown.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run

@@ -34,7 +34,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   (`:pull_credential_refused`, until a person replaces it) hold the ticket, and so does an
   address of Symphony that is not `https://` (`{:symphony_not_https, url}`: the runner reaches
   Symphony through its sandbox's egress proxy, which tunnels HTTPS only,
-  `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does).
+  `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does). A run that
+  names the Claude token as a credential (`SymphonyElixir.ClaudeToken`, the file `claude_token` of
+  the state directory) is held while there is none (`:no_claude_token`).
 
   A QA run goes to a host only when the manifest has a product with an app environment
   (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
@@ -56,7 +58,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.{BuildInfo, ClaudeToken, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerTarball}
@@ -91,6 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_pull_credential
           | :pull_credential_refused
           | {:symphony_not_https, String.t()}
+          | :no_claude_token
   @type held ::
           :no_clone
           | {:clone_missing, Path.t(), String.t()}
@@ -105,6 +108,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | :no_pull_credential
           | :pull_credential_refused
           | {:symphony_not_https, String.t()}
+          | :no_claude_token
 
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
@@ -128,6 +132,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
     # The address first: a run held for it touches no clone.
     with {:ok, symphony_url} <- symphony_url(opts),
+         :ok <- claude_token(opts),
          {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true] ++ Keyword.take(opts, [:subject, :image])),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
          :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
@@ -172,6 +177,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
   it is set) or `:pull_credential_refused` (ghcr refused the one set), or
+  `:no_claude_token` once it would go but Symphony has no Claude token to hand it (`SymphonyElixir.ClaudeToken`), or
   `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
   (option `symphony_url`, `read_symphony_url/1`) is not `https://`; nil when it can go, and when
   the repository cannot be read or no address was read, which its dispatch then reports. The gate
@@ -188,7 +194,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     else
       case place(ticket, opts) do
         {:held, reason} -> reason
-        {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url))
+        {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url)) || claude_token_hold()
         _unreadable -> nil
       end
     end
@@ -641,6 +647,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp symphony_url_hold(_not_read), do: nil
+
+  # The token Claude Code logs in with in the sandbox is Symphony's own (`ClaudeToken`): a run that
+  # names it as a credential is held while there is none, and the gate holds every run for it.
+  defp claude_token(opts) do
+    needs_token? = ClaudeToken.credential_name() in Keyword.get(opts, :credentials, [])
+    if needs_token? and claude_token_hold(), do: {:held, :no_claude_token}, else: :ok
+  end
+
+  defp claude_token_hold, do: if(ClaudeToken.present?(), do: nil, else: :no_claude_token)
 
   defp https_address(url) do
     url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")

@@ -45,6 +45,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert ticket == %{repo_key: "default", issue_id: "issue-host", identifier: "TP-900"}
       assert opts[:run_id] == "run-host-1"
       assert opts[:phase] == "In Progress"
+      assert opts[:credentials] == ["CLAUDE_CODE_OAUTH_TOKEN"]
       # The first turn's prompt of a coding run on this Mac, which named no step list: each step's
       # section comes from the runner.
       assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: false))

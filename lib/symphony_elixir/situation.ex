@@ -868,6 +868,10 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's configured address for hosts is an https one.", skip[:since])
   end
 
+  defp skipped(:no_claude_token, skip, _ctx) do
+    base("paused_by_rule", "No Claude token for runs", skip_cause(skip), "Save a Claude token (claude setup-token) for runs on hosts", skip[:since])
+  end
+
   # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).
   defp skipped(:host_run, skip, _ctx), do: base("working", "Working on a host", skip_cause(skip), "Symphony decides what comes next when the run ends.", skip[:since])
 

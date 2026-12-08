@@ -29,6 +29,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.ClaudeToken
 
   alias SymphonyElixir.Infrastructure.{
     AgentUrl,
@@ -665,18 +666,36 @@ defmodule SymphonyElixir.Infrastructure do
   credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
   toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
   put; a credential the repository has none of falls back to Symphony's own, `@symphony/<name>`, so
-  a credential every run uses (the agent's token) is put once. Any other run, host or name is
-  `:not_found`.
+  a credential every run uses (the agent's token) is put once, and the Claude token (`CLAUDE_CODE_OAUTH_TOKEN`) is Symphony's own from the file
+  `claude_token` of its state directory (`SymphonyElixir.ClaudeToken`) when no secret is put. Any
+  other run, host or name is `:not_found`.
   """
   @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
   def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
     with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
          true <- name in run_secret_names(spec),
-         %{id: secret_id} <- Store.read(fn -> run_application_secret(repo_key, name, spec) end),
-         {:ok, value} <- Vault.fetch(secret_id) do
+         {:ok, value} <- run_secret_value(repo_key, name, spec) do
       {:ok, value}
     else
       _none -> {:error, :not_found}
+    end
+  end
+
+  # The application secret a person put, else, for the Claude token a run names, the one in
+  # Symphony's state directory (`SymphonyElixir.ClaudeToken`), as Symphony's own `@symphony/` value.
+  defp run_secret_value(repo_key, name, spec) do
+    case Store.read(fn -> run_application_secret(repo_key, name, spec) end) do
+      %{id: secret_id} -> Vault.fetch(secret_id)
+      nil -> claude_token_value(name, spec)
+    end
+  end
+
+  defp claude_token_value(name, spec) do
+    with true <- name == ClaudeToken.credential_name() and name in List.wrap(spec[:credentials]),
+         token when is_binary(token) <- ClaudeToken.read() do
+      {:ok, token}
+    else
+      _none -> :error
     end
   end
 

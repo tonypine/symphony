@@ -713,6 +713,7 @@ defmodule SymphonyElixir.SituationTest do
       {:no_pull_credential, "its host does not hold the run image, and no image pull credential is set", "paused_by_rule", "No image pull credential"},
       {:pull_credential_refused, "ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", "paused_by_rule", "Image pull credential refused"},
       {:symphony_not_https, "Symphony's configured address for hosts, http://mac.example:4000, is not https; a sandbox reaches Symphony only over HTTPS", "paused_by_rule", "Symphony not on HTTPS"},
+      {:no_claude_token, "Symphony has no Claude token to hand to runs on hosts (claude_token in its state directory)", "paused_by_rule", "No Claude token for runs"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]
 
@@ -745,6 +746,11 @@ defmodule SymphonyElixir.SituationTest do
         assert situation.since == @later, inspect(gate)
         assert situation.cause =~ String.slice(reason, 1..20), inspect(gate)
       end
+    end
+
+    test "a run held for want of a Claude token says what to save" do
+      assert %{kind: "paused_by_rule", word: "No Claude token for runs", next: "Save a Claude token (claude setup-token) for runs on hosts"} =
+               compute(record(), [], gate_skip(:no_claude_token, "Symphony has no Claude token"))
     end
 
     test "a run whose hosts are all full waits for a slot: Host full" do

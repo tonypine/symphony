@@ -62,6 +62,11 @@ defmodule SymphonyElixir.Paths do
     Path.join(state_root(), "control_token")
   end
 
+  @spec claude_token_file() :: Path.t()
+  def claude_token_file do
+    Path.join(state_root(), "claude_token")
+  end
+
   @spec github_webhook_secret_file() :: Path.t()
   def github_webhook_secret_file do
     Path.join(state_root(), "github_webhook_secret")

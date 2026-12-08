@@ -490,6 +490,13 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
     end
 
+    test "a dispatch held for want of a Claude token counts towards no dispatch loop" do
+      pid = start_orchestrator(:HostNoClaudeToken)
+      send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_claude_token}})
+
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: Symphony has no Claude token" <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
     test "a dispatch held where the gate let it through, on its clone, manifest or base, counts towards the dispatch-loop guard" do
       pid = start_orchestrator(:HostDisagreementHeld)
       :sys.replace_state(pid, &%{&1 | cycle_requested: false})

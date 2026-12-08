@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Paths, Questions}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
@@ -43,7 +43,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     for platform <- RunnerTarball.platforms(), do: File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), platform)), "runner #{platform}")
     Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous_host_agent || [], :runner_dir, runners))
 
+    # Symphony has a Claude token for its runs on hosts, unless a test removes it.
+    File.mkdir_p!(Path.dirname(Paths.claude_token_file()))
+    File.write!(Paths.claude_token_file(), "sk-ant-oat01-fake\n")
+
     on_exit(fn ->
+      File.rm(Paths.claude_token_file())
       restore_app_env(:managed_clone_url_base, previous)
       restore_app_env(:host_agent, previous_host_agent)
       RunStore.clear()
@@ -169,6 +174,39 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket, symphony_url: "https://mac.example/agent") == nil
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/api/v1/runs/run-1/git"
+    end
+
+    test "a run that names the Claude token is held with no token, before it touches a clone, and goes the next time the file is there" do
+      host!("linux", 2, 0)
+      File.rm!(Paths.claude_token_file())
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      credentials = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+      log =
+        capture_log(fn ->
+          assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials) == {:held, :no_claude_token}
+          assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1", credentials: credentials) == {:held, :no_claude_token}
+        end)
+
+      assert Dispatcher.hold(@ticket) == :no_claude_token
+      assert Dispatcher.hold(@ticket, base_commit: nil) == nil
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony has no Claude token to hand to runs on hosts (claude_token in its state directory)", :no_claude_token}
+
+      assert HostHold.describe(:no_claude_token) =~ "no Claude token"
+      assert RunStore.get_run_spec("run-1") == nil
+      refute log =~ "sk-ant"
+
+      # An empty file is no token either.
+      File.write!(Paths.claude_token_file(), " \n")
+      assert Dispatcher.hold(@ticket) == :no_claude_token
+
+      File.write!(Paths.claude_token_file(), "sk-ant-oat01-fake\n")
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials) == {:ok, "run-1"}
+      assert %{credentials: ^credentials} = RunStore.get_run_spec("run-1")
+      refute RunStore.get_run_spec("run-1") |> Jason.encode!() |> String.contains?("sk-ant")
     end
 
     test "Symphony's address is read in a task of its own for a bounded time" do
