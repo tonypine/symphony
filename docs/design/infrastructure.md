@@ -320,7 +320,10 @@ host without the image asks for it only for the run that needs the pull
 (`GET /agent/image_pull_credential?run_id=`), and pulls through the Docker Engine API
 (`POST /images/create` on the daemon's socket) with the credential in the `X-Registry-Auth` header
 only, nothing written to disk. Without the image and without a credential the dispatch holds (`No image pull
-credential`). The runner cache is mounted read-only at `/opt/symphony/runners`, the
+credential`). When ghcr refuses the credential (unauthorized, denied) the agent tells Symphony
+(`POST /agent/image_pull_credential/refused`), which marks it refused, hands it out no more and holds
+the runs that need a pull (`Image pull credential refused`, shown as Refused in the Mac app) until a
+person replaces it; the replacement runs a dispatch cycle at once. The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
