@@ -37,7 +37,8 @@
 #   * The macOS UI adapter's host (adapters/macos-appium, Appium's Mac2 driver): Node 22 in mise's
 #     shared installs (/usr/local/share/mise, where the host agent finds the adapter's Node);
 #     Automation Mode without authentication; WebDriverAgentMac built once, from the Mac2 driver the
-#     adapter pins, at /opt/symphony/wda-mac/<version>, and signed with the VM's own code-signing
+#     adapter pins and patched so XCTest's snapshots keep every child of an element (on macOS they
+#     keep 1000), at /opt/symphony/wda-mac/<version>-all-children, and signed with the VM's own code-signing
 #     certificate ("Symphony WebDriverAgent signing", self-signed, made once in the System keychain),
 #     so its designated requirement names that certificate, not one build, and survives a rebuild;
 #     the Accessibility and Screen Recording grants in the system TCC database for its runner
@@ -97,9 +98,9 @@ automation_mode_free() {
 }
 
 # adapters/macos-appium/package.json pins appium-mac2-driver at this version, and its lib/host.mjs
-# reads WebDriverAgentMac from this path.
+# reads WebDriverAgentMac from this path: the build's name says it carries the patch below.
 mac2_version=5.3.0
-wda=/opt/symphony/wda-mac/$mac2_version
+wda=/opt/symphony/wda-mac/$mac2_version-all-children
 runner_app="$wda/Build/Products/Debug/WebDriverAgentRunner-Runner.app"
 
 # The grants a host can record (grants.json's keys).
@@ -203,6 +204,39 @@ automation_mode() {
 # once at a pinned path and signed with the VM's own certificate, the grants its runner and Xcode
 # Helper need, and the grants file the host agent offers as capabilities. Each step is skipped when
 # it is already done.
+# What WebDriverAgentMac's own patch file (XCTIssue+AMPatcher.m, already in its project, importing
+# XCTest and the Objective-C runtime) gets appended. XCTest asks the accessibility client
+# (XCAXClient_iOS, on macOS too) for its snapshot parameters; WebDriverAgent on iOS lifts the same
+# limits the same way (XCAXClient_iOS+FBSnapshotReqParams.m), WebDriverAgentMac does not.
+wda_all_children_patch() {
+  cat <<'PATCH'
+
+// Symphony: XCTest's snapshots keep at most 1000 children of an element on macOS, so a page source
+// or a query in a pane of more lines ends at its 1000th, without what comes after. As
+// WebDriverAgent on iOS does, every snapshot asks for all of them.
+static NSDictionary *(*SymphonyOriginalDefaultParameters)(id, SEL);
+
+static NSDictionary *SymphonyAllChildrenDefaultParameters(id self, SEL _cmd)
+{
+  NSMutableDictionary *parameters = [SymphonyOriginalDefaultParameters(self, _cmd) mutableCopy];
+  parameters[@"maxChildren"] = @(INT_MAX);
+  parameters[@"maxArrayCount"] = @(INT_MAX);
+  return parameters.copy;
+}
+
+@implementation XCTIssue (SymphonySnapshotChildren)
+
++ (void)load
+{
+  Method method = class_getInstanceMethod(NSClassFromString(@"XCAXClient_iOS"), NSSelectorFromString(@"defaultParameters"));
+  if (method == NULL) return;
+  SymphonyOriginalDefaultParameters = (NSDictionary *(*)(id, SEL))method_setImplementation(method, (IMP)SymphonyAllChildrenDefaultParameters);
+}
+
+@end
+PATCH
+}
+
 appium_mac2() {
   node_major=22
 
@@ -224,6 +258,7 @@ appium_mac2() {
     work=$(mktemp -d)
     (cd "$work" && PATH="$node_bin:$PATH" npm pack --silent "appium-mac2-driver@$mac2_version" >/dev/null)
     tar -xzf "$work/appium-mac2-driver-$mac2_version.tgz" -C "$work"
+    wda_all_children_patch >> "$work/package/WebDriverAgentMac/WebDriverAgentLib/Categories/XCTIssue+AMPatcher.m"
     sudo -n mkdir -p "$wda"
     sudo -n chown "$(id -un)" "$wda"
     # Built ad hoc, then signed below with the VM's certificate.
