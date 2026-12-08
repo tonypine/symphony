@@ -19,17 +19,21 @@ import (
 
 // An adapter that needs no desktop (android-appium) runs as the ticket's own sandbox user, in that
 // user's launchd domain, from the host's adapter cache: it starts the Android emulator, which runs
-// on Hypervisor.framework, and the emulator lives as long as the sandbox (Remove ends every process
-// of the user). It runs outside the sandbox's Seatbelt profile, which denies the hypervisor, with
+// on Hypervisor.framework, and the emulator lives as long as the session (below; Remove also ends
+// every process of the user). It runs outside the sandbox's Seatbelt profile, which denies the hypervisor, with
 // the same allow-listed environment as a desktop session's adapter: no proxy and no credential,
 // its HOME the sandbox's home, where it keeps the emulator's state.
 //
 // Every sandbox user on a Mac shares its loopback, and an adb server attaches every emulator it finds
-// on 127.0.0.1:5555-5585, so two tickets' emulators would reach each other. A Mac therefore holds
-// one Android sandbox at a time: the first session of an adapter requiring the emulator marks its
-// sandbox (androidMarker, in the sandbox's root-only state folder, gone when Remove deletes it), a
-// session in any other sandbox is refused while the mark stands, and Capabilities stops offering
-// android-emulator, so placement sends the next Android run elsewhere.
+// on 127.0.0.1:5555-5585, so two tickets' emulators would reach each other. A Mac therefore runs one
+// Android session at a time. Launching an adapter that requires the emulator marks its sandbox
+// (androidMarker, in the sandbox's root-only state folder), and only once the adapter has started.
+// While that session lives, another ticket's launch is refused (two tickets may both pass
+// placement before the next report) and Capabilities offers no android-emulator. When the
+// ticket's last Android session ends (closed, its adapter exited, its relay ended), the sandbox
+// user's emulator is stopped and the mark goes, so hvf is offered again and the same ticket's next
+// run qualifies. At start the agent sweeps every mark no live session holds (SweepAndroidMarks):
+// a restart or a removal that failed halfway never leaves the Mac blocked.
 
 // DefaultAndroidSDK is where the host's provisioning installs the Android SDK: its emulator,
 // platform tools and one system image.
@@ -98,24 +102,90 @@ func (d *Driver) androidHolder() string {
 	return filepath.Base(filepath.Dir(marks[0]))
 }
 
-// holdAndroidEmulator marks ticket's sandbox as the one holding the Mac's emulator, or refuses
-// while another sandbox holds it.
-func (d *Driver) holdAndroidEmulator(ticket string) error {
+func (d *Driver) androidMark(ticket string) string {
+	return filepath.Join(d.stateDir(ticket), androidMarker)
+}
+
+// startAndroidSession starts an emulator adapter for ticket while it may hold the Mac's emulator:
+// refused while another ticket's session lives; a mark no session holds is swept first. The mark
+// is written only once start succeeded, and the session is counted until its process ends.
+func (d *Driver) startAndroidSession(ticket string, start func() (*userProcess, error)) (*userProcess, error) {
 	d.androidMu.Lock()
 	defer d.androidMu.Unlock()
-	switch holder := d.androidHolder(); holder {
-	case ticket:
-		return nil
-	case "":
-		return os.WriteFile(filepath.Join(d.stateDir(ticket), androidMarker), nil, 0o600)
-	default:
-		return fmt.Errorf("%s: sandbox %s holds this Mac's emulator; a Mac runs one Android sandbox at a time", capacity.CapabilityAndroidEmulator, holder)
+	if holder := d.androidHolder(); holder != "" && holder != ticket {
+		if d.androidSessions[holder] > 0 {
+			return nil, fmt.Errorf("%s: sandbox %s holds this Mac's emulator; a Mac runs one Android session at a time", capacity.CapabilityAndroidEmulator, holder)
+		}
+		_ = os.Remove(d.androidMark(holder))
+	}
+	process, err := start()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(d.androidMark(ticket), nil, 0o600); err != nil {
+		close(process.started)
+		_ = process.Stop()
+		return nil, fmt.Errorf("marking the sandbox's emulator: %w", err)
+	}
+	if d.androidSessions == nil {
+		d.androidSessions = map[string]int{}
+	}
+	d.androidSessions[ticket]++
+	process.onExit = func() { d.endAndroidSession(ticket) }
+	close(process.started)
+	return process, nil
+}
+
+// endAndroidSession counts one of ticket's Android sessions out; after its last, the sandbox
+// user's emulator is stopped and the mark released.
+func (d *Driver) endAndroidSession(ticket string) {
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	d.androidSessions[ticket]--
+	if d.androidSessions[ticket] > 0 {
+		return
+	}
+	delete(d.androidSessions, ticket)
+	d.stopEmulator(ticket)
+	_ = os.Remove(d.androidMark(ticket))
+}
+
+// stopEmulator kills the sandbox user's processes run from the SDK's emulator folder (the
+// emulator and its QEMU), which the adapter started apart from itself.
+func (d *Driver) stopEmulator(ticket string) {
+	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
+	user, found, err := d.lookup(ctx, userName(ticket))
+	if err != nil || !found {
+		return
+	}
+	// pkill answers 1 when nothing matched.
+	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid, "-f", filepath.Join(d.AndroidSDK, "emulator")+"/"); err != nil && exitCode(err) != 1 && d.Log != nil {
+		d.Log.Printf("stopping %s's emulator: %v", ticket, err)
+	}
+}
+
+// SweepAndroidMarks clears, at the agent's start and before it reports, every Android mark no live
+// session holds or whose sandbox user is gone, stopping that sandbox's emulator.
+func (d *Driver) SweepAndroidMarks(ctx context.Context) {
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	marks, _ := filepath.Glob(filepath.Join(d.StateRoot, "*", androidMarker))
+	for _, mark := range marks {
+		ticket := filepath.Base(filepath.Dir(mark))
+		if d.androidSessions[ticket] > 0 {
+			if _, found, err := d.lookup(ctx, userName(ticket)); err != nil || found {
+				continue
+			}
+		}
+		d.stopEmulator(ticket)
+		_ = os.Remove(mark)
 	}
 }
 
 // launchAsSandboxUser runs the adapter as the ticket's user, writing its evidence to
 // session.EvidenceDir on the host (its pass's folder, made the user's). An adapter that runs the
-// emulator first takes the Mac's one Android sandbox for the ticket.
+// emulator first takes the Mac's one Android session for the ticket.
 func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string, session uisession.Request, emulator bool) (uisession.Process, error) {
 	d := l.driver
 	lookupCtx, cancel := context.WithTimeout(ctx, controlTimeout)
@@ -127,14 +197,25 @@ func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string,
 	if !found {
 		return nil, fmt.Errorf("sandbox %s has no user", l.ticket)
 	}
-	if emulator {
-		if err := d.holdAndroidEmulator(l.ticket); err != nil {
-			return nil, err
-		}
-	}
 	if err := d.evidenceFolder(lookupCtx, session.EvidenceDir, user); err != nil {
 		return nil, fmt.Errorf("the session's evidence folder: %w", err)
 	}
+	start := func() (*userProcess, error) { return l.startAsUser(folder, session, user) }
+	var process *userProcess
+	if emulator {
+		process, err = d.startAndroidSession(l.ticket, start)
+	} else if process, err = start(); err == nil {
+		close(process.started)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return process, nil
+}
+
+// startAsUser starts the adapter as user, in its own process group.
+func (l sessionLauncher) startAsUser(folder string, session uisession.Request, user account) (*userProcess, error) {
+	d := l.driver
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := d.home(l.ticket)
@@ -154,9 +235,15 @@ func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string,
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	process := &userProcess{command: command, stdin: stdin, stdout: stdout, done: make(chan struct{})}
+	process := &userProcess{command: command, stdin: stdin, stdout: stdout, done: make(chan struct{}), started: make(chan struct{})}
 	go func() {
-		process.waitErr = command.Wait()
+		err := command.Wait()
+		// onExit is set, if at all, before started closes.
+		<-process.started
+		if process.onExit != nil {
+			process.onExit()
+		}
+		process.waitErr = err
 		close(process.done)
 	}()
 	return process, nil
@@ -175,6 +262,9 @@ type userProcess struct {
 	stdout  io.Reader
 	done    chan struct{}
 	waitErr error
+	// started closes once the launcher has set onExit, which runs as the process ends.
+	started chan struct{}
+	onExit  func()
 }
 
 func (p *userProcess) Stdin() io.WriteCloser { return p.stdin }

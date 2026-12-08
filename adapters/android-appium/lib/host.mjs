@@ -7,7 +7,7 @@
 // on a Mac. Nothing is downloaded. What is missing is an environment_fault naming android-emulator,
 // never a hang. The emulator and its adb server take ports of their own, so they never clash with
 // another sandbox's; isolation from another sandbox's emulator is the host's (a container's own
-// loopback on Linux, one Android sandbox at a time on a Mac: adapters/README.md).
+// loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";

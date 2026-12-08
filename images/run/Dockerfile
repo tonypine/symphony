@@ -53,9 +53,10 @@ RUN apt-get update \
 # emulator in the sandbox on the host's /dev/kvm (the Docker driver passes it in when the sandbox's
 # user can open it) and finds the SDK from adb on the PATH. The JRE is UiAutomator2's (it signs its
 # server's packages) and sdkmanager's. The emulator runs headless (-no-window), on swiftshader.
-# amd64 gets the x86_64 image. On arm64, sdkmanager's linux-aarch64 emulator is not verified: the
-# layer is installed only when sdkmanager lists an emulator, and skipped otherwise, never failing the
-# image. The agent offers android-emulator only on amd64 (docker.ImageArchesWithEmulator), so an
+# amd64 gets the x86_64 image and fails the build without an installed emulator. On arm64,
+# sdkmanager's linux-aarch64 emulator is not verified: the layer stays only when the install put an
+# emulator and adb in place (the installed paths are checked, not sdkmanager's list), and is removed
+# otherwise, never failing the image. The agent offers android-emulator only on amd64 (docker.ImageArchesWithEmulator), so an
 # arm64 host (OrbStack) falls through to the next place in an Android run's order.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -77,15 +78,14 @@ RUN set -eu; \
     rm /tmp/cmdline-tools.zip; \
     sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; \
     yes | "$sdkmanager" --licenses > /dev/null; \
-    if "$sdkmanager" --list 2>/dev/null | grep -Eq '^[[:space:]]*emulator[[:space:]]*\|'; then \
-      "$sdkmanager" --install platform-tools emulator "system-images;android-${ANDROID_API};google_apis;${abi}" > /dev/null; \
-      test -x "$ANDROID_HOME/emulator/emulator" && test -x "$ANDROID_HOME/platform-tools/adb"; \
+    if "$sdkmanager" --install platform-tools emulator "system-images;android-${ANDROID_API};google_apis;${abi}" > /dev/null \
+      && test -x "$ANDROID_HOME/emulator/emulator" && test -x "$ANDROID_HOME/platform-tools/adb"; then \
       rm -rf "$ANDROID_HOME/cmdline-tools" /root/.android; \
     elif [ "$TARGETARCH" = amd64 ]; then \
-      echo "sdkmanager lists no emulator for linux-x86_64" >&2; exit 1; \
+      echo "sdkmanager installed no emulator for linux-x86_64" >&2; exit 1; \
     else \
-      echo "sdkmanager has no emulator for linux-$TARGETARCH: the image has no Android emulator" >&2; \
-      rm -rf "$ANDROID_HOME"; \
+      echo "sdkmanager installed no emulator for linux-$TARGETARCH: the image has no Android emulator" >&2; \
+      rm -rf "$ANDROID_HOME" /root/.android; \
     fi
 
 RUN set -eu; \

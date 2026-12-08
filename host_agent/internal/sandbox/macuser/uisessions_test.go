@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
-	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -221,7 +220,19 @@ func TestAnAndroidUISessionRunsTheSameAdapterArtifactAsTheSandboxUserOffTheDeskt
 	if strings.Contains(string(env), "PROXY") {
 		t.Fatalf("the adapter got the sandbox's proxy:\n%s", env)
 	}
+	if !marked(f, ticket) {
+		t.Fatal("the live session's sandbox is not marked")
+	}
+	// The relay ends with the connection: the session's emulator stops and the mark goes.
 	connection.Close()
+	for deadline := time.Now().Add(10 * time.Second); marked(f, ticket); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the mark outlived the relay")
+		}
+	}
+	if !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("argv %v", f.argv(t))
+	}
 }
 
 func TestAnAdapterWithoutCapabilitiesIsNeverLaunched(t *testing.T) {
@@ -259,47 +270,146 @@ func TestAMacWithHypervisorFrameworkAndTheSDKOffersTheAndroidEmulator(t *testing
 	}
 }
 
-func TestAMacHoldsOneAndroidSandboxAtATime(t *testing.T) {
+// androidFixture is a fixture whose Mac offers the Android emulator, with ticket's sandbox created
+// and another ticket's user there too.
+func androidFixture(t *testing.T) (*fixture, string) {
+	t.Helper()
 	f := newFixture(t)
 	emulator := filepath.Join(t.TempDir(), "emulator")
 	_ = os.WriteFile(emulator, nil, 0o755)
 	f.driver.Android = capacity.AndroidEmulatorProbe{HypervisorSupport: func() (string, error) { return "1\n", nil }, Emulator: emulator}
+	f.driver.AndroidSDK = "/opt/symphony/android-sdk"
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
 		t.Fatal(err)
 	}
 	other := "formbricks-SY-2"
 	_ = os.MkdirAll(f.driver.stateDir(other), 0o700)
-	// The other ticket's user exists too.
 	_ = os.WriteFile(filepath.Join(f.state, "users", userName(other)), []byte("504\n"), 0o644)
+	return f, other
+}
 
-	if err := f.driver.holdAndroidEmulator(ticket); err != nil {
+func launchAndroid(f *fixture, owner string) (uisession.Process, error) {
+	launcher := sessionLauncher{driver: f.driver, ticket: owner}
+	folder := filepath.Join(f.driver.AdapterRoot, "android-appium-"+adapterTree)
+	request := uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, owner, "p")}
+	return launcher.Launch(context.Background(), folder, request)
+}
+
+func marked(f *fixture, owner string) bool {
+	_, err := os.Stat(filepath.Join(f.driver.stateDir(owner), androidMarker))
+	return err == nil
+}
+
+const emulatorKill = "pkill -KILL -U 501 -f /opt/symphony/android-sdk/emulator/"
+
+func TestAMacRunsOneAndroidSessionAtATimeAndReleasesItOnClose(t *testing.T) {
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true,"node":"22"}}`)
+
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.driver.holdAndroidEmulator(ticket); err != nil {
-		t.Fatalf("the holder's next session was refused: %v", err)
+	if !marked(f, ticket) {
+		t.Fatal("the live session's sandbox is not marked")
 	}
 	if got, offered := f.driver.Capabilities()["android-emulator"]; offered {
-		t.Fatalf("android-emulator %q offered while a sandbox holds the emulator", got)
+		t.Fatalf("android-emulator %q offered while a session holds the emulator", got)
 	}
-	// Another ticket's Android session never starts: its emulator would share the loopback.
-	launcher := sessionLauncher{driver: f.driver, ticket: other}
-	folder := cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true,"node":"22"}}`)
-	request := uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, other, "p")}
-	if _, err := launcher.Launch(context.Background(), folder, request); err == nil || !strings.Contains(err.Error(), "sandbox "+ticket+" holds this Mac's emulator") {
-		t.Fatalf("a second Android sandbox: %v", err)
+	// Another ticket's session never starts while this one lives: its emulator would share the loopback.
+	if _, err := launchAndroid(f, other); err == nil || !strings.Contains(err.Error(), "sandbox "+ticket+" holds this Mac's emulator") {
+		t.Fatalf("a second ticket's Android session: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.driver.stateDir(other), androidMarker)); !os.IsNotExist(err) {
+	if marked(f, other) {
 		t.Fatal("the refused sandbox was marked")
 	}
+	f.resetArgv()
 
-	if err := f.driver.Remove(context.Background(), sandbox.Sandbox{Key: ticket}); err != nil {
+	if err := process.Stop(); err != nil {
 		t.Fatal(err)
+	}
+	if marked(f, ticket) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after close: marked %v, argv %v", marked(f, ticket), f.argv(t))
 	}
 	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
-		t.Fatalf("android-emulator %q after the holder's sandbox was removed", got)
+		t.Fatalf("android-emulator %q after the session closed", got)
 	}
-	if err := f.driver.holdAndroidEmulator(other); err != nil {
+	// The same ticket's next run qualifies, and so does another ticket's.
+	process, err = launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatalf("the same ticket's next session: %v", err)
+	}
+	_ = process.Stop()
+	process, err = launchAndroid(f, other)
+	if err != nil {
+		t.Fatalf("another ticket after the first closed: %v", err)
+	}
+	_ = process.Stop()
+}
+
+func TestAnAndroidSessionWhoseAdapterExitsReleasesTheEmulator(t *testing.T) {
+	f, _ := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	_ = os.WriteFile(filepath.Join(f.state, "adapter-exits"), nil, 0o644)
+
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := process.Wait(); err == nil {
+		t.Fatal("the adapter did not exit with an error")
+	}
+	if marked(f, ticket) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after the adapter exited: marked %v, argv %v", marked(f, ticket), f.argv(t))
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the adapter exited", got)
+	}
+}
+
+func TestAFailedAndroidLaunchLeavesNoMark(t *testing.T) {
+	f, _ := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	f.driver.Tools.Launchctl = filepath.Join(t.TempDir(), "no-launchctl")
+
+	if _, err := launchAndroid(f, ticket); err == nil {
+		t.Fatal("the launch succeeded without launchctl")
+	}
+	if marked(f, ticket) || f.driver.androidSessions[ticket] != 0 {
+		t.Fatal("a failed launch holds the emulator")
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after a failed launch", got)
+	}
+}
+
+func TestTheAgentsStartSweepsMarksNoLiveSessionHolds(t *testing.T) {
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	// A previous agent's mark (no session lives after a restart), and one a Remove left behind
+	// after its user was deleted.
+	_ = os.WriteFile(f.driver.androidMark(ticket), nil, 0o600)
+	_ = os.WriteFile(f.driver.androidMark(other), nil, 0o600)
+	_ = os.Remove(filepath.Join(f.state, "users", userName(other)))
+	f.resetArgv()
+
+	f.driver.SweepAndroidMarks(context.Background())
+	if marked(f, ticket) || marked(f, other) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after the sweep: marked %v %v, argv %v", marked(f, ticket), marked(f, other), f.argv(t))
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the sweep", got)
+	}
+
+	// A live session's mark stays.
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Stop()
+	f.driver.SweepAndroidMarks(context.Background())
+	if !marked(f, ticket) {
+		t.Fatal("the sweep cleared a live session's mark")
 	}
 }
 

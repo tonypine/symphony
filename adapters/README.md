@@ -93,16 +93,21 @@ runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host.
 
 `android-appium` (`requires: {"android-emulator": true}`) needs no desktop: it runs in the run's
 sandbox as the sandbox's user, and boots the sandbox's own emulator there, kept warm for the
-sandbox's life (`$HOME/.symphony-android`), on its own ports and its own adb server. It finds the
+sandbox's life (`$HOME/.symphony-android`; on a Mac, for its session's life), on its own ports and
+its own adb server. It finds the
 Android SDK from `adb` on `PATH` and uses the one system image installed under it; nothing is
 downloaded.
 
 Two tickets' emulators never meet. An adb server attaches every emulator it finds on the loopback's
 ports 5555 to 5585, so isolation comes from the loopback, not the ports. On Linux each sandbox is a
 container with a loopback of its own. On a Mac every sandbox user shares one loopback, so a Mac
-holds one Android sandbox at a time: the first Android session marks its sandbox, a session in any
-other sandbox is refused while the mark stands, and the host stops offering `android-emulator` until
-that sandbox is removed (`host_agent/internal/sandbox/macuser/emulator.go`).
+runs one Android session at a time. A session marks its sandbox once its adapter has started (a
+failed launch leaves no mark); while it lives, another ticket's session is refused and the host
+offers no `android-emulator`. When the session ends (closed, its adapter exited, or its relay
+ended), the agent stops that sandbox user's emulator and clears the mark, so `hvf` is offered again
+and the same ticket's next Android run qualifies. At start, before its first report, the agent
+clears every mark no live session holds or whose sandbox user is gone, so a restart or a removal
+that failed halfway never leaves the Mac blocked (`host_agent/internal/sandbox/macuser/emulator.go`).
 
 A Linux host offers `android-emulator: kvm` only when its sandboxes can use it: the run image of its
 architecture carries the emulator (amd64; arm64's is skipped while sdkmanager's linux-aarch64

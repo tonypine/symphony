@@ -28,7 +28,8 @@ import (
 // fakeTool is every system tool the driver runs, told apart by the name it is called by. Each keeps
 // its command line in <root>/s/argv; the users are files in <root>/s/users/, and the user at the
 // desktop is <root>/s/console (symphony-desktop when it is not there). launchctl keeps its
-// environment in <root>/s/env and, for a desktop job, prints its command line. The tools are in
+// environment in <root>/s/env, runs an adapter as cat (it exits at once while <root>/s/adapter-exits
+// is there) and, for a desktop job, prints its command line. The tools are in
 // <root>/bin: the state folder is found from there, since launchctl gets only the run's variables.
 const fakeTool = `#!/bin/sh
 state="$(dirname "$(dirname "$0")")/s"
@@ -61,7 +62,7 @@ pkill) exit 1 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
   env | sort > "$state/env"
-  case "$*" in *bin/adapter) exec cat ;; esac
+  case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
   exit 0 ;;
 esac

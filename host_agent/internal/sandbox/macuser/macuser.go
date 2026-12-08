@@ -121,6 +121,7 @@ type Driver struct {
 
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
+	androidSessions map[string]int
 	desktopSessions *desktop.Sessions
 	fetcher         *registryFetcher
 }
