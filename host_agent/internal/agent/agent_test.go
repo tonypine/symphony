@@ -140,11 +140,21 @@ func (s *symphony) settingsAnswer() string {
 type docker struct {
 	ps   string
 	fail bool
+	// hold, when set, keeps every command but ps waiting until it closes or its context ends, as
+	// an image pull that takes long.
+	hold chan struct{}
 }
 
-func (d *docker) run(_ context.Context, _ string, args ...string) ([]byte, error) {
+func (d *docker) run(ctx context.Context, _ string, args ...string) ([]byte, error) {
 	if args[3] == "ps" {
 		return []byte(d.ps), nil
+	}
+	if d.hold != nil {
+		select {
+		case <-d.hold:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if d.fail {
 		return []byte("pull access denied"), errors.New("exit status 1")
@@ -285,6 +295,75 @@ func TestRunPassesUntilItsContextEnds(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.reports) < 3 {
 		t.Fatalf("reports = %d", len(fake.reports))
+	}
+}
+
+func TestRunKeepsReportingWhileAnApplyWaits(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{hold: make(chan struct{})})
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	if err := a.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	// The pass reported applying once and never ended; the heartbeat kept the host heard.
+	if len(fake.reports) < 3 {
+		t.Fatalf("reports = %d", len(fake.reports))
+	}
+	for _, report := range fake.reports {
+		if report.Status != "applying" || report.HostManifestID != "hmf_1" {
+			t.Fatalf("report = %+v", report)
+		}
+	}
+}
+
+func TestTheHeartbeatSaysWhatTheHostIsDoingWhenThePassIsQuiet(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	d := &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`, hold: make(chan struct{})}
+	a, _ := setup(t, fake, d)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reports := func() []manifest.Report {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return append([]manifest.Report(nil), fake.reports...)
+	}
+	later := func() time.Time { return time.Now().Add(time.Hour) }
+
+	// Before any pass reported, the host is reported applying, with no manifest.
+	a.Heartbeat(context.Background(), later())
+	if got := reports(); len(got) != 1 || got[0].Status != "applying" || got[0].HostManifestID != "" {
+		t.Fatalf("reports = %+v", got)
+	}
+
+	passed := make(chan struct{})
+	go func() {
+		a.Pass(context.Background())
+		close(passed)
+	}()
+	for len(reports()) < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	// Reported within the interval: nothing more.
+	a.Heartbeat(context.Background(), time.Now())
+	if got := reports(); len(got) != 2 {
+		t.Fatalf("reports = %+v", got)
+	}
+	// The apply waits: the heartbeat reports the host applying its manifest.
+	a.Heartbeat(context.Background(), later())
+	if got := reports(); len(got) != 3 || got[2].Status != "applying" || got[2].HostManifestID != "hmf_1" {
+		t.Fatalf("reports = %+v", got)
+	}
+
+	close(d.hold)
+	<-passed
+	// After the pass, the heartbeat repeats what it reported.
+	a.Heartbeat(context.Background(), later())
+	if got := reports(); len(got) != 5 || got[4].Status != "live" || got[4].Services["cycle-dev/redis"] != "healthy" {
+		t.Fatalf("reports = %+v", got)
 	}
 }
 

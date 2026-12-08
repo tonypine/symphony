@@ -1,7 +1,8 @@
 // Package agent is the host agent's life: enrol once with the token cloud-init left, then every
 // interval fetch the manifest, converge the machine on it and report, with the host's capacity for
-// runs; beside that loop, hold the host's command stream open and carry out each command on the
-// host's sandboxes (Runs).
+// runs; beside that loop, report the host whenever the pass has not for an interval (Heartbeat),
+// and hold the host's command stream open and carry out each command on the host's sandboxes
+// (Runs).
 package agent
 
 import (
@@ -67,6 +68,20 @@ type Agent struct {
 	applier       apply.Applier
 	lastManifest  string
 	machine       machineState
+	heartbeat     heartbeat
+}
+
+// heartbeat is what the host last said of its environments and when it last reported, so a pass
+// that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
+// runs of a silent host.
+type heartbeat struct {
+	mu sync.Mutex
+	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
+	last  manifest.Report
+	known bool
+	// applying is the manifest a pass is applying now, empty between applies.
+	applying string
+	sentAt   time.Time
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -86,6 +101,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.runs.Handle(ctx, command) })
 	}()
 	defer stream.Wait()
+	var beating sync.WaitGroup
+	beating.Add(1)
+	go func() {
+		defer beating.Done()
+		a.beat(ctx)
+	}()
+	defer beating.Wait()
 	for {
 		a.Pass(ctx)
 		select {
@@ -177,7 +199,7 @@ func (a *Agent) Pass(ctx context.Context) {
 		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: map[string]string{}})
 	}
 	report := manifest.Report{HostManifestID: m.ID}
-	if err := a.applier.Apply(ctx, m, changed); err != nil {
+	if err := a.apply(ctx, m, changed); err != nil {
 		report.Status, report.Error = manifest.StatusFailed, err.Error()
 		report.Services = map[string]string{}
 		a.report(ctx, report)
@@ -196,6 +218,53 @@ func (a *Agent) Pass(ctx context.Context) {
 		report.Status, report.Error = Status(report.Services)
 	}
 	a.report(ctx, report)
+}
+
+// apply converges the machine on m, marked applying meanwhile, so the heartbeat says what the
+// host is doing for as long as the apply takes.
+func (a *Agent) apply(ctx context.Context, m manifest.Manifest, changed bool) error {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.applying = m.ID
+	a.heartbeat.mu.Unlock()
+	defer func() {
+		a.heartbeat.mu.Lock()
+		a.heartbeat.applying = ""
+		a.heartbeat.mu.Unlock()
+	}()
+	return a.applier.Apply(ctx, m, changed)
+}
+
+// beat runs Heartbeat every Interval until ctx ends.
+func (a *Agent) beat(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.Interval):
+			a.Heartbeat(ctx, time.Now())
+		}
+	}
+}
+
+// Heartbeat reports the host when nothing was reported for an Interval at now, whatever the pass
+// waits on: the manifest, or an apply pulling images with no bound. While an apply runs, the host
+// is reported applying its manifest; else as the last pass left it, and applying before any pass
+// reported. The report carries the host's runs and capacity as every report does.
+func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.mu.Lock()
+	if now.Sub(a.heartbeat.sentAt) < a.Interval {
+		a.heartbeat.mu.Unlock()
+		return
+	}
+	report := a.heartbeat.last
+	switch {
+	case a.heartbeat.applying != "":
+		report = manifest.Report{Status: manifest.StatusApplying, HostManifestID: a.heartbeat.applying, Services: map[string]string{}}
+	case !a.heartbeat.known:
+		report = manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
+	}
+	a.heartbeat.mu.Unlock()
+	a.send(ctx, report)
 }
 
 // reportWithoutEnvironments reports a pass of a host that runs no environments: live, or failed
@@ -241,7 +310,19 @@ type capabilityOffering interface {
 	Capabilities() map[string]string
 }
 
+// report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.last, a.heartbeat.known = report, true
+	a.heartbeat.mu.Unlock()
+	a.send(ctx, report)
+}
+
+// send reports the host: report with its figures, capacity and runs.
+func (a *Agent) send(ctx context.Context, report manifest.Report) {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.sentAt = time.Now()
+	a.heartbeat.mu.Unlock()
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.

@@ -5257,7 +5257,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   none. A loss that could not be recorded is tried again at the host's next report. Symphony's
   startup runs the same check once, from each host's last stored report.
 - A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
-  ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. Silence counts
+  ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. A host's
+  agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
+  apply pulling images with no bound): while an apply runs the host is reported `applying` that
+  manifest, else as its last pass left it, so only a host that cannot report is silent. Silence counts
   from Symphony's own start at the latest, since a host cannot report while Symphony is down. A stop
   of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
   back, its runner's revoked token stops it.
