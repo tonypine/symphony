@@ -146,9 +146,9 @@ func TestTheScriptInstallsOnlyTheBuildSymphonyServes(t *testing.T) {
 	}
 }
 
-// The replace waits for the stopped agent to really exit, falls back to moving the old file aside
-// (removed at the next boot), puts the previous agent back and starts it when the step fails, and
-// leaves no .download behind.
+// The replace waits for the stopped agent to really exit, retries the move, falls back to moving
+// the old file aside, reports truthfully what the restore did, registers the aside file's removal
+// outside the rollback, and leaves no .download behind.
 func TestTheScriptReplacesARunningAgentAndRestoresItOnFailure(t *testing.T) {
 	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
 	if err != nil {
@@ -158,13 +158,24 @@ func TestTheScriptReplacesARunningAgentAndRestoresItOnFailure(t *testing.T) {
 		`Stop-Process -Force`,
 		`while (Get-Process -Name 'symphony-agent'`,
 		`the running agent did not exit within 30 seconds`,
+		`$Attempt -lt 5`,
 		`Move-Item -Force -Path $Download -Destination $Agent`,
+		`Start-Sleep -Milliseconds 500`,
 		`$Aside = "$Agent.$([DateTime]::UtcNow.Ticks).old"`,
 		`Move-Item -Force -Path $Agent -Destination $Aside`,
-		`MoveFileEx($Aside, $null, 4)`,
+		`} catch {
+    $Reason = $_.Exception.Message`,
+		`[IO.File]::Exists($Aside)`,
 		`Move-Item -Force -Path $Aside -Destination $Agent`,
-		`Start-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue`,
-		`the previous agent was put back and started again`,
+		`$Outcome = 'the previous agent was put back'`,
+		`Start-Service -Name 'symphony-agent'`,
+		`$Outcome += ' and started again'`,
+		`(the service was not running before)`,
+		`restoring it failed:`,
+		`throw "The agent could not be replaced ($Reason); $Outcome."`,
+		`Add-Type -Namespace Symphony`,
+		`MoveFileEx($Aside, $null, 4)`,
+		`} catch { }`,
 	}
 	at := strings.Index(script, "Downloading the agent")
 	for _, step := range steps {
@@ -173,6 +184,9 @@ func TestTheScriptReplacesARunningAgentAndRestoresItOnFailure(t *testing.T) {
 			t.Fatalf("%q missing or out of order in\n%s", step, script)
 		}
 		at += index + len(step)
+	}
+	if strings.Contains(script, "Test-Path $Agent") || strings.Contains(script, "put back and started again.\"") {
+		t.Fatalf("the restore claims or checks what it cannot know:\n%s", script)
 	}
 	if strings.Count(script, "Remove-Item -Force -ErrorAction SilentlyContinue $Download") < 2 {
 		t.Fatalf("the .download file is not removed on every failure:\n%s", script)

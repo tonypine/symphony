@@ -169,28 +169,49 @@ try {
       if ((Get-Date) -gt $Deadline) { throw 'the running agent did not exit within 30 seconds' }
       Start-Sleep -Milliseconds 250
     }
-    try {
-      Move-Item -Force -Path $Download -Destination $Agent
-    } catch {
+    # A file Windows still holds (delete-pending) may free up in a moment: try a few times.
+    $Replaced = $false
+    for ($Attempt = 0; $Attempt -lt 5 -and -not $Replaced; $Attempt++) {
+      try {
+        Move-Item -Force -Path $Download -Destination $Agent
+        $Replaced = $true
+      } catch {
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if (-not $Replaced) {
       # The old file cannot be overwritten: move it aside, removed when Windows next starts.
-      if (-not (Test-Path $Agent)) { throw }
       $Aside = "$Agent.$([DateTime]::UtcNow.Ticks).old"
       Move-Item -Force -Path $Agent -Destination $Aside
       Move-Item -Force -Path $Download -Destination $Agent
     }
-    if ($Aside) {
-      Add-Type -Namespace Symphony -Name Native -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int flags);'
-      [Symphony.Native]::MoveFileEx($Aside, $null, 4) | Out-Null
-    }
   } catch {
     $Reason = $_.Exception.Message
     Remove-Item -Force -ErrorAction SilentlyContinue $Download
-    if ($Aside -and (Test-Path $Aside)) {
-      Remove-Item -Force -ErrorAction SilentlyContinue $Agent
-      Move-Item -Force -Path $Aside -Destination $Agent -ErrorAction SilentlyContinue
+    $Outcome = 'the previous agent was left as it was'
+    try {
+      if ($Aside -and [IO.File]::Exists($Aside)) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $Agent
+        Move-Item -Force -Path $Aside -Destination $Agent
+        $Outcome = 'the previous agent was put back'
+      }
+      if ($ServiceWasRunning) {
+        Start-Service -Name 'symphony-agent'
+        $Outcome += ' and started again'
+      } else {
+        $Outcome += ' (the service was not running before)'
+      }
+    } catch {
+      $Outcome += "; restoring it failed: $($_.Exception.Message)"
     }
-    if ($ServiceWasRunning) { Start-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue }
-    throw "The agent could not be replaced ($Reason); the previous agent was put back and started again."
+    throw "The agent could not be replaced ($Reason); $Outcome."
+  }
+  if ($Aside) {
+    # Cosmetic: a leftover .old file is harmless, so a failure here never undoes the replace.
+    try {
+      Add-Type -Namespace Symphony -Name Native -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int flags);'
+      [Symphony.Native]::MoveFileEx($Aside, $null, 4) | Out-Null
+    } catch { }
   }
   Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
 
