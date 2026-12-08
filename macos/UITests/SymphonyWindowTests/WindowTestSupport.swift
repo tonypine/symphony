@@ -6,9 +6,7 @@ import XCTest
 // its JSON replies, waiting for a condition, and launching the host app on a pad.
 //
 // The tests run in the UI test runner as the desktop user, symphony-desktop, whose Accessibility
-// grant (scripts/qa-vm/provision.sh) the driver and the mouse events posted here use. A CI runner
-// grants only its own service, so there the step runs the tests under scripts/ci/qa-driver-relay.sh,
-// which runs the driver for them.
+// grant (scripts/qa-vm/provision.sh) the driver and the mouse events posted here use.
 
 /// What the scheme built and the checkout's macos/ folder, from the test bundle's Info.plist.
 enum Built {
@@ -141,45 +139,7 @@ func runProgram(_ executable: URL, _ arguments: [String], environment: [String: 
     return Ran(status: process.terminationStatus, output: String(decoding: printed.data, as: UTF8.self), errors: String(decoding: said.data, as: UTF8.self))
 }
 
-/// Runs `executable` with `arguments` through the QA driver relay listening on the Unix socket at
-/// `socketPath` (scripts/ci/qa-driver-relay.sh): on a CI runner the relay, started by the step, runs
-/// the driver with the step's Accessibility grant, which this test runner, launched by testmanagerd,
-/// does not have.
-func runThroughRelay(_ socketPath: String, _ executable: URL, _ arguments: [String], timeout: TimeInterval = 60) -> Ran {
-    func failed(_ why: String) -> Ran { Ran(status: -1, output: "", errors: "the QA driver relay at \(socketPath): \(why)") }
-
-    let request: [String: Any] = ["driver": executable.path, "arguments": arguments, "timeout": timeout]
-    guard var line = try? JSONSerialization.data(withJSONObject: request) else { return failed("unencodable request") }
-    line.append(0x0A)
-
-    let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-    guard socket >= 0 else { return failed("socket: \(String(cString: strerror(errno)))") }
-    let handle = FileHandle(fileDescriptor: socket, closeOnDealloc: true)
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let pathBytes = Array(socketPath.utf8)
-    guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return failed("path too long") }
-    withUnsafeMutableBytes(of: &address.sun_path) { buffer in buffer.copyBytes(from: pathBytes) }
-    let connected = withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(socket, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-    }
-    guard connected == 0 else { return failed("connect: \(String(cString: strerror(errno)))") }
-
-    do {
-        try handle.write(contentsOf: line)
-        guard let data = try handle.readToEnd(),
-              let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return failed("no reply") }
-        return Ran(status: (reply["status"] as? NSNumber)?.int32Value ?? -1,
-                   output: reply["output"] as? String ?? "",
-                   errors: reply["errors"] as? String ?? "")
-    } catch {
-        return failed("\(error)")
-    }
-}
-
-/// The QA driver, as a QA host runs it: one command per call, one JSON object back. Under
-/// scripts/ci/qa-driver-relay.sh (SYMPHONY_QA_DRIVER_RELAY set) the relay runs it.
+/// The QA driver, as a QA host runs it: one command per call, one JSON object back.
 struct QaDriver {
     let binary: URL
 
@@ -192,12 +152,7 @@ struct QaDriver {
     }
 
     func call(_ arguments: [String], timeout: TimeInterval = 60) -> Reply {
-        let ran: Ran
-        if let relay = ProcessInfo.processInfo.environment["SYMPHONY_QA_DRIVER_RELAY"], !relay.isEmpty {
-            ran = runThroughRelay(relay, binary, arguments, timeout: timeout)
-        } else {
-            ran = runProgram(binary, arguments, timeout: timeout)
-        }
+        let ran = runProgram(binary, arguments, timeout: timeout)
         if let data = ran.output.data(using: .utf8), let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             return Reply(object: object)
         }

@@ -187,7 +187,6 @@ check "server code only" "" "$(groups success lib/symphony_elixir/orchestrator.e
 check "the gallery's stories" "any build" "$(groups success macos/Gallery/ButtonStories.swift)"
 check "the QA driver" "any build driver" "$(groups success priv/qa_driver/symphony-qa-driver.swift)"
 check "the window tests" "any driver" "$(groups success macos/UITests/SymphonyWindowTests/QaKeyTests.swift)"
-check "the QA driver relay" "any helpers driver" "$(groups success scripts/ci/qa-driver-relay.sh)"
 check "the updater's sources" "any build unit update" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
 check "the release's packaging" "any update smoke" "$(groups success mix.lock)"
 check "the design notes alone need no Mac check" "" "$(groups success docs/design/director-ticket-page.md)"

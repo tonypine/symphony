@@ -164,12 +164,6 @@ jobs:
         timeout-minutes: 5
         run: bash scripts/ci/desktop-lock-test.sh
 
-      # A fake driver in a temp folder: no window, no grant.
-      - name: Test the QA driver relay
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.helpers }}
-        timeout-minutes: 5
-        run: bash scripts/ci/qa-driver-relay-test.sh
-
       - name: Test the update helper
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.helpers }}
         working-directory: macos
@@ -445,15 +439,13 @@ jobs:
         run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaAppearanceTests
 
       # `qa_scroll`: the QA driver scrolls a SwiftUI ScrollView that loads pages at its end and a
-      # List to their last rows, and by a delta, in a fixture app with a window. The driver tests run
-      # under qa-driver-relay.sh: this runner's Accessibility grant is its service's, which the XCUITest
-      # runner, launched by testmanagerd, does not inherit, so the step's relay runs the driver.
+      # List to their last rows, and by a delta, in a fixture app with a window.
       - name: Test the QA driver's scrolling
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
         working-directory: macos
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
-        run: time bash ../scripts/ci/qa-driver-relay.sh xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaScrollTests
+        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaScrollTests
 
       # `qa_key`: the QA driver's ⌘ shortcuts reach a fixture app's menu (Back, Inbox, Settings,
       # Close), and a plain key still types into the focused field.
@@ -462,7 +454,7 @@ jobs:
         working-directory: macos
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
-        run: time bash ../scripts/ci/qa-driver-relay.sh xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaKeyTests
+        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaKeyTests
 
       - name: Tidy the build cache
         if: ${{ always() }}

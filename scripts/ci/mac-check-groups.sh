@@ -34,7 +34,7 @@ while IFS= read -r path; do
     scripts/ci/* | scripts/qa/* | test/support/* | macos/Resources/update-helper.sh | macos/Tests/update-helper-test.sh | .xcode-version) helpers=true ;;
   esac
   case "$path" in
-    priv/qa_driver/* | macos/UITests/* | scripts/ci/qa-driver-relay.sh | .xcode-version) driver=true ;;
+    priv/qa_driver/* | macos/UITests/* | .xcode-version) driver=true ;;
   esac
   case "$path" in
     macos/Resources/update-helper.sh | macos/Sources/*/Update* | macos/Sources/*/AutoUpdate* | macos/Sources/*Updater* | macos/Tests/e2e/* | macos/Info.plist | macos/Makefile | rel/* | mix.exs | mix.lock | \
