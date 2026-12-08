@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describe, flatten, frameOf, isVisible, nodeAt, parseSource, scrollAreaOf, testIdOf } from "../lib/source_model.mjs";
+import { appWindowsOf, describe, flatten, frameOf, isVisible, nodeAt, nodeWithKey, parseSource, scrollAreaOf, testIdOf } from "../lib/source_model.mjs";
 
 const PACKAGE = "com.tonypine.symphony.qafixture";
 
 export const SOURCE = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 <hierarchy index="0" class="hierarchy" rotation="0" width="1080" height="2400">
-  <android.widget.FrameLayout index="0" class="android.widget.FrameLayout" resource-id="" bounds="[0,0][1080,2400]" displayed="true" enabled="true">
+  <android.widget.FrameLayout index="0" class="android.widget.FrameLayout" package="${PACKAGE}" resource-id="" bounds="[0,0][1080,2400]" displayed="true" enabled="true">
     <android.widget.LinearLayout index="0" class="android.widget.LinearLayout" resource-id="" bounds="[0,0][1080,2400]" displayed="true" enabled="true" scrollable="false">
       <android.widget.Button index="0" class="android.widget.Button" text="Save" resource-id="${PACKAGE}:id/save" content-desc="" bounds="[42,42][300,168]" displayed="true" enabled="true" focused="false" selected="false"/>
       <android.widget.EditText index="1" class="android.widget.EditText" text="Name" hint="Name" resource-id="${PACKAGE}:id/name" content-desc="Name" bounds="[42,168][1038,294]" displayed="true" enabled="true" focused="true"/>
@@ -20,10 +20,13 @@ export const SOURCE = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
       </android.widget.ScrollView>
     </android.widget.LinearLayout>
   </android.widget.FrameLayout>
-  <android.widget.FrameLayout index="1" class="android.widget.FrameLayout" resource-id="" bounds="[100,600][700,800]" displayed="true" enabled="true">
+  <android.widget.FrameLayout index="1" class="android.widget.FrameLayout" package="${PACKAGE}" resource-id="" bounds="[100,600][700,800]" displayed="true" enabled="true">
     <android.widget.ListView index="0" class="android.widget.ListView" resource-id="" bounds="[100,600][700,800]" displayed="true" enabled="true">
       <android.widget.TextView index="0" class="android.widget.TextView" text="Copy" resource-id="android:id/title" bounds="[100,600][700,700]" displayed="true" enabled="true"/>
     </android.widget.ListView>
+  </android.widget.FrameLayout>
+  <android.widget.FrameLayout index="2" class="android.widget.FrameLayout" package="com.android.systemui" resource-id="" bounds="[0,0][1080,63]" displayed="true" enabled="true">
+    <android.widget.TextView index="0" class="android.widget.TextView" text="8:09" resource-id="com.android.systemui:id/status" bounds="[42,0][200,63]" displayed="true" enabled="true"/>
   </android.widget.FrameLayout>
 </hierarchy>`;
 
@@ -39,6 +42,28 @@ test("the page source becomes a tree whose paths find each node again", () => {
   assert.equal(nodeAt(root, "/hierarchy[1]/nothing[1]"), null);
   assert.equal(byText(root, "Item 30 & more").parent.parent.attributes["resource-id"], `${PACKAGE}:id/items`);
   assert.throws(() => parseSource("<?xml version='1.0'?>"), /no element/);
+});
+
+test("a node's key names its window by package and bounds, so a window opening over the app keeps it", () => {
+  const root = parseSource(SOURCE);
+  const save = byTestId(root, "save");
+  assert.equal(save.key, `/hierarchy[1]/window(${PACKAGE}@[0,0][1080,2400])[1]/android.widget.LinearLayout[1]/android.widget.Button[1]`);
+  assert.equal(nodeWithKey(root, save.key), save);
+
+  // A menu opens over the app: UiAutomator2 lists it first, so the app's window moves down a place.
+  const windows = /(<android\.widget\.FrameLayout index="0"[\s\S]*?<\/android\.widget\.FrameLayout>)\s*(<android\.widget\.FrameLayout index="1"[\s\S]*?<\/android\.widget\.FrameLayout>)/;
+  const menuFirst = parseSource(SOURCE.replace(windows, "$2\n$1"));
+  const moved = byTestId(menuFirst, "save");
+  assert.notEqual(moved.path, save.path);
+  assert.equal(moved.key, save.key);
+  assert.equal(nodeWithKey(menuFirst, save.key), moved);
+  assert.equal(nodeWithKey(root, "/hierarchy[1]/window(@nowhere)[1]"), null);
+});
+
+test("only the app's windows are kept: the system bars' ids never answer for the app's", () => {
+  const root = appWindowsOf(parseSource(SOURCE), PACKAGE);
+  assert.equal(root.children.length, 2);
+  assert.deepEqual(flatten(root).filter((node) => testIdOf(node.attributes["resource-id"]) === "status").map((node) => node.attributes.text), ["Ready"]);
 });
 
 test("each node is the protocol's element: role, name, test id without the package, text, value, states", () => {

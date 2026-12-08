@@ -91,6 +91,7 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.equal(capabilities["appium:appPackage"], target.app_package);
   assert.equal(capabilities["appium:appActivity"], ".HomeActivity");
   assert.equal(capabilities["appium:settings[allowInvisibleElements]"], true, "an item scrolled out of view is still found");
+  assert.equal(capabilities["appium:settings[enableMultiWindows]"], true, "a menu over the app does not hide its view");
   assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
   assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
 });
@@ -212,6 +213,23 @@ test("a context menu is a long press; its entries come back as menu items", asyn
   const { items } = await driver.context_menu({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: longClickGesture", { elementId: `id:${SAVE}` }]);
   assert.deepEqual(items.map((item) => [item.role, item.text]), [["menuitem", "Copy"]]);
+});
+
+test("while a menu is open over the app, the app's elements are found, and earlier handles still read", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await driver.context_menu({ target: { handle: save.handle } });
+  // UiAutomator2 lists the menu's window first once it opens.
+  const windows = /(<android\.widget\.FrameLayout index="0"[\s\S]*?<\/android\.widget\.FrameLayout>)\s*(<android\.widget\.FrameLayout index="1"[\s\S]*?<\/android\.widget\.FrameLayout>)/;
+  world.source = world.source.replace(windows, "$2\n$1");
+
+  const [item] = (await driver.find({ name: "Item 1" })).elements;
+  assert.equal(item.role, "text");
+  assert.equal((await driver.find({ test_id: "status" })).elements.length, 1, "the status bar's own status is not the app's");
+  assert.equal((await driver.read({ handle: save.handle })).element.test_id, "save");
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:/hierarchy[1]/android.widget.FrameLayout[2]/android.widget.LinearLayout[1]/android.widget.Button[1]` }]);
 });
 
 test("device rotates, scales the font and turns dark mode on the emulator, and replaces the view", async () => {

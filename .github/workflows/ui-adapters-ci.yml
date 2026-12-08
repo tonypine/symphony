@@ -212,10 +212,25 @@ jobs:
           /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
             -f "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
 
+      # TMPDIR puts the suite's evidence directory, and the adapter's logs in it, under the runner's
+      # temp folder, where the upload below finds it.
       - name: Run the conformance suite
         shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}
         timeout-minutes: 40
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: mix ui_adapters.conformance macos-appium
+
+      # The suite's pictures and the adapter's logs (adapter-logs/: its stages, xcodebuild's output
+      # and WebDriverAgentMac's result bundle, the Appium server's log).
+      - name: Upload the suite's evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: macos-appium-conformance-evidence
+          path: ${{ runner.temp }}/ui-conformance-macos-appium-*/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The Android adapter drives the fixture app on an emulator, on a hosted runner with KVM (a udev
   # rule opens /dev/kvm to the runner's user), as a Linux host's sandbox does. The SDK's emulator,

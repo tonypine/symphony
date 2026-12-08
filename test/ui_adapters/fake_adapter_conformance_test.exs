@@ -31,6 +31,31 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     }
   end
 
+  test "a start that times out shows the last lines of the newest adapter process's logs" do
+    evidence = Path.join(System.tmp_dir!(), "ui-adapter-logs-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(evidence) end)
+
+    assert Cases.adapter_log_tails(evidence) == ["the adapter kept no logs under #{evidence}/adapter-logs"]
+
+    older = Path.join(evidence, "adapter-logs/2026-12-08T081900.000Z-a")
+    newer = Path.join(evidence, "adapter-logs/2026-12-08T082000.000Z-b")
+    File.mkdir_p!(older)
+    File.mkdir_p!(Path.join(newer, "wda-1.xcresult/Staging"))
+    File.write!(Path.join(older, "stage.log"), "an earlier adapter\n")
+    File.write!(Path.join(newer, "stage.log"), Enum.map_join(1..30, &"stage #{&1}\n"))
+    File.write!(Path.join(newer, "wda-1.xcresult/Staging/StandardOutputAndStandardError.txt"), "ServerURLHere->http://127.0.0.1:54321<-ServerURLHere\n")
+    File.write!(Path.join(newer, "runner.xctestrun"), "not a log")
+
+    tails = Enum.join(Cases.adapter_log_tails(evidence), "\n")
+
+    assert tails =~ "--- adapter-logs/2026-12-08T082000.000Z-b/stage.log (last 25 lines)\nstage 6\n"
+    assert tails =~ "stage 30"
+    refute tails =~ "stage 5\n"
+    assert tails =~ "StandardOutputAndStandardError.txt (last 1 lines)\nServerURLHere->http://127.0.0.1:54321<-ServerURLHere"
+    refute tails =~ "an earlier adapter"
+    refute tails =~ "not a log"
+  end
+
   test "the fixture app passes the core verbs and the test id attribute case" do
     context = context()
     assert :ok = Cases.core_verbs(context)

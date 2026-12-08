@@ -61,7 +61,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
     try do
       assert Session.hello(session).capabilities == context.capabilities, "hello's capabilities differ from capabilities.json"
-      assert %{"state" => "running"} = call!(session, "start", %{"target" => context.fixture["target"]})
+      assert %{"state" => "running"} = start!(session, context, context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
 
       look = call!(session, "look", %{})
@@ -220,7 +220,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     session = open!(context)
 
     try do
-      call!(session, "start", %{"target" => target || context.fixture["target"]})
+      start!(session, context, target || context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
       fun.(session)
       :ok
@@ -234,6 +234,39 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert {:ok, session} = Session.open(context.connect), "the adapter did not open a session"
     assert Session.hello(session).adapter == context.adapter
     session
+  end
+
+  # A start that times out names where the adapter got to: the last lines of each log it keeps
+  # under the evidence directory (adapters/macos-appium: its stages, xcodebuild's and the runner's
+  # output, the Appium server's log).
+  defp start!(session, context, target) do
+    params = %{"target" => target}
+
+    case Session.call(session, "start", params, @call_timeout_ms) do
+      {:ok, result} -> result
+      {:error, %{code: :timeout} = error} -> flunk(Enum.join(["start #{inspect(params)} failed: #{inspect(error)}" | adapter_log_tails(context.evidence_directory)], "\n"))
+      {:error, error} -> flunk("start #{inspect(params)} failed: #{inspect(error)}")
+    end
+  end
+
+  @log_tail_lines 25
+
+  @doc """
+  The last lines of each log the newest adapter process kept under `evidence_directory/adapter-logs`
+  (its `.log` files and the `.txt` output in its result bundles), one block per file, oldest first.
+  """
+  @spec adapter_log_tails(Path.t()) :: [String.t()]
+  def adapter_log_tails(evidence_directory) do
+    case evidence_directory |> Path.join("adapter-logs/*") |> Path.wildcard() |> Enum.max(fn -> nil end) do
+      nil ->
+        ["the adapter kept no logs under #{evidence_directory}/adapter-logs"]
+
+      newest ->
+        for file <- Path.wildcard(Path.join(newest, "**/*.{log,txt}")) |> Enum.sort_by(&File.stat!(&1, time: :posix).mtime) do
+          lines = file |> File.read!() |> String.split("\n", trim: true) |> Enum.take(-@log_tail_lines)
+          Enum.join(["--- #{Path.relative_to(file, evidence_directory)} (last #{length(lines)} lines)" | lines], "\n")
+        end
+    end
   end
 
   defp call!(session, method, params) do
