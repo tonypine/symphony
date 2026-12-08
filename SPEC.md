@@ -5237,9 +5237,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   naming another harness fails at its prepare step.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
   proxy, which tunnels HTTPS (`CONNECT`) and nothing else, so the address the spec names MUST be
-  `https://`. While Symphony's address for hosts is not, a run that would go to a host is held, not
-  sent ("Symphony not on HTTPS"); a runner started behind a proxy with an address that is not
-  `https://` exits at once, saying so, rather than wait on calls that cannot leave.
+  `https://`. While Symphony's configured address for hosts is not, a run that would go to a host
+  is held, not sent ("Symphony not on HTTPS"); the dispatch gate reads that address once per poll,
+  never per ticket. A runner started behind a proxy with an address that is not `https://`, or with
+  a proxy variable that is not a plain `http://<host>:<port>` (credentials in it included), exits at
+  once, saying so, rather than call Symphony directly or wait on calls that cannot leave.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run

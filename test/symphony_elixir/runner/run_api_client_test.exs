@@ -7,6 +7,8 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
   @fake_run_token "run-token-test-not-a-real-token"
   @api_url "https://symphony.test/api/v1/runs/run-1"
+  # A test tunnel quiet this long is closed, so none outlives its test.
+  @tunnel_idle_ms 5_000
 
   setup do
     directory = Path.join(System.tmp_dir!(), "run-api-client-#{System.unique_integer([:positive])}")
@@ -271,7 +273,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
       {:ok, {_ip, symphony_port}} = ThousandIsland.listener_info(bandit)
 
       proxy_port = start_connect_proxy(test)
-      [connect_options: proxy] = EgressProxy.req_options(&Map.get(%{"https_proxy" => "http://127.0.0.1:#{proxy_port}"}, &1))
+      {:ok, [connect_options: proxy]} = EgressProxy.req_options(&Map.get(%{"https_proxy" => "http://127.0.0.1:#{proxy_port}"}, &1))
       # The test certificate is its own: the run's real address is checked as any other.
       req_options = [connect_options: proxy ++ [transport_opts: [verify: :verify_none]]]
 
@@ -310,7 +312,8 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
   defp accept_tunnels(listener, test) do
     {:ok, client} = :gen_tcp.accept(listener)
-    tunnel = spawn(fn -> receive(do: (:owned -> open_tunnel(client, test))) end)
+    # Linked: the test's end kills the acceptor, and with it every tunnel still open.
+    tunnel = spawn_link(fn -> receive(do: (:owned -> open_tunnel(client, test))) end)
     :ok = :gen_tcp.controlling_process(client, tunnel)
     send(tunnel, :owned)
     accept_tunnels(listener, test)
@@ -349,6 +352,8 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
       {:tcp, ^client, data} -> :gen_tcp.send(upstream, data) && relay(client, upstream)
       {:tcp, ^upstream, data} -> :gen_tcp.send(client, data) && relay(client, upstream)
       {:tcp_closed, _either} -> :gen_tcp.close(client) && :gen_tcp.close(upstream)
+    after
+      @tunnel_idle_ms -> :gen_tcp.close(client) && :gen_tcp.close(upstream)
     end
   end
 

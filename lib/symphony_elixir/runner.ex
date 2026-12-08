@@ -18,7 +18,8 @@ defmodule SymphonyElixir.Runner do
   sandbox every call to Symphony goes through the sandbox's egress proxy
   (`SymphonyElixir.Runner.EgressProxy`, read from `https_proxy` / `HTTPS_PROXY`), which tunnels
   HTTPS only: a runner with a proxy whose spec's `api_url` is not `https://` does not start
-  ("Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"). Its git commands
+  ("Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"), nor does one
+  whose proxy variable is not a usable proxy address, rather than call Symphony directly. Its git commands
   inherit the same variables, which git reads itself.
 
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
@@ -282,8 +283,9 @@ defmodule SymphonyElixir.Runner do
   # tunnels CONNECT and nothing else (`SymphonyElixir.Runner.EgressProxy`).
   defp proxy_options(spec, env) do
     case EgressProxy.req_options(env) do
-      [] -> {:ok, []}
-      proxy_options -> if URI.parse(spec["api_url"]).scheme == "https", do: {:ok, proxy_options}, else: {:error, @symphony_not_https}
+      {:ok, []} -> {:ok, []}
+      {:ok, proxy_options} -> if URI.parse(spec["api_url"]).scheme == "https", do: {:ok, proxy_options}, else: {:error, @symphony_not_https}
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -865,7 +865,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:symphony_not_https, skip, _ctx) do
-    base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's address for hosts is HTTPS (Tailscale Serve).", skip[:since])
+    base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's configured address for hosts is an https one.", skip[:since])
   end
 
   # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).

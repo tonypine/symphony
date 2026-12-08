@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   (`:claude_code_mismatch`, until another version is pinned), and while
   the host does not hold the private run image and no image pull credential is set
   (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
-  replaces it), and while Symphony's address for hosts is not `https://` (`:symphony_not_https`:
+  replaces it), and while Symphony's configured address for hosts is not `https://` (`:symphony_not_https`:
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No runner build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
@@ -50,7 +50,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   can, or when its next run does not go to one. Options: `host_kinds` (default
   `RunKind.host_kinds/0`), `settings` (default the workflow's) and `terminal_states` (default
   theirs), which classify the next run (`RunKind.classify/2`), and `base_commit`, the repository's
-  base commit the orchestrator read for this poll (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`).
+  base commit the orchestrator read for this poll, and `symphony_url`, the address it read for this
+  poll (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`).
   """
   @spec reason(Issue.t(), String.t() | nil, keyword()) :: {String.t(), gate()} | nil
   def reason(%Issue{} = issue, repo_key, opts \\ []) do
@@ -61,7 +62,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
          settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0),
          kind = RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings),
          true <- kind in host_kinds,
-         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [kind: kind] ++ Keyword.take(opts, [:base_commit])) do
+         hold when not is_nil(hold) <-
+           HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [kind: kind] ++ Keyword.take(opts, [:base_commit, :symphony_url])) do
       line(hold)
     else
       _goes -> nil
@@ -93,7 +95,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
     do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
 
   defp line({:symphony_not_https, url}),
-    do: {"Symphony's address for hosts, #{url}, is not HTTPS; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
+    do: {"Symphony's configured address for hosts, #{url}, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
 
   # What the host said of the pinned Claude Code, as the reason line and the gate.
   defp claude_code_line(%{"state" => "mismatch", "version" => version}),

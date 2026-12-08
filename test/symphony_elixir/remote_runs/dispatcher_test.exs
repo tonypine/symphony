@@ -138,18 +138,27 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{branch: "sy-1", git_url: "https://mac.tailnet:4000/api/v1/runs/run-1/git"} = spec.repo
     end
 
-    test "an address of Symphony that is not HTTPS holds the run with why, and nothing is kept or sent; HTTPS goes" do
+    test "an address of Symphony that is not HTTPS holds the run with why before it touches a clone, and nothing is kept or sent; HTTPS goes" do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
       host_agent = Application.get_env(:symphony_elixir, :host_agent)
       Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "http://mac.example:4000/agent"))
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      held = {:symphony_not_https, "http://mac.example:4000"}
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:symphony_not_https, "http://mac.example:4000"}}
-      assert Dispatcher.hold(@ticket) == {:symphony_not_https, "http://mac.example:4000"}
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, held}
+      # Checked first: a repository whose settings name no clone is held for the address, and no clone is made.
+      assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:held, held}
 
-      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
-               {"Symphony's address for hosts, http://mac.example:4000, is not HTTPS; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
+      # The gate reads only the address its caller read for the poll, and never asks for one itself.
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.hold(@ticket, symphony_url: "http://mac.example:4000/agent") == held
+      assert Dispatcher.hold(@ticket, symphony_url: nil) == nil
+      # A repository it cannot read is no hold, whatever the address: its dispatch reports it.
+      assert Dispatcher.hold(@ticket, base_commit: nil, symphony_url: "http://mac.example:4000/agent") == nil
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation], symphony_url: "http://mac.example:4000/agent") ==
+               {"Symphony's configured address for hosts, http://mac.example:4000, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
 
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_token_digest("run-1") == nil
@@ -157,9 +166,20 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "https://mac.example/agent"))
 
-      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.hold(@ticket, symphony_url: "https://mac.example/agent") == nil
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/api/v1/runs/run-1/git"
+    end
+
+    test "Symphony's address is read in a task of its own for a bounded time" do
+      assert Dispatcher.read_symphony_url() == "https://symphony.test/agent"
+      assert Dispatcher.read_symphony_url(resolve: fn -> "https://mac.example/agent" end) == "https://mac.example/agent"
+      assert Dispatcher.read_symphony_url(resolve: fn -> nil end) == nil
+
+      stuck = fn -> Process.sleep(:infinity) end
+      {micros, read} = :timer.tc(fn -> Dispatcher.read_symphony_url(resolve: stuck, wait_ms: 50) end)
+      assert read == nil
+      assert micros < 1_000_000
     end
 
     @tag manifest: nil
@@ -715,11 +735,17 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       repos = [%{name: "web"}, %{name: "nope"}]
       {result, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, repos, 0, fn -> [] end)
       assert result.base_commits == %{"web" => base_commit, "nope" => nil}
+      assert result.symphony_url == "https://symphony.test/agent"
 
       {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
       issue = %Issue{issue() | repo_key: "web"}
       refute Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => String.trim(bare)}})
       assert Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => base_commit}})
+
+      # The gate holds for the address the poll read, and asks for none itself.
+      not_https = %Orchestrator.State{base_commits: %{"web" => base_commit}, symphony_url: "http://mac.example:4000/agent"}
+      refute Orchestrator.should_dispatch_issue_for_test(issue, not_https)
+      assert Orchestrator.should_dispatch_issue_for_test(issue, %{not_https | symphony_url: result.symphony_url})
     end
 
     test "a run waits for a host of its kind with a free slot, and goes when one has" do

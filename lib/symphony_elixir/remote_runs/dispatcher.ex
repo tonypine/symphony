@@ -71,6 +71,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @context_max_bytes 4 * 1024 * 1024
   # How long the poll waits for the repositories' base commits (`read_base_commits/2`).
   @base_commits_wait_ms 10_000
+  # How long a read of Symphony's address waits for the Tailscale CLI (`read_symphony_url/1`).
+  @symphony_url_wait_ms 5_000
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
   @typedoc "How the placed host reported it stands with the pinned Claude Code; nil when it reported nothing of it."
@@ -112,7 +114,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
-  `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
+  `/agent`, read as `read_symphony_url/1` reads it), checked before anything else. `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
   or its manifest cannot be read or the command cannot be kept. A pull request's run (`subject`)
   names its head branch as `branch`: its head is fetched into Symphony's clone first, and
   `{:error, {:pull_request_head_unreachable, branch, output}}`,
@@ -124,10 +126,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
-    with {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true] ++ Keyword.take(opts, [:subject, :image])),
+    # The address first: a run held for it touches no clone.
+    with {:ok, symphony_url} <- symphony_url(opts),
+         {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true] ++ Keyword.take(opts, [:subject, :image])),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
-         :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]),
-         {:ok, symphony_url} <- symphony_url(opts) do
+         :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
       spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
@@ -169,9 +172,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the placed host does not hold the run image, and no credential to pull
   it is set) or `:pull_credential_refused` (ghcr refused the one set), or
-  `{:symphony_not_https, url}` once it would go but Symphony's address for hosts
-  (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`) is not `https://`; nil when it can go, and
-  when the repository cannot be read or Symphony has no address, which its dispatch then reports. Option `base_commit`: the base commit the caller read for this pass
+  `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
+  (option `symphony_url`, `read_symphony_url/1`) is not `https://`; nil when it can go, and when
+  the repository cannot be read or no address was read, which its dispatch then reports. The gate
+  runs no command of its own for the address: without the option it does not check it. Option `base_commit`: the base commit the caller read for this pass
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
   (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
@@ -184,7 +188,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     else
       case place(ticket, opts) do
         {:held, reason} -> reason
-        {:ok, _place} -> symphony_url_hold(opts)
+        {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url))
         _unreadable -> nil
       end
     end
@@ -601,25 +605,46 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  @doc """
+  The address hosts reach Symphony at (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`, which
+  may ask the Tailscale CLI), read in a task of its own (`SymphonyElixir.TaskSupervisor`) for
+  `wait_ms` at most (#{@symphony_url_wait_ms} ms by default); nil when there is none or the read
+  does not answer in time. The orchestrator's poll task reads it once per poll for the dispatch
+  gates (`hold/2`'s `symphony_url`); a dispatch reads it when it is not given. Option `resolve`:
+  the read, `AgentUrl.resolve/0` by default.
+  """
+  @spec read_symphony_url(keyword()) :: String.t() | nil
+  def read_symphony_url(opts \\ []) do
+    task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, Keyword.get(opts, :resolve, &AgentUrl.resolve/0))
+
+    case Task.yield(task, Keyword.get(opts, :wait_ms, @symphony_url_wait_ms)) || Task.shutdown(task, :brutal_kill) do
+      {:ok, url} when is_binary(url) -> url
+      _none_or_late -> nil
+    end
+  end
+
   # The address the runner reaches Symphony at. A sandbox reaches it only through its egress proxy,
   # which tunnels HTTPS and nothing else, so an address that is not `https://` holds the run rather
   # than start a runner that could never report.
   defp symphony_url(opts) do
-    case Keyword.get_lazy(opts, :symphony_url, fn -> AgentUrl.resolve() end) do
-      url when is_binary(url) and url != "" ->
-        url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")
-        if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
-
-      _none ->
-        {:error, :no_agent_url}
+    case Keyword.get_lazy(opts, :symphony_url, fn -> read_symphony_url() end) do
+      url when is_binary(url) and url != "" -> https_address(url)
+      _none -> {:error, :no_agent_url}
     end
   end
 
-  defp symphony_url_hold(opts) do
-    case symphony_url(opts) do
+  defp symphony_url_hold(url) when is_binary(url) and url != "" do
+    case https_address(url) do
       {:held, reason} -> reason
-      _https_or_none -> nil
+      {:ok, _https} -> nil
     end
+  end
+
+  defp symphony_url_hold(_not_read), do: nil
+
+  defp https_address(url) do
+    url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")
+    if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
   end
 
   defp spec(ticket, kind, place, caches, opts) do

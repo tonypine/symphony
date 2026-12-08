@@ -217,6 +217,10 @@ defmodule SymphonyElixir.Orchestrator do
       # gate of a run that goes to a host reads it, so no gate read runs git (`host_hold/4`). The base
       # a gate reads can be up to one poll old: a push to it since is seen at the next poll.
       base_commits: %{},
+      # The address hosts reach Symphony at, as the last poll read it (`Dispatcher.read_symphony_url/1`),
+      # nil before the first poll or when the read gave none: the dispatch gate holds a run on a host
+      # while it is not https, and so runs no command of its own for it (`host_hold/5`).
+      symphony_url: nil,
       slot_waiting: %{},
       dispatch_skipped: %{},
       dispatch_order: nil,
@@ -1846,7 +1850,8 @@ defmodule SymphonyElixir.Orchestrator do
       stopped_result: stopped_result,
       repo_result: repo_result,
       update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache),
-      base_commits: read_base_commits(input.repos)
+      base_commits: read_base_commits(input.repos),
+      symphony_url: Dispatcher.read_symphony_url()
     }
   end
 
@@ -1989,7 +1994,12 @@ defmodule SymphonyElixir.Orchestrator do
          } = result
        ) do
     state =
-      %{state | update_hold_cache: Map.get(result, :update_hold_cache, state.update_hold_cache), base_commits: Map.get(result, :base_commits, state.base_commits)}
+      %{
+        state
+        | update_hold_cache: Map.get(result, :update_hold_cache, state.update_hold_cache),
+          base_commits: Map.get(result, :base_commits, state.base_commits),
+          symphony_url: Map.get(result, :symphony_url, state.symphony_url)
+      }
       |> apply_running_issue_states_result(running_ids, running_result)
       |> apply_watching_issue_states_result(watching_ids, watching_result)
       |> apply_operator_stops_result(Map.get(result, :stopped_ids, []), Map.get(result, :stopped_result, {:ok, []}), read_at)
@@ -4920,7 +4930,7 @@ defmodule SymphonyElixir.Orchestrator do
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
       reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
-      hold = host_hold(repo_key, issue, terminal_states, state.base_commits) -> hold
+      hold = host_hold(repo_key, issue, terminal_states, state.base_commits, state.symphony_url) -> hold
       true -> nil
     end
   end
@@ -4928,11 +4938,13 @@ defmodule SymphonyElixir.Orchestrator do
   # A ticket whose run lives or waits on a host is not dispatched again
   # (`SymphonyElixir.Dispatch.HostRunHold`). A run that goes to a host's sandbox waits for a
   # manifest, a host of its kind and a free slot there (`SymphonyElixir.Dispatch.HostHold`), read at
-  # the base commit the last poll read for its repository; none read yet is read there.
-  defp host_hold(repo_key, %Issue{} = issue, terminal_states, base_commits) do
+  # the base commit the last poll read for its repository; none read yet is read there. Symphony's
+  # address is the one the last poll read, never read here.
+  defp host_hold(repo_key, %Issue{} = issue, terminal_states, base_commits, symphony_url) do
     base_commit = if Map.has_key?(base_commits, repo_key), do: [base_commit: Map.fetch!(base_commits, repo_key)], else: []
+    gate_options = [terminal_states: terminal_states, symphony_url: symphony_url] ++ base_commit
 
-    case HostRunHold.reason(issue.id) || HostHold.reason(issue, repo_key, [terminal_states: terminal_states] ++ base_commit) do
+    case HostRunHold.reason(issue.id) || HostHold.reason(issue, repo_key, gate_options) do
       {reason, gate} -> open_gate(reason, gate)
       nil -> nil
     end

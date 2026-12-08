@@ -389,6 +389,16 @@ defmodule SymphonyElixir.RunnerTest do
     refute File.exists?(context.socket)
   end
 
+  test "a proxy variable the runner cannot use stops it at once, rather than call Symphony directly", context do
+    for address <- ["socks5://10.0.0.1:1080", "http://fake-user:fake-pass@10.0.0.1:3128"] do
+      write_spec(context.spec)
+      context = %{context | env: Map.put(context.env, "HTTPS_PROXY", address)}
+
+      assert {:error, "the egress proxy in HTTPS_PROXY is not an http://<host>:<port> address" <> _rest} = Runner.run(argv(context), options(context))
+      refute File.exists?(context.socket)
+    end
+  end
+
   test "without a proxy a runner calls Symphony directly, at whatever address it is given", context do
     write_spec(context.spec, %{"api_url" => "http://symphony.test/api/v1/runs/run-1"})
     task = start_run(context)
