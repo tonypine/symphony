@@ -211,3 +211,41 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
   end
 end
+
+defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
+  # Puts the proxy variables in the shared process environment, so it cannot run beside other tests.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.App
+  alias SymphonyElixir.Runner.AppEnvironment
+
+  test "an app's commands keep the proxy variables, and still lose the run token and the model credential" do
+    root = Path.join(System.tmp_dir!(), "app-environment-proxy-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+
+    saved = for name <- ~w(HTTPS_PROXY https_proxy SYMPHONY_RUN_TOKEN ANTHROPIC_API_KEY), do: {name, System.get_env(name)}
+
+    on_exit(fn ->
+      File.rm_rf(root)
+      Enum.each(saved, fn {name, value} -> if value, do: System.put_env(name, value), else: System.delete_env(name) end)
+    end)
+
+    System.put_env("HTTPS_PROXY", "http://proxy.test:3128")
+    System.put_env("https_proxy", "http://proxy.test:3128")
+    System.put_env("SYMPHONY_RUN_TOKEN", "fake-run-token")
+    System.put_env("ANTHROPIC_API_KEY", "fake-model-key")
+
+    app = %Product{name: "App", kind: :frontend, path: ".", platform: :web, app: %App{prepare: [%{"run" => "env > app.env", "source" => "test"}]}}
+    options = [workspace: root, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000]
+
+    assert {:ok, environment} = AppEnvironment.start([app], options)
+    variables = root |> Path.join("app.env") |> File.read!() |> String.split("\n", trim: true) |> Map.new(&List.to_tuple(String.split(&1, "=", parts: 2)))
+
+    assert variables["HTTPS_PROXY"] == "http://proxy.test:3128"
+    assert variables["https_proxy"] == "http://proxy.test:3128"
+    refute Map.has_key?(variables, "SYMPHONY_RUN_TOKEN")
+    refute Map.has_key?(variables, "ANTHROPIC_API_KEY")
+    assert :ok = AppEnvironment.stop(environment)
+  end
+end

@@ -66,6 +66,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     assert Prepare.run(spec, options) == :ok
     assert workspace |> git!(["remote", "get-url", "origin"]) |> String.trim() == origin
+    refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
   test "the run token is never written to the clone's config", %{spec: spec, workspace: workspace, server: server} do
