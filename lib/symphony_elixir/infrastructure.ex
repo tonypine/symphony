@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostManifest,
     HostReport,
     HostVm,
-    MachineInstaller,
+    Pairing,
     Provider,
     ProviderAccount,
     Secret,
@@ -81,7 +81,7 @@ defmodule SymphonyElixir.Infrastructure do
     "tailscale up --auth-key=\"$(cat /etc/symphony-agent/tailnet-auth-key)\" && rm -f /etc/symphony-agent/tailnet-auth-key"
   ]
   @report_statuses ~w(live applying failed)
-  @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb)
+  @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb disk_free_gb)
   # The kinds of runs a host's agent takes (`capacity.host_kind`), as a repository manifest names them.
   @host_kinds ~w(linux macos)
 
@@ -109,16 +109,15 @@ defmodule SymphonyElixir.Infrastructure do
   @type error :: {:error, term()}
 
   @typedoc """
-  A minted enrolment token: the token, answered once, its secret's id, its expiry, the cloud-init
-  user-data that carries it to a Linux machine (`enrolment_user_data/2`) and the PowerShell command
-  that installs the agent on a Windows machine with it (`SymphonyElixir.Infrastructure.MachineInstaller`).
+  A minted enrolment token: the token, answered once, its secret's id, its expiry and the cloud-init
+  user-data that carries it to a Linux machine (`enrolment_user_data/2`). A Windows machine pairs
+  with a code instead (`mint_pairing_code/1`).
   """
   @type enrolment_token :: %{
           token: String.t(),
           secret_id: String.t(),
           expires_at: String.t(),
-          user_data: String.t(),
-          windows_command: String.t()
+          user_data: String.t()
         }
 
   @typedoc """
@@ -343,11 +342,115 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
       user_data = enrolment_user_data(token, %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key})
-      windows_command = MachineInstaller.command(agent_url, token)
-      enrolment = %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}
-      {:ok, Map.put(enrolment, :windows_command, windows_command)}
+      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
     end
   end
+
+  @doc """
+  Mints a pairing code under `owner_id` (Owned's account), for a machine that joins from the
+  onboarding page (`/join`): `XXXX-XXXX`, valid 10 minutes and once
+  (`SymphonyElixir.Infrastructure.Pairing`), answered here once with its expiry.
+  """
+  @spec mint_pairing_code(String.t()) :: {:ok, %{code: String.t(), expires_at: String.t()}} | error()
+  def mint_pairing_code(owner_id) when is_binary(owner_id), do: Pairing.mint(owner_id)
+
+  @doc """
+  Trades a pairing code a machine's agent posted from `address` for the machine's enrolment: the
+  machine (named and described by `machine_facts`) and its agent's credential, answered once
+  (`SymphonyElixir.Infrastructure.Pairing.redeem/4`).
+  """
+  @spec pair_machine(String.t(), map(), String.t()) ::
+          {:ok, %{credential: String.t(), machine_id: String.t()}} | error()
+  def pair_machine(code, machine_facts, address) when is_binary(code) and is_map(machine_facts) and is_binary(address),
+    do: Pairing.redeem(code, machine_facts, address)
+
+  @doc """
+  Enrols a machine under `owner_id` (a provider account) without a token, once its pairing code was
+  spent (`SymphonyElixir.Infrastructure.Pairing`): a host of kind `machine` named `attrs`' `name`,
+  holding the `cpu_cores`, `memory_gb` and `disk_free_gb` it paired with as its first figures (its
+  host VM's settings are chosen from them), and its agent's credential, answered here once.
+  """
+  @spec enrol_machine(String.t(), map()) :: {:ok, %{host: record(), agent_credential: String.t()}} | error()
+  def enrol_machine(owner_id, attrs) when is_binary(owner_id) and is_map(attrs) do
+    now = now()
+    credential_id = Entity.new_id("agc", now)
+    credential = credential_id <> "." <> random()
+    enrolment = %{credential_id: credential_id, hash: hash(credential)}
+
+    with {:ok, host, _events} <- Store.write(fn -> paired_machine(owner_id, enrolment, attrs, now) end) do
+      {:ok, %{host: host, agent_credential: credential}}
+    end
+  end
+
+  defp paired_machine(owner_id, enrolment, attrs, now) do
+    figures = %{"vcpu" => attr(attrs, :cpu_cores), "ram_gb" => attr(attrs, :memory_gb), "disk_free_gb" => attr(attrs, :disk_free_gb)}
+
+    with %{} = account <- Store.get(ProviderAccount, owner_id) || {:error, {:unknown_owner, owner_id}},
+         {:ok, name} <- name(attrs) do
+      fields = %{
+        name: name,
+        kind: "machine",
+        provider_account_id: account.id,
+        created_by: "person",
+        ingress_mode: "tunnel",
+        enrolled_at: DateTime.to_iso8601(now),
+        agent_credential_id: enrolment.credential_id,
+        agent_credential_hash: enrolment.hash,
+        agent_version: attr(attrs, :agent_version),
+        last_report: machine_figures(figures)
+      }
+
+      host = Entity.new(Host, fields, now)
+      :ok = Store.insert(Host, host)
+      {:ok, host, [event("infrastructure.machine_paired", %{host_id: host.id, provider_account_id: account.id, name: name}, now)]}
+    end
+  end
+
+  @doc """
+  Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
+  (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
+  `machine_page` (the agent's page on the machine). The one write path for both: the wanted settings
+  and a `person.action` (`change_host_vm_settings`, with `by`) in one transaction, then the VM drains
+  and they are applied once it holds no run (`SymphonyElixir.Infrastructure.HostVm.change_settings/5`).
+  """
+  @spec change_host_vm_settings(String.t(), map(), String.t()) :: {:ok, record()} | error()
+  def change_host_vm_settings(host_id, settings, by) when is_binary(host_id) and is_map(settings) and by in ["mac_app", "machine_page"] do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    payload = Map.merge(%{action: "change_host_vm_settings", host_id: host_id, by: by}, settings_fields(settings))
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", payload, actor: {:person, "the Director"})
+    HostVm.change_settings(host_id, settings, by, now(), [action])
+  end
+
+  defp settings_fields(settings) do
+    for field <- ~w(cpu_cores memory_gb disk_gb)a, value = attr(settings, field), is_integer(value) and value >= 0, into: %{}, do: {field, value}
+  end
+
+  @doc """
+  What machine `machine_id`'s page reads of its host VM's settings: `current`, `wanted`, `failed`,
+  `limits` and `suggested` (`SymphonyElixir.Infrastructure.HostVm.settings_view/1`); nil for a host
+  that is no machine, or one that has not said what it has.
+  """
+  @spec host_vm_settings(String.t()) :: map() | nil
+  def host_vm_settings(machine_id) when is_binary(machine_id) do
+    case Store.read(fn -> Store.get(Host, machine_id) end) do
+      %{kind: "machine"} = machine -> HostVm.settings_view(machine)
+      _other -> nil
+    end
+  end
+
+  @doc """
+  Whether the host VM `host` drains for a settings change of its machine, `hosts` being every host
+  (`list_hosts/0`): placement puts no new run on it.
+  """
+  @spec host_draining?(record(), [record()]) :: boolean()
+  def host_draining?(host, hosts) when is_map(host) and is_list(hosts), do: HostVm.draining?(host, hosts)
+
+  @doc """
+  After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits
+  to apply is sent when that was its last run.
+  """
+  @spec after_run_finished(String.t()) :: :ok
+  def after_run_finished(host_id) when is_binary(host_id), do: HostVm.apply_settings_when_drained(host_id)
 
   @doc """
   The cloud-init user-data a machine (Ubuntu 24.04) boots with to enrol under an enrolment token
@@ -405,6 +508,13 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
   def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac."
+  def refusal_message({:invalid_settings, reasons}) when is_list(reasons), do: Enum.join(reasons, " ")
+  def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
+  def refusal_message(:no_machine_facts), do: "The machine has not said what it has yet."
+  def refusal_message(:expired), do: "This code has expired: mint another in Symphony."
+  def refusal_message(:used), do: "This code was already used: mint another in Symphony."
+  def refusal_message(:unknown), do: "Symphony knows no such code."
+  def refusal_message(:too_many_attempts), do: "Too many wrong codes: try again in 10 minutes."
   def refusal_message(_reason), do: nil
 
   @doc """

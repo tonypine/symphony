@@ -54,12 +54,13 @@ defmodule SymphonyElixirWeb.Router do
 
   # The agent channel (`SymphonyElixirWeb.AgentChannelController`, and the host's command stream,
   # `SymphonyElixirWeb.AgentCommandStreamController`): enrolment trades a token and the
-  # binary holds no secret; the rest needs the agent's credential. `log: false` throughout: tokens,
+  # binary holds no secret, and pairing trades the code a person typed (in the body, never the URL);
+  # the rest needs the agent's credential. `log: false` throughout: tokens,
   # secrets and reports are in the parameters.
   scope "/agent", SymphonyElixirWeb do
     post("/enrol", AgentChannelController, :enrol, log: false)
+    post("/pairing", AgentChannelController, :pairing, log: false)
     get("/binary/:arch", AgentChannelController, :binary, log: false)
-    get("/install/windows", AgentChannelController, :windows_installer, log: false)
   end
 
   scope "/agent", SymphonyElixirWeb do
@@ -70,6 +71,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/report", AgentChannelController, :report, log: false)
     get("/runner/:tree/:arch", AgentChannelController, :runner, log: false)
     post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
+    put("/vm_settings", AgentChannelController, :vm_settings, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)
     post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
     post("/commands/:id/decline", AgentCommandStreamController, :decline, log: false)
@@ -136,7 +138,16 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/hosts/enrol", InfrastructureController, :enrol_host, log: false)
     post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
     post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
+    post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
+    put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
+  end
+
+  # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps
+  # and the Windows installer, which carries Symphony's address and no secret.
+  scope "/join", SymphonyElixirWeb do
+    get("/", OnboardingController, :show)
+    get("/windows/installer.exe", OnboardingController, :windows_installer)
   end
 
   scope "/", SymphonyElixirWeb do

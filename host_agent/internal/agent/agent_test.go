@@ -40,6 +40,11 @@ type symphony struct {
 	kind         string
 	hostVM       string
 	vmEnrolments int
+	// pairings are the pairing requests' bodies; vmSettings is what Symphony answers of the host
+	// VM's settings (at pairing, to a report, to a change) and changes the changes it was asked.
+	pairings   []map[string]any
+	vmSettings string
+	changes    []map[string]any
 }
 
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +73,18 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"host_id":"hst_1","agent_credential":"agc_1.secret"}`))
 		return
 	}
+	if r.URL.Path == "/agent/pairing" {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.pairings = append(s.pairings, body)
+		if body["code"] != "K7MP-2XQD" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"unknown","message":"Symphony knows no such code."}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"host_id":"hst_machine","agent_credential":"agc_1.secret","vm_settings":` + s.settingsAnswer() + `}`))
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer agc_1.secret" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -91,12 +108,33 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var report manifest.Report
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
-		if s.hostVM != "" {
+		switch {
+		case s.hostVM != "":
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
+		case s.vmSettings != "":
+			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	case "/agent/vm_settings":
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.changes = append(s.changes, body)
+		if body["disk_gb"] == float64(10) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_settings","message":"Disk must be from 100 to 480 GB."}}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{}`))
+		s.vmSettings = `{"current":{"cpu_cores":4,"memory_gb":8,"disk_gb":120},"wanted":null,"failed":"","limits":{},"suggested":{"cpu_cores":4,"memory_gb":8,"disk_gb":100}}`
+		_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
 	}
+}
+
+func (s *symphony) settingsAnswer() string {
+	if s.vmSettings == "" {
+		return "null"
+	}
+	return s.vmSettings
 }
 
 type docker struct {

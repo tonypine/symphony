@@ -1,0 +1,108 @@
+package installer
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf16"
+)
+
+// served is the installer program as Symphony serves it: address after it.
+func served(t *testing.T, program, address string) string {
+	t.Helper()
+	data := append([]byte(program), address...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(address)))
+	data = append(data, AddressMarker...)
+	path := filepath.Join(t.TempDir(), "symphony-agent-installer.exe")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTheAddressFollowsTheProgram(t *testing.T) {
+	address, err := ReadAddress(served(t, "MZ\x90\x00program", "https://tony-mac.tailnet.ts.net/agent/"))
+	if err != nil || address != "https://tony-mac.tailnet.ts.net/agent" {
+		t.Fatalf("address %q, %v", address, err)
+	}
+	if _, err := ReadAddress(filepath.Join(t.TempDir(), "missing.exe")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func TestAnInstallerWithoutAnAddressIsRefused(t *testing.T) {
+	bare := filepath.Join(t.TempDir(), "bare.exe")
+	_ = os.WriteFile(bare, []byte("MZ"), 0o644)
+	long := filepath.Join(t.TempDir(), "long.exe")
+	_ = os.WriteFile(long, []byte("MZ program built here, never served by Symphony at all"), 0o644)
+	tooLong := filepath.Join(t.TempDir(), "too-long.exe")
+	_ = os.WriteFile(tooLong, append(binary.BigEndian.AppendUint32([]byte("MZ"), 4000), AddressMarker...), 0o644)
+	for _, path := range []string{
+		bare, long, tooLong,
+		served(t, "MZ", ""),
+		served(t, "MZ", "ftp://symphony/agent"),
+		served(t, "MZ", "https:///agent"),
+		served(t, "MZ", "https://symphony/agent\"; Remove-Item C:\\"),
+		served(t, "MZ", "https://symphony/$(calc)"),
+	} {
+		if _, err := ReadAddress(path); !errors.Is(err, ErrNoAddress) {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+}
+
+func TestTheScriptInstallsTheAgentForThePairingAndHoldsNoSecret(t *testing.T) {
+	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"$AgentUrl = 'https://tony-mac.tailnet.ts.net/agent'",
+		"Microsoft-Hyper-V-All",
+		"SoftwareFreedomConservancy.QEMU",
+		`"$AgentUrl/binary/windows-amd64"`,
+		"(Join-Path $DataDir 'url')",
+		"'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'",
+		"New-Service -Name 'symphony-agent'",
+		"restart/10000/restart/10000/restart/10000",
+		"`\"$Agent`\" tray",
+		"http://127.0.0.1:47100/status.json",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("missing %q in\n%s", want, script)
+		}
+	}
+	for _, absent := range []string{"enrolment-token", "Token", "pairing", "{{ADDRESS}}"} {
+		if strings.Contains(script, absent) {
+			t.Fatalf("%q in\n%s", absent, script)
+		}
+	}
+	quoted, _ := Script("https://o'brien.example/agent")
+	if !strings.Contains(quoted, "$AgentUrl = 'https://o''brien.example/agent'") {
+		t.Fatalf("a quote is doubled:\n%s", quoted)
+	}
+	if _, err := Script("not a url"); !errors.Is(err, ErrNoAddress) {
+		t.Fatalf("err = %v", err)
+	}
+	if SetupURL != "http://127.0.0.1:47100/setup" {
+		t.Fatal(SetupURL)
+	}
+}
+
+func TestEncodedCommandIsUTF16LittleEndianInBase64(t *testing.T) {
+	data, err := base64.StdEncoding.DecodeString(EncodedCommand("Write-Host 'é'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[2*i:])
+	}
+	if string(utf16.Decode(units)) != "Write-Host 'é'" {
+		t.Fatalf("decoded %q", string(utf16.Decode(units)))
+	}
+}

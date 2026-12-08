@@ -64,6 +64,10 @@ public struct InfrastructurePage: Equatable {
         public var status: String? = nil
         /// A machine's host VM: drawn under its machine, with Restart and Recreate.
         public var hostVM: Bool = false
+        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones waiting while a change is, nil before any.
+        public var vmSettings: String? = nil
+        /// A machine whose host VM settings can be changed here: it said what it has.
+        public var vmSettingsEditable: Bool = false
 
         /// Working while the engine restarts or recreates it, a problem while its machine is offline, done while it
         /// reports, else idle.
@@ -80,6 +84,7 @@ public struct InfrastructurePage: Equatable {
     public static let restartHostTitle = "Restart"
     public static let recreateHostTitle = "Recreate…"
     public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
+    public static let vmSettingsTitle = "VM settings…"
 
     /// One row of Access: a credential field, the default region, or the last check.
     public struct AccessRow: Equatable, Identifiable {
@@ -261,7 +266,8 @@ public struct InfrastructurePage: Equatable {
             id: host.id, name: host.name, spec: host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, vm, host.status, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
-            status: host.status, hostVM: host.machineID != nil
+            status: host.status, hostVM: host.machineID != nil, vmSettings: (host.vmSettingsWanted ?? host.vmSettings).map { "VM \($0.line)" },
+            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil
         )
     }
 
@@ -390,18 +396,22 @@ public struct InfrastructureAddDraft: Equatable {
     }
 }
 
-/// Owned's Add a machine…: the token minted under Owned and the user-data to boot a machine with.
+/// Owned's Add a machine…: for a Windows PC, the join address and the pairing code; for a Linux machine, the token
+/// minted under Owned and the user-data to boot it with.
 public enum InfrastructureEnrolmentSheet: Equatable {
     case minting
     case minted(InfrastructureEnrolment)
     case refused(String)
 
     public static let title = "Add a machine"
+    public static let windowsTitle = "On a Windows PC, open this address and type the code"
+    public static let joinLabel = "Address"
+    public static let pairingLabel = "Pairing code"
+    public static let noJoinAddress = "Start Tailscale on this Mac for an address"
+    public static let copyAddressTitle = "Copy address"
     public static let tokenLabel = "Enrolment token"
-    public static let userDataTitle = "Boot an Ubuntu cloud image with this user-data"
-    public static let windowsTitle = "Or, on a Windows PC, run this in PowerShell as administrator"
-    public static let copyCommandTitle = "Copy command"
-    public static let waitingLine = "Waiting for the machine to enrol…"
+    public static let userDataTitle = "On a Linux machine, boot an Ubuntu cloud image with this user-data"
+    public static let waitingLine = "Waiting for the machine to join…"
     public static let copyTitle = "Copy user-data"
     public static let closeTitle = "Close"
 
@@ -428,10 +438,63 @@ public struct InfrastructureNotice: Equatable {
     }
 }
 
+/// A machine's host VM settings as VM settings… edits them: the machine, the settings it has, the ones chosen, what
+/// each may be, and whether the change is on its way or was refused.
+public struct InfrastructureVMSettingsDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    public let hostID: String
+    public let machineName: String
+    public let current: InfrastructureVMSettings?
+    public let limits: InfrastructureVMSettingsLimits
+    public var chosen: InfrastructureVMSettings
+    public var phase: Phase = .editing
+
+    public static let cpuLabel = "CPU"
+    public static let memoryLabel = "Memory"
+    public static let diskLabel = "Disk"
+    public static let saveTitle = "Save"
+    public static let savingTitle = "Saving…"
+
+    public init(hostID: String, machineName: String, current: InfrastructureVMSettings?, limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings) {
+        self.hostID = hostID
+        self.machineName = machineName
+        self.current = current
+        self.limits = limits
+        self.chosen = chosen
+    }
+
+    /// "Host VM · tony-pc".
+    public var title: String { "Host VM · \(machineName)" }
+
+    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way.
+    public var waitReason: String? {
+        if phase == .saving { return "Saving" }
+        if !limits.allows(chosen) { return "Outside what this machine allows" }
+        if chosen == current { return "Nothing changed" }
+        return nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public var control: InfrastructureControl { .changeVMSettings(hostID: hostID, settings: chosen) }
+
+    /// The engine's refusal, shown under the settings.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
 /// The sheet over the page.
 public enum InfrastructureSheet: Equatable {
     case add(InfrastructureAddDraft)
     case enrol(InfrastructureEnrolmentSheet)
+    case vmSettings(InfrastructureVMSettingsDraft)
 }
 
 // MARK: - The page's reads and writes
@@ -554,15 +617,23 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: Add a machine…
 
-    /// Add a machine… under Owned: mints an enrolment token and shows it with its user-data.
+    /// Add a machine… under Owned: mints a pairing code (a Windows PC) and an enrolment token (a Linux machine's
+    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone.
     public func addMachine() async {
         guard let owner = page?.ownedAccountID else { return }
         sheet = .enrol(.minting)
-        let answer = await api.send(.mintEnrolmentToken(ownerID: owner))
+        async let tokenAnswer = api.send(.mintEnrolmentToken(ownerID: owner))
+        async let codeAnswer = api.send(.mintPairingCode(ownerID: owner))
+        let (answer, code) = await (tokenAnswer, codeAnswer)
         guard case .enrol = sheet else { return }
         switch answer {
         case let .done(data):
-            sheet = .enrol(InfrastructureEnrolment.decode(data).map(InfrastructureEnrolmentSheet.minted) ?? .refused("Symphony's answer couldn't be read"))
+            guard var enrolment = InfrastructureEnrolment.decode(data) else {
+                sheet = .enrol(.refused("Symphony's answer couldn't be read"))
+                return
+            }
+            if case let .done(codeData) = code { enrolment.pairing = InfrastructurePairing.decode(codeData) }
+            sheet = .enrol(.minted(enrolment))
         case let .refused(message), let .failed(message):
             sheet = .enrol(.refused(message))
         }
@@ -574,10 +645,46 @@ public final class InfrastructureSettings: ObservableObject {
         copy(enrolment.userData)
     }
 
-    /// Copy command: the sheet's Windows install command on the clipboard.
-    public func copyWindowsCommand() {
-        guard case let .enrol(.minted(enrolment)) = sheet, !enrolment.windowsCommand.isEmpty else { return }
-        copy(enrolment.windowsCommand)
+    /// Copy address: the sheet's join address on the clipboard.
+    public func copyJoinAddress() {
+        guard case let .enrol(.minted(enrolment)) = sheet, let address = enrolment.pairing?.joinURL else { return }
+        copy(address)
+    }
+
+    // MARK: A machine's host VM settings
+
+    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is), within what it allows.
+    public func openVMSettings(_ hostID: String) {
+        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
+        let chosen = host.vmSettingsWanted ?? host.vmSettings
+            ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
+        sheet = .vmSettings(InfrastructureVMSettingsDraft(hostID: hostID, machineName: host.name, current: host.vmSettings, limits: limits, chosen: chosen))
+    }
+
+    /// Changes the settings draft in place; nothing while it saves.
+    public func editVMSettings(_ change: (inout InfrastructureVMSettingsDraft) -> Void) {
+        guard case var .vmSettings(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .vmSettings(draft)
+    }
+
+    /// Save: the engine keeps the settings (the machine's ledger records the Director's move) and applies them once the
+    /// VM holds no run; the sheet closes. A refusal shows its reason and the sheet stays.
+    public func submitVMSettings() async {
+        guard case var .vmSettings(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .vmSettings(draft)
+        switch await api.send(draft.control) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .vmSettings(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .vmSettings(current)
+            }
+        }
+        await read()
     }
 
     // MARK: A machine's host VM
@@ -599,7 +706,12 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Closes the sheet; the lists read again, so a machine that enrolled meanwhile shows.
     public func closeSheet() async {
-        guard sheet.map({ if case let .add(draft) = $0 { draft.phase != .checking } else { true } }) ?? false else { return }
+        guard let shown = sheet else { return }
+        switch shown {
+        case let .add(draft) where draft.phase == .checking: return
+        case let .vmSettings(draft) where draft.phase == .saving: return
+        default: break
+        }
         sheet = nil
         await read()
     }

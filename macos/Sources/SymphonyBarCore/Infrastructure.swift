@@ -230,12 +230,20 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var status: String?
     /// A machine's host VM as Hyper-V showed it in the machine's last report ("Running", "Off", "Missing").
     public var hostVMState: String?
+    /// A machine's host VM settings: the ones it has, a change waiting or being applied, why the last change failed, and
+    /// what each may be on the machine (nil before the machine said what it has).
+    public var vmSettings: InfrastructureVMSettings?
+    public var vmSettingsWanted: InfrastructureVMSettings?
+    public var vmSettingsFailed: String?
+    public var vmSettingsLimits: InfrastructureVMSettingsLimits?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
         lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = [], agentVersion: String? = nil,
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
-        machineID: String? = nil, status: String? = nil, hostVMState: String? = nil
+        machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
+        vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil
     ) {
         self.id = id
         self.name = name
@@ -254,6 +262,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.machineID = machineID
         self.status = status
         self.hostVMState = hostVMState
+        self.vmSettings = vmSettings
+        self.vmSettingsWanted = vmSettingsWanted
+        self.vmSettingsFailed = vmSettingsFailed
+        self.vmSettingsLimits = vmSettingsLimits
     }
 
     /// A Windows PC whose agent owns a host VM.
@@ -294,7 +306,9 @@ public struct InfrastructureHosts: Equatable {
                 },
                 repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
                 diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
-                machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state
+                machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
+                vmSettings: host.vmSettings?.settings, vmSettingsWanted: host.vmSettingsChange?.wanted?.settings,
+                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits
             )
         })
     }
@@ -314,6 +328,36 @@ public struct InfrastructureHosts: Equatable {
             let state: String?
         }
 
+        struct Settings: Decodable {
+            let cpuCores: Int
+            let memoryGb: Int
+            let diskGb: Int
+
+            var settings: InfrastructureVMSettings { InfrastructureVMSettings(cpuCores: cpuCores, memoryGB: memoryGb, diskGB: diskGb) }
+        }
+
+        struct SettingsChange: Decodable {
+            let wanted: Settings?
+            let failed: String?
+        }
+
+        struct Limit: Decodable {
+            let min: Int
+            let max: Int
+
+            var range: ClosedRange<Int> { min...Swift.max(min, max) }
+        }
+
+        struct Limits: Decodable {
+            let cpuCores: Limit
+            let memoryGb: Limit
+            let diskGb: Limit
+
+            var limits: InfrastructureVMSettingsLimits {
+                InfrastructureVMSettingsLimits(cpuCores: cpuCores.range, memoryGB: memoryGb.range, diskGB: diskGb.range)
+            }
+        }
+
         struct Host: Decodable {
             let id: String
             let name: String
@@ -328,9 +372,46 @@ public struct InfrastructureHosts: Equatable {
             let kind: String?
             let machineId: String?
             let status: String?
+            let vmSettings: Settings?
+            let vmSettingsChange: SettingsChange?
+            let vmSettingsLimits: Limits?
         }
 
         let hosts: [Host]?
+    }
+}
+
+/// What a machine gives its host VM: cores, memory and disk in GB.
+public struct InfrastructureVMSettings: Equatable {
+    public var cpuCores: Int
+    public var memoryGB: Int
+    public var diskGB: Int
+
+    public init(cpuCores: Int, memoryGB: Int, diskGB: Int) {
+        self.cpuCores = cpuCores
+        self.memoryGB = memoryGB
+        self.diskGB = diskGB
+    }
+
+    /// "8 cores · 16 GB · 100 GB".
+    public var line: String { "\(cpuCores) cores · \(memoryGB) GB · \(diskGB) GB" }
+}
+
+/// What each of a host VM's settings may be on its machine: the machine keeps 2 cores, 4 GB of memory and 20 GB of disk
+/// for itself, and the disk only grows.
+public struct InfrastructureVMSettingsLimits: Equatable {
+    public var cpuCores: ClosedRange<Int>
+    public var memoryGB: ClosedRange<Int>
+    public var diskGB: ClosedRange<Int>
+
+    public init(cpuCores: ClosedRange<Int>, memoryGB: ClosedRange<Int>, diskGB: ClosedRange<Int>) {
+        self.cpuCores = cpuCores
+        self.memoryGB = memoryGB
+        self.diskGB = diskGB
+    }
+
+    public func allows(_ settings: InfrastructureVMSettings) -> Bool {
+        cpuCores.contains(settings.cpuCores) && memoryGB.contains(settings.memoryGB) && diskGB.contains(settings.diskGB)
     }
 }
 
@@ -353,6 +434,10 @@ public enum InfrastructureControl: Equatable {
     case remove(kind: InfrastructureKind, accountID: String)
     /// Mints an enrolment token under the account `ownerID` (Owned), with the user-data a machine boots with.
     case mintEnrolmentToken(ownerID: String)
+    /// Mints the pairing code a person types on a Windows PC's setup page, under the account `ownerID` (Owned).
+    case mintPairingCode(ownerID: String)
+    /// Gives a machine's host VM new settings: kept at once, applied once the VM holds no run (`PUT`).
+    case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
@@ -368,6 +453,8 @@ public enum InfrastructureControl: Equatable {
         case let .check(_, id): Self.prefix + "provider_accounts/\(id)/check"
         case let .remove(_, id): Self.prefix + "provider_accounts/\(id)/remove"
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
+        case .mintPairingCode: Self.prefix + "pairing_codes"
+        case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
@@ -384,13 +471,21 @@ public enum InfrastructureControl: Equatable {
             return body
         case let .check(kind, _), let .remove(kind, _):
             return ["kind": kind.apiKind]
-        case let .mintEnrolmentToken(ownerID):
+        case let .mintEnrolmentToken(ownerID), let .mintPairingCode(ownerID):
             return ["owner_id": ownerID]
+        case let .changeVMSettings(_, settings):
+            return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
         case .restartHost, .recreateHost:
             return [:]
         }
+    }
+
+    /// The request's method: a settings change replaces them, every other write is a `POST`.
+    public var method: String {
+        if case .changeVMSettings = self { return "PUT" }
+        return "POST"
     }
 
     /// What a failure line starts with.
@@ -400,6 +495,8 @@ public enum InfrastructureControl: Equatable {
         case .check: "Couldn't check the account"
         case .remove: "Couldn't remove the account"
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
+        case .mintPairingCode: "Couldn't make a pairing code"
+        case .changeVMSettings: "Couldn't change the host VM's settings"
         case .saveEnvironment: "Couldn't save the environment"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
@@ -407,19 +504,19 @@ public enum InfrastructureControl: Equatable {
     }
 }
 
-/// A minted enrolment token, the cloud-init user-data that carries it, and the PowerShell command that installs the
-/// agent on a Windows PC with it (empty from a Symphony older than machines).
+/// A minted enrolment token and the cloud-init user-data that carries it, for a Linux machine; and, for a Windows PC, the
+/// pairing code minted beside it (nil from a Symphony older than pairing).
 public struct InfrastructureEnrolment: Equatable {
     public var token: String
     public var expiresAt: Date?
     public var userData: String
-    public var windowsCommand: String
+    public var pairing: InfrastructurePairing?
 
-    public init(token: String, expiresAt: Date?, userData: String, windowsCommand: String = "") {
+    public init(token: String, expiresAt: Date?, userData: String, pairing: InfrastructurePairing? = nil) {
         self.token = token
         self.expiresAt = expiresAt
         self.userData = userData
-        self.windowsCommand = windowsCommand
+        self.pairing = pairing
     }
 
     static func decode(_ data: Data) -> InfrastructureEnrolment? {
@@ -427,13 +524,33 @@ public struct InfrastructureEnrolment: Equatable {
             let token: String
             let expiresAt: String?
             let userData: String?
-            let windowsCommand: String?
         }
         guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
-        return InfrastructureEnrolment(
-            token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? "",
-            windowsCommand: payload.windowsCommand ?? ""
-        )
+        return InfrastructureEnrolment(token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? "")
+    }
+}
+
+/// A pairing code: what a person types on a Windows PC's setup page once the installer from the join address ran; one
+/// use, for 10 minutes. The join address is nil while Symphony has no address a machine can reach.
+public struct InfrastructurePairing: Equatable {
+    public var code: String
+    public var expiresAt: Date?
+    public var joinURL: String?
+
+    public init(code: String, expiresAt: Date?, joinURL: String?) {
+        self.code = code
+        self.expiresAt = expiresAt
+        self.joinURL = joinURL
+    }
+
+    static func decode(_ data: Data) -> InfrastructurePairing? {
+        struct Payload: Decodable {
+            let code: String
+            let expiresAt: String?
+            let joinUrl: String?
+        }
+        guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
+        return InfrastructurePairing(code: payload.code, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), joinURL: payload.joinUrl)
     }
 }
 
@@ -490,7 +607,7 @@ public struct InfrastructureAPI {
         var request = URLRequest(
             url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout
         )
-        request.httpMethod = "POST"
+        request.httpMethod = control.method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

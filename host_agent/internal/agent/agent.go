@@ -29,7 +29,8 @@ import (
 
 // Agent is one machine's agent.
 type Agent struct {
-	// ConfigDir holds what cloud-init wrote: `url` and, until enrolment, `enrolment-token`.
+	// ConfigDir holds what cloud-init (or the Windows installer) wrote: `url` and, until enrolment,
+	// `enrolment-token`; a machine without a token pairs with a code instead (Pair).
 	ConfigDir string
 	// StateDir holds the agent's identity and, under projects/, the Compose projects.
 	StateDir string
@@ -124,7 +125,10 @@ func (a *Agent) Start(ctx context.Context) error {
 	if a.StartedAt.IsZero() {
 		a.StartedAt = time.Now()
 	}
+	// The machine's setup page reads the client beside the agent (ChangeVMSettings).
+	a.machine.mu.Lock()
 	a.client = channel.New(url, enrolled.Credential)
+	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.runs = &Runs{Sandboxes: a.Sandboxes, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}

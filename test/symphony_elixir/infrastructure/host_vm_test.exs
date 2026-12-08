@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
+  alias SymphonyElixir.RemoteRuns.Dispatcher
 
   setup do
     :ok = RunStore.clear()
@@ -143,6 +144,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {machine, host} = pair(10, 10)
       assert HostVm.status(host, machine, @now) == nil
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
+
+      # A change waiting on a VM that holds no run is about to be sent.
+      waiting = Map.put(machine, :vm_settings_change, %{"wanted" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 60}})
+      assert HostVm.status(Map.put(host, :id, "hst_vm_without_runs"), waiting, @now) == "Applying settings"
     end
   end
 
@@ -333,8 +338,162 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
   end
 
+  describe "the host VM's settings" do
+    @facts %{"vcpu" => 16, "ram_gb" => 32, "disk_free_gb" => 400}
+    @first %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}
+    @bigger %{"cpu_cores" => 8, "memory_gb" => 16, "disk_gb" => 200}
+
+    # A machine that said what it has, with its first settings and its host VM.
+    defp sized_machine! do
+      machine = set!(machine!(), %{last_report: @facts, last_reported_at: DateTime.to_iso8601(DateTime.utc_now())})
+      {:ok, machine} = Infrastructure.change_host_vm_settings(machine.id, @first, "machine_page")
+      host = host_vm!(machine) |> set!(%{last_reported_at: DateTime.to_iso8601(DateTime.utc_now())})
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      {machine, host}
+    end
+
+    defp settings_report(command), do: Map.merge(machine_report(%{"last_command" => command}), %{"machine" => @facts})
+
+    test "the first settings are the VM's at once; the machine's page reads them with its limits" do
+      machine = set!(machine!(), %{last_report: @facts})
+      assert Infrastructure.host_vm_settings(machine.id).current == nil
+
+      assert {:ok, %{vm_settings: @first, vm_settings_change: nil}} = Infrastructure.change_host_vm_settings(machine.id, @first, "machine_page")
+
+      assert Infrastructure.host_vm_settings(machine.id) == %{
+               current: @first,
+               wanted: nil,
+               failed: nil,
+               limits: %{"cpu_cores" => %{"min" => 1, "max" => 14}, "memory_gb" => %{"min" => 4, "max" => 28}, "disk_gb" => %{"min" => 100, "max" => 480}},
+               suggested: %{"cpu_cores" => 8, "memory_gb" => 16, "disk_gb" => 100}
+             }
+
+      assert Infrastructure.host_vm_settings("hst_none") == nil
+      assert Infrastructure.host_vm_settings(machine!("bare").id) == nil
+    end
+
+    @tag :tmp_dir
+    test "a change stores the wanted settings and a person.action with who asked; placement then skips the host", %{tmp_dir: tmp_dir} do
+      {machine, host} = sized_machine!()
+      :ok = RunStore.put_run_spec("run-busy", %{run_id: "run-busy", host_id: host.id})
+
+      assert {:ok, changed} = DirectorMoves.change_host_vm_settings(host.id, @bigger, "mac_app", audit_log: [dir: tmp_dir])
+      assert changed.id == machine.id
+      assert changed.vm_settings == @first
+      assert %{"wanted" => @bigger, "by" => "mac_app"} = changed.vm_settings_change
+      assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      refute Infrastructure.host_draining?(get(machine), Infrastructure.list_hosts())
+
+      machine_id = machine.id
+
+      assert %{payload: %{action: "change_host_vm_settings", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, summary: %{title: "The Director changed the host VM's settings"}} =
+               Enum.find(Infrastructure.events(), &(&1.type == "person.action" and &1.payload.by == "mac_app"))
+
+      assert %{payload: %{machine_id: ^machine_id, by: "mac_app", cpu_cores: 8}} =
+               Enum.find(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_settings_changed" and &1.payload.by == "mac_app"))
+
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert [%{"move" => "change_host_vm_settings", "host_id" => ^machine_id}] = Enum.to_list(stream)
+    end
+
+    test "with one run left it waits for it; the run's end sends vm.reconfigure" do
+      {machine, host} = sized_machine!()
+      :ok = RunStore.put_run_spec("run-last", %{run_id: "run-last", host_id: host.id})
+
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert Infrastructure.host_status(get(host)) == "Applying settings · waiting for 1 run"
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      :ok = RunStore.put_run_spec("run-other", %{run_id: "run-other", host_id: host.id})
+      assert Infrastructure.host_status(get(host)) == "Applying settings · waiting for 2 runs"
+      :ok = Dispatcher.finish("run-other")
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      :ok = Dispatcher.finish("run-last")
+      host_id = host.id
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure", host_id: ^host_id} = command}
+      assert %{cpu_cores: 8, memory_gb: 16, disk_gb: 200} = command
+      assert Infrastructure.host_status(get(host)) == "Applying settings"
+      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+
+      # Sent once; the VM stopped for it is not recovered meanwhile, and no other change is taken.
+      Infrastructure.after_run_finished(host.id)
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+      set!(host, %{last_reported_at: DateTime.utc_now() |> DateTime.add(-400) |> DateTime.to_iso8601()})
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      refute_receive {CommandStream, :command, %{type: "vm.restart"}}, 50
+      assert {:error, :settings_being_applied} = Infrastructure.change_host_vm_settings(machine.id, @first, "machine_page")
+      assert Infrastructure.refusal_message(:settings_being_applied) =~ "applying its settings"
+
+      # Applied: the settings are the VM's.
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(%{"type" => "vm.reconfigure", "ok" => true}))
+      assert %{vm_settings: @bigger, vm_settings_change: nil} = get(machine)
+      assert "infrastructure.host_vm_settings_applied" in event_types()
+    end
+
+    test "a change with no run on the VM is sent at once" do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(host.id, @bigger, "machine_page")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+      assert HostVm.decide(get(machine), get(host), DateTime.utc_now()) == :none
+    end
+
+    test "a failed reconfigure reads Settings failed and keeps the old settings; another change is taken" do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+
+      failed = %{"type" => "vm.reconfigure", "ok" => false, "error" => "Resize-VHD failed"}
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(failed))
+      assert %{vm_settings: @first, vm_settings_change: %{"failed" => "Resize-VHD failed"}} = get(machine)
+      assert Infrastructure.host_status(get(host)) == "Settings failed"
+      assert Infrastructure.host_vm_settings(machine.id).failed == "Resize-VHD failed"
+      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      machine_id = machine.id
+
+      assert [%{payload: %{machine_id: ^machine_id, error: "Resize-VHD failed"}, summary: %{title: "Host VM settings failed"}}] =
+               Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_settings_failed"))
+
+      # Asking for the settings the VM has ends the failed change.
+      assert {:ok, %{vm_settings_change: nil}} = Infrastructure.change_host_vm_settings(machine.id, @first, "mac_app")
+      assert Infrastructure.host_status(get(host)) == nil
+    end
+
+    test "settings that do not fit, a smaller disk, a machine that has not said what it has, and no machine are refused" do
+      {machine, host} = sized_machine!()
+
+      assert {:error, {:invalid_settings, ["The disk can grow but not shrink."]}} =
+               Infrastructure.change_host_vm_settings(machine.id, %{@first | "disk_gb" => 99}, "mac_app")
+
+      assert {:error, {:invalid_settings, ["CPU cores must be from 1 to 14."]} = reason} =
+               Infrastructure.change_host_vm_settings(host.id, %{@first | "cpu_cores" => 15}, "mac_app")
+
+      assert Infrastructure.refusal_message(reason) == "CPU cores must be from 1 to 14."
+      assert {:error, {:invalid_settings, [_]}} = Infrastructure.change_host_vm_settings(machine.id, %{@first | "memory_gb" => "lots"}, "mac_app")
+      assert {:error, :no_machine_facts} = Infrastructure.change_host_vm_settings(machine!("bare").id, @first, "mac_app")
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.change_host_vm_settings("hst_none", @first, "mac_app")
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: lone}} = Infrastructure.enrol_host(token, %{name: "lab"})
+      assert {:error, :no_machine} = Infrastructure.change_host_vm_settings(lone.id, @first, "mac_app")
+      refute Infrastructure.host_draining?(lone, Infrastructure.list_hosts())
+
+      assert get(machine).vm_settings_change == nil
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+    end
+
+    test "a change before the VM is made is sent to the machine itself" do
+      machine = set!(machine!(), %{last_report: @facts})
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @first, "machine_page")
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "machine_page")
+      machine_id = machine.id
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure", host_id: ^machine_id}}
+    end
+  end
+
   test "the Entity keeps the new fields" do
-    assert [:kind, :machine_id, :recovery] -- Host.fields() == []
+    assert [:kind, :machine_id, :recovery, :vm_settings, :vm_settings_change] -- Host.fields() == []
     assert %{kind: nil} = Entity.new(Host, %{}, @now)
   end
 end

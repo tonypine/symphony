@@ -5,7 +5,8 @@ name: release
 # through the launcher at Contents/Resources/symphony, and publishes it as a
 # GitHub Release, on every push to main, on pushed v* tags, and on demand.
 # The release's priv/host_agent/ carries the host agent for Linux (amd64, arm64) and for macOS hosts
-# (darwin/arm64) and Windows machines (windows/amd64): `make release` builds them (`make host-agent`).
+# (darwin/arm64) and Windows machines (windows/amd64), and the Windows installer the /join page
+# serves: `make release` builds them (`make host-agent`).
 # Remote runs run the runner of this commit's tree (`SymphonyElixir.BuildInfo.runner_tree/0`): the
 # `run-image` job publishes the run image ghcr.io/tonypine/symphony-run:<tree> for Linux hosts, and
 # the release's priv/runner/ carries the runner tarball for macOS hosts (scripts/build-runner.sh).

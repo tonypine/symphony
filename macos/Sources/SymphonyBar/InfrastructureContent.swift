@@ -3,8 +3,8 @@ import SymphonyBarCore
 import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
-// each time the section shows; its writes go to `POST /api/v1/control/infrastructure/*` and are followed by a fresh read.
-// The sheets (add a host or a domain provider, Add a machine…) open over the window.
+// each time the section shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
+// The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…) open over the window.
 
 /// The page, its sheets, or why there is no page.
 struct InfrastructureContent: View {
@@ -34,7 +34,11 @@ struct InfrastructureContent: View {
                     )
                 case let .enrol(sheet)?:
                     InfrastructureEnrolmentSheetView(
-                        sheet: sheet, now: settings.now, copy: settings.copyUserData, copyCommand: settings.copyWindowsCommand, close: close
+                        sheet: sheet, now: settings.now, copy: settings.copyUserData, copyAddress: settings.copyJoinAddress, close: close
+                    )
+                case let .vmSettings(draft)?:
+                    InfrastructureVMSettingsSheet(
+                        draft: draft, edit: { settings.editVMSettings($0) }, submit: { Task { await settings.submitVMSettings() } }, cancel: close
                     )
                 case nil:
                     EmptyView()
@@ -57,7 +61,8 @@ struct InfrastructureContent: View {
             remove: { [weak settings] id, kind in Task { await settings?.remove(id, kind: kind) } },
             addMachine: { [weak settings] in Task { await settings?.addMachine() } },
             restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
-            recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } }
+            recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } },
+            vmSettings: { [weak settings] id in settings?.openVMSettings(id) }
         )
     }
 

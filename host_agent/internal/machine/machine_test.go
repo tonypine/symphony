@@ -59,8 +59,12 @@ func TestReadSamplesProcAndTheDisk(t *testing.T) {
 	if first.VCPU != runtime.NumCPU() || first.RAMGB != 7.8 || first.RAMUsedMB != 912.1 || first.CPUPercent != 0 {
 		t.Fatalf("first = %+v", first)
 	}
-	if first.DiskGB <= 0 || first.DiskUsedGB <= 0 {
+	if first.DiskGB <= 0 || first.DiskUsedGB <= 0 || first.DiskFreeGB <= 0 {
 		t.Fatalf("disk = %+v", first)
+	}
+	// The free space is what the used space leaves of the disk.
+	if gap := first.DiskGB - first.DiskUsedGB - first.DiskFreeGB; gap > 0.2 || gap < -0.2 {
+		t.Fatalf("free disk = %+v", first)
 	}
 	_ = os.WriteFile(filepath.Join(proc, "stat"), []byte("cpu  200 0 200 1500 100 0 0 0 0 0\n"), 0o644)
 	if second := sampler.Read(); second.CPUPercent != 20 {

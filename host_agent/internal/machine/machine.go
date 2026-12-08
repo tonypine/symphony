@@ -37,6 +37,7 @@ type Figures struct {
 	CPUPercent float64
 	RAMUsedMB  float64
 	DiskUsedGB float64
+	DiskFreeGB float64
 }
 
 // Read is the host's figures now.
@@ -63,6 +64,7 @@ func (s *Sampler) Read() Figures {
 	if total, used, ok := disk(s.Disk); ok {
 		figures.DiskGB = round(float64(total) / (1 << 30))
 		figures.DiskUsedGB = round(float64(used) / (1 << 30))
+		figures.DiskFreeGB = round(float64(total-used) / (1 << 30))
 	}
 	return figures
 }

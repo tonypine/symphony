@@ -1,6 +1,6 @@
 // Package channel is the agent's side of Symphony's agent channel (/agent/*): enrolment with the
-// cloud-init token, then the manifest, the secrets and the reports, each with the agent's
-// credential as a bearer token.
+// cloud-init token, or a machine's pairing with the code a person typed on its setup page, then the
+// manifest, the secrets and the reports, each with the agent's credential as a bearer token.
 package channel
 
 import (
@@ -20,6 +20,37 @@ import (
 
 // ErrUnauthorized is Symphony refusing the credential or the token: retrying will not help.
 var ErrUnauthorized = errors.New("symphony refused the agent's credential")
+
+// RefusedError is Symphony answering a request with a refusal: its HTTP status, and the channel's
+// error code and message for a person. Any other error is Symphony not answering at all. A 401
+// is ErrUnauthorized.
+type RefusedError struct {
+	Method  string
+	Path    string
+	Status  int
+	Code    string
+	Message string
+	Body    string
+}
+
+func (e *RefusedError) Error() string {
+	text := e.Body
+	if e.Code != "" {
+		text = e.Code + ": " + e.Message
+	}
+	if e.Status == http.StatusUnauthorized {
+		return ErrUnauthorized.Error() + ": " + text
+	}
+	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Status, text)
+}
+
+// Unwrap makes a 401 ErrUnauthorized.
+func (e *RefusedError) Unwrap() error {
+	if e.Status == http.StatusUnauthorized {
+		return ErrUnauthorized
+	}
+	return nil
+}
 
 // Client talks to one Symphony's agent channel, rooted at BaseURL (".../agent").
 type Client struct {
@@ -55,6 +86,70 @@ func (c *Client) Enrol(ctx context.Context, token, name, version, kind string) (
 	return enrolment, err
 }
 
+// Settings are what a machine gives its host VM: cores, memory and disk in GB.
+type Settings struct {
+	CPUCores int `json:"cpu_cores"`
+	MemoryGB int `json:"memory_gb"`
+	DiskGB   int `json:"disk_gb"`
+}
+
+// Limit is the least and the most a setting may be on the machine.
+type Limit struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+// VMSettings is what Symphony keeps of the host VM's settings: the ones the VM has (nil before it is
+// made), a change waiting or being applied (nil for none) or its failure, what each may be on this
+// machine (cpu_cores, memory_gb, disk_gb) and what a new VM is offered.
+type VMSettings struct {
+	Current   *Settings        `json:"current"`
+	Wanted    *Settings        `json:"wanted"`
+	Failed    string           `json:"failed"`
+	Limits    map[string]Limit `json:"limits"`
+	Suggested Settings         `json:"suggested"`
+}
+
+// MachineFacts are what a machine says of itself when it pairs: its name, its agent's version, and
+// the cores, memory and free disk its host VM's settings are chosen within.
+type MachineFacts struct {
+	Name         string  `json:"name"`
+	AgentVersion string  `json:"agent_version"`
+	CPUCores     int     `json:"cpu_cores"`
+	MemoryGB     float64 `json:"memory_gb"`
+	DiskFreeGB   float64 `json:"disk_free_gb"`
+}
+
+// Pairing is what a pairing code trades for: the machine Symphony made, the agent's credential and
+// the host VM's settings as they start.
+type Pairing struct {
+	HostID     string      `json:"host_id"`
+	Credential string      `json:"agent_credential"`
+	VMSettings *VMSettings `json:"vm_settings"`
+}
+
+// Pair trades the pairing code a person typed on the machine's setup page for the machine and its
+// credential, once. The code goes in the body, never in the URL.
+func (c *Client) Pair(ctx context.Context, code string, facts MachineFacts) (Pairing, error) {
+	var pairing Pairing
+	body := struct {
+		Code string `json:"code"`
+		MachineFacts
+	}{code, facts}
+	err := c.do(ctx, http.MethodPost, "/pairing", body, false, &pairing)
+	return pairing, err
+}
+
+// ChangeVMSettings asks Symphony to give the host VM settings (a machine's agent only), as a person
+// on the machine's page did: Symphony keeps them and applies them once the VM has no run.
+func (c *Client) ChangeVMSettings(ctx context.Context, settings Settings) (VMSettings, error) {
+	var answer struct {
+		VMSettings VMSettings `json:"vm_settings"`
+	}
+	err := c.do(ctx, http.MethodPut, "/vm_settings", settings, true, &answer)
+	return answer.VMSettings, err
+}
+
 // Manifest is everything the host should run now.
 func (c *Client) Manifest(ctx context.Context) (manifest.Manifest, error) {
 	var m manifest.Manifest
@@ -83,9 +178,10 @@ func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, err
 }
 
 // ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
-// host VM (nil before the VM's host is made).
+// host VM (nil before the VM's host is made) and its settings.
 type ReportAnswer struct {
-	HostVM *HostVMSummary `json:"host_vm"`
+	HostVM     *HostVMSummary `json:"host_vm"`
+	VMSettings *VMSettings    `json:"vm_settings"`
 }
 
 // HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its
@@ -149,11 +245,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any, authoriz
 	if err != nil {
 		return err
 	}
-	if response.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s", ErrUnauthorized, refusal(data))
-	}
 	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: %d %s", method, strings.SplitN(path, "?", 2)[0], response.StatusCode, refusal(data))
+		return refusal(method, strings.SplitN(path, "?", 2)[0], response.StatusCode, data)
 	}
 	if answer == nil {
 		return nil
@@ -162,15 +255,16 @@ func (c *Client) do(ctx context.Context, method, path string, body any, authoriz
 }
 
 // refusal is the channel's error code and message, or the body as it came.
-func refusal(data []byte) string {
+func refusal(method, path string, status int, data []byte) *RefusedError {
 	var answer struct {
 		Error struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
+	refused := &RefusedError{Method: method, Path: path, Status: status, Body: strings.TrimSpace(string(data))}
 	if json.Unmarshal(data, &answer) == nil && answer.Error.Code != "" {
-		return answer.Error.Code + ": " + answer.Error.Message
+		refused.Code, refused.Message = answer.Error.Code, answer.Error.Message
 	}
-	return strings.TrimSpace(string(data))
+	return refused
 }

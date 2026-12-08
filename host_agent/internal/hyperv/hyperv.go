@@ -1,8 +1,8 @@
 // Package hyperv is a Windows machine's host VM, driven through Hyper-V's PowerShell cmdlets: the
 // machine's agent creates it from Ubuntu's cloud image with Symphony's cloud-init, gives it its own
 // internal switch with a fixed subnet and NAT (never the Default Switch, whose subnet changes at
-// every boot) and a static guest address, starts it with Windows, and restarts or recreates it when
-// Symphony says so.
+// every boot) and a static guest address, starts it with Windows, and restarts, recreates or
+// reconfigures it (its cores, memory and disk: Settings) when Symphony says so.
 //
 // Every cmdlet goes through a Runner, so tests read the scripts a fake runner was given; nothing
 // here runs on a machine without Hyper-V. A script runs as one unit and stops at its first failure
@@ -60,6 +60,18 @@ type State struct {
 	GuestReachable bool   `json:"guest_reachable"`
 }
 
+// Settings are what the machine gives the VM: its cores, its memory and its disk, in GB. Symphony
+// keeps them; the VM is made and reconfigured with them.
+type Settings struct {
+	CPUCores int `json:"cpu_cores"`
+	MemoryGB int `json:"memory_gb"`
+	DiskGB   int `json:"disk_gb"`
+}
+
+// ErrDiskShrink refuses settings whose disk is smaller than the VM's: Resize-VHD would cut its file
+// system short.
+var ErrDiskShrink = errors.New("the disk can grow but not shrink")
+
 // VM is the machine's host VM.
 type VM struct {
 	Name   string
@@ -67,10 +79,7 @@ type VM struct {
 	NAT    string
 	// Dir holds the cloud image, the VM's disk and its cloud-init seed, which carries the host's
 	// enrolment token and tailnet key: only SYSTEM and Administrators may read it (LockDown).
-	Dir            string
-	ProcessorCount int
-	MemoryGB       int
-	DiskGB         int
+	Dir string
 	// QemuImg converts the cloud image (qcow2) into a VHDX Hyper-V reads.
 	QemuImg string
 	Image   Image
@@ -80,21 +89,18 @@ type VM struct {
 	Now func() time.Time
 }
 
-// New is the host VM `symphony-host` under dir: 6 CPUs, 16 GB, a 100 GB disk, on its own switch.
+// New is the host VM `symphony-host` under dir, on its own switch.
 func New(dir string, run Runner) *VM {
 	return &VM{
-		Name:           "symphony-host",
-		Switch:         "Symphony host",
-		NAT:            "symphony-host-nat",
-		Dir:            dir,
-		ProcessorCount: 6,
-		MemoryGB:       16,
-		DiskGB:         100,
-		QemuImg:        `C:\Program Files\qemu\qemu-img.exe`,
-		Image:          Ubuntu,
-		Run:            run,
-		Fetch:          Download,
-		Now:            time.Now,
+		Name:    "symphony-host",
+		Switch:  "Symphony host",
+		NAT:     "symphony-host-nat",
+		Dir:     dir,
+		QemuImg: `C:\Program Files\qemu\qemu-img.exe`,
+		Image:   Ubuntu,
+		Run:     run,
+		Fetch:   Download,
+		Now:     time.Now,
 	}
 }
 
@@ -183,11 +189,11 @@ if ($vm) {
 	return state, nil
 }
 
-// Create makes the VM: the cloud image (downloaded once, checked), converted into its disk, a
-// cloud-init seed disk with userData and its static address, the VM on its switch, started with
-// Windows, then started. The seed's files are removed once the step ends, built or not; the seed
-// disk stays until the host has enrolled (RemoveSeed).
-func (v *VM) Create(ctx context.Context, userData string) error {
+// Create makes the VM with settings: the cloud image (downloaded once, checked), converted into its
+// disk, a cloud-init seed disk with userData and its static address, the VM on its switch, started
+// with Windows, then started. The seed's files are removed once the step ends, built or not; the
+// seed disk stays until the host has enrolled (RemoveSeed).
+func (v *VM) Create(ctx context.Context, userData string, settings Settings) error {
 	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
 		return err
 	}
@@ -224,8 +230,8 @@ Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEna
 Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
 Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
 Start-VM -Name %[7]s`,
-		quote(disk), quote(seed), quote(v.QemuImg), quote(image), v.DiskGB, quote(v.seedDir()),
-		quote(v.Name), v.MemoryGB, quote(v.Switch), v.ProcessorCount)
+		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
+		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores)
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
@@ -243,9 +249,9 @@ Start-VM -Name %[1]s`, quote(v.Name))
 	return nil
 }
 
-// Recreate removes the VM and its disks and creates it again with userData: the runs' work is
-// pushed or in sandboxes Symphony recorded as lost.
-func (v *VM) Recreate(ctx context.Context, userData string) error {
+// Recreate removes the VM and its disks and creates it again with userData and settings: the runs'
+// work is pushed or in sandboxes Symphony recorded as lost.
+func (v *VM) Recreate(ctx context.Context, userData string, settings Settings) error {
 	script := fmt.Sprintf(`if (Get-VM -Name %[1]s -ErrorAction SilentlyContinue) {
   Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
   Remove-VM -Name %[1]s -Force
@@ -258,7 +264,42 @@ Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 	if err := v.EnsureNetwork(ctx); err != nil {
 		return err
 	}
-	return v.Create(ctx, userData)
+	return v.Create(ctx, userData, settings)
+}
+
+// Reconfigure gives the VM settings: it shuts the VM down, sets its cores and its memory, grows its
+// disk when settings' is larger, and starts it again, whatever failed on the way. A disk smaller
+// than the VM's is refused before anything is touched (ErrDiskShrink). The disk grows, but the
+// guest's file system takes the new space only once cloud-init's growpart runs at the next boot.
+func (v *VM) Reconfigure(ctx context.Context, settings Settings) error {
+	disk := filepath.Join(v.Dir, v.Name+".vhdx")
+	output, err := v.Run.Run(ctx, fmt.Sprintf("(Get-VHD -Path %s).Size", quote(disk)))
+	if err != nil {
+		return fmt.Errorf("the host VM's disk: %w", err)
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(output), 10, 64)
+	if err != nil {
+		return fmt.Errorf("the host VM's disk: %q: %w", output, err)
+	}
+	wanted := int64(settings.DiskGB) << 30
+	if wanted < size {
+		return fmt.Errorf("reconfiguring the host VM: %w (%d GB now)", ErrDiskShrink, size>>30)
+	}
+	resize := ""
+	if wanted > size {
+		resize = fmt.Sprintf("\n  Resize-VHD -Path %s -SizeBytes %dGB", quote(disk), settings.DiskGB)
+	}
+	script := fmt.Sprintf(`Stop-VM -Name %[1]s -Force
+try {
+  Set-VM -Name %[1]s -ProcessorCount %[2]d
+  Set-VMMemory -VMName %[1]s -StartupBytes %[3]dGB%[4]s
+} finally {
+  Start-VM -Name %[1]s
+}`, quote(v.Name), settings.CPUCores, settings.MemoryGB, resize)
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("reconfiguring the host VM: %w", err)
+	}
+	return nil
 }
 
 // RemoveSeed detaches the cloud-init seed disk from the VM and deletes it, once the VM's host has

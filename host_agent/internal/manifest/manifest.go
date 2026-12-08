@@ -78,6 +78,9 @@ type Machine struct {
 	CPUPercent float64 `json:"cpu_percent"`
 	RAMUsedMB  float64 `json:"ram_used_mb"`
 	DiskUsedGB float64 `json:"disk_used_gb"`
+	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
+	// may grow into.
+	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
 }
 
 // Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of

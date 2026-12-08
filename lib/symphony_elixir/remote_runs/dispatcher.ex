@@ -29,6 +29,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   require Logger
 
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, RunSpec, RunToken, TicketContext}
   alias SymphonyElixir.Repo.Fetcher
@@ -205,14 +206,25 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @doc """
   Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
   spec (its host's slot is free) and how far its reports were applied, and records the steers its
-  runner never took as undelivered (`Control.drop_pending_steers/2`).
+  runner never took as undelivered (`Control.drop_pending_steers/2`). When it was the last run on a
+  host VM whose machine waits to apply new settings, they are sent
+  (`SymphonyElixir.Infrastructure.after_run_finished/1`).
   """
   @spec finish(String.t()) :: :ok
   def finish(run_id) when is_binary(run_id) do
+    host_id = finished_run_host(run_id)
     :ok = RunToken.revoke(run_id)
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
     :ok = Control.drop_pending_steers(run_id)
+    if host_id, do: Infrastructure.after_run_finished(host_id), else: :ok
+  end
+
+  defp finished_run_host(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) -> host_id
+      _none -> nil
+    end
   end
 
   defp place(%{repo_key: repo_key} = ticket, opts) do

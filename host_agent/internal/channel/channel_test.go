@@ -126,3 +126,60 @@ func TestAMachineEnrolsAsOneAndAsksForItsHostVM(t *testing.T) {
 		t.Fatalf("answer = %+v, %v", answer, err)
 	}
 }
+
+func TestPairSendsTheCodeInTheBodyWithoutACredential(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/agent/pairing" || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("request = %s %s?%s %q", r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"))
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["code"] != "ABCD-EFGH" || body["name"] != "tony-pc" || body["cpu_cores"] != float64(16) || body["disk_free_gb"] != float64(400) {
+			t.Errorf("body = %v", body)
+		}
+		_, _ = w.Write([]byte(`{"host_id":"hst_1","agent_credential":"agc_1.secret","vm_settings":{"current":null,"wanted":null,"failed":null,` +
+			`"limits":{"cpu_cores":{"min":1,"max":14}},"suggested":{"cpu_cores":8,"memory_gb":16,"disk_gb":100}}}`))
+	})
+	client.Credential = ""
+	facts := MachineFacts{Name: "tony-pc", AgentVersion: "0.4.0", CPUCores: 16, MemoryGB: 32, DiskFreeGB: 400}
+	pairing, err := client.Pair(context.Background(), "ABCD-EFGH", facts)
+	if err != nil || pairing.HostID != "hst_1" || pairing.Credential != "agc_1.secret" {
+		t.Fatalf("pairing = %+v, %v", pairing, err)
+	}
+	if pairing.VMSettings.Current != nil || pairing.VMSettings.Suggested != (Settings{CPUCores: 8, MemoryGB: 16, DiskGB: 100}) || pairing.VMSettings.Limits["cpu_cores"] != (Limit{Min: 1, Max: 14}) {
+		t.Fatalf("settings = %+v", pairing.VMSettings)
+	}
+}
+
+func TestAWrongCodeIsARefusalWithSymphonysMessage(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"unknown","message":"Symphony knows no such code."}}`))
+	})
+	_, err := client.Pair(context.Background(), "AAAA-AAAA", MachineFacts{Name: "pc"})
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Message != "Symphony knows no such code." || !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v", err)
+	}
+	if err.Error() != "symphony refused the agent's credential: unknown: Symphony knows no such code." {
+		t.Fatalf("err = %q", err.Error())
+	}
+}
+
+func TestChangeVMSettingsPutsThemWithTheCredential(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/agent/vm_settings" || r.Header.Get("Authorization") != "Bearer agc_1.secret" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		var body Settings
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+			t.Errorf("body = %+v", body)
+		}
+		_, _ = w.Write([]byte(`{"vm_settings":{"current":{"cpu_cores":4,"memory_gb":8,"disk_gb":100}}}`))
+	})
+	view, err := client.ChangeVMSettings(context.Background(), Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100})
+	if err != nil || view.Current == nil || *view.Current != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+		t.Fatalf("view = %+v, %v", view, err)
+	}
+}

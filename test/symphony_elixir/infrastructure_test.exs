@@ -339,6 +339,11 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.refusal_message({:account_in_use, []}) == nil
       assert Infrastructure.refusal_message({:credential_refused, nil}) == nil
       assert Infrastructure.refusal_message(:not_yet) == nil
+      assert Infrastructure.refusal_message(:no_machine_facts) =~ "has not said what it has"
+      assert Infrastructure.refusal_message(:expired) =~ "expired"
+      assert Infrastructure.refusal_message(:used) =~ "already used"
+      assert Infrastructure.refusal_message(:unknown) == "Symphony knows no such code."
+      assert Infrastructure.refusal_message(:too_many_attempts) =~ "Too many wrong codes"
     end
 
     test "a caller cannot set the check's result: the driver's is kept" do

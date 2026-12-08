@@ -439,6 +439,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
   defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
   defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
+  defp summary("infrastructure.pairing_code_minted", payload, _event), do: {"Pairing code minted", [suffix("Expires at ", text(payload, :expires_at))]}
+  defp summary("infrastructure.machine_paired", payload, _event), do: {"Machine paired", [text(payload, :name)]}
+  defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
+  defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
+  defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
 
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
@@ -684,6 +689,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("restart", _to), do: "The Director restarted the ticket"
   defp person_action("restart_host", _to), do: "The Director asked to restart the host"
   defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")
@@ -888,4 +894,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp host_vm_failure_title("recreate"), do: "Host recreate failed"
   defp host_vm_failure_title(_step), do: "Host restart failed"
+
+  # "6 cores · 16 GB memory · 100 GB disk".
+  defp vm_settings_line(payload),
+    do: "#{count(payload, :cpu_cores)} cores · #{count(payload, :memory_gb)} GB memory · #{count(payload, :disk_gb)} GB disk"
 end

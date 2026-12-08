@@ -11,7 +11,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data", "windows_command"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data"}
+      POST /api/v1/control/infrastructure/pairing_codes                {owner_id} -> {"code", "expires_at", "join_url"}: a machine joins from join_url with the code
+      PUT  /api/v1/control/infrastructure/hosts/:id/vm_settings        {cpu_cores, memory_gb, disk_gb} -> {"host": host}: the Director changes a machine's host VM
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
@@ -23,6 +25,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
+  A machine's host (`kind: machine`) also carries `vm_settings_limits`: what its host VM's settings
+  may be (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before it says what it has.
+  A pairing code is answered once, in the body, never in a URL or a log line.
   An add with `require_accepted_check: true` whose credential the driver refuses is `422`
   `credential_refused`, and nothing is kept. A refusal the module words for a person
   (`Infrastructure.refusal_message/1`: the driver's reason, what still uses an account) is the message.
@@ -32,7 +37,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
-  alias SymphonyElixir.Infrastructure.Payload
+  alias SymphonyElixir.Infrastructure.{AgentUrl, HostVmSettings, Payload}
 
   @kinds %{
     "host" => %{
@@ -69,9 +74,24 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
-    hosts = for host <- Infrastructure.list_hosts(), do: Payload.host(host, Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
+    hosts =
+      for host <- Infrastructure.list_hosts() do
+        host
+        |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
+        |> Map.put(:vm_settings_limits, vm_settings_limits(host))
+      end
+
     json(conn, %{hosts: hosts})
   end
+
+  defp vm_settings_limits(%{kind: "machine"} = machine) do
+    case HostVmSettings.facts(machine) do
+      nil -> nil
+      facts -> facts |> HostVmSettings.limits() |> HostVmSettings.limits_json()
+    end
+  end
+
+  defp vm_settings_limits(_host), do: nil
 
   @spec environments(Conn.t(), map()) :: Conn.t()
   def environments(conn, _params), do: json(conn, %{environments: Enum.map(Infrastructure.environments(:all), &Payload.environment/1)})
@@ -111,6 +131,33 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def mint_enrolment_token(conn, params) do
     with {:ok, owner_id} <- field(params, "owner_id") do
       Infrastructure.mint_enrolment_token(owner_id, Enum.reject([agent_url: params["agent_url"]], &is_nil(elem(&1, 1))))
+    end
+    |> answer(conn)
+  end
+
+  @spec mint_pairing_code(Conn.t(), map()) :: Conn.t()
+  def mint_pairing_code(conn, params) do
+    with {:ok, owner_id} <- field(params, "owner_id"),
+         {:ok, %{code: code, expires_at: expires_at}} <- Infrastructure.mint_pairing_code(owner_id) do
+      {:ok, %{code: code, expires_at: expires_at, join_url: join_url()}}
+    end
+    |> answer(conn)
+  end
+
+  # The onboarding page beside the agent channel, which Tailscale Serve publishes the same way.
+  defp join_url do
+    case AgentUrl.resolve() do
+      nil -> nil
+      agent_url -> String.replace_suffix(agent_url, "/agent", "") <> "/join"
+    end
+  end
+
+  # The Director's change of a machine's host VM settings from the Mac app, a Director move
+  # (`SymphonyElixir.DirectorMoves.change_host_vm_settings/4`): the machine's page makes the same.
+  @spec change_host_vm_settings(Conn.t(), map()) :: Conn.t()
+  def change_host_vm_settings(conn, %{"id" => id} = params) do
+    with {:ok, machine} <- DirectorMoves.change_host_vm_settings(id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "mac_app") do
+      {:ok, %{host: Payload.host(machine)}}
     end
     |> answer(conn)
   end

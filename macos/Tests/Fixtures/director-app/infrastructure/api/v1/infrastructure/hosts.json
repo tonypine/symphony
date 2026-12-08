@@ -29,12 +29,15 @@
       "kind": "host",
       "machine_id": null,
       "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
       "created_at": "2026-12-03T06:12:10Z",
       "updated_at": "2026-12-03T06:14:30Z",
       "repositories": [
         "mayor-profile"
       ],
-      "status": null
+      "status": null,
+      "vm_settings_limits": null
     },
     {
       "id": "hst_01M8X6P",
@@ -58,10 +61,13 @@
       "kind": "host",
       "machine_id": null,
       "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
       "created_at": "2026-12-03T06:13:40Z",
       "updated_at": "2026-12-03T06:13:40Z",
       "repositories": [],
-      "status": null
+      "status": null,
+      "vm_settings_limits": null
     },
     {
       "id": "hst_01M8X6M",
@@ -89,12 +95,15 @@
       "kind": "host",
       "machine_id": null,
       "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
       "created_at": "2026-12-03T01:40:11Z",
       "updated_at": "2026-12-03T06:14:12Z",
       "repositories": [
         "mayor-profile"
       ],
-      "status": null
+      "status": null,
+      "vm_settings_limits": null
     },
     {
       "id": "hst_01M8X7A",
@@ -128,10 +137,30 @@
       "kind": "machine",
       "machine_id": null,
       "recovery": null,
+      "vm_settings": {
+        "cpu_cores": 8,
+        "memory_gb": 16,
+        "disk_gb": 100
+      },
+      "vm_settings_change": null,
       "created_at": "2026-12-02T18:02:00Z",
       "updated_at": "2026-12-03T06:14:50Z",
       "repositories": [],
-      "status": null
+      "status": null,
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 14
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 28
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      }
     },
     {
       "id": "hst_01M8X7C",
@@ -164,10 +193,13 @@
         "by": "symphony",
         "reason": "The host has not reported for 3 minutes while its machine does."
       },
+      "vm_settings": null,
+      "vm_settings_change": null,
       "created_at": "2026-12-02T18:19:00Z",
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
-      "status": "Restarting host"
+      "status": "Restarting host",
+      "vm_settings_limits": null
     }
   ]
 }

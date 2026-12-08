@@ -4,34 +4,43 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   reaches it over the tailnet (`SymphonyElixir.Infrastructure.AgentUrl`).
 
       POST /agent/enrol          {token, name, agent_version?, kind?} -> {"host_id", "agent_credential"}
+      POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
+                                                                 -> {"host_id", "agent_credential", "vm_settings"}
+      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_started_at?, host_vm?}
-                                                                 -> {"host_id", "reported_at", "host_vm"?}
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?}
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/runner/:tree/:arch  (darwin-arm64)              -> the runner release's tarball
-      GET  /agent/install/windows                                -> the Windows installer (PowerShell)
 
-  A machine (`kind` `machine` at enrolment: a Windows PC's agent) reports its host VM's state, and
-  reads back what Symphony knows of the VM (`host_vm`: its host, status, last report and slots
-  used); it asks for the cloud-init user-data of its VM's disk when it creates or recreates it.
+  A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
+  (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
+  ones refuse the address for 10 minutes), reports its host VM's state, and reads back what Symphony
+  knows of the VM (`host_vm`: its host, status, last report and slots used) and of its settings
+  (`vm_settings`: current, wanted, failed, limits, suggested); it asks for the cloud-init user-data of
+  its VM's disk when it creates or recreates it, and sends the settings a person chose on its page
+  (`PUT /agent/vm_settings`, the same write as the Mac app's: `SymphonyElixir.DirectorMoves.change_host_vm_settings/3`).
 
-  Enrolment trades the single-use token cloud-init carried for the agent's credential, answered
-  once; every other call but the binary's and the installer's needs that credential (`SymphonyElixirWeb.Plugs.AgentCredential`).
+  Enrolment trades the single-use token cloud-init carried for the agent's credential, and pairing
+  the code; both answer it once. Every other call but the binary's needs that credential (`SymphonyElixirWeb.Plugs.AgentCredential`).
   The binary holds no secret, so it needs none: cloud-init downloads it before the agent enrols. The
   router keeps Phoenix from logging these calls' parameters (`log: false`). A refusal is
-  `{"error": {"code", "message"}}`: `401` for a token that cannot enrol, `404` for a secret, a
-  binary or a runner there is none of, `422` for the rest.
+  `{"error": {"code", "message"}}`: `401` for a token that cannot enrol or a code that cannot pair
+  (`429` for an address refused after wrong codes), `404` for a secret, a binary or a runner there
+  is none of, `422` for the rest.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{AgentBinary, MachineInstaller, RunnerTarball}
+  alias SymphonyElixir.{DirectorMoves, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{AgentBinary, RunnerTarball}
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
+  @code_refusals [:expired, :used, :unknown]
+  @machine_facts ~w(name agent_version cpu_cores memory_gb disk_free_gb)
 
   @spec enrol(Conn.t(), map()) :: Conn.t()
   def enrol(conn, %{"token" => token} = params) when is_binary(token) do
@@ -43,6 +52,38 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   end
 
   def enrol(conn, _params), do: refuse(conn, 422, :missing_token)
+
+  @spec pairing(Conn.t(), map()) :: Conn.t()
+  def pairing(conn, %{"code" => code} = params) when is_binary(code) do
+    address = conn.remote_ip |> :inet.ntoa() |> to_string()
+
+    case Infrastructure.pair_machine(code, Map.take(params, @machine_facts), address) do
+      {:ok, %{credential: credential, machine_id: machine_id}} ->
+        vm_settings = Infrastructure.host_vm_settings(machine_id)
+        json(conn, %{host_id: machine_id, agent_credential: credential, vm_settings: vm_settings})
+
+      {:error, :too_many_attempts} ->
+        refuse(conn, 429, :too_many_attempts)
+
+      {:error, reason} when reason in @code_refusals ->
+        refuse(conn, 401, reason)
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
+    end
+  end
+
+  def pairing(conn, _params), do: refuse(conn, 422, :missing_code)
+
+  @spec vm_settings(Conn.t(), map()) :: Conn.t()
+  def vm_settings(%{assigns: %{host: %{kind: "machine"} = machine}} = conn, params) do
+    case DirectorMoves.change_host_vm_settings(machine.id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
+      {:ok, _machine} -> json(conn, %{vm_settings: Infrastructure.host_vm_settings(machine.id)})
+      {:error, reason} -> refuse(conn, 422, reason)
+    end
+  end
+
+  def vm_settings(conn, _params), do: refuse(conn, 422, :not_a_machine)
 
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
@@ -72,9 +113,19 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   @spec report(Conn.t(), map()) :: Conn.t()
   def report(conn, params) do
     case Infrastructure.report_host(conn.assigns.host.id, params) do
-      {:ok, %{kind: "machine"} = host} -> json(conn, %{host_id: host.id, reported_at: host.last_reported_at, host_vm: Infrastructure.host_vm_summary(host.id)})
-      {:ok, host} -> json(conn, %{host_id: host.id, reported_at: host.last_reported_at})
-      {:error, reason} -> refuse(conn, 422, reason)
+      {:ok, %{kind: "machine"} = host} ->
+        json(conn, %{
+          host_id: host.id,
+          reported_at: host.last_reported_at,
+          host_vm: Infrastructure.host_vm_summary(host.id),
+          vm_settings: Infrastructure.host_vm_settings(host.id)
+        })
+
+      {:ok, host} ->
+        json(conn, %{host_id: host.id, reported_at: host.last_reported_at})
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
     end
   end
 
@@ -86,13 +137,6 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data})
       {:error, reason} -> refuse(conn, 422, reason)
     end
-  end
-
-  @spec windows_installer(Conn.t(), map()) :: Conn.t()
-  def windows_installer(conn, _params) do
-    conn
-    |> put_resp_content_type("text/plain")
-    |> send_resp(200, MachineInstaller.script())
   end
 
   @spec binary(Conn.t(), map()) :: Conn.t()
@@ -126,6 +170,6 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
     conn
     |> put_status(status)
-    |> json(%{error: %{code: to_string(code), message: "The agent channel refused the request (#{code})."}})
+    |> json(%{error: %{code: to_string(code), message: Infrastructure.refusal_message(reason) || "The agent channel refused the request (#{code})."}})
   end
 end

@@ -336,19 +336,149 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(enrolment.expiresAt, now: APIFixtures.clockStart), "one use, expires in 59 min")
         XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(nil, now: now), "one use")
 
+        // A Windows PC joins from the address with the pairing code, minted beside the token.
+        let pairing = try XCTUnwrap(enrolment.pairing)
+        XCTAssertEqual(pairing.code, "K7MP-2XQD")
+        XCTAssertEqual(pairing.joinURL, "https://tony-mac.tailnet.ts.net/join")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(pairing.expiresAt, now: APIFixtures.clockStart), "one use, expires in 10 min")
+
         settings.copyUserData()
         XCTAssertEqual(copied, [enrolment.userData])
-        XCTAssertTrue(enrolment.windowsCommand.hasSuffix("-Token '\(enrolment.token)'"))
-        settings.copyWindowsCommand()
-        XCTAssertEqual(copied, [enrolment.userData, enrolment.windowsCommand])
+        settings.copyJoinAddress()
+        XCTAssertEqual(copied, [enrolment.userData, "https://tony-mac.tailnet.ts.net/join"])
         copied.removeLast()
-        XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens"])
+        XCTAssertEqual(
+            Set(requests.filter { $0.hasPrefix("POST") }),
+            ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens", "POST /api/v1/control/infrastructure/pairing_codes"]
+        )
+        XCTAssertEqual(InfrastructureControl.mintPairingCode(ownerID: "pac_owned").body as? [String: String], ["owner_id": "pac_owned"])
+        XCTAssertEqual(InfrastructureControl.mintPairingCode(ownerID: "o").failurePrefix, "Couldn't make a pairing code")
 
         await settings.closeSheet()
         XCTAssertNil(settings.sheet)
         settings.copyUserData()
-        settings.copyWindowsCommand()
+        settings.copyJoinAddress()
         XCTAssertEqual(copied.count, 1)
+    }
+
+    func testASymphonyThatMintsNoPairingCodeShowsTheTokenAlone() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let name = path.hasSuffix("providers") ? "providers" : path.hasSuffix("hosts") ? "hosts" : nil
+                    let data: Data
+                    if let name {
+                        data = try Self.data("infrastructure", name)
+                    } else {
+                        data = Data(##"{"token":"sec_1.x","expires_at":null,"user_data":"#cloud-config\n"}"##.utf8)
+                    }
+                    let status = path.hasSuffix("pairing_codes") ? 404 : 200
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertNil(enrolment.pairing)
+        XCTAssertEqual(enrolment.token, "sec_1.x")
+        XCTAssertNil(InfrastructurePairing.decode(Data("{}".utf8)))
+        XCTAssertEqual(
+            InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":null}"#.utf8)),
+            InfrastructurePairing(code: "AB12-CD34", expiresAt: nil, joinURL: nil)
+        )
+    }
+
+    // MARK: - A machine's host VM settings
+
+    func testAMachineShowsItsVMSettingsAndChangesThemWithinItsLimits() async throws {
+        let owned = try XCTUnwrap(page().detail("pac_owned"))
+        let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
+        XCTAssertEqual(machine.vmSettings, "VM 8 cores · 16 GB · 100 GB")
+        XCTAssertTrue(machine.vmSettingsEditable)
+        XCTAssertEqual(owned.hosts.filter(\.vmSettingsEditable).map(\.name), ["tony-pc"])
+
+        let settings = settings()
+        await settings.read()
+        settings.openVMSettings("hst_01M8X6G")
+        XCTAssertNil(settings.sheet, "a host is no machine")
+        settings.openVMSettings("hst_01M8X7A")
+        guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.title, "Host VM · tony-pc")
+        XCTAssertEqual(draft.chosen, InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100))
+        XCTAssertEqual(draft.limits, InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480))
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+
+        settings.editVMSettings { $0.chosen.cpuCores = 15 }
+        guard case let .vmSettings(tooMany)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(tooMany.waitReason, "Outside what this machine allows")
+        await settings.submitVMSettings()
+        XCTAssertTrue(requests.filter { $0.hasPrefix("PUT") }.isEmpty)
+
+        settings.editVMSettings { $0.chosen.cpuCores = 6 }
+        await settings.submitVMSettings()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/hst_01M8X7A/vm_settings"])
+        let control = InfrastructureControl.changeVMSettings(hostID: "h", settings: InfrastructureVMSettings(cpuCores: 6, memoryGB: 16, diskGB: 100))
+        XCTAssertEqual(control.method, "PUT")
+        XCTAssertEqual(control.body as? [String: Int], ["cpu_cores": 6, "memory_gb": 16, "disk_gb": 100])
+        XCTAssertEqual(control.failurePrefix, "Couldn't change the host VM's settings")
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").method, "POST")
+    }
+
+    func testAChangeWaitingShowsTheWantedSettingsAndARefusalKeepsTheSheet() async throws {
+        var answers: [String] = []
+        let limits = #"{"cpu_cores":{"min":1,"max":14},"memory_gb":{"min":4,"max":28},"disk_gb":{"min":120,"max":480}}"#
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"vm_settings_change":{"wanted":{"cpu_cores":4,"memory_gb":16,"disk_gb":120},"#
+            + #""failed":"Resize-VHD failed","by":"machine_page"},"vm_settings_limits":\#(limits)},"#
+            + #"{"id":"n","name":"new-pc","provider_account_id":"pac_owned","kind":"machine","vm_settings":null,"vm_settings_limits":\#(limits)}]}"#
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    answers.append((request.httpMethod ?? "GET") + " " + path)
+                    if path.hasSuffix("providers") {
+                        return (try Self.data("infrastructure", "providers"), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                    }
+                    if path.hasSuffix("hosts") {
+                        return (Data(hosts.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                    }
+                    let refusal = #"{"error":{"code":"settings_being_applied","message":"The host VM is applying its settings; change them once it has."}}"#
+                    return (Data(refusal.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        let machine = try XCTUnwrap(settings.page?.hosts.hosts.first { $0.id == "m" })
+        XCTAssertEqual(machine.vmSettingsWanted, InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 120))
+        XCTAssertEqual(machine.vmSettingsFailed, "Resize-VHD failed")
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 4 cores · 16 GB · 120 GB")
+
+        // A machine whose VM has no settings yet starts from the least it allows.
+        settings.openVMSettings("n")
+        guard case let .vmSettings(fresh)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(fresh.chosen, InfrastructureVMSettings(cpuCores: 1, memoryGB: 4, diskGB: 120))
+        XCTAssertNil(fresh.waitReason)
+
+        settings.openVMSettings("m")
+        guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.chosen.cpuCores, 4)
+        settings.editVMSettings { $0.chosen.cpuCores = 2 }
+        await settings.submitVMSettings()
+        guard case let .vmSettings(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "The host VM is applying its settings; change them once it has.")
+        settings.editVMSettings { $0.chosen.cpuCores = 3 }
+        guard case let .vmSettings(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+        XCTAssertEqual(answers.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/m/vm_settings"])
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
     }
 
     func testThePageReadsOnlyItsTwoReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
@@ -366,7 +496,7 @@ final class InfrastructurePageTests: XCTestCase {
             if request.hasPrefix("GET ") {
                 XCTAssertTrue(reads.contains(request), request)
             } else {
-                XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix), request)
+                XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix) || request.hasPrefix("PUT /" + InfrastructureControl.prefix), request)
             }
         }
         // Each action is followed by both reads: the first read, then one per check, remove, add and closed sheet.

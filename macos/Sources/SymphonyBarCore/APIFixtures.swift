@@ -20,7 +20,7 @@ import Foundation
 /// reads `<path>.after-<move>.json` once the request log holds a POST to `.../control/<move>` (a Question answered from
 /// the ticket page: the Inbox, the ticket and its feed as Symphony serves them after `decide`), or
 /// `<path>.after-<move>.<n>.json` after the `n`th such POST, when the same move changes it more than once (a view saved,
-/// then renamed). A DELETE is a move like a POST: logged with its method, answered 200, and its last path component is
+/// then renamed). A PUT is a move like a POST (a machine's VM settings). A DELETE is a move like a POST: logged with its method, answered 200, and its last path component is
 /// the move (`DELETE .../control/view/view-a1` reads `<path>.after-view-a1.json`). `<dir>/github_webhook_secret` stands for the
 /// webhook secret Symphony hands off (`WebhookSecret`), a made-up value. `<dir>/api/v1/state.late.json`
 /// (`{"after": 30, "for": 60}`) makes Symphony slow to give its state (TP-1562): a state read that arrives between
@@ -96,9 +96,9 @@ public struct APIFixtures: Equatable {
         requestLog.deletingLastPathComponent().appendingPathComponent(readLogFileName)
     }
 
-    /// Whether `method` is a move (a POST or DELETE), logged to the request log; anything else is a read.
+    /// Whether `method` is a move (a POST, PUT or DELETE), logged to the request log; anything else is a read.
     static func isMove(_ method: String) -> Bool {
-        method == "POST" || method == "DELETE"
+        method == "POST" || method == "PUT" || method == "DELETE"
     }
 
     /// The fixture file for a request path such as `/api/v1/state`, nil for a path that would leave the directory.
