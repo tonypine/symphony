@@ -149,10 +149,25 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp exercise_in_group(session, context, tool) do
-    if tool in @flow_tools and not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool)),
-      do: :ok,
-      else: conform(session, context, tool)
+    cond do
+      tool in @flow_tools and supported?(context, tool) ->
+        :ok
+
+      tool == "ui_context_menu" and supported?(context, tool) ->
+        conform(session, context, tool)
+        close_menu(session)
+
+      true ->
+        conform(session, context, tool)
+    end
   end
+
+  defp supported?(context, tool), do: not match?({:unsupported, _reason}, Capabilities.status(context.capabilities, tool))
+
+  # The menu context_menu opens stays open for an item to be pressed; it is closed as a person
+  # closes it, so the group's next tool finds the view and not the menu, which on Android hides
+  # the window behind it.
+  defp close_menu(session), do: call!(session, "key", %{"key" => "Escape"})
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
