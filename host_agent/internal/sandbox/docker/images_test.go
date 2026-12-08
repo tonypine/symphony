@@ -184,6 +184,19 @@ func TestAPullThatStallsIsCancelledAndOneTheDaemonRefusesSaysWhy(t *testing.T) {
 			progressLine(w, `{"error":"unauthorized: authentication required","errorDetail":{"message":"unauthorized"}}`)
 		}, "unauthorized: authentication required", true},
 		"unreadable": {func(w http.ResponseWriter) { progressLine(w, `{"status":`) }, "pulling " + runImage, false},
+		"refused by the daemon's words": {func(w http.ResponseWriter) {
+			progressLine(w, `{"error":"pull access denied for ghcr.io/tonypine/symphony-run, repository does not exist or may require 'docker login': denied: requested access to the resource is denied"}`)
+		}, "requested access to the resource is denied", true},
+		"denied by ghcr": {func(w http.ResponseWriter) {
+			progressLine(w, `{"error":"denied: permission_denied: The token provided does not match expected scopes."}`)
+		}, "denied: permission_denied", true},
+		"a local permission denied": {func(w http.ResponseWriter) {
+			progressLine(w, `{"error":"failed to register layer: open /var/lib/docker/overlay2/l1/link: permission denied"}`)
+		}, "permission denied", false},
+		"a local permission denied, then more": {func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"message":"mkdir /var/lib/docker/tmp: permission denied: cannot write"}`)
+		}, "permission denied: cannot write", false},
 		"failed for another reason": {func(w http.ResponseWriter) {
 			progressLine(w, `{"error":"write /var/lib/docker/tmp: no space left on device"}`)
 		}, "no space left on device", false},

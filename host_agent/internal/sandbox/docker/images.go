@@ -151,14 +151,20 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 	return nil
 }
 
-// registryRefusal is how the daemon words a registry's refusal of the credential: ghcr answers
-// unauthorized (a wrong or expired token) or denied (a token that cannot read the package).
-var registryRefusal = regexp.MustCompile(`(?i)\b(unauthorized|denied|authentication required)\b`)
+// registryRefusal is how the daemon words a registry's refusal of the credential, and only that:
+// unauthorized or authentication required (a wrong or expired token), the daemon's "requested
+// access to the resource is denied", and ghcr's "denied: …" or "…: denied" (a token that cannot
+// read the package). A local "permission denied" (the daemon's own storage) is no refusal: it is
+// taken out before the match (localDenial).
+var (
+	registryRefusal = regexp.MustCompile(`(?i)\bunauthorized\b|\bauthentication required\b|requested access to the resource is denied|(^|[\s"])denied:|: denied\b`)
+	localDenial     = regexp.MustCompile(`(?i)permission denied:?`)
+)
 
 // refused marks err as the registry refusing the credential (sandbox.ErrPullRefused) when the
 // daemon's words say so; the daemon gives the registry's answer as text only.
 func refused(err error) error {
-	if registryRefusal.MatchString(err.Error()) {
+	if registryRefusal.MatchString(localDenial.ReplaceAllString(err.Error(), "")) {
 		return fmt.Errorf("%w: %w", sandbox.ErrPullRefused, err)
 	}
 	return err
