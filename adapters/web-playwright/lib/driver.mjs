@@ -360,8 +360,13 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       // before it resolves, and that one must stay open; a page gone mid-answer leaves none.
       openDialog = null;
       dialogOpened = signal();
+      const next = dialogOpened.promise;
       if (accept) await dialog.accept(promptText);
       else await dialog.dismiss();
+      // The answer resolves as the page takes it, before the page's script goes on: a dialog that
+      // script opens next (a confirm's alert) comes after. A round trip through the page waits for
+      // the script to finish, or ends as that dialog opens, so the next call finds it open.
+      await Promise.race([answered(page.evaluate(() => true)).catch(() => {}), next]);
       return { ...described, handled: accept ? "accepted" : "dismissed" };
     },
 
