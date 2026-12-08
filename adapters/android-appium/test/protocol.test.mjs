@@ -15,6 +15,7 @@ test("a WebDriver error's text reaches the result only as the detail", () => {
 test("WebDriver's errors map onto the protocol's codes", () => {
   assert.equal(fromWebDriver(Object.assign(new Error("waited"), { name: "TimeoutError" })).code, "timeout");
   assert.equal(fromWebDriver(new Error("no such element: An element could not be located")).code, "not_found");
+  assert.equal(fromWebDriver(Object.assign(new Error("The element identified by \"5\" is not present on the current view"), { name: "stale element reference" })).code, "stale");
   assert.equal(fromWebDriver(new Error("The application under test with bundle id 'x' is not running")).code, "app_crashed");
 });
 

@@ -1,12 +1,12 @@
-// The app's accessibility tree as the protocol's element model, from WebDriverAgentMac's page source
-// (XML, one node per XCUIElement snapshot, its attributes elementType, identifier, label, title,
-// value, placeholderValue, enabled, selected, x, y, width and height).
+// The app's accessibility tree as the protocol's element model: from WebDriverAgentMac's page source
+// for look (XML, one node per XCUIElement snapshot, its attributes elementType, identifier, label,
+// title, value, placeholderValue, enabled, selected, x, y, width and height), and from one element's
+// own attributes for everything else (describeNative).
 //
-// Each node has a path, its XPath from the root by position among siblings of its type, which is
-// how an action finds it on the app (queryOf; `//` would find another of the same kind). A handle
-// keeps the node's signature (signatureOf), so a later source finds the same element wherever it
-// now is (nodeWithSignature); the driver turns it into a handle of the view's generation
-// (driver.mjs).
+// A find is WebDriverAgentMac's own: an NSPredicate over the same attributes (predicateOf), which
+// XCTest matches against the app's elements. A node of a look has a path, its XPath from the root
+// by position among siblings of its type, narrowed by its identifier or label (boundQueryOf), which
+// WebDriverAgentMac's XPath finds the element by the first time the look's handle is used.
 
 // XCUIElementType names onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -64,6 +64,31 @@ const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "li
 const VALUE_ROLES = new Set(["textbox", "checkbox", "switch"]);
 const PREFIX = "XCUIElementType";
 
+// XCUIElementType's values (XCUIElementTypes.h), the elementType a predicate matches and an
+// element's elementType attribute answers.
+const TYPE_NAMES = [
+  "Any", "Other", "Application", "Group", "Window", "Sheet", "Drawer", "Alert", "Dialog", "Button", "RadioButton", "RadioGroup", "CheckBox",
+  "DisclosureTriangle", "PopUpButton", "ComboBox", "MenuButton", "ToolbarButton", "Popover", "Keyboard", "Key", "NavigationBar", "TabBar",
+  "TabGroup", "Toolbar", "StatusBar", "Table", "TableRow", "TableColumn", "Outline", "OutlineRow", "Browser", "CollectionView", "Slider",
+  "PageIndicator", "ProgressIndicator", "ActivityIndicator", "SegmentedControl", "Picker", "PickerWheel", "Switch", "Toggle", "Link", "Image",
+  "Icon", "SearchField", "ScrollView", "ScrollBar", "StaticText", "TextField", "SecureTextField", "DatePicker", "TextView", "Menu", "MenuItem",
+  "MenuBar", "MenuBarItem", "Map", "WebView", "IncrementArrow", "DecrementArrow", "Timeline", "RatingIndicator", "ValueIndicator", "SplitGroup",
+  "Splitter", "RelevanceIndicator", "ColorWell", "HelpTag", "Matte", "DockItem", "Ruler", "RulerMarker", "Grid", "LevelIndicator", "Cell",
+  "LayoutArea", "LayoutItem", "Handle", "Stepper", "Tab", "TouchBar", "StatusItem",
+];
+
+// The XCUIElementType name of an elementType value.
+export function typeNameOf(code) {
+  return TYPE_NAMES[Number(code)] ?? "Other";
+}
+
+// The elementType values of the type names given.
+export function typeCodesOf(names) {
+  return names.map((name) => TYPE_NAMES.indexOf(name)).filter((code) => code >= 0);
+}
+
+const typesWithRole = (wanted) => Object.keys(ROLES).filter((type) => ROLES[type] === wanted);
+
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 function unescape(text) {
@@ -106,6 +131,27 @@ export function roleOf(node) {
   return ROLES[node.type] ?? "other";
 }
 
+// A string as an NSPredicate literal.
+const literal = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+const typeIn = (names) => `elementType IN {${typeCodesOf(names).join(", ")}}`;
+
+// A find's fields as the NSPredicate WebDriverAgentMac matches elements with (its "predicate
+// string" strategy): each field given is one clause, all of them must hold. A role is the element
+// types mapped onto it; a name is the label, the title, or a text box's placeholder; a text is a
+// text-bearing element's value, label or title. Every comparison is exact and case-sensitive.
+export function predicateOf({ role, name, test_id: testId, text }) {
+  const clauses = [];
+  if (role === "other") clauses.push(`NOT (${typeIn(Object.keys(ROLES))})`);
+  else if (role !== undefined) clauses.push(typesWithRole(role).length > 0 ? typeIn(typesWithRole(role)) : "FALSEPREDICATE");
+  if (testId !== undefined) clauses.push(`identifier == ${literal(testId)}`);
+  if (name !== undefined) clauses.push(`(label == ${literal(name)} OR title == ${literal(name)} OR (${typeIn(typesWithRole("textbox"))} AND placeholderValue == ${literal(name)}))`);
+  if (text !== undefined) {
+    const textTypes = Object.keys(ROLES).filter((type) => TEXT_ROLES.has(ROLES[type]));
+    clauses.push(`(${typeIn(textTypes)} AND (value == ${literal(text)} OR label == ${literal(text)} OR title == ${literal(text)}))`);
+  }
+  return clauses.length > 0 ? clauses.join(" AND ") : "TRUEPREDICATE";
+}
+
 export function frameOf(node) {
   const number = (key) => Number(node.attributes[key] ?? 0) || 0;
   return { x: number("x"), y: number("y"), width: Math.max(0, number("width")), height: Math.max(0, number("height")) };
@@ -139,10 +185,11 @@ export function scrollAreaOf(node) {
 
 const blank = (text) => (text === undefined || text === "" ? null : text);
 
-// The protocol's element of one node, without its handle or children.
-export function describe(node, focusedPath = null) {
-  const role = roleOf(node);
-  const { identifier, label, title, value, placeholderValue, enabled, selected } = node.attributes;
+// The protocol's element of an element's attributes (as the page source names them), frame and
+// whether it shows, without its handle or children.
+function elementOf({ type, attributes, frame, visible, focused }) {
+  const role = ROLES[type] ?? "other";
+  const { identifier, label, title, value, placeholderValue, enabled, selected } = attributes;
   const name = blank(label) ?? blank(title) ?? (role === "textbox" ? blank(placeholderValue) : null);
   let text = null;
   if (TEXT_ROLES.has(role)) text = blank(value) ?? blank(label) ?? blank(title);
@@ -154,12 +201,28 @@ export function describe(node, focusedPath = null) {
   const states = [];
   if (enabled !== "false") states.push("enabled");
   if (selected === "true") states.push("selected");
-  if (focusedPath !== null && node.path === focusedPath) states.push("focused");
+  if (focused) states.push("focused");
   if (role === "checkbox" || role === "switch") {
     if (elementValue === true) states.push("checked");
   }
-  if (isVisible(node)) states.push("visible");
-  return { role, name, test_id: blank(identifier), text, value: elementValue, states, frame: frameOf(node) };
+  if (visible) states.push("visible");
+  return { role, name, test_id: blank(identifier), text, value: elementValue, states, frame };
+}
+
+// The protocol's element of one node of a page source, without its handle or children.
+export function describe(node) {
+  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node), focused: false });
+}
+
+// The attributes describeNative reads of one element through WebDriverAgentMac, besides its rect.
+export const NATIVE_ATTRIBUTES = ["elementType", "identifier", "label", "title", "value", "placeholderValue", "enabled", "selected", "hittable", "focused"];
+
+// The protocol's element of one element's own attributes (NATIVE_ATTRIBUTES, by name) and rect, as
+// WebDriverAgentMac answers them: it shows when XCTest can hit it.
+export function describeNative(attributes, rect) {
+  const strings = Object.fromEntries(Object.entries(attributes).map(([key, value]) => [key, value === null || value === undefined ? undefined : String(value)]));
+  const frame = { x: Number(rect?.x) || 0, y: Number(rect?.y) || 0, width: Math.max(0, Number(rect?.width) || 0), height: Math.max(0, Number(rect?.height) || 0) };
+  return elementOf({ type: typeNameOf(strings.elementType), attributes: strings, frame, visible: strings.hittable === "true", focused: strings.focused === "true" });
 }
 
 // Every node under (and with) node, depth first.
@@ -172,24 +235,17 @@ export function nodeAt(root, path) {
   return flatten(root).find((node) => node.path === path) ?? null;
 }
 
-// What a handle keeps of the node it stands for, to find it again in a later page source.
-export function signatureOf(node) {
-  return { path: node.path, type: node.type, identifier: blank(node.attributes.identifier), name: describe(node).name, frame: frameOf(node) };
-}
+const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => Math.round(one[key]) === Math.round(other[key]));
 
-const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => one[key] === other[key]);
-
-// The node a signature stands for in root, or null. An element is the same by its type and
-// identifier, or, with no identifier, by its type and name; its place only tells apart several
-// such nodes, so elements added, removed or reordered before it never move a handle onto another.
-// Among several, the one at the signature's path, else the one at its frame.
-export function nodeWithSignature(root, signature) {
-  const candidates = flatten(root).filter((node) => {
-    if (node.type !== signature.type || blank(node.attributes.identifier) !== signature.identifier) return false;
-    return signature.identifier !== null || describe(node).name === signature.name;
-  });
-  if (candidates.length <= 1) return candidates[0] ?? null;
-  return candidates.find((node) => node.path === signature.path) ?? candidates.find((node) => sameFrame(frameOf(node), signature.frame)) ?? null;
+// The node of a page source that stands for an element described natively (describeNative): of
+// its role, test id and name, at its frame. A page source names no element's WebDriver id, so this
+// is how look within an element and the scroll answers, which read a page source, find the element
+// in it.
+export function nodeMatching(root, element) {
+  return flatten(root).find((node) => {
+    const described = describe(node);
+    return described.role === element.role && described.test_id === element.test_id && described.name === element.name && sameFrame(described.frame, element.frame);
+  }) ?? null;
 }
 
 // The XPath WebDriverAgentMac finds a node by. It evaluates a query against the app's element
@@ -198,4 +254,21 @@ export function nodeWithSignature(root, signature) {
 export function queryOf(path) {
   const below = path.replace(/^\/[^/]+/, "");
   return below === "" ? "." : below;
+}
+
+// An XPath string literal, or null for a text holding both kinds of quote.
+function xpathLiteral(text) {
+  if (!text.includes('"')) return `"${text}"`;
+  return text.includes("'") ? null : `'${text}'`;
+}
+
+// The XPath of a look's node, narrowed by its identifier, else its label: a view that changed since
+// the look finds nothing there rather than another element at the same place.
+export function boundQueryOf(node) {
+  const query = queryOf(node.path);
+  const identifier = blank(node.attributes.identifier);
+  const label = blank(node.attributes.label);
+  const [attribute, value] = identifier !== null ? ["identifier", identifier] : ["label", label];
+  const quoted = value === null ? null : xpathLiteral(value);
+  return quoted === null || query === "." ? query : `${query}[@${attribute}=${quoted}]`;
 }

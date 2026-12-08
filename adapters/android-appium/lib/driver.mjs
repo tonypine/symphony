@@ -4,10 +4,13 @@
 // the session. `servers` holds the servers (host.mjs startedEarly), the same ones for the adapter's
 // life; `close` stops Appium and leaves the emulator warm.
 //
-// Handles are "<generation>.<id>": the id stands for an element's key in the page source
-// (source_model.mjs), and the generation moves on whenever the view is replaced (start, open,
-// relaunch, a device change). A handle of an earlier generation is stale; one whose path now holds
-// another element is not_found.
+// A find is UiAutomator's own: UiSelectors (source_model.mjs selectorsOf) matched from the app's
+// root or from the `within` element, each element found read through its own attributes. Handles are
+// "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
+// acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
+// XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
+// view is replaced (start, open, relaunch, a device change); a handle of an earlier generation is
+// stale, and an element UiAutomator2 no longer finds answers as it reports it.
 //
 // `stop` and `status` go by the app's process on the emulator, through adb, never through
 // UiAutomator2, so they answer while a call waits on an app that does not respond.
@@ -15,7 +18,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
-import { appWindowsOf, describe, flatten, frameOf, isVisible, nodeWithKey, parseSource, scrollAreaOf, testIdOf } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, selectorOfElement, selectorsOf } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -24,7 +27,10 @@ const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
-const REVEAL_TRIES = 20;
+const UIAUTOMATOR = "-android uiautomator";
+// The most swipes UiScrollable makes looking for an element to reveal.
+const REVEAL_SWIPES = 20;
+const MENU_ITEM = 'new UiSelector().resourceId("android:id/title")';
 // A drag's moves when the call names none, and how long they take together.
 const DRAG_STEPS = 10;
 const DRAG_MS = 300;
@@ -49,8 +55,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   let pid = null;
   let stops = 0;
   let generation = 0;
-  let ids = new Map();
-  let keys = [];
+  // What each handle of the view stands for: an element id, or a look's node until its first use.
+  let handles = [];
+  let lookHandles = new Map();
   let pictures = 0;
   // The packages on the emulator when the session started, the ones it installed that were not
   // among them (uninstalled at close: a package the session found stays), and the target's
@@ -91,20 +98,23 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
 
   function newView() {
     generation += 1;
-    ids = new Map();
-    keys = [];
+    handles = [];
+    lookHandles = new Map();
   }
 
-  function handleOf(node) {
-    if (!ids.has(node.key)) {
-      ids.set(node.key, keys.length);
-      keys.push({ key: node.key, type: node.type, testId: testIdOf(node.attributes["resource-id"]) });
-    }
-    return `${generation}.${ids.get(node.key)}`;
+  function handleFor(entry) {
+    handles.push(entry);
+    return `${generation}.${handles.length - 1}`;
+  }
+
+  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  function lookHandleOf(node) {
+    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    return lookHandles.get(node.path);
   }
 
   function toWire(node, depth = Infinity) {
-    const wire = { ...describe(node), handle: handleOf(node) };
+    const wire = { ...describe(node), handle: lookHandleOf(node) };
     if (depth > 1 && node.children.length > 0) wire.children = node.children.map((child) => toWire(child, depth - 1));
     return wire;
   }
@@ -140,20 +150,66 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     return Number(match[2]);
   }
 
-  // The node a handle stands for in a fresh page source, or not_found.
-  async function nodeOf(handle, root = null) {
-    const known = keys[parseHandle(handle)];
-    if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
-    const node = nodeWithKey(root ?? (await source()), known.key);
-    if (!node || node.type !== known.type || testIdOf(node.attributes["resource-id"]) !== known.testId) throw new AdapterError("not_found", `${handle} is no longer in the view`);
-    return node;
+  // The element id WebdriverIO answers a find with; a miss answers an error value, not a throw.
+  function idOfFound(found) {
+    return found?.[ELEMENT_KEY] ?? found?.ELEMENT ?? null;
   }
 
-  async function elementIdOf(node) {
-    const found = await bounded((await running()).findElement("xpath", node.path));
-    const id = found?.[ELEMENT_KEY] ?? found?.ELEMENT;
-    if (!id) throw new AdapterError("not_found", `${node.path} is no longer in the view`);
-    return id;
+  // The WebDriver element id a handle stands for: kept since its find, or found by a look's XPath.
+  async function elementIdOf(handle) {
+    const entry = handles[parseHandle(handle)];
+    if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
+    if (!entry.elementId) {
+      const id = idOfFound(await bounded((await running()).findElement("xpath", entry.query)));
+      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      entry.elementId = id;
+    }
+    return entry.elementId;
+  }
+
+  async function nativeAttributes(elementId) {
+    const session = await running();
+    const values = await Promise.all(NATIVE_ATTRIBUTES.map((name) => bounded(session.getElementAttribute(elementId, name))));
+    return Object.fromEntries(NATIVE_ATTRIBUTES.map((name, index) => [name, values[index]]));
+  }
+
+  async function rectOf(elementId) {
+    const rect = await bounded((await running()).getElementRect(elementId));
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  // One element as the protocol's, from its own attributes and rect.
+  async function nativeElement(elementId) {
+    const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+    return describeNative(attributes, rect);
+  }
+
+  // The elements any of the selectors matches, from the root or from an element, each once (one
+  // node two selectors find reads alike), with a handle on its element id.
+  async function foundElements(selectors, withinId = null) {
+    const session = await running();
+    const elements = [];
+    const seen = new Set();
+    for (const selector of selectors) {
+      const found = withinId === null ? await bounded(session.findElements(UIAUTOMATOR, selector)) : await bounded(session.findElementsFromElement(withinId, UIAUTOMATOR, selector));
+      for (const elementId of (Array.isArray(found) ? found : []).map(idOfFound).filter(Boolean)) {
+        const element = await nativeElement(elementId);
+        const same = JSON.stringify([element.role, element.test_id, element.name, element.text, element.frame]);
+        if (seen.has(same)) continue;
+        seen.add(same);
+        elements.push({ ...element, handle: handleFor({ elementId }) });
+      }
+    }
+    return elements;
+  }
+
+  // The page source's node of a handle's element, for look within: a look's node by its path, a
+  // found element by what it reads as (nodeMatching).
+  async function nodeOf(handle, root) {
+    const path = handles[parseHandle(handle)]?.path;
+    const node = path ? nodeAt(root, path) : nodeMatching(root, await nativeElement(await elementIdOf(handle)));
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    return node;
   }
 
   function center(frame) {
@@ -163,12 +219,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   // A target as UiAutomator2's gesture arguments: the element's id, or a point on the screen.
   async function located(where) {
     if (where.point) return { x: where.point.x, y: where.point.y };
-    return { elementId: await elementIdOf(await nodeOf(where.handle)) };
+    return { elementId: await elementIdOf(where.handle) };
   }
 
   async function pointOf(where) {
     if (where.point) return where.point;
-    return center(frameOf(await nodeOf(where.handle)));
+    return center(await rectOf(await elementIdOf(where.handle)));
   }
 
   async function evidenceFile(prefix, extension) {
@@ -230,17 +286,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
   }
 
+  // UiScrollable's scrollIntoView, on the element's own selector (its class, resource-id and text
+  // or description): it scrolls the scrollable view, at most REVEAL_SWIPES swipes each way, until
+  // the element shows. An element it never finds is not_found, as UiAutomator2 reports it.
   async function revealed(handle) {
-    for (let tries = 0, direction = "down"; tries < REVEAL_TRIES; tries += 1) {
-      const node = await nodeOf(handle);
-      if (isVisible(node)) return;
-      const area = scrollAreaOf(node);
-      if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
-      const more = await execute("mobile: scrollGesture", { elementId: await elementIdOf(area), direction, percent: 0.75 });
-      if (more === false) direction = direction === "down" ? "up" : "down";
-      await pause(SETTLE_MS / 3);
-    }
-    throw new AdapterError("timeout", `${handle} did not show after ${REVEAL_TRIES} scrolls`);
+    const attributes = await nativeAttributes(await elementIdOf(handle));
+    if (String(attributes.displayed) === "true") return;
+    const scrolling = `new UiScrollable(new UiSelector().scrollable(true)).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
+    const shown = idOfFound(await bounded((await running()).findElement(UIAUTOMATOR, scrolling)));
+    if (!shown) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
   }
 
   return {
@@ -332,19 +386,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     },
 
     async find({ role, name, test_id: testId, text, within }) {
-      const root = await source();
-      const scope = within ? await nodeOf(within, root) : root;
       const wanted = { role, name, test_id: testId, text };
-      const elements = flatten(scope)
-        .map((node) => ({ node, element: describe(node) }))
-        .filter(({ element }) => Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value))
-        .map(({ node }) => toWire(node, 1));
+      const elements = await foundElements(selectorsOf(wanted, target.app_package), within ? await elementIdOf(within) : null);
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
       return { elements };
     },
 
     async read({ handle }) {
-      return { element: { ...describe(await nodeOf(handle)), handle } };
+      return { element: { ...(await nativeElement(await elementIdOf(handle))), handle } };
     },
 
     // A touch screen has one button: right is a long press, which opens a context menu.
@@ -384,7 +433,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
         await revealed(reveal);
       } else {
         const where = await located(scrollTarget);
-        const frame = where.elementId ? frameOf(await nodeOf(scrollTarget.handle)) : null;
+        const frame = where.elementId ? await rectOf(where.elementId) : null;
         const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
         const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
         if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
@@ -420,9 +469,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     async context_menu({ target: menuTarget }) {
       await execute("mobile: longClickGesture", await located(menuTarget));
       await pause(SETTLE_MS);
-      const items = flatten(await source())
-        .filter((node) => describe(node).role === "menuitem" && isVisible(node))
-        .map((node) => toWire(node, 1));
+      const items = (await foundElements([MENU_ITEM])).filter((item) => item.states.includes("visible"));
       return { items };
     },
 

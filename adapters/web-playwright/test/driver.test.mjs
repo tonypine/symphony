@@ -41,7 +41,7 @@ function fakePlaywright({ launchError, launched } = {}) {
   return {
     calls,
     listeners,
-    selectors: { setTestIdAttribute: (attribute) => calls.push(["setTestIdAttribute", attribute]) },
+    selectors: { setTestIdAttribute: (attribute) => calls.push(["setTestIdAttribute", attribute]), register: async (name) => calls.push(["register", name]) },
     chromium: {
       launch: async () => {
         if (launchError) throw launchError;
@@ -102,7 +102,7 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
   const driver = createDriver({ playwright, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-")), evaluateTimeoutMs: 30 });
   await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
 
-  await assert.rejects(driver.find({ role: "button" }), (error) => {
+  await assert.rejects(driver.look({}), (error) => {
     assert.equal(error.code, "timeout");
     assert.match(error.detail, /not responding/);
     return true;
@@ -287,7 +287,7 @@ function tabbedPlaywright() {
 
   const context = { setDefaultTimeout: () => {}, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
   const browser = { newContext: async () => context, close: async () => {} };
-  return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {} }, chromium: { launch: async () => browser } };
+  return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
 async function startedTabbed() {
@@ -394,4 +394,59 @@ test("open with back goes back in the tab's history; with no earlier page it is 
   await driver.open({ location: "/other" });
   assert.deepEqual(await driver.open({ back: true }), {});
   assert.equal(playwright.tabs[0].url(), "/");
+});
+
+// A page whose queries are Playwright's own: each getBy call is recorded, and the locator it
+// builds answers the elements the test gives it, each described by the page.
+function queriedPlaywright(answers) {
+  const queries = [];
+  const evaluated = [];
+  const element = (described) => ({ evaluate: async (_inPage, args) => (evaluated.push(args.mode), described) });
+  const locator = (written) => ({
+    written,
+    or: (other) => locator(`${written} | ${other.written}`),
+    and: (other) => locator(`${written} & ${other.written}`),
+    filter: () => locator(`${written} filtered`),
+    count: async () => (answers[written] ?? []).length,
+    elementHandles: async () => (queries.push(written), (answers[written] ?? []).map(element)),
+  });
+  const page = {
+    on: () => {},
+    mainFrame: () => ({}),
+    goto: async () => ({ status: () => 200 }),
+    evaluate: async () => {
+      throw new Error("a find never reads the page model");
+    },
+    getByTestId: (id) => locator(`testId(${id})`),
+    getByRole: (role, options = {}) => locator(`role(${role}${options.name ? `, ${options.name}` : ""})`),
+    getByText: (text) => locator(`text(${text})`),
+    locator: (selector) => ({ ...locator(selector), getByRole: (role, options = {}) => locator(`${selector} > role(${role}${options.name ? `, ${options.name}` : ""})`) }),
+  };
+  const context = { setDefaultTimeout: () => {}, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
+  const browser = { newContext: async () => context, close: async () => {} };
+  return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
+}
+
+const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, id: 4 };
+
+test("find is Playwright's own query, from the page or from the element it is found within, and never reads the page", async () => {
+  const playwright = queriedPlaywright({
+    "testId(save)": [save],
+    "role(button, Save)": [save],
+    "symphony-element=9": [{}],
+    "symphony-element=9 > role(button, Save)": [save],
+  });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+
+  assert.deepEqual((await driver.find({ test_id: "save" })).elements.map(({ name, handle }) => [name, handle]), [["Save", "0.4"]]);
+  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, "0.4");
+  assert.equal((await driver.find({ role: "button", name: "Save", within: "0.9" })).elements[0].handle, "0.4");
+  assert.deepEqual(playwright.queries, ["testId(save)", "role(button, Save)", "symphony-element=9 > role(button, Save)"]);
+  assert.deepEqual(new Set(playwright.evaluated), new Set(["describe"]));
+
+  await assert.rejects(driver.find({ role: "button", name: "save" }), (error) => error.code === "not_found" && /"name":"save"/.test(error.detail));
+  await assert.rejects(driver.find({ role: "window" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "not_found" && /0.8 is no longer in the view/.test(error.detail));
+  await assert.rejects(driver.find({ name: "Save", within: "3.9" }), (error) => error.code === "stale");
 });

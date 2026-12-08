@@ -1,12 +1,14 @@
-// The page's elements as the protocol's element model, built inside the page. `inPage` is sent to
-// the page whole (Playwright serializes its source), so it uses nothing from outside itself.
+// The page's elements as the protocol's element model, built inside the page: look's tree of the
+// page, and the description of one element Playwright found. Finding is Playwright's own query
+// (locators.mjs), never a filter over this model. `inPage` is sent to the page whole (Playwright
+// serializes its source), so it uses nothing from outside itself.
 //
 // Roles come from ARIA: an explicit role first, else the element's implicit one, mapped onto the
 // protocol's closed list. Elements with no role of their own (a plain div or span) are left out
 // and their children lifted, unless they carry the target's test id attribute or text of their
 // own. Each element gets an id the page keeps until it navigates; the adapter turns it into a
 // handle with the view's generation.
-export function inPage(element, { mode, attribute, within = null, depth = null, roles = null }) {
+export function inPage(element, { mode, attribute, within = null, depth = null }) {
   const state = (window.__symphonyElements ??= { ids: new WeakMap(), elements: new Map(), next: 1 });
 
   const explicitRoles = {
@@ -165,10 +167,6 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return described;
   }
 
-  function flatten(described) {
-    return [described, ...(described.children ?? []).flatMap(flatten)];
-  }
-
   const resolve = (id) => {
     const node = state.elements.get(id);
     return node?.isConnected ? node : null;
@@ -185,12 +183,6 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       window_.frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
       if (depth === null || depth > 1) window_.children = childrenOf(document.body, depth === null ? null : depth - 1);
       return window_;
-    }
-    case "flat": {
-      const root = within === null ? document.body : resolve(within);
-      if (root === null) return null;
-      const all = within === null ? childrenOf(root, null).flatMap(flatten) : flatten(tree(root, roleOf(root) ?? "group", null));
-      return all.filter((each) => roles === null || roles.includes(each.role)).map(({ children, ...each }) => each);
     }
     default:
       throw new Error(`unknown page model mode ${mode}`);

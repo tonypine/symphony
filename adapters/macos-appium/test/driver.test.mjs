@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
-import { nodeAt, parseSource } from "../lib/source_model.mjs";
+import { flatten, frameOf, isVisible, nodeAt, parseSource, typeCodesOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -25,11 +25,96 @@ function png(width, height) {
 // An XPath found as WebDriverAgentMac finds it: against the app's element, a leading "/" made
 // "./" (FBXPath's fb_toFixedXPathQuery). What it finds answers as the node's id, what it does not
 // as WebdriverIO answers a 404 of findElement: an error value, not a throw.
-function findByXPath(world, query) {
+function findByXPath(world, xpath) {
   const app = parseSource(world.source);
+  const [, query, attribute, quoted] = /^(.*?)(?:\[@(\w+)=("[^"]*"|'[^']*')\])?$/.exec(xpath);
   const path = query === "." ? app.path : `${app.path}${query.replace(/^\./, "")}`;
-  const node = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
+  const atPath = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
+  const node = atPath && (attribute === undefined || atPath.attributes[attribute] === quoted.slice(1, -1)) ? atPath : null;
   return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+}
+
+// An NSPredicate of the grammar predicateOf writes, matched as XCTest matches it against an
+// element: comparisons (==, >, IN {…}) of a key path, joined by AND, OR, NOT and parentheses.
+function matchesPredicate(predicate, node) {
+  const tokens = predicate.match(/"(?:[^"\\]|\\.)*"|[A-Za-z][\w.]*|-?\d+(?:\.\d+)?|==|[(){},>]/g);
+  let at = 0;
+  const next = () => tokens[at++];
+  const peek = () => tokens[at];
+  const valueOf = (keyPath) => {
+    if (keyPath === "elementType") return typeCodesOf([node.type])[0] ?? 1;
+    if (keyPath.startsWith("amRect.")) return frameOf(node)[keyPath.slice("amRect.".length)];
+    return node.attributes[keyPath] ?? "";
+  };
+  const literal = (token) => (token.startsWith('"') ? JSON.parse(token) : Number(token));
+  function primary() {
+    const token = next();
+    if (token === "(") {
+      const inner = or();
+      next();
+      return inner;
+    }
+    if (token === "NOT") return !primary();
+    if (token === "TRUEPREDICATE") return true;
+    if (token === "FALSEPREDICATE") return false;
+    const operator = next();
+    if (operator === "IN") {
+      next();
+      const values = [];
+      while (peek() !== "}") {
+        const each = next();
+        if (each !== ",") values.push(literal(each));
+      }
+      next();
+      return values.includes(valueOf(token));
+    }
+    const value = literal(next());
+    return operator === ">" ? valueOf(token) > value : valueOf(token) === value;
+  }
+  function and() {
+    let result = primary();
+    while (peek() === "AND") {
+      next();
+      result = primary() && result;
+    }
+    return result;
+  }
+  function or() {
+    let result = and();
+    while (peek() === "OR") {
+      next();
+      result = and() || result;
+    }
+    return result;
+  }
+  return or();
+}
+
+// The element an id stands for, as WebDriverAgentMac resolves a cached element: gone from the view,
+// it is stale.
+function elementNode(world, elementId) {
+  const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, ""));
+  if (!node) throw Object.assign(new Error(`The element identified by "${elementId}" is not present on the current view`), { name: "stale element reference" });
+  return node;
+}
+
+// Elements a predicate matches under (and with) an element, as WebDriverAgentMac's predicate
+// strategy finds them.
+function findByPredicate(world, using, predicate, from) {
+  world.finds.push([using, predicate, from?.path ?? null]);
+  return flatten(from ?? parseSource(world.source))
+    .filter((node) => matchesPredicate(predicate, node))
+    .map((node) => ({ [ELEMENT_KEY]: `id:${node.path}` }));
+}
+
+// An attribute as WebDriverAgentMac answers it: elementType as its number, hittable as whether it shows.
+function attributeOf(node, name) {
+  if (name === "elementType") return String(typeCodesOf([node.type])[0] ?? 1);
+  if (name === "hittable") return String(isVisible(node));
+  if (name === "focused") return "false";
+  if (name === "enabled") return node.attributes.enabled ?? "true";
+  if (name === "selected") return node.attributes.selected ?? "false";
+  return node.attributes[name] ?? null;
 }
 
 // Refuses pointer actions as XCTest refused them on ci-macos. A move of 1 ms or less fails
@@ -59,7 +144,10 @@ function refuseAsXCTest(items) {
 // A WebdriverIO session stand-in, recording the Mac2 methods the driver executes.
 function fakeSession(world) {
   return {
-    getPageSource: async () => world.source,
+    getPageSource: async () => {
+      world.sourceReads += 1;
+      return world.source;
+    },
     // `macos: keys` takes single keys, as WebDriverAgentMac does: it refused "Ada" on ci-macos.
     execute: async (method, args) => {
       if (method === "macos: keys" && args.keys.some((key) => typeof key === "string" && Array.from(key).length > 1))
@@ -74,19 +162,22 @@ function fakeSession(world) {
     },
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
-    findElement: async (_using, query) => findByXPath(world, query),
-    findElements: async () => (world.hang ? new Promise(() => {}) : []),
+    findElement: async (using, query) => (using === "class name" ? { [ELEMENT_KEY]: `id:${parseSource(world.source).path}` } : findByXPath(world, query)),
+    findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "-ios predicate string" ? findByPredicate(world, using, value) : []),
+    findElementsFromElement: async (elementId, using, value) => findByPredicate(world, using, value, elementNode(world, elementId)),
+    getElementAttribute: async (elementId, name) => attributeOf(elementNode(world, elementId), name),
+    getElementRect: async (elementId) => frameOf(elementNode(world, elementId)),
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
 }
 
-async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
-  world.answers = { "macos: listWindows": () => windows, "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
     appPids: async () => world.instances,
@@ -184,7 +275,7 @@ test("an element found is clicked by its id; after a view change its handle is s
 
   const [save] = (await driver.find({ test_id: "save" })).elements;
   assert.deepEqual([save.role, save.name], ["button", "Save"]);
-  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, save.handle);
+  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].name, "Save");
   assert.equal((await driver.read({ handle: save.handle })).element.handle, save.handle);
   await driver.click({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${BUTTON}` }]);
@@ -196,29 +287,42 @@ test("an element found is clicked by its id; after a view change its handle is s
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
 });
 
-test("a handle whose place now holds another element is not_found", async () => {
+test("a find is WebDriverAgentMac's predicate, from the app or from the element within, and reads no page source", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const readsBefore = world.sourceReads;
+
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const found = await driver.find({ name: "Item 1", within: items.handle });
+  assert.deepEqual(found.elements.map((each) => [each.role, each.name, each.text]), [["text", "Item 1", "Item 1"]]);
+  assert.deepEqual(world.finds.map(([using, predicate, from]) => [using, predicate, from]), [
+    ["-ios predicate string", 'identifier == "items"', null],
+    ["-ios predicate string", '(label == "Item 1" OR title == "Item 1" OR (elementType IN {49, 50, 45, 52, 15} AND placeholderValue == "Item 1"))', ITEMS],
+  ]);
+  await assert.rejects(driver.find({ name: "Save", within: items.handle }), (error) => error.code === "not_found");
+  assert.equal(world.sourceReads, readsBefore, "a find reads no page source");
+});
+
+test("an element WebDriverAgentMac no longer finds is stale, as it reports it", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  world.source = SOURCE.replace('identifier="save"', 'identifier="cancel"');
-  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "not_found");
+  world.source = SOURCE.replace(/<XCUIElementTypeButton [^>]*\/>/, "");
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
   await assert.rejects(driver.find({ test_id: "save" }), (error) => error.code === "not_found");
 });
 
-test("a handle follows its element when elements before it come and go, and the click finds it below the app", async () => {
+test("a look's handle finds its element by the look's XPath at its first use, narrowed by its identifier", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
-  const [save] = (await driver.find({ test_id: "save" })).elements;
-  const [first] = (await driver.find({ name: "Item 1" })).elements;
-  world.source = SOURCE.replace("<XCUIElementTypeButton ", '<XCUIElementTypeButton identifier="hang" title="Hang" x="1" y="1" width="9" height="9"/>\n    <XCUIElementTypeButton ').replace(
-    '<XCUIElementTypeStaticText identifier="" label="Item 1"',
-    '<XCUIElementTypeStaticText identifier="" label="Item 0" value="Item 0" x="120" y="200" width="200" height="20"/>\n      <XCUIElementTypeStaticText identifier="" label="Item 1"',
-  );
+  const [save, status] = (await driver.look({})).tree.children[0].children;
+  assert.deepEqual([save.test_id, status.test_id], ["save", "status"]);
 
   await driver.click({ target: { handle: save.handle } });
-  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]" }]);
-  await driver.click({ target: { handle: first.handle } });
-  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${ITEMS}/XCUIElementTypeStaticText[2]` }]);
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${BUTTON}` }]);
+
+  world.source = SOURCE.replace('identifier="status"', 'identifier="state"');
+  await assert.rejects(driver.click({ target: { handle: status.handle } }), (error) => error.code === "not_found");
 });
 
 test("typing with replace selects all and deletes before typing", async () => {
@@ -247,17 +351,6 @@ test("typing with no target sends the text a key at a time, a line break as Retu
   await driver.type({ text: "Hi\nyo" });
 
   assert.deepEqual(world.executed, [["macos: keys", { keys: ["H", "i", "\r", "y", "o"] }]]);
-});
-
-test("a find that matches nothing keeps the page source it searched as evidence, for the first three misses", async () => {
-  const { driver, evidenceDirectory } = await fixture();
-  await driver.start({ target });
-
-  for (let miss = 0; miss < 4; miss += 1) await assert.rejects(driver.find({ name: "Collapse deep" }), (error) => error.code === "not_found");
-
-  const kept = (await readdir(evidenceDirectory)).filter((name) => name.startsWith("find-miss-"));
-  assert.equal(kept.length, 3);
-  assert.equal(await readFile(join(evidenceDirectory, kept[0]), "utf8"), SOURCE);
 });
 
 test("revealing an element scrolls its scroll area until it shows", async () => {
@@ -475,7 +568,7 @@ test("a drag to a point off the app's windows is refused and sends nothing", asy
   const sent = world.executed.length;
 
   await assert.rejects(driver.drag({ from: { handle: save.handle }, to: { point: { x: 1, y: 2 } } }), (error) => error.code === "not_found");
-  assert.equal(world.executed.length, sent);
+  assert.deepEqual(world.executed.slice(sent).map(([method]) => method), ["macos: listWindows"], "only the windows were asked for: no pointer action was sent");
 });
 
 test("look with crop keeps the region at full resolution, its frame in screen points", async () => {

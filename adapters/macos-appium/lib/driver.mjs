@@ -3,12 +3,16 @@
 // the app by its bundle id, `stop` ends the app and the session. `servers` holds the servers
 // (host.mjs startedEarly), the same ones for the adapter's life; `close` stops them.
 //
-// Handles are "<generation>.<id>": the id stands for an element's signature in the page source
-// (source_model.mjs: its type and identifier, else its type and name), found again in a fresh
-// source at each use, and the generation moves on whenever the view is replaced (start, open,
-// relaunch, appearance). A handle of an earlier generation is stale; one whose element the fresh
-// source no longer holds is not_found. Handles of the app's own element report are "<generation>.r<n>"
-// and stand for the element's frame.
+// A find is WebDriverAgentMac's own: an NSPredicate (source_model.mjs predicateOf) matched from the
+// app, or from the `within` element, and each element found is read through its own attributes.
+// Handles are "<generation>.<id>": the id stands for the element's WebDriver element id, which
+// every later call acts on. A handle of a look stands for the look's node until its first use, when
+// WebDriverAgentMac's XPath finds it (boundQueryOf) and its element id is kept. The generation
+// moves on whenever the view is replaced (start, open, relaunch, appearance): XCTest finds an
+// element again by its query, so after a relaunch an old id would act on the new app's element;
+// a handle of an earlier generation is stale. An element WebDriverAgentMac no longer finds answers
+// as it reports it: stale. Handles of the app's own element report are "<generation>.r<n>" and stand
+// for the element's frame.
 //
 // `stop` and `status` go by the app's pid, never through WebDriverAgentMac, so they answer while a
 // call waits on an app that does not respond.
@@ -33,7 +37,7 @@ import { cropPng } from "./png.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { describe, flatten, frameOf, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, roleOf, scrollAreaOf, signatureOf } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -44,9 +48,9 @@ const INSTANCES_END_MS = 3_000;
 const SETTLE_MS = 300;
 const REVEAL_TRIES = 20;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
-const MENU_TYPES = new Set(["MenuItem"]);
-const MENU_BAR_TYPES = new Set(["MenuBarItem", "StatusItem"]);
-const WINDOW_TYPES = new Set(["Window"]);
+const PREDICATE = "-ios predicate string";
+const MENU_TYPES = ["MenuItem"];
+const MENU_BAR_TYPES = ["MenuBarItem", "StatusItem"];
 // The variable a QA-mode Symphony app (and the fixture) writes its element report under.
 const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
@@ -57,7 +61,6 @@ const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearanc
 // call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
 // so the next call waits behind it and meets the hang as a timeout.
 const CLICK_ANSWER_WAIT_MS = 500;
-const MISSES_KEPT = 3;
 const DRAG_STEPS = 30;
 // Each move lasts more than a display frame (16.7 ms at 60 Hz). AppKit hands an app at most one
 // mouse-dragged event per frame, merging the rest, so what arrives is about the drag's length in
@@ -108,8 +111,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let reportRoot = null;
   let stops = 0;
   let generation = 0;
-  let ids = new Map();
-  let paths = [];
+  // What each handle of the view stands for: an element id, or a look's node until its first use.
+  let handles = [];
+  let lookHandles = new Map();
   let report = [];
   let pictures = 0;
   let installedApp = null;
@@ -123,8 +127,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let feed = null;
   let relaunchStandIn = null;
   let screenScale = null;
-  let lastSource = null;
-  let missesKept = 0;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -171,36 +173,30 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   function newView() {
     generation += 1;
-    ids = new Map();
-    paths = [];
+    handles = [];
+    lookHandles = new Map();
     report = [];
   }
 
-  function handleOf(node) {
-    if (!ids.has(node.path)) {
-      ids.set(node.path, paths.length);
-      paths.push(signatureOf(node));
-    }
-    return `${generation}.${ids.get(node.path)}`;
+  function handleFor(entry) {
+    handles.push(entry);
+    return `${generation}.${handles.length - 1}`;
+  }
+
+  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  function lookHandleOf(node) {
+    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    return lookHandles.get(node.path);
   }
 
   function toWire(node, depth = Infinity) {
-    const wire = { ...describe(node), handle: handleOf(node) };
+    const wire = { ...describe(node), handle: lookHandleOf(node) };
     if (depth > 1 && node.children.length > 0) wire.children = node.children.map((child) => toWire(child, depth - 1));
     return wire;
   }
 
   async function source() {
-    lastSource = await bounded(running().getPageSource());
-    return parseSource(lastSource);
-  }
-
-  // The page source a find matched nothing in, kept as evidence for the first few misses of a
-  // session: what the app showed is what tells a missing element from a wrongly read one.
-  async function keepMissedSource() {
-    if (missesKept >= MISSES_KEPT || lastSource === null) return;
-    missesKept += 1;
-    await writeFile(join(evidenceDirectory, await evidenceFile("find-miss", "xml")), lastSource).catch(() => {});
+    return parseSource(await bounded(running().getPageSource()));
   }
 
   function parseHandle(handle) {
@@ -210,22 +206,58 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return { fromReport: match[2] === "r", index: Number(match[3]) };
   }
 
-  // The node a handle stands for in a fresh page source, or not_found.
-  async function nodeOf(handle, root = null) {
+  // The WebDriver element id a handle stands for: kept since its find, or found by a look's XPath.
+  async function elementIdOf(handle) {
     const { fromReport, index } = parseHandle(handle);
     if (fromReport) throw new AdapterError("invalid_params", `${handle} is from the app's report: it has a frame, not an element; use it as a target`);
-    const known = paths[index];
-    if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
-    const node = nodeWithSignature(root ?? (await source()), known);
-    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
-    return node;
+    const entry = handles[index];
+    if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
+    if (!entry.elementId) {
+      const id = idOfFound(await bounded(running().findElement("xpath", entry.query)));
+      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      entry.elementId = id;
+    }
+    return entry.elementId;
   }
 
-  async function elementIdOf(node) {
-    const found = await bounded(running().findElement("xpath", queryOf(node.path)));
-    const id = found?.[ELEMENT_KEY] ?? found?.ELEMENT;
-    if (!id) throw new AdapterError("not_found", `${node.path} is no longer in the view`);
-    return id;
+  // The element id WebdriverIO answers a find with; a miss answers an error value, not a throw.
+  function idOfFound(found) {
+    return found?.[ELEMENT_KEY] ?? found?.ELEMENT ?? null;
+  }
+
+  // The elements WebDriverAgentMac's predicate matches, from the app or from an element.
+  async function elementsMatching(predicate, withinId = null) {
+    const found = withinId === null ? await bounded(running().findElements(PREDICATE, predicate)) : await bounded(running().findElementsFromElement(withinId, PREDICATE, predicate));
+    return (Array.isArray(found) ? found : []).map(idOfFound).filter(Boolean);
+  }
+
+  // One element as the protocol's, from its own attributes and rect.
+  async function nativeElement(elementId) {
+    const session = running();
+    const [rect, ...values] = await Promise.all([bounded(session.getElementRect(elementId)), ...NATIVE_ATTRIBUTES.map((name) => bounded(session.getElementAttribute(elementId, name)))]);
+    return describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name, index) => [name, values[index]])), rect);
+  }
+
+  async function rectOf(elementId) {
+    const rect = await bounded(running().getElementRect(elementId));
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  // Elements found by a predicate, each with a handle on its element id.
+  async function foundElements(predicate, withinId = null) {
+    const elements = [];
+    for (const elementId of await elementsMatching(predicate, withinId)) elements.push({ ...(await nativeElement(elementId)), handle: handleFor({ elementId }) });
+    return elements;
+  }
+
+  // The page source's node of a handle's element, for the calls that read a page source: a look's
+  // node by its path, a found element by what it reads as (nodeMatching).
+  async function nodeOf(handle, root) {
+    const { index } = parseHandle(handle);
+    const path = handles[index]?.path;
+    const node = path ? nodeAt(root, path) : nodeMatching(root, await nativeElement(await elementIdOf(handle)));
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    return node;
   }
 
   function center(frame) {
@@ -241,13 +273,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       if (!element) throw new AdapterError("not_found", `${where.handle} is not in the app's report`);
       return center({ x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h });
     }
-    return { elementId: await elementIdOf(await nodeOf(where.handle)) };
+    return { elementId: await elementIdOf(where.handle) };
   }
 
   async function pointOf(where) {
     if (where.point) return where.point;
     if (parseHandle(where.handle).fromReport) return located(where);
-    return center(frameOf(await nodeOf(where.handle)));
+    return center(await rectOf(await elementIdOf(where.handle)));
   }
 
   async function evidenceFile(prefix, extension) {
@@ -369,6 +401,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return { state: "running", app, version: info.version, build: info.build };
   }
 
+  // A scroll's answer (how far the content moved, whether it reached its edge, what shows) is read
+  // from page sources taken before and after: XCTest reports no scroll area's offset, nor which
+  // element is under a point, nor an element's parent.
+  //
   // The scroll area a scroll acts on: the element's own, or the innermost one under the point.
   async function scrollAreaAt(where, root) {
     if (where.handle) {
@@ -469,16 +505,23 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     }
   }
 
+  // XCTest has no scroll into view on macOS: the element's scroll area (from one page source, as
+  // XCTest answers no element's parent) is scrolled toward it until XCTest can hit it.
   async function revealed(handle) {
+    const elementId = await elementIdOf(handle);
+    const hittable = async () => String(await bounded(running().getElementAttribute(elementId, "hittable"))) === "true";
+    if (await hittable()) return;
+    const area = scrollAreaOf(await nodeOf(handle, await source()));
+    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
+    const areaId = idOfFound(await bounded(running().findElement("xpath", boundQueryOf(area))));
+    if (!areaId) throw new AdapterError("not_found", `${handle}'s scroll area is no longer in the view`);
     for (let tries = 0; tries < REVEAL_TRIES; tries += 1) {
-      const node = await nodeOf(handle);
-      if (isVisible(node)) return;
-      const area = scrollAreaOf(node);
-      if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
-      const distance = center(frameOf(node)).y - center(frameOf(area)).y;
-      const step = Math.sign(distance) * Math.min(Math.abs(distance), frameOf(area).height * 0.8);
-      await execute("macos: scroll", { elementId: await elementIdOf(area), deltaX: 0, deltaY: -step });
+      const [shown, frame] = [await rectOf(elementId), await rectOf(areaId)];
+      const distance = center(shown).y - center(frame).y;
+      const step = Math.sign(distance) * Math.min(Math.abs(distance), frame.height * 0.8);
+      await execute("macos: scroll", { elementId: areaId, deltaX: 0, deltaY: -step });
       await pause(SETTLE_MS / 3);
+      if (await hittable()) return;
     }
     throw new AdapterError("timeout", `${handle} did not show after ${REVEAL_TRIES} scrolls`);
   }
@@ -487,15 +530,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // would act on another app, so it is refused before anything is sent.
   async function checkOnApp(points) {
     if (points.length === 0) return;
-    const windows = flatten(await source()).filter((node) => WINDOW_TYPES.has(node.type)).map(frameOf);
+    const listed = await execute("macos: listWindows");
+    const windows = (Array.isArray(listed) ? listed : []).map((window) => window.rect).filter(Boolean);
     const off = points.find(({ x, y }) => !windows.some((frame) => x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height));
     if (off) throw new AdapterError("not_found", `(${off.x}, ${off.y}) is outside the app's windows: a drag there would reach another app`);
   }
 
-  async function visibleOfTypes(types) {
-    return flatten(await source())
-      .filter((node) => types.has(node.type) && isVisible(node))
-      .map((node) => toWire(node, 1));
+  // The elements of the types given that have a size: an open menu's items, the menu bar's.
+  function visibleOfTypes(types) {
+    return foundElements(`elementType IN {${typeCodesOf(types).join(", ")}} AND amRect.width > 0 AND amRect.height > 0`);
   }
 
   return {
@@ -601,22 +644,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     async find({ role, name, test_id: testId, text, within }) {
-      const root = await source();
-      const scope = within ? await nodeOf(within, root) : root;
       const wanted = { role, name, test_id: testId, text };
-      const elements = flatten(scope)
-        .map((node) => ({ node, element: describe(node) }))
-        .filter(({ element }) => Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value))
-        .map(({ node }) => toWire(node, 1));
-      if (elements.length === 0) {
-        await keepMissedSource();
-        throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      }
+      const elements = await foundElements(predicateOf(wanted), within ? await elementIdOf(within) : null);
+      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
       return { elements };
     },
 
     async read({ handle }) {
-      return { element: { ...describe(await nodeOf(handle)), handle } };
+      return { element: { ...(await nativeElement(await elementIdOf(handle))), handle } };
     },
 
     async click({ target: clickTarget, button = "left", count = 1 }) {
@@ -661,8 +696,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // actions take them from the app's frame.
     async drag({ from, to, hold_ms: holdMs = 0, steps = DRAG_STEPS }) {
       await checkOnApp([from.point, to.point].filter(Boolean));
-      const root = await source();
-      const origin = frameOf(root);
+      const app = idOfFound(await bounded(running().findElement("class name", "XCUIElementTypeApplication")));
+      if (!app) throw new AdapterError("app_crashed", "the app's element is not found");
+      const origin = await rectOf(app);
       const start = await pointOf(from);
       const end = await pointOf(to);
       const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });

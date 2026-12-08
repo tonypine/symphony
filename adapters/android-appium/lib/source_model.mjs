@@ -8,12 +8,13 @@
 // dialog it opened over it. A context menu therefore never hides the app's view from find, as on
 // macOS and the web.
 //
-// Each node has a path, its XPath from the root by position among siblings of its class, which is
-// how an action finds it on the device, and a key, the same path with its window named by package
-// and bounds instead of position: a window that opens over the app moves the app's window down the
-// list, so its paths change, never its keys. The driver turns a key into a handle of the view's
-// generation (driver.mjs). A resource-id is the test id without its package: com.example:id/save is
-// save.
+// The page source is read for look only (and the gaps driver.mjs names). A find is UiAutomator's
+// own: UiSelectors (selectorsOf) matched on the device, each element found read through its own
+// attributes (describeNative). Each node of a look has a path, its XPath from the root by position
+// among siblings of its class, narrowed by its resource-id or text (boundQueryOf), which
+// UiAutomator2's XPath finds the element by the first time the look's handle is used, and a key, the
+// same path with its window named by package and bounds instead of position. A resource-id is the
+// test id without its package: com.example:id/save is save.
 
 // View classes onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -172,6 +173,88 @@ export function describe(node) {
   if ((role === "checkbox" || role === "switch") && value === true) states.push("checked");
   if (isVisible(node)) states.push("visible");
   return { role, name, test_id: testIdOf(resourceId), text: elementText, value, states, frame: frameOf(node) };
+}
+
+// The attributes describeNative reads of one element through UiAutomator2, besides its rect.
+export const NATIVE_ATTRIBUTES = ["class", "resource-id", "content-desc", "text", "hint", "checked", "enabled", "selected", "focused", "displayed", "scrollable"];
+
+// The protocol's element of one element's own attributes (NATIVE_ATTRIBUTES, by name) and rect, as
+// UiAutomator2 answers them.
+export function describeNative(attributes, rect) {
+  const strings = Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => [key, String(value)]));
+  const right = (Number(rect?.x) || 0) + Math.max(0, Number(rect?.width) || 0);
+  const bottom = (Number(rect?.y) || 0) + Math.max(0, Number(rect?.height) || 0);
+  strings.bounds = `[${Number(rect?.x) || 0},${Number(rect?.y) || 0}][${right},${bottom}]`;
+  return describe({ type: strings.class ?? "", attributes: strings, children: [] });
+}
+
+// A string as a Java string literal, as UiAutomator2's UiSelector parser reads it.
+const javaString = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+// A text as a Java regular expression matching it whole.
+const quotedPattern = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const classesWithRole = (wanted) => Object.keys(ROLES).filter((type) => ROLES[type] === wanted && type.includes("."));
+const classPattern = (classes) => `^(${classes.map(quotedPattern).join("|")})$`;
+
+// A find's fields as the UiSelectors UiAutomator matches elements with (its "-android uiautomator"
+// strategy): one selector per way the fields can hold, the elements any of them finds together. A
+// role is the view classes mapped onto it (a scrollable group is a list, a menu's title a
+// menuitem); a test id is the resource-id with any package; a name is the content description or
+// the text (an empty text box's text is its hint); a text is the text or the content description.
+// Every selector keeps to the app's package: the system bars and the keyboard are not the app's.
+// Every comparison is exact and case-sensitive.
+export function selectorsOf({ role, name, test_id: testId, text }, appPackage) {
+  const groups = classPattern(classesWithRole("group"));
+  const roleWays = {
+    menuitem: [`resourceId("${MENU_ITEM_ID}")`],
+    list: [`classNameMatches(${javaString(classPattern(classesWithRole("list")))})`, `classNameMatches(${javaString(groups)}).scrollable(true)`],
+    group: [`classNameMatches(${javaString(groups)}).scrollable(false)`],
+    other: [`classNameMatches(${javaString(`^(?!(${Object.keys(ROLES).filter((type) => type.includes(".")).map(quotedPattern).join("|")})$).*$`)})`],
+  };
+  const ways = [];
+  if (role !== undefined) ways.push(roleWays[role] ?? (classesWithRole(role).length > 0 ? [`classNameMatches(${javaString(classPattern(classesWithRole(role)))})`] : null));
+  if (testId !== undefined) ways.push([`resourceIdMatches(${javaString(`^(.+:id/)?${quotedPattern(testId)}$`)})`]);
+  if (name !== undefined) ways.push([`description(${javaString(name)})`, `text(${javaString(name)})`]);
+  if (text !== undefined) ways.push([`text(${javaString(text)})`, `description(${javaString(text)})`]);
+  if (ways.some((way) => way === null)) return [];
+  return ways.reduce((selectors, way) => selectors.flatMap((selector) => way.map((part) => `${selector}.${part}`)), [`new UiSelector().packageName(${javaString(appPackage)})`]);
+}
+
+// The UiSelector of one element described natively: its class, resource-id and its text or
+// content description, as UiScrollable scrolls until it finds it.
+export function selectorOfElement(attributes, appPackage) {
+  let selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(attributes.class ?? "")})`;
+  if (attributes["resource-id"]) selector += `.resourceId(${javaString(attributes["resource-id"])})`;
+  if (attributes.text) selector += `.text(${javaString(attributes.text)})`;
+  else if (attributes["content-desc"]) selector += `.description(${javaString(attributes["content-desc"])})`;
+  return selector;
+}
+
+// An XPath string literal, or null for a text holding both kinds of quote.
+function xpathLiteral(text) {
+  if (!text.includes('"')) return `"${text}"`;
+  return text.includes("'") ? null : `'${text}'`;
+}
+
+// The XPath of a look's node, narrowed by its resource-id, else its text: a view that changed since
+// the look finds nothing there rather than another element at the same place.
+export function boundQueryOf(node) {
+  const resourceId = blank(node.attributes["resource-id"]);
+  const shown = blank(node.attributes.text);
+  const [attribute, value] = resourceId !== null ? ["resource-id", resourceId] : ["text", shown];
+  const quoted = value === null ? null : xpathLiteral(value);
+  return quoted === null ? node.path : `${node.path}[@${attribute}=${quoted}]`;
+}
+
+const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => Math.round(one[key]) === Math.round(other[key]));
+
+// The node of a page source that stands for an element described natively: of its role, test id
+// and name, at its frame. A page source names no element's id, so this is how look within a found
+// element finds it in the source.
+export function nodeMatching(root, element) {
+  return flatten(root).find((node) => {
+    const described = describe(node);
+    return described.role === element.role && described.test_id === element.test_id && described.name === element.name && sameFrame(described.frame, element.frame);
+  }) ?? null;
 }
 
 // Every node under (and with) node, depth first.

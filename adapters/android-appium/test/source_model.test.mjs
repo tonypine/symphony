@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appWindowsOf, describe, flatten, frameOf, isVisible, nodeAt, nodeWithKey, parseSource, scrollAreaOf, testIdOf } from "../lib/source_model.mjs";
+import { appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, nodeWithKey, parseSource, scrollAreaOf, selectorOfElement, selectorsOf, testIdOf } from "../lib/source_model.mjs";
 
 const PACKAGE = "com.tonypine.symphony.qafixture";
 
@@ -100,4 +100,27 @@ test("a node Android does not show, or with no size, is not visible; its scroll 
   assert.equal(scrollAreaOf(byTestId(root, "save")), null);
   assert.equal(describe(last).name, "Item 30 & more");
   assert.deepEqual(frameOf({ attributes: {}, children: [] }), { x: 0, y: 0, width: 0, height: 0 });
+});
+
+test("a find's fields are UiSelectors in the app's package, one per way they can hold, every match exact", () => {
+  const app = `new UiSelector().packageName("${PACKAGE}")`;
+  assert.deepEqual(selectorsOf({ role: "button", name: 'Say "hi"' }, PACKAGE), [
+    `${app}.classNameMatches("^(android\\\\.widget\\\\.Button|android\\\\.widget\\\\.ImageButton)$").description("Say \\"hi\\"")`,
+    `${app}.classNameMatches("^(android\\\\.widget\\\\.Button|android\\\\.widget\\\\.ImageButton)$").text("Say \\"hi\\"")`,
+  ]);
+  assert.deepEqual(selectorsOf({ test_id: "a.b" }, PACKAGE), [`${app}.resourceIdMatches("^(.+:id/)?a\\\\.b$")`]);
+  assert.deepEqual(selectorsOf({ role: "menuitem", text: "Copy" }, PACKAGE), [`${app}.resourceId("android:id/title").text("Copy")`, `${app}.resourceId("android:id/title").description("Copy")`]);
+  assert.equal(selectorsOf({ role: "list" }, PACKAGE).length, 2);
+  assert.deepEqual(selectorsOf({ role: "heading" }, PACKAGE), []);
+  assert.equal(selectorOfElement({ class: "android.widget.TextView", "resource-id": "", text: "", "content-desc": "Items" }, PACKAGE), `${app}.className("android.widget.TextView").description("Items")`);
+});
+
+test("an element's own attributes read as the page source's node does; a look's node is found by its narrowed XPath", () => {
+  const root = parseSource(SOURCE);
+  const save = byTestId(root, "save");
+  const attributes = { class: "android.widget.Button", "resource-id": `${PACKAGE}:id/save`, "content-desc": "", text: "Save", hint: null, checked: "false", enabled: "true", selected: "false", focused: "false", displayed: "true", scrollable: "false" };
+  assert.deepEqual(describeNative(attributes, { x: 42, y: 42, width: 258, height: 126 }), describe(save));
+  assert.equal(boundQueryOf(save), `${save.path}[@resource-id="${PACKAGE}:id/save"]`);
+  assert.equal(boundQueryOf(byText(root, "Item 1")), `${byText(root, "Item 1").path}[@text="Item 1"]`);
+  assert.equal(nodeMatching(root, describe(save)), save);
 });
