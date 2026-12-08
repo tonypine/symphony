@@ -4,7 +4,8 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
   # spec for.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Infrastructure, TicketEvents}
+  alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
+  alias SymphonyElixir.Infrastructure.{Host, Store}
   alias SymphonyElixir.RemoteRuns.Placement
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
@@ -154,6 +155,114 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     facts = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
     {:ok, _machine} = Infrastructure.report_host(machine.id, %{status: "live", services: %{}, machine: facts, host_vm: applied})
     assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
+  end
+
+  describe "pick_in_order/3 for an Android product's run" do
+    setup do
+      {:ok, manifest} = RepoManifest.parse(android_manifest())
+      %{order: RepoManifest.placement(manifest, :qa)}
+    end
+
+    test "the Windows host VM comes before OrbStack when both offer KVM", %{order: order} do
+      _orbstack = android_host!("orbstack", "linux", "kvm", "orbstack")
+      windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
+      _mac = android_host!("mac", "macos", "hvf", "none")
+
+      assert Placement.pick_in_order(@ticket, order) == {:ok, windows, :linux}
+    end
+
+    test "with the Windows host VM down, OrbStack takes the run", %{order: order} do
+      windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
+      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack")
+      silent!(windows)
+
+      assert Placement.pick_in_order(@ticket, order) == {:ok, orbstack, :linux}
+    end
+
+    test "with KVM nowhere, the macOS host with Hypervisor.framework takes the run", %{order: order} do
+      _no_kvm = android_host!("windows-vm", "linux", nil, "hyperv")
+      mac = android_host!("mac", "macos", "hvf", "none")
+
+      assert Placement.pick_in_order(@ticket, order) == {:ok, mac, :macos}
+    end
+
+    test "with no host taking any entry's kind the run is refused as no_host, as pick/3 refuses it", %{order: order} do
+      assert Placement.pick_in_order(@ticket, order) == {:error, :no_host}
+      assert Placement.pick_in_order(@ticket, [{:linux, %{}}]) == {:error, :no_host}
+    end
+
+    test "entries that share no requirement are refused as no_host, never as a nameless missing", %{order: order} do
+      _no_kvm = android_host!("windows-vm", "linux", nil, "hyperv")
+
+      assert Placement.pick_in_order(@ticket, [{:linux, %{"android-emulator" => "kvm"}}, {:linux, %{"xcode" => "16"}}]) == {:error, :no_host}
+      assert {:error, {:missing, ["android-emulator"]}} = Placement.pick_in_order(@ticket, order)
+    end
+
+    test "with no emulator anywhere the run is held as No host with android-emulator", %{order: order} do
+      _no_kvm = android_host!("windows-vm", "linux", nil, "hyperv")
+      _no_hvf = android_host!("mac", "macos", nil, "none")
+
+      assert {:error, {:missing, missing}} = Placement.pick_in_order(@ticket, order)
+      assert Placement.missing_status(missing) == "No host with android-emulator"
+      # Once both have gone silent, no host takes runs at all.
+      assert Placement.pick_in_order(@ticket, order, now: DateTime.add(DateTime.utc_now(), 600, :second)) == {:error, :no_host}
+    end
+
+    test "the ticket's last host comes first while it still qualifies, even after an earlier entry", %{order: order} do
+      _windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
+      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 2)
+      dispatched!(@ticket, "run-0", orbstack)
+
+      assert Placement.pick_in_order(@ticket, order) == {:ok, orbstack, :linux}
+      assert {:ok, _windows, :linux} = Placement.pick_in_order(@ticket, order, own_sandbox: true)
+    end
+
+    test "a full Windows host VM passes the run to OrbStack; every capable host full is no free slot", %{order: order} do
+      _windows = android_host!("windows-vm", "linux", "kvm", "hyperv", 2, 2)
+      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 1)
+
+      assert Placement.pick_in_order(@ticket, order) == {:ok, orbstack, :linux}
+
+      {:ok, _host} = Infrastructure.report_host(orbstack, android_report("linux", "kvm", "orbstack", 2, 2))
+      assert Placement.pick_in_order(@ticket, order) == {:error, :no_free_slot}
+    end
+
+    test "a run of any other kind keeps its manifest's host kind and needs no emulator" do
+      {:ok, manifest} = RepoManifest.parse(android_manifest())
+      plain = host!("plain", "linux", 2, 0)
+
+      assert RepoManifest.placement(manifest, :implementation) == [{:linux, %{}}]
+      assert Placement.pick_in_order(@ticket, RepoManifest.placement(manifest, :implementation)) == {:ok, plain, :linux}
+    end
+  end
+
+  defp android_manifest do
+    """
+    version: 6
+    status: empty
+    products:
+      - {name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, ui: {target: {app_package: com.example.droid}}}
+    """
+  end
+
+  defp android_host!(name, host_kind, emulator, vm_platform, slots_total \\ 2, slots_used \\ 0) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.1.4"})
+    {:ok, _host} = Infrastructure.report_host(host.id, android_report(host_kind, emulator, vm_platform, slots_total, slots_used))
+    host.id
+  end
+
+  defp android_report(host_kind, emulator, vm_platform, slots_total, slots_used) do
+    capabilities = if emulator, do: %{"android-emulator" => emulator, "node" => "24"}, else: %{"node" => "24"}
+    capacity = %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}
+    %{status: "live", services: %{}, machine: %{vcpu: 8, vm_platform: vm_platform}, capacity: capacity}
+  end
+
+  # The host's agent last reported ten minutes ago: it is down.
+  defp silent!(host_id) do
+    ten_minutes_ago = DateTime.utc_now() |> DateTime.add(-600, :second)
+    silenced = %{last_reported_at: DateTime.to_iso8601(ten_minutes_ago)}
+    {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, silenced, ten_minutes_ago), do: {:ok, host, []} end)
   end
 
   defp host!(name, host_kind, slots_total, slots_used, capabilities \\ %{}) do

@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createDriver, pngSize } from "../lib/driver.mjs";
+import { startedEarly } from "../lib/host.mjs";
+import { SOURCE } from "./source_model.test.mjs";
+
+const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
+const LAYOUT = "/hierarchy[1]/android.widget.FrameLayout[1]/android.widget.LinearLayout[1]";
+const SAVE = `${LAYOUT}/android.widget.Button[1]`;
+const ITEMS = `${LAYOUT}/android.widget.ScrollView[1]`;
+const target = { app_package: "com.tonypine.symphony.qafixture", app_activity: ".HomeActivity" };
+
+function png(width, height) {
+  const bytes = Buffer.alloc(24);
+  bytes.write("\x89PNG\r\n\x1a\n", 0, "latin1");
+  bytes.write("IHDR", 12, "ascii");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+
+// A WebdriverIO session stand-in, recording the UiAutomator2 methods the driver calls.
+function fakeSession(world) {
+  const record = (name) => async (...args) => {
+    world.called.push([name, ...args]);
+    if (world.hang) return new Promise(() => {});
+    return null;
+  };
+  return {
+    getPageSource: async () => (world.hang ? new Promise(() => {}) : world.source),
+    execute: async (method, args) => {
+      world.executed.push([method, args]);
+      if (world.hang) return new Promise(() => {});
+      return world.answers[method]?.(args) ?? null;
+    },
+    findElement: async (_using, path) => ({ [ELEMENT_KEY]: `id:${path}` }),
+    findElements: async () => (world.hang ? new Promise(() => {}) : []),
+    takeScreenshot: async () => png(1080, 2400).toString("base64"),
+    elementClear: record("elementClear"),
+    elementSendKeys: record("elementSendKeys"),
+    performActions: record("performActions"),
+    setOrientation: record("setOrientation"),
+    deleteSession: async () => world.ended.push(true),
+  };
+}
+
+async function fixture() {
+  const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
+  const world = { source: SOURCE, executed: [], called: [], ended: [], sessions: [], shell: [], stopped: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {} };
+  const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
+  const host = {
+    appPid: async () => (world.running ? 4242 : null),
+    forceStop: async (_emulator, appPackage) => {
+      world.stopped.push(appPackage);
+      world.running = false;
+    },
+    startActivity: async (_emulator, appPackage, appActivity) => {
+      world.started.push(`${appPackage}/${appActivity}`);
+      world.running = true;
+    },
+    deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+  };
+  const servers = startedEarly(async () => {
+    world.serversStarted += 1;
+    return { appiumPort: 4723, emulator, stop: () => (world.serversStopped += 1) };
+  });
+  const remote = async (options) => {
+    world.sessions.push(options);
+    world.running = true;
+    return fakeSession(world);
+  };
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200 });
+  return { driver, world, evidenceDirectory };
+}
+
+test("start opens a UiAutomator2 session on the sandbox's emulator, launching the app by package and activity", async () => {
+  const { driver, world } = await fixture();
+
+  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running" });
+
+  assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
+  const { capabilities, hostname, port } = world.sessions[0];
+  assert.deepEqual([hostname, port], ["127.0.0.1", 4723]);
+  assert.equal(capabilities["appium:automationName"], "UiAutomator2");
+  assert.equal(capabilities["appium:udid"], "emulator-5556");
+  assert.equal(capabilities["appium:adbPort"], 41234);
+  assert.equal(capabilities["appium:appPackage"], target.app_package);
+  assert.equal(capabilities["appium:appActivity"], ".HomeActivity");
+  assert.equal(capabilities["appium:settings[allowInvisibleElements]"], true, "an item scrolled out of view is still found");
+  assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
+  assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
+});
+
+test("a target without a package and activity is invalid", async () => {
+  const { driver, world } = await fixture();
+  await assert.rejects(driver.start({ target: { bundle_id: "x" } }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.start({ target: { app_package: "x" } }), (error) => error.code === "invalid_params");
+  assert.deepEqual(world.sessions, []);
+});
+
+test("an element found is clicked by its id; after a view change its handle is stale", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  assert.deepEqual([save.role, save.name, save.test_id], ["button", "Save", "save"]);
+  assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, save.handle);
+  assert.equal((await driver.read({ handle: save.handle })).element.text, "Save");
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
+  await driver.click({ target: { point: { x: 5, y: 6 } }, count: 2 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: doubleClickGesture", { x: 5, y: 6 }]);
+  await driver.click({ target: { handle: save.handle }, button: "right" });
+  assert.deepEqual(world.executed.at(-1), ["mobile: longClickGesture", { elementId: `id:${SAVE}` }]);
+
+  await driver.open({ location: "qa-fixture://other" });
+  assert.deepEqual(world.executed.at(-1), ["mobile: deepLink", { url: "qa-fixture://other", package: target.app_package, waitForLaunch: true }]);
+  await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
+  await assert.rejects(driver.read({ handle: "nonsense" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.find({ test_id: "missing" }), (error) => error.code === "not_found");
+});
+
+test("a handle whose path now holds another element is not_found", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  world.source = world.source.replace(":id/save", ":id/cancel");
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "not_found");
+});
+
+test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
+  const { driver, evidenceDirectory } = await fixture();
+  await driver.start({ target });
+  const look = await driver.look({});
+  assert.deepEqual([look.width, look.height], [1080, 2400]);
+  assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 1080, height: 2400 });
+  assert.equal(look.tree.role, "window");
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  const within = await driver.look({ within: items.handle, depth: 1 });
+  assert.deepEqual([within.tree.role, within.tree.children], ["list", undefined]);
+  assert.throws(() => pngSize(Buffer.from("nope")), (error) => error.code === "adapter_fault");
+});
+
+test("typing replaces a field's text through the element, or types keys into the focused one", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [name] = (await driver.find({ test_id: "name" })).elements;
+  assert.deepEqual([name.role, name.name, name.value], ["textbox", "Name", ""], "an empty field's hint is not its value");
+
+  await driver.type({ target: { handle: name.handle }, text: "Ada", replace: true });
+  assert.deepEqual(world.called.slice(-2), [["elementClear", `id:${LAYOUT}/android.widget.EditText[1]`], ["elementSendKeys", `id:${LAYOUT}/android.widget.EditText[1]`, "Ada"]]);
+
+  await driver.type({ text: "Hi", replace: true });
+  assert.deepEqual(world.executed.slice(-2), [["mobile: pressKey", { keycode: 29, metastate: 0x1000 }], ["mobile: pressKey", { keycode: 67, metastate: 0 }]]);
+  assert.deepEqual(world.called.at(-1)[1][0].actions.map((action) => `${action.type}:${action.value}`), ["keyDown:H", "keyUp:H", "keyDown:i", "keyUp:i"]);
+
+  await driver.key({ key: "Tab" });
+  assert.deepEqual(world.executed.at(-1), ["mobile: pressKey", { keycode: 61, metastate: 0 }]);
+});
+
+test("scrolling swipes the area by the distance asked, and reveal scrolls until the element shows", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  await driver.scroll({ target: { handle: items.handle }, y: 200 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630 }]);
+  await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1 }]);
+
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  assert.ok(!last.states.includes("visible"));
+  let scrolls = 0;
+  world.answers["mobile: scrollGesture"] = () => {
+    scrolls += 1;
+    if (scrolls === 2) world.source = world.source.replace('bounds="[0,0][0,0]" displayed="false"', 'bounds="[42,900][1038,1026]" displayed="true"');
+    return scrolls < 2;
+  };
+  await driver.scroll({ reveal: last.handle });
+  assert.equal(scrolls, 2);
+  assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
+});
+
+test("an element outside any scroll area that does not show cannot be revealed", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.source = world.source.replace(/(resource-id="[^"]*:id\/save"[^>]*?)displayed="true"/, '$1displayed="false"');
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await assert.rejects(driver.scroll({ reveal: save.handle }), (error) => error.code === "not_found");
+});
+
+test("drag swipes between two elements' centres, holding first when asked", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  const [status] = (await driver.find({ test_id: "status" })).elements;
+  await driver.drag({ from: { handle: save.handle }, to: { handle: status.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: dragGesture", { startX: 171, startY: 105, endX: 540, endY: 322 }]);
+  await driver.drag({ from: { point: { x: 1, y: 2 } }, to: { point: { x: 3, y: 4 } }, hold_ms: 200 });
+  const [{ actions }] = world.called.at(-1)[1];
+  assert.deepEqual(actions.map((action) => action.type), ["pointerMove", "pointerDown", "pause", "pointerMove", "pointerUp"]);
+  assert.equal(actions[2].duration, 200);
+});
+
+test("a context menu is a long press; its entries come back as menu items", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  const { items } = await driver.context_menu({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: longClickGesture", { elementId: `id:${SAVE}` }]);
+  assert.deepEqual(items.map((item) => [item.role, item.text]), [["menuitem", "Copy"]]);
+});
+
+test("device rotates, scales the font and turns dark mode on the emulator, and replaces the view", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  assert.deepEqual(await driver.device({ rotation: "landscape", font_scale: 1.3, appearance: "dark" }), {});
+  assert.deepEqual(world.called.at(-1), ["setOrientation", "LANDSCAPE"]);
+  assert.deepEqual(world.shell.slice(-2), ["settings put system font_scale 1.3", "cmd uimode night yes"]);
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+});
+
+test("relaunch stops the app and starts its activity again", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  assert.deepEqual(await driver.relaunch({}), { state: "running" });
+  assert.deepEqual(world.started, ["com.tonypine.symphony.qafixture/.HomeActivity"]);
+});
+
+test("status and stop go by the app's process, and answer while a call hangs", async () => {
+  const { driver, world } = await fixture();
+  assert.deepEqual(await driver.status({}), { state: "stopped" });
+  await driver.start({ target });
+  assert.deepEqual(await driver.status({}), { state: "running" });
+
+  world.hang = true;
+  await assert.rejects(driver.look({}), (error) => error.code === "timeout");
+  assert.equal((await driver.status({})).state, "not_responding");
+
+  world.running = false;
+  assert.equal((await driver.status({})).state, "crashed");
+  await assert.rejects(driver.find({ test_id: "save" }), (error) => error.code === "app_crashed");
+
+  world.hang = false;
+  assert.deepEqual(await driver.stop({}), { state: "stopped" });
+  assert.equal(world.ended.length, 1);
+  await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
+});
+
+test("an app that does not start, or a session Appium refuses, is reported as such", async () => {
+  const appPid = async () => null;
+  const refused = createDriver({
+    servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
+    remote: async () => {
+      throw new Error("Could not find a connected Android device");
+    },
+    evidenceDirectory: tmpdir(),
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+  });
+  await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
+
+  const silent = createDriver({
+    servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
+    remote: async () => ({ deleteSession: async () => {} }),
+    evidenceDirectory: tmpdir(),
+    host: { appPid, forceStop: async () => {}, deviceShell: async () => {} },
+  });
+  await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
+});
+
+test("close ends the app and the session and stops Appium, leaving the emulator warm", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  await driver.close();
+  assert.deepEqual([world.ended.length, world.serversStopped], [1, 1]);
+});

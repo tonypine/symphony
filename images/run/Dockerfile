@@ -2,7 +2,9 @@
 #
 # The run image: the container a Linux host runs a remote run in (the host agent's Docker driver,
 # `host_agent/internal/sandbox/docker`). Debian slim with git, mise, Node and pnpm, Claude Code and
-# the runner release, `symphony_runner` on the PATH, and the libraries headless Chromium needs. One image per runner tree, tagged
+# the runner release, `symphony_runner` on the PATH, the libraries headless Chromium needs, and the
+# Android SDK's emulator with one system image of the image's own architecture, for QA's Android
+# UI adapter (adapters/android-appium). One image per runner tree, tagged
 # ghcr.io/tonypine/symphony-run:<tree> (`SymphonyElixir.BuildInfo.run_image/0`) by the release
 # workflow. A repository's own runtimes come from its manifest through mise at prepare.
 #
@@ -21,12 +23,16 @@ ARG MISE_SHA256_ARM64=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c6
 ARG NODE_VERSION=24
 ARG PNPM_VERSION=12.26.0
 ARG CLAUDE_CODE_VERSION=2.1.337
+ARG ANDROID_CMDLINE_TOOLS_VERSION=11076708
+ARG ANDROID_CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+ARG ANDROID_API=35
 
 ENV LANG=C.UTF-8 \
     MISE_DATA_DIR=/opt/mise \
     MISE_CONFIG_DIR=/opt/mise/config \
     MISE_GLOBAL_CONFIG_FILE=/opt/mise/config/config.toml \
-    PATH=/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    ANDROID_HOME=/opt/android-sdk \
+    PATH=/opt/mise/shims:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # ERTS's libraries (OpenSSL, ncurses, the C++ runtime), git and what mise unpacks runtimes with.
 RUN apt-get update \
@@ -42,6 +48,45 @@ RUN apt-get update \
       libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libpango-1.0-0 libcairo2 \
       libatspi2.0-0 libx11-6 libxcb1 libxext6 fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
+
+# The Android emulator, adb and one system image, for the Android adapter, which boots the
+# emulator in the sandbox on the host's /dev/kvm (the Docker driver passes it in when the sandbox's
+# user can open it) and finds the SDK from adb on the PATH. The JRE is UiAutomator2's (it signs its
+# server's packages) and sdkmanager's. The emulator runs headless (-no-window), on swiftshader.
+# amd64 gets the x86_64 image and fails the build without an installed emulator. On arm64,
+# sdkmanager's linux-aarch64 emulator is not verified: the layer stays only when the install put an
+# emulator and adb in place (the installed paths are checked, not sdkmanager's list), and is removed
+# otherwise, never failing the image. The agent offers android-emulator only on amd64 (docker.ImageArchesWithEmulator), so an
+# arm64 host (OrbStack) falls through to the next place in an Android run's order.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      openjdk-17-jre-headless libpulse0 libgl1 libegl1 libxcursor1 libxi6 libxtst6 libxkbfile1 \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) abi=x86_64 ;; \
+      arm64) abi=arm64-v8a ;; \
+      *) echo "no Android system image for $TARGETARCH: the image has no emulator" >&2; exit 0 ;; \
+    esac; \
+    curl -fsSL -o /tmp/cmdline-tools.zip \
+      "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_VERSION}_latest.zip"; \
+    echo "$ANDROID_CMDLINE_TOOLS_SHA256  /tmp/cmdline-tools.zip" | sha256sum -c -; \
+    mkdir -p "$ANDROID_HOME/cmdline-tools"; \
+    unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"; \
+    mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"; \
+    rm /tmp/cmdline-tools.zip; \
+    sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; \
+    yes | "$sdkmanager" --licenses > /dev/null; \
+    if "$sdkmanager" --install platform-tools emulator "system-images;android-${ANDROID_API};google_apis;${abi}" > /dev/null \
+      && test -x "$ANDROID_HOME/emulator/emulator" && test -x "$ANDROID_HOME/platform-tools/adb"; then \
+      rm -rf "$ANDROID_HOME/cmdline-tools" /root/.android; \
+    elif [ "$TARGETARCH" = amd64 ]; then \
+      echo "sdkmanager installed no emulator for linux-x86_64" >&2; exit 1; \
+    else \
+      echo "sdkmanager installed no emulator for linux-$TARGETARCH: the image has no Android emulator" >&2; \
+      rm -rf "$ANDROID_HOME" /root/.android; \
+    fi
 
 RUN set -eu; \
     case "$TARGETARCH" in \

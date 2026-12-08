@@ -35,6 +35,7 @@ jobs:
     outputs:
       web-playwright: ${{ steps.adapters.outputs.web-playwright }}
       macos-appium: ${{ steps.adapters.outputs.macos-appium }}
+      android-appium: ${{ steps.adapters.outputs.android-appium }}
 
     steps:
       - name: Checkout
@@ -51,6 +52,7 @@ jobs:
           if [ "$ALL" = "true" ]; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
+            echo "android-appium=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
@@ -66,6 +68,11 @@ jobs:
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq "$shared|^adapters/android-appium/|^test/ui_adapters/fixtures/android/" changed.txt; then
+            echo "android-appium=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "android-appium=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
   web-playwright:
@@ -210,6 +217,77 @@ jobs:
         timeout-minutes: 40
         run: mix ui_adapters.conformance macos-appium
 
+  # The Android adapter drives the fixture app on an emulator, on a hosted runner with KVM (a udev
+  # rule opens /dev/kvm to the runner's user), as a Linux host's sandbox does. The SDK's emulator,
+  # one x86_64 system image and the build tools come from the runner's own SDK through sdkmanager;
+  # the fixture app is built without Gradle (test/ui_adapters/fixtures/android/build.sh). The
+  # emulator is booted and the app installed before the suite (bin/emulator.mjs), so the first
+  # `start` answers within the suite's 30 s; the adapter finds the emulator warm.
+  android-appium:
+    name: "ui adapters (android: appium)"
+    needs: changes
+    if: ${{ needs.changes.outputs.android-appium == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Open KVM to the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: true
+
+      - name: Install Node
+        run: mise install node@22
+
+      # The SDK the adapter finds from adb on PATH, as the run image lays it out.
+      - name: Install the emulator and a system image
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install platform-tools emulator "system-images;android-35;google_apis;x86_64" \
+            "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+      - name: Install the adapter
+        working-directory: adapters/android-appium
+        run: |
+          mise exec node@22 -- npm ci --no-audit --no-fund
+          mise exec node@22 -- npm run prepare-artifact
+
+      - name: Test the adapter's own modules
+        working-directory: adapters/android-appium
+        run: mise exec node@22 -- npm test
+
+      - name: Build the fixture app
+        run: sh test/ui_adapters/fixtures/android/build.sh "$RUNNER_TEMP/qa-fixture"
+
+      - name: Boot the emulator and install the fixture app
+        working-directory: adapters/android-appium
+        run: |
+          mise exec node@22 -- node bin/emulator.mjs boot
+          mise exec node@22 -- node bin/emulator.mjs install "$RUNNER_TEMP/qa-fixture/qa-fixture.apk"
+
+      - name: Install dependencies
+        run: time mix deps.get
+
+      - name: Run the conformance suite
+        timeout-minutes: 30
+        run: mise exec node@22 -- mix ui_adapters.conformance android-appium
+
   # The required check. It passes when no adapter job was needed or every one passed, and fails
   # when choosing the adapters or an adapter job failed. It does not run when the run is cancelled
   # (a newer push supersedes it), so the superseded head's check reads cancelled, not failed.
@@ -221,6 +299,7 @@ jobs:
       - changes
       - web-playwright
       - macos-appium
+      - android-appium
     if: ${{ !cancelled() }}
 
     steps:
@@ -229,12 +308,14 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           WEB_PLAYWRIGHT_RESULT: ${{ needs.web-playwright.result }}
           MACOS_APPIUM_RESULT: ${{ needs.macos-appium.result }}
+          ANDROID_APPIUM_RESULT: ${{ needs.android-appium.result }}
         run: |
           echo "changes: $CHANGES_RESULT"
           echo "web: playwright: $WEB_PLAYWRIGHT_RESULT"
           echo "macos: appium: $MACOS_APPIUM_RESULT"
+          echo "android: appium: $ANDROID_APPIUM_RESULT"
           [ "$CHANGES_RESULT" = "success" ] || exit 1
-          for result in "$WEB_PLAYWRIGHT_RESULT" "$MACOS_APPIUM_RESULT"; do
+          for result in "$WEB_PLAYWRIGHT_RESULT" "$MACOS_APPIUM_RESULT" "$ANDROID_APPIUM_RESULT"; do
             case "$result" in
               success | skipped) ;;
               *) exit 1 ;;

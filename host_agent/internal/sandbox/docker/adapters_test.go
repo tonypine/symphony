@@ -2,11 +2,14 @@ package docker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +196,72 @@ func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "UI_EVIDENCE_DIR="+evidence+"\n") {
 		t.Fatalf("environment %s", data)
+	}
+}
+
+func TestALinuxHostWithKVMOffersTheEmulatorAndGivesItsSandboxesTheDevice(t *testing.T) {
+	f := setup(t)
+	f.driver.KVMDevice = filepath.Join(t.TempDir(), "kvm")
+	if got := f.driver.Capabilities(); got["android-emulator"] != "" {
+		t.Fatalf("a host without KVM offers %v", got)
+	}
+	if err := os.WriteFile(f.driver.KVMDevice, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(f.driver.KVMDevice, 0o660)
+	f.driver.Arch = "amd64"
+	if got := f.driver.Capabilities(); got["android-emulator"] != "kvm" || got["node"] != CapabilityNode {
+		t.Fatalf("capabilities %v", got)
+	}
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	create := f.linesStarting(t, "create ")[0]
+	want := fmt.Sprintf("--device %s --group-add %d ", f.driver.KVMDevice, os.Getgid())
+	if !strings.Contains(create, want) {
+		t.Fatalf("create lacks %q: %s", want, create)
+	}
+}
+
+func TestKVMIsOfferedOnlyWhenTheSandboxsUserCanOpenItAndTheImageHasTheEmulator(t *testing.T) {
+	f := setup(t)
+	var logged bytes.Buffer
+	f.driver.Log = log.New(&logged, "", 0)
+	f.driver.Arch = "amd64"
+	f.driver.KVMDevice = filepath.Join(t.TempDir(), "kvm")
+	if err := os.WriteFile(f.driver.KVMDevice, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 0600 root: the agent opens it, the image's runner would not.
+	for range 2 {
+		if got := f.driver.Capabilities()["android-emulator"]; got != "" {
+			t.Fatalf("a 0600 device offers %q", got)
+		}
+	}
+	if args := f.driver.kvmArgs(); args != nil {
+		t.Fatalf("a sandbox was given an unusable device: %v", args)
+	}
+	want := "android-emulator not offered: " + f.driver.KVMDevice + " is 0600, which the sandbox's user cannot open (make it group or world read-write)\n"
+	if logged.String() != want {
+		t.Fatalf("logged %q, want it once: %q", logged.String(), want)
+	}
+
+	_ = os.Chmod(f.driver.KVMDevice, 0o666)
+	if got := f.driver.Capabilities()["android-emulator"]; got != "kvm" {
+		t.Fatalf("a world read-write device offers %q", got)
+	}
+
+	// An arm64 host's run image may carry no emulator: the host falls through to the next entry.
+	f.driver.Arch = "arm64"
+	if got := f.driver.Capabilities()["android-emulator"]; got != "" {
+		t.Fatalf("an arm64 host offers %q", got)
+	}
+	if !strings.HasSuffix(logged.String(), "android-emulator not offered: the arm64 run image carries no Android emulator\n") {
+		t.Fatalf("logged %q", logged.String())
+	}
+	f.driver.Arch = ""
+	if got := f.driver.Capabilities()["android-emulator"]; (got == "kvm") != ImageArchesWithEmulator[runtime.GOARCH] {
+		t.Fatalf("the host's own architecture %s offers %q", runtime.GOARCH, got)
 	}
 }

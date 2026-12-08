@@ -82,6 +82,7 @@ defmodule SymphonyElixir.Infrastructure do
   ]
   @report_statuses ~w(live applying failed)
   @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb disk_free_gb)
+  @vm_platforms ~w(hyperv orbstack none)
   # The kinds of runs a host's agent takes (`capacity.host_kind`), as a repository manifest names them.
   @host_kinds ~w(linux macos)
 
@@ -286,7 +287,7 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
-  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}), the
+  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
   run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, and
   the `capabilities` it offers runs, such as `node` with its version), the
   `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
@@ -1074,9 +1075,17 @@ defmodule SymphonyElixir.Infrastructure do
   defp settled(%{status: "failed", error: error}, _revision_id), do: %{status: "failed", cause: error}
   defp settled(%{status: "applying"}, _revision_id), do: %{status: "applying"}
 
+  # The machine's figures, and the platform its machine runs it on (`vm_platform`: Hyper-V, OrbStack
+  # or none), which places the runs that need one (`SymphonyElixir.RemoteRuns.Placement`).
   defp machine_figures(machine) do
-    for {field, value} <- machine, to_string(field) in @machine_fields, is_number(value), into: %{} do
-      {to_string(field), value}
+    figures =
+      for {field, value} <- machine, to_string(field) in @machine_fields, is_number(value), into: %{} do
+        {to_string(field), value}
+      end
+
+    case attr(machine, :vm_platform) do
+      platform when platform in @vm_platforms -> Map.put(figures, "vm_platform", platform)
+      _unknown -> figures
     end
   end
 

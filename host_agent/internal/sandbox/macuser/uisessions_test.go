@@ -23,19 +23,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 const adapterTree = "0123456789abcdef0123456789abcdef01234567"
 
-// cachedAdapter puts an adapter in the host's cache, as a fetch would have.
+// cachedAdapter puts the desktop adapter in the host's cache, as a fetch would have.
 func cachedAdapter(t *testing.T, f *fixture) string {
 	t.Helper()
-	folder := filepath.Join(f.driver.AdapterRoot, "macos-appium-"+adapterTree)
+	return cachedAdapterNamed(t, f, "macos-appium", `{"requires":{"desktop":"symphony-desktop","node":"22"}}`)
+}
+
+// cachedAdapterNamed puts an adapter with its capabilities.json in the host's cache.
+func cachedAdapterNamed(t *testing.T, f *fixture, adapter, capabilities string) string {
+	t.Helper()
+	folder := filepath.Join(f.driver.AdapterRoot, adapter+"-"+adapterTree)
 	if err := os.MkdirAll(filepath.Join(folder, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(folder, "bin", "adapter"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "capabilities.json"), []byte(capabilities), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return folder
@@ -161,6 +171,248 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	}
 }
 
+func TestAnAndroidUISessionRunsTheSameAdapterArtifactAsTheSandboxUserOffTheDesktop(t *testing.T) {
+	f := newFixture(t)
+	// The artifact a Linux host pulls too: ghcr.io/tonypine/symphony-ui-adapter-android-appium:<tree>.
+	server := adapterRegistryServing(t, "android-appium", layer(t,
+		entry{name: "adapter/bin/adapter", kind: tar.TypeReg, body: "#!/bin/sh\n"},
+		entry{name: "adapter/capabilities.json", kind: tar.TypeReg, body: `{"requires":{"android-emulator":true,"node":"22"}}`},
+	), "darwin/arm64")
+	f.driver.AdapterRegistry = server.URL
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	// Anyone else at the desktop: an adapter that needs none still runs.
+	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
+	f.driver.AndroidSDK = "/opt/symphony/android-sdk"
+
+	connection, reader, status, _ := openSession(t, f, `{"adapter":"android-appium","tree":"`+adapterTree+`","pass_id":"qa-1"}`)
+	if status != "HTTP/1.1 101 Switching Protocols" {
+		body, _ := io.ReadAll(reader)
+		t.Fatalf("%s %s", status, body)
+	}
+	fmt.Fprint(connection, `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n")
+	if line, err := reader.ReadString('\n'); err != nil || line != `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n" {
+		t.Fatalf("%q %v", line, err)
+	}
+
+	folder := filepath.Join(f.driver.AdapterRoot, "android-appium-"+adapterTree)
+	want := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + filepath.Join(folder, "bin", "adapter")
+	if !contains(f.argv(t), want) || count(f.argv(t), "sandbox-exec") != 0 {
+		t.Fatalf("argv %v\nwant %s", f.argv(t), want)
+	}
+	evidence := filepath.Join(f.driver.EvidenceRoot, ticket, "qa-1")
+	if !contains(f.argv(t), "chown -h 501:501 "+evidence) {
+		t.Fatalf("argv %v", f.argv(t))
+	}
+	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
+	home := filepath.Join(f.driver.HomeRoot, user)
+	for _, want := range []string{
+		"HOME=" + home,
+		"TMPDIR=" + filepath.Join(home, ".tmp"),
+		"PATH=/opt/symphony/android-sdk/platform-tools:/opt/symphony/android-sdk/emulator:" + searchPath,
+		"UI_EVIDENCE_DIR=" + evidence,
+	} {
+		if !strings.Contains(string(env), want+"\n") {
+			t.Fatalf("env lacks %s:\n%s", want, env)
+		}
+	}
+	if strings.Contains(string(env), "PROXY") {
+		t.Fatalf("the adapter got the sandbox's proxy:\n%s", env)
+	}
+	if !marked(f, ticket) {
+		t.Fatal("the live session's sandbox is not marked")
+	}
+	// The relay ends with the connection: the session's emulator stops and the mark goes.
+	connection.Close()
+	for deadline := time.Now().Add(10 * time.Second); marked(f, ticket); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the mark outlived the relay")
+		}
+	}
+	if !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("argv %v", f.argv(t))
+	}
+}
+
+func TestAnAdapterWithoutCapabilitiesIsNeverLaunched(t *testing.T) {
+	f := newFixture(t)
+	launcher := sessionLauncher{driver: f.driver, ticket: ticket}
+	folder := cachedAdapterNamed(t, f, "android-appium", `not json`)
+	request := uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, ticket, "p")}
+	if _, err := launcher.Launch(context.Background(), folder, request); err == nil || !strings.Contains(err.Error(), "capabilities.json") {
+		t.Fatalf("an adapter with broken capabilities: %v", err)
+	}
+	_ = os.Remove(filepath.Join(folder, "capabilities.json"))
+	if _, err := launcher.Launch(context.Background(), folder, request); err == nil || !strings.Contains(err.Error(), "capabilities.json") {
+		t.Fatalf("an adapter without capabilities: %v", err)
+	}
+	if _, err := launcher.Launch(context.Background(), "/usr/bin", request); err == nil {
+		t.Fatal("an adapter outside the cache was launched")
+	}
+	folder = cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	if _, err := launcher.Launch(context.Background(), folder, request); err == nil || !strings.Contains(err.Error(), "has no user") {
+		t.Fatalf("a sandbox without its user: %v", err)
+	}
+}
+
+func TestAMacWithHypervisorFrameworkAndTheSDKOffersTheAndroidEmulator(t *testing.T) {
+	f := newFixture(t)
+	emulator := filepath.Join(t.TempDir(), "emulator")
+	_ = os.WriteFile(emulator, nil, 0o755)
+	f.driver.Android = capacity.AndroidEmulatorProbe{HypervisorSupport: func() (string, error) { return "1\n", nil }, Emulator: emulator}
+
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q", got)
+	}
+	if probe := androidEmulatorProbe("/nonexistent/sdk"); probe.Emulator != "/nonexistent/sdk/emulator/emulator" || probe.Offer("macos") != "" {
+		t.Fatalf("the default probe offers %q for %s", probe.Offer("macos"), probe.Emulator)
+	}
+}
+
+// androidFixture is a fixture whose Mac offers the Android emulator, with ticket's sandbox created
+// and another ticket's user there too.
+func androidFixture(t *testing.T) (*fixture, string) {
+	t.Helper()
+	f := newFixture(t)
+	emulator := filepath.Join(t.TempDir(), "emulator")
+	_ = os.WriteFile(emulator, nil, 0o755)
+	f.driver.Android = capacity.AndroidEmulatorProbe{HypervisorSupport: func() (string, error) { return "1\n", nil }, Emulator: emulator}
+	f.driver.AndroidSDK = "/opt/symphony/android-sdk"
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	other := "formbricks-SY-2"
+	_ = os.MkdirAll(f.driver.stateDir(other), 0o700)
+	_ = os.WriteFile(filepath.Join(f.state, "users", userName(other)), []byte("504\n"), 0o644)
+	return f, other
+}
+
+func launchAndroid(f *fixture, owner string) (uisession.Process, error) {
+	launcher := sessionLauncher{driver: f.driver, ticket: owner}
+	folder := filepath.Join(f.driver.AdapterRoot, "android-appium-"+adapterTree)
+	request := uisession.Request{PassID: "p", EvidenceDir: filepath.Join(f.driver.EvidenceRoot, owner, "p")}
+	return launcher.Launch(context.Background(), folder, request)
+}
+
+func marked(f *fixture, owner string) bool {
+	_, err := os.Stat(filepath.Join(f.driver.stateDir(owner), androidMarker))
+	return err == nil
+}
+
+const emulatorKill = "pkill -KILL -U 501 -f /opt/symphony/android-sdk/emulator/"
+
+func TestAMacRunsOneAndroidSessionAtATimeAndReleasesItOnClose(t *testing.T) {
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true,"node":"22"}}`)
+
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !marked(f, ticket) {
+		t.Fatal("the live session's sandbox is not marked")
+	}
+	if got, offered := f.driver.Capabilities()["android-emulator"]; offered {
+		t.Fatalf("android-emulator %q offered while a session holds the emulator", got)
+	}
+	// Another ticket's session never starts while this one lives: its emulator would share the loopback.
+	if _, err := launchAndroid(f, other); err == nil || !strings.Contains(err.Error(), "sandbox "+ticket+" holds this Mac's emulator") {
+		t.Fatalf("a second ticket's Android session: %v", err)
+	}
+	if marked(f, other) {
+		t.Fatal("the refused sandbox was marked")
+	}
+	f.resetArgv()
+
+	if err := process.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if marked(f, ticket) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after close: marked %v, argv %v", marked(f, ticket), f.argv(t))
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the session closed", got)
+	}
+	// The same ticket's next run qualifies, and so does another ticket's.
+	process, err = launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatalf("the same ticket's next session: %v", err)
+	}
+	_ = process.Stop()
+	process, err = launchAndroid(f, other)
+	if err != nil {
+		t.Fatalf("another ticket after the first closed: %v", err)
+	}
+	_ = process.Stop()
+}
+
+func TestAnAndroidSessionWhoseAdapterExitsReleasesTheEmulator(t *testing.T) {
+	f, _ := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	_ = os.WriteFile(filepath.Join(f.state, "adapter-exits"), nil, 0o644)
+
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Wait(); err == nil {
+		t.Fatal("the adapter did not exit with an error")
+	}
+	if marked(f, ticket) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after the adapter exited: marked %v, argv %v", marked(f, ticket), f.argv(t))
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the adapter exited", got)
+	}
+}
+
+func TestAFailedAndroidLaunchLeavesNoMark(t *testing.T) {
+	f, _ := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	f.driver.Tools.Launchctl = filepath.Join(t.TempDir(), "no-launchctl")
+
+	if _, err := launchAndroid(f, ticket); err == nil {
+		t.Fatal("the launch succeeded without launchctl")
+	}
+	if marked(f, ticket) || f.driver.androidSessions[ticket] != 0 {
+		t.Fatal("a failed launch holds the emulator")
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after a failed launch", got)
+	}
+}
+
+func TestTheAgentsStartSweepsMarksNoLiveSessionHolds(t *testing.T) {
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	// A previous agent's mark (no session lives after a restart), and one a Remove left behind
+	// after its user was deleted.
+	_ = os.WriteFile(f.driver.androidMark(ticket), nil, 0o600)
+	_ = os.WriteFile(f.driver.androidMark(other), nil, 0o600)
+	_ = os.Remove(filepath.Join(f.state, "users", userName(other)))
+	f.resetArgv()
+
+	f.driver.SweepAndroidMarks(context.Background())
+	if marked(f, ticket) || marked(f, other) || !contains(f.argv(t), emulatorKill) {
+		t.Fatalf("after the sweep: marked %v %v, argv %v", marked(f, ticket), marked(f, other), f.argv(t))
+	}
+	if got := f.driver.Capabilities()["android-emulator"]; got != "hvf" {
+		t.Fatalf("android-emulator %q after the sweep", got)
+	}
+
+	// A live session's mark stays.
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Stop()
+	f.driver.SweepAndroidMarks(context.Background())
+	if !marked(f, ticket) {
+		t.Fatal("the sweep cleared a live session's mark")
+	}
+}
+
 func TestADesktopUISessionIsRefusedWhileTheDesktopIsNotSymphonyDesktops(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
@@ -225,9 +477,15 @@ func TestAMacHostOffersItsXcodeDesktopUserNodeAndRecordedGrants(t *testing.T) {
 	}
 }
 
-// registry serves one adapter's artifact the way ghcr.io does: a token, an index naming a darwin/arm64
-// image, its manifest and its layer.
+// registry serves the macOS adapter's artifact the way ghcr.io does: a token, an index naming a
+// darwin/arm64 image, its manifest and its layer.
 func registry(t *testing.T, layer []byte, platform string) *httptest.Server {
+	t.Helper()
+	return adapterRegistryServing(t, "macos-appium", layer, platform)
+}
+
+// adapterRegistryServing serves one adapter's artifact the way ghcr.io does.
+func adapterRegistryServing(t *testing.T, adapter string, layer []byte, platform string) *httptest.Server {
 	t.Helper()
 	sum := sha256.Sum256(layer)
 	layerDigest := "sha256:" + hex.EncodeToString(sum[:])
@@ -240,11 +498,11 @@ func registry(t *testing.T, layer []byte, platform string) *httptest.Server {
 		"mediaType": "application/vnd.oci.image.index.v1+json",
 		"manifests": []map[string]any{{"digest": "sha256:darwin", "platform": map[string]string{"os": system, "architecture": architecture}}},
 	})
-	repository := "/v2/tonypine/symphony-ui-adapter-macos-appium/"
+	repository := "/v2/tonypine/symphony-ui-adapter-" + adapter + "/"
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		authorized := request.Header.Get("Authorization") == "Bearer anonymous"
 		switch {
-		case request.URL.Path == "/token" && request.URL.Query().Get("scope") == "repository:tonypine/symphony-ui-adapter-macos-appium:pull":
+		case request.URL.Path == "/token" && request.URL.Query().Get("scope") == "repository:tonypine/symphony-ui-adapter-"+adapter+":pull":
 			_, _ = writer.Write([]byte(`{"token":"anonymous"}`))
 		case authorized && request.URL.Path == repository+"manifests/"+adapterTree:
 			_, _ = writer.Write(index)

@@ -23,7 +23,9 @@ func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
 func sandboxes(proxy *egress.Proxy, logger *log.Logger) sandbox.Driver {
 	switch runtime.GOOS {
 	case "linux":
-		return docker.New(proxy)
+		driver := docker.New(proxy)
+		driver.Log = logger
+		return driver
 	case "darwin":
 		executable, err := os.Executable()
 		if err != nil {
@@ -36,10 +38,12 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger) sandbox.Driver {
 			logger.Printf("the desktop lock file: %v", err)
 		}
 		driver := macuser.New(proxy, jobs, executable, logger)
-		// Startup is a trigger: a home a desktop job had open when the agent stopped is closed now.
+		// Startup is a trigger: a home a desktop job had open when the agent stopped is closed now,
+		// and an Android mark no session holds (none lives yet) is cleared before the first report.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		driver.CloseHomes(ctx)
+		driver.SweepAndroidMarks(ctx)
 		return driver
 	}
 	return nil

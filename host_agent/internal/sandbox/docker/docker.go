@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -49,8 +50,16 @@ type Driver struct {
 	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
 	// /opt/symphony/adapters in every sandbox (adapters.go).
 	AdapterRoot string
+	// KVMDevice is the host's KVM device: when it opens, every sandbox is given it, for the run
+	// image's Android emulator (adapters.go, Capabilities).
+	KVMDevice string
+	// Arch is the host's architecture, which picks its run image (runtime.GOARCH when empty).
+	Arch string
+	// Log gets why the host offers no Android emulator (kvmOffer), when that changes.
+	Log *log.Logger
 
 	agentMu        sync.Mutex
+	androidReason  string
 	agentServers   map[string]*uisession.Server
 	adapterFetcher *adapterFetcher
 }
@@ -74,6 +83,7 @@ func New(proxy *egress.Proxy) *Driver {
 		Runner:      "symphony_runner",
 		Firewall:    "iptables",
 		AdapterRoot: "/var/cache/symphony-adapters",
+		KVMDevice:   "/dev/kvm",
 	}
 }
 
@@ -249,6 +259,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		return err
 	}
 	args = append(args, "--mount", "type=bind,src="+d.AdapterRoot+",dst="+adaptersDir+",readonly")
+	args = append(args, d.kvmArgs()...)
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
 		cache := filepath.Join(d.CacheRoot, hash)

@@ -136,6 +136,32 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("version: 5\nstatus: mapped\nproducts: []\n")
     end
 
+    test "an Android product's QA run goes to KVM on the Windows host VM, then OrbStack, then a Mac's Hypervisor.framework" do
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, ui: {target: {app_package: com.example.droid}}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([@web <> "}", android]))
+
+      assert RepoManifest.placement(manifest, :qa) == [
+               {:linux, %{"android-emulator" => "kvm", "vm_platform" => "hyperv"}},
+               {:linux, %{"android-emulator" => "kvm", "vm_platform" => "orbstack"}},
+               {:macos, %{"android-emulator" => "hvf"}}
+             ]
+
+      assert RepoManifest.placement(manifest, :implementation) == [{:linux, %{}}]
+    end
+
+    test "an Android product whose end-to-end suite needs the emulator places its coding runs in the emulator order too" do
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, e2e: {tool: maestro, run: maestro test flows, needs: [emulator]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([android]))
+
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = RepoManifest.placement(manifest, :implementation)
+      assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
+    end
+
+    test "a manifest with no Android product keeps its host kind for every run, QA included" do
+      assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> "}"]))
+      assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]
+    end
+
     test "app_order puts what a product's app needs first, and refuses a cycle" do
       server = "{name: Server, kind: backend, roles: [api], path: server, source: mix.exs, app: {start: {run: start.sh, source: start.sh}, ready: 'http://localhost:4000/'}}"
       stub = "{name: Stub, kind: backend, roles: [api], path: stub, source: s.go, app: {needs: [Server]}}"
