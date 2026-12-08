@@ -34,7 +34,8 @@ smoke: build
 # for the macOS hosts (Apple silicon), and for Windows machines (amd64, a GUI-subsystem .exe: the service
 # and its tray icon), into host_agent/dist/symphony-agent-<os>-<arch>: what
 # GET /agent/binary/:arch serves from a checkout, and what `make release` puts in the release's
-# priv/host_agent/.
+# priv/host_agent/. The Windows installer the /join page serves is built beside them
+# (scripts/build-agent-installer.sh).
 HOST_AGENT_ARCHES := amd64 arm64
 HOST_AGENT_DARWIN_ARCHES := arm64
 HOST_AGENT_VERSION ?= $(or $(SYMPHONY_BUILD_NUMBER),dev)
@@ -53,6 +54,7 @@ host-agent:
 	cd host_agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
 		-ldflags "-s -w -H windowsgui -X main.version=$(HOST_AGENT_VERSION)" \
 		-o dist/symphony-agent-windows-amd64.exe ./cmd/symphony-agent
+	scripts/build-agent-installer.sh
 
 host-agent-test:
 	cd host_agent && test -z "$$(gofmt -l .)" && go vet ./... && go test -race ./...
@@ -64,7 +66,7 @@ RELEASE_DIR := _build/prod/rel/symphony
 
 release: host-agent
 	mkdir -p priv/host_agent
-	cp host_agent/dist/symphony-agent-linux-* host_agent/dist/symphony-agent-darwin-* host_agent/dist/symphony-agent-windows-* priv/host_agent/
+	cp host_agent/dist/symphony-agent-linux-* host_agent/dist/symphony-agent-darwin-* host_agent/dist/symphony-agent-windows-* host_agent/dist/symphony-agent-installer-* priv/host_agent/
 	MIX_ENV=prod $(MIX) deps.get --only prod
 	MIX_ENV=prod $(MIX) release symphony --overwrite
 	@echo "Release: $(CURDIR)/$(RELEASE_DIR)"

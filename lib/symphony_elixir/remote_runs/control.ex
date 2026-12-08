@@ -28,7 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   require Logger
 
   alias SymphonyElixir.Conductor.Steer
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
 
   @typedoc "An answer as a run receives it."
@@ -113,12 +113,14 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   @doc """
   Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
   yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked,
-  and its runs' pending steers, are then sent down it.
+  and its runs' pending steers, are then sent down it, and a machine's settings change sent and not
+  settled (`HostVm.resend_settings/1`).
   """
   @spec connect(String.t(), integer() | nil) :: {:ok, [CommandStream.command()]}
   def connect(host_id, last_event_id) when is_binary(host_id) do
     {:ok, commands} = CommandStream.connect(host_id, last_event_id)
     send_undelivered_answers(host_id)
+    HostVm.resend_settings(host_id)
     {:ok, commands}
   end
 
@@ -133,12 +135,13 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc """
   Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
-  take it: the command is not sent again, and a declined steer is recorded as undelivered with `why`.
+  take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, and a
+  declined `vm.reconfigure` records the machine's settings change failed with it.
   """
   @spec decline(String.t(), integer(), String.t()) :: {:ok, CommandStream.command()} | {:error, :not_found}
   def decline(host_id, command_id, why) when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
     with {:ok, command} <- CommandStream.ack(host_id, command_id) do
-      :ok = record_declined(command, why)
+      :ok = record_declined(host_id, command, why)
       {:ok, command}
     end
   end
@@ -154,14 +157,16 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp record_delivered(_command), do: :ok
 
-  defp record_declined(%{type: "run.steer", run_id: run_id, steer_id: steer_id}, why) do
+  defp record_declined(machine_id, %{type: "vm.reconfigure"}, why), do: HostVm.settings_declined(machine_id, why)
+
+  defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why) do
     case take_pending_steer(run_id, steer_id) do
       %{steer: steer} -> Steer.record_undelivered(steer, run_id, why)
       nil -> :ok
     end
   end
 
-  defp record_declined(command, why) do
+  defp record_declined(_host_id, command, why) do
     Logger.warning("The host declined command #{command.id} (#{command.type}): #{why}")
   end
 

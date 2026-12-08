@@ -244,6 +244,21 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
+  @doc """
+  Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
+  (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
+  `machine_page` (the agent's page on the machine). Both go through here: the change and its
+  `person.action` (`SymphonyElixir.Infrastructure.change_host_vm_settings/3`), then a
+  `director_move` audit record. `opts`: `:audit_log`, the audit log's options.
+  """
+  @spec change_host_vm_settings(String.t(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change_host_vm_settings(host_id, settings, by, opts \\ []) when is_binary(host_id) and is_map(settings) do
+    with {:ok, machine} <- Infrastructure.change_host_vm_settings(host_id, settings, by) do
+      record_host_audit("change_host_vm_settings", machine, opts)
+      {:ok, machine}
+    end
+  end
+
   defp record_host_audit(move, host, opts) do
     %{event_type: "director_move", move: move, host_id: host.id, machine_id: host.machine_id, host: host.name}
     |> AuditLog.record(Keyword.get(opts, :audit_log, []))

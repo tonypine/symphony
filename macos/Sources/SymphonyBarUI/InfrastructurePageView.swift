@@ -18,12 +18,14 @@ public struct InfrastructurePageActions {
     /// Restart and Recreate on a machine's host VM, by the host's id.
     public var restartHost: (String) -> Void
     public var recreateHost: (String) -> Void
+    /// VM settings… on a machine, by the machine's id.
+    public var vmSettings: (String) -> Void
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
-        recreateHost: @escaping (String) -> Void = { _ in }
+        recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in }
     ) {
         self.select = select
         self.add = add
@@ -32,6 +34,7 @@ public struct InfrastructurePageActions {
         self.addMachine = addMachine
         self.restartHost = restartHost
         self.recreateHost = recreateHost
+        self.vmSettings = vmSettings
     }
 
     /// Actions that do nothing, for a still picture.
@@ -261,8 +264,9 @@ struct InfrastructureDetailView: View {
 }
 
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
-/// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine's
-/// host VM is drawn under its machine, indented, with Restart and Recreate… (confirmed: its sandboxes are lost).
+/// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
+/// shows its host VM's settings with VM settings…; its host VM is drawn under it, indented, with Restart and Recreate…
+/// (confirmed: its sandboxes are lost).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     var actions: InfrastructurePageActions = .none
@@ -300,6 +304,21 @@ struct InfrastructureHostLine: View {
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .lineLimit(1)
                     .fixedSize()
+                if let settings = host.vmSettings {
+                    Text(settings)
+                        .textStyle(.secondary)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .qaPart("vm-settings")
+                }
+                if host.vmSettingsEditable {
+                    Button(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("VM settings of \(host.name)")
+                        .qaPart("edit-vm-settings")
+                }
                 if host.hostVM {
                     Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
@@ -318,7 +337,7 @@ struct InfrastructureHostLine: View {
                 }
             }
         }
-        .accessibilityElement(children: host.hostVM ? .contain : .combine)
+        .accessibilityElement(children: host.hostVM || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 }
@@ -426,25 +445,26 @@ public struct InfrastructureAddSheet: View {
     }
 }
 
-/// Owned's Add a machine…: the enrolment token with its expiry, the cloud-init user-data to boot an Ubuntu cloud image
-/// with, the wait for the machine, and Copy user-data.
+/// Owned's Add a machine…: for a Windows PC, the join address (Copy address) and the pairing code with its expiry; for a
+/// Linux machine, the enrolment token with its expiry and the cloud-init user-data to boot an Ubuntu cloud image with;
+/// the wait for the machine, and Copy user-data.
 public struct InfrastructureEnrolmentSheetView: View {
     let sheet: InfrastructureEnrolmentSheet
     let now: Date
     let copy: () -> Void
-    let copyCommand: () -> Void
+    let copyAddress: () -> Void
     let close: () -> Void
 
     public static let width: CGFloat = 560
 
     public init(
-        sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, copyCommand: @escaping () -> Void = {},
+        sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, copyAddress: @escaping () -> Void = {},
         close: @escaping () -> Void
     ) {
         self.sheet = sheet
         self.now = now
         self.copy = copy
-        self.copyCommand = copyCommand
+        self.copyAddress = copyAddress
         self.close = close
     }
 
@@ -461,6 +481,9 @@ public struct InfrastructureEnrolmentSheetView: View {
                 FieldFootnote(footnote: .error(message))
                     .textSelection(.enabled)
             case let .minted(enrolment):
+                if let pairing = enrolment.pairing {
+                    pairingGroup(pairing)
+                }
                 SettingsGroup {
                     SettingsRow(InfrastructureEnrolmentSheet.tokenLabel) {
                         HStack(spacing: DesignTokens.Space.s2) {
@@ -492,30 +515,6 @@ public struct InfrastructureEnrolmentSheetView: View {
                         )
                         .qaName("infrastructure-user-data")
                 }
-                if !enrolment.windowsCommand.isEmpty {
-                    VStack(alignment: .leading, spacing: ZoneTitle.gap) {
-                        HStack {
-                            ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
-                            Spacer(minLength: 0)
-                            Button(InfrastructureEnrolmentSheet.copyCommandTitle, action: copyCommand)
-                                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "doc.on.doc")
-                                .fixedSize()
-                                .qaName("infrastructure-copy-windows-command")
-                        }
-                        Text(enrolment.windowsCommand)
-                            .textStyle(.mono)
-                            .foregroundStyle(DesignTokens.TextColor.primary.color)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(DesignTokens.Space.s3)
-                            .background(
-                                DesignTokens.Surface.content.color,
-                                in: RoundedRectangle(cornerRadius: DesignTokens.SettingsRow.radius, style: .continuous)
-                            )
-                            .qaName("infrastructure-windows-command")
-                    }
-                }
                 SettingsGroup {
                     SettingsLine {
                         HStack(spacing: DesignTokens.Space.s2) {
@@ -543,6 +542,113 @@ public struct InfrastructureEnrolmentSheetView: View {
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-enrolment-sheet")
+    }
+
+    /// The Windows PC's way in: the join address with Copy address (or why there is none) and the pairing code.
+    private func pairingGroup(_ pairing: InfrastructurePairing) -> some View {
+        VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+            SettingsGroup {
+                SettingsRow(InfrastructureEnrolmentSheet.joinLabel) {
+                    HStack(spacing: DesignTokens.Space.s2) {
+                        if let address = pairing.joinURL {
+                            Text(address)
+                                .textStyle(.mono)
+                                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .qaName("infrastructure-join-address")
+                            Button(InfrastructureEnrolmentSheet.copyAddressTitle, action: copyAddress)
+                                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "doc.on.doc")
+                                .fixedSize()
+                                .qaName("infrastructure-copy-join-address")
+                        } else {
+                            Text(InfrastructureEnrolmentSheet.noJoinAddress)
+                                .textStyle(.secondary)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                SettingsRow(InfrastructureEnrolmentSheet.pairingLabel) {
+                    HStack(spacing: DesignTokens.Space.s2) {
+                        Text(pairing.code)
+                            .textStyle(.mono)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .qaName("infrastructure-pairing-code")
+                        Text(InfrastructureEnrolmentSheet.expiry(pairing.expiresAt, now: now))
+                            .textStyle(.secondary)
+                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+    }
+}
+
+/// VM settings… on a machine: its host VM's cores, memory and disk, each a number field within what the machine allows
+/// (the disk only grows), the engine's refusal, and Save.
+public struct InfrastructureVMSettingsSheet: View {
+    let draft: InfrastructureVMSettingsDraft
+    let edit: ((inout InfrastructureVMSettingsDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureVMSettingsDraft, edit: @escaping ((inout InfrastructureVMSettingsDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
+                    NumberField(value: binding(\.cpuCores), in: draft.limits.cpuCores, unit: "cores", size: .small)
+                        .controlLabel("Cores")
+                }
+                SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
+                    NumberField(value: binding(\.memoryGB), in: draft.limits.memoryGB, unit: "GB", size: .small)
+                        .controlLabel("Memory in GB")
+                }
+                SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: draft.refusal) {
+                    NumberField(value: binding(\.diskGB), in: draft.limits.diskGB, step: 10, unit: "GB", size: .small)
+                        .controlLabel("Disk in GB")
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle, action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .directorButton(.primary, disabledReason: draft.waitReason)
+                    .qaName("infrastructure-vm-settings-save")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-vm-settings-sheet")
+    }
+
+    private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
+        Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
     }
 }
 

@@ -41,7 +41,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @doc """
   The host for the next run of `ticket` (`issue_id`) on a host of `host_kind`: the ticket's last
   host while its sandbox is there, else the host of the kind with the most free slots. `:no_host`
-  when no enrolled host that still reports takes runs of the kind, `:no_free_slot` when every one
+  when no enrolled host that still reports takes runs of the kind (a host VM draining for its
+  machine's new settings takes none), `:no_free_slot` when every one
   is full. Options: `now` (the time host reports are measured against, now by default) and
   `own_sandbox` (true for a run whose sandbox is its own, which goes back to no host) and `requires`
   (the host capabilities the run needs, such as a UI adapter's `requires` in its `capabilities.json`:
@@ -52,7 +53,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
-    hosts = Enum.filter(Infrastructure.list_hosts(), &(takes?(&1, host_kind) and reporting?(&1, reported_since)))
+    all_hosts = Infrastructure.list_hosts()
+    hosts = Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1, all_hosts)))
     requirements = Keyword.get(opts, :requires, %{})
     capable = Enum.filter(hosts, &(lacking(&1, requirements) == []))
     previous = if Keyword.get(opts, :own_sandbox, false), do: nil, else: previous_host(issue_id)

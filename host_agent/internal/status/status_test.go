@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 )
 
 func board() *Board {
@@ -35,6 +37,9 @@ func TestSummary(t *testing.T) {
 		{func(s *Snapshot) { s.VM = VM{} }, Amber, "No host VM yet"},
 		{func(s *Snapshot) { s.VM.State = "Off" }, Amber, "Host VM off"},
 		{func(s *Snapshot) { s.HostVM.Status = "Recreating host" }, Amber, "Recreating host"},
+		{func(s *Snapshot) { s.WaitingForPairing, s.SymphonyReachable = true, false }, Amber, "Not paired yet"},
+		{func(s *Snapshot) { s.VM, s.Settings = VM{}, &channel.VMSettings{} }, Amber, "Choose the host VM's settings"},
+		{func(s *Snapshot) { s.VM, s.Settings = VM{}, &channel.VMSettings{Current: &channel.Settings{}} }, Amber, "No host VM yet"},
 	}
 	for _, c := range cases {
 		snapshot := up
@@ -96,7 +101,7 @@ func TestThePageIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(response.Body)
-	for _, want := range []string{`class="red">Symphony unreachable`, "unreachable: no route to host", "Running, heartbeat OkApplicationsUnknown", "Restarted the host VM · The host has not reported", "report: no route to host"} {
+	for _, want := range []string{`class="dot red"></span>Symphony unreachable`, "unreachable: no route to host", "Running, heartbeat OkApplicationsUnknown", "Restarted the host VM · The host has not reported", "report: no route to host"} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("missing %q in\n%s", want, body)
 		}
@@ -119,6 +124,55 @@ func TestThePageIsReadOnly(t *testing.T) {
 	response, _ = http.Get(server.URL + "/other")
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /other = %d", response.StatusCode)
+	}
+}
+
+func TestThePageShowsTheSettingsAndLinksToTheSetupPage(t *testing.T) {
+	b := board()
+	page := func() string {
+		server := httptest.NewServer(b.Handler())
+		defer server.Close()
+		response, err := http.Get(server.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		return string(body)
+	}
+	body := page()
+	for _, absent := range []string{"/setup", "Host VM settings", "Recent events", "Last report"} {
+		if strings.Contains(body, absent) {
+			t.Fatalf("%q is drawn with nothing to show:\n%s", absent, body)
+		}
+	}
+	if !strings.Contains(body, "var(--surface-window)") || !strings.Contains(body, `http-equiv="refresh"`) {
+		t.Fatalf("the page has the shared look and refreshes:\n%s", body)
+	}
+
+	b.Setup = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "setup "+r.URL.Path) })
+	b.WaitingForPairing(true)
+	if body := page(); !strings.Contains(body, `class="dot amber"></span>Not paired yet`) || !strings.Contains(body, `href="/setup">Pair this machine`) {
+		t.Fatalf("unpaired:\n%s", body)
+	}
+	b.WaitingForPairing(false)
+	b.SawSettings(&channel.VMSettings{Current: &channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 60}})
+	body = page()
+	for _, want := range []string{"4 cores", "8 GB", "60 GB", `href="/setup">Change settings…`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in\n%s", want, body)
+		}
+	}
+	server := httptest.NewServer(b.Handler())
+	defer server.Close()
+	for _, path := range []string{"/setup", "/setup/pair"} {
+		response, _ := http.Post(server.URL+path, "text/plain", nil)
+		answer, _ := io.ReadAll(response.Body)
+		if string(answer) != "setup "+path {
+			t.Fatalf("%s = %q", path, answer)
+		}
+	}
+	if snapshot := b.Snapshot(); snapshot.Settings.Current.CPUCores != 4 || snapshot.WaitingForPairing {
+		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
 

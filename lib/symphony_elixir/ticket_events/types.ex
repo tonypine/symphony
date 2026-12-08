@@ -333,7 +333,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host change_host_vm_settings)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -770,7 +770,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
           label: :string,
           run_stopped: :boolean,
           reason: :string,
-          host_id: :string
+          host_id: :string,
+          by: {:enum, ~w(mac_app machine_page)},
+          cpu_cores: :non_neg_integer,
+          memory_gb: :non_neg_integer,
+          disk_gb: :non_neg_integer
         ] ++
           @signal,
       idempotency: :writer
@@ -1207,6 +1211,52 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.pairing_code_minted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [owner_id: :string, expires_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.machine_paired" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, provider_account_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        machine_id: :string,
+        by: {:enum, ~w(mac_app machine_page)},
+        cpu_cores: :non_neg_integer,
+        memory_gb: :non_neg_integer,
+        disk_gb: :non_neg_integer
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_applied" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        machine_id: :string,
+        cpu_cores: :non_neg_integer,
+        memory_gb: :non_neg_integer,
+        disk_gb: :non_neg_integer
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [machine_id: :string, error: :string],
       optional: @signal,
       idempotency: :writer
     },

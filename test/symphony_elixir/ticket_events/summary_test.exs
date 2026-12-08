@@ -134,6 +134,13 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
     {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
+    {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}, [], %{title: "Pairing code minted", detail: "Expires at 2026-12-08T12:10:00Z"}},
+    {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}, [], %{title: "Machine paired", detail: "tony-pc"}},
+    {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
+     %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
+    {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
+     %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
+    {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
     {"rule.action", %{rule: "PR watcher R22", action: "rerun", text: "A check failed on PR #741: Symphony reran it once"}, [],
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
@@ -385,6 +392,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "move"}).title == "The Director moved the ticket"
       assert render("person.action", %{action: "restart_host", host_id: "hst_2"}) == %{title: "The Director asked to restart the host", detail: nil}
       assert render("person.action", %{action: "recreate_host", host_id: "hst_2"}).title == "The Director asked to recreate the host"
+      assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
@@ -691,6 +699,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
+      {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}},
+      {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}},
+      {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
+      {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
+      {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
       {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},

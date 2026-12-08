@@ -21,6 +21,8 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
     infrastructure.host_manifest_rendered infrastructure.host_reported
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_recovered
+    infrastructure.pairing_code_minted infrastructure.machine_paired
+    infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed
   )
 
   describe "catalog/0" do

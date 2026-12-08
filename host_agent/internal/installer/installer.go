@@ -1,0 +1,150 @@
+// Package installer is what symphony-agent-installer does on a Windows machine, decided here on
+// every platform: it reads Symphony's agent channel address from its own file (Symphony's /join
+// page serves the installer with the address after the program: the address, its length in 4
+// bytes, big endian, and AddressMarker), and installs the agent with Script, run as administrator.
+// The script holds no secret: the machine pairs afterwards, with the code a person types on the
+// agent's setup page (SetupURL).
+package installer
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"unicode/utf16"
+
+	"github.com/tonypine/symphony/host_agent/internal/status"
+)
+
+// AddressMarker ends the installer Symphony serves.
+const AddressMarker = "SYMPHONY-ADDRESS"
+
+// SetupURL is the agent's setup page, opened once the agent runs.
+const SetupURL = "http://" + status.Address + "/setup"
+
+// maxAddress is the longest address the installer takes.
+const maxAddress = 2048
+
+// ErrNoAddress is an installer that was not downloaded from Symphony: no address follows it.
+var ErrNoAddress = errors.New("this installer holds no Symphony address: download it again from Symphony's /join page")
+
+// ReadAddress is the agent channel's address that follows the installer at path.
+func ReadAddress(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	trailer := int64(4 + len(AddressMarker))
+	if info.Size() < trailer {
+		return "", ErrNoAddress
+	}
+	end := make([]byte, trailer)
+	if _, err := file.ReadAt(end, info.Size()-trailer); err != nil {
+		return "", err
+	}
+	if string(end[4:]) != AddressMarker {
+		return "", ErrNoAddress
+	}
+	length := int64(binary.BigEndian.Uint32(end[:4]))
+	if length == 0 || length > maxAddress || length > info.Size()-trailer {
+		return "", ErrNoAddress
+	}
+	address := make([]byte, length)
+	if _, err := file.ReadAt(address, info.Size()-trailer-length); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return checkAddress(string(address))
+}
+
+// checkAddress is address when it is an http(s) URL with a host.
+func checkAddress(address string) (string, error) {
+	parsed, err := url.Parse(address)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || strings.ContainsAny(address, "\r\n\"`$") {
+		return "", fmt.Errorf("%w (%q is no address)", ErrNoAddress, address)
+	}
+	return strings.TrimRight(address, "/"), nil
+}
+
+// Script is the PowerShell that installs the agent of the Symphony at agentURL: it enables Hyper-V
+// (the host VM's; a restart is then needed, and the agent starts by itself after it), installs
+// qemu-img (Ubuntu's cloud image becomes a disk Hyper-V reads), downloads the agent, writes the
+// address into C:\ProgramData\Symphony\agent (SYSTEM and administrators only), installs the agent as
+// the symphony-agent service (automatic start, restarted on failure), starts its tray icon at every
+// login, starts both and waits for the agent's page.
+func Script(agentURL string) (string, error) {
+	address, err := checkAddress(agentURL)
+	if err != nil {
+		return "", err
+	}
+	return strings.Replace(script, "{{ADDRESS}}", "'"+strings.ReplaceAll(address, "'", "''")+"'", 1), nil
+}
+
+// EncodedCommand is script as powershell.exe -EncodedCommand takes it: UTF-16LE, base64.
+func EncodedCommand(script string) string {
+	units := utf16.Encode([]rune(script))
+	data := make([]byte, 2*len(units))
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(data[2*i:], unit)
+	}
+	return base64.StdEncoding.EncodeToString(data)
+}
+
+const script = `$ErrorActionPreference = 'Stop'
+$AgentUrl = {{ADDRESS}}
+try {
+  $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+  if (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'The installer runs as administrator.'
+  }
+  $ProgramDir = Join-Path $env:ProgramFiles 'Symphony'
+  $DataDir = Join-Path $env:ProgramData 'Symphony\agent'
+  $Agent = Join-Path $ProgramDir 'symphony-agent.exe'
+  New-Item -ItemType Directory -Force -Path $ProgramDir, $DataDir | Out-Null
+  # The data folder holds the agent's credential once it pairs: SYSTEM and administrators only.
+  icacls $DataDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+
+  Write-Host 'Hyper-V'
+  $RestartNeeded = $false
+  if ((Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State -ne 'Enabled') {
+    Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart | Out-Null
+    $RestartNeeded = $true
+  }
+
+  Write-Host 'qemu-img'
+  if (-not (Test-Path 'C:\Program Files\qemu\qemu-img.exe')) {
+    winget install --source winget --id SoftwareFreedomConservancy.QEMU -e --silent --accept-source-agreements --accept-package-agreements
+  }
+
+  Write-Host 'Symphony agent'
+  $Service = Get-Service -Name 'symphony-agent' -ErrorAction SilentlyContinue
+  if ($Service) { Stop-Service -Name 'symphony-agent' -Force }
+  Get-Process -Name 'symphony-agent' -ErrorAction SilentlyContinue | Stop-Process -Force
+  Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/binary/windows-amd64" -OutFile $Agent
+  Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
+  if (-not $Service) {
+    New-Service -Name 'symphony-agent' -DisplayName 'Symphony agent' -BinaryPathName "` + "`" + `"$Agent` + "`" + `"" -StartupType Automatic | Out-Null
+  }
+  sc.exe failure symphony-agent reset= 86400 actions= restart/10000/restart/10000/restart/10000 | Out-Null
+  Set-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Symphony agent' -Value "` + "`" + `"$Agent` + "`" + `" tray"
+
+  Start-Service -Name 'symphony-agent'
+  for ($i = 0; $i -lt 30; $i++) {
+    try { Invoke-WebRequest -UseBasicParsing -Uri 'http://` + status.Address + `/status.json' | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+  }
+  if ($RestartNeeded) { Write-Host 'Hyper-V is on once Windows restarts: the host VM is made then.' }
+  exit 0
+} catch {
+  Write-Host $_ -ForegroundColor Red
+  Read-Host 'Press Enter to close'
+  exit 1
+}
+`

@@ -85,9 +85,10 @@ accept the other, the agent's tests decode the one and emit the other.
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`, else `404` | `run_secret/3` |
 | `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error`, `agent_started_at`; a machine's also `host_vm` (`state`, `heartbeat`, `guest_reachable`, `address`) → `host_id`, `reported_at`, a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`) | `report_host/2`, `host_vm_summary/1` |
 | `POST /agent/host_vm/enrolment` | `agent_url` (optional), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with, a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
-| `GET /agent/install/windows` | the PowerShell installer of a Windows machine's agent, no credential: it holds no secret (`machine_installer.ex`) | none |
+| `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
+| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
-| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, and its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
+| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, or `vm.reconfigure` with its `cpu_cores`, `memory_gb`, `disk_gb`, and its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
 | `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
 
 **Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
@@ -151,17 +152,38 @@ Other pieces:
 - `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
   its password from a file).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
-- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `machine_installer.ex`: the
-  Windows installer and the one-line command that runs it.
+- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
+  host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
+  machine joins with.
 
 ## A machine and its host VM
 
-A Windows PC joins as a **machine**: a person runs the one-line PowerShell command Settings › Infrastructure
-shows (Add a machine…, `windows_command` of a minted token), as administrator. The installer
-(`GET /agent/install/windows`) enables Hyper-V, installs `qemu-img`, downloads the agent, writes the address and
-the token into `C:\ProgramData\Symphony\agent` (SYSTEM and administrators only), installs the agent as the
-`symphony-agent` service (automatic start, restarted on failure) and its tray icon at every login. It is
-tested for its text, never run here.
+A Windows PC joins as a **machine** from an onboarding page. A person opens Symphony's `/join` on it
+(`SymphonyElixirWeb.OnboardingController`, tailnet only: `tailscale serve --bg --set-path /join
+http://127.0.0.1:4000/join`) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
+built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
+4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer asks once for administrator rights, enables
+Hyper-V, installs `qemu-img`, downloads the agent, writes the address into `C:\ProgramData\Symphony\agent`
+(SYSTEM and administrators only), installs the `symphony-agent` service (automatic start, restarted on
+failure) and its tray icon at every login, then opens the agent's setup page (`http://127.0.0.1:47100/setup`,
+bound to localhost, a POST only with that Host and Origin). It is built (`scripts/build-agent-installer.sh`)
+and tested for its text, never run here.
+
+On the setup page the person types the **pairing code** Settings › Infrastructure shows (Add a machine…,
+`POST /api/v1/control/infrastructure/pairing_codes`): `Pairing` keeps only its hash, in memory, 10 minutes,
+one use; five wrong codes from one address refuse it for 10 minutes. The agent posts it to
+`POST /agent/pairing` with the machine's cores, memory and free disk, and gets its credential (kept in a 0600
+file) and the **host VM's settings** (`HostVmSettings`): the limits leave 2 cores, 4 GB and 20 GB to the
+machine, and the VM's disk only grows. The page offers suggested settings; the VM is made once they are
+chosen. A change later, from the page (`PUT /agent/vm_settings`, `by` `machine_page`) or from the Mac app's
+VM settings… (`PUT /api/v1/control/infrastructure/hosts/:id/vm_settings`, `by` `mac_app`), goes through
+`Infrastructure.change_host_vm_settings/3` (a `person.action` `change_host_vm_settings`): it waits on the
+machine's row until the host VM holds no run, then goes as `vm.reconfigure`; the machine stops the VM, sets
+its cores, memory and disk, starts it, and its next report clears the change or records it failed. The VM
+drains until then, sent or not. A change whose outcome was lost (a restart of either side) settles from the
+VM's cores, memory and disk the machine reports (`host_vm`); the command is sent again whenever the machine's
+stream connects (an agent leaves a VM that has the settings running); a decline, or 15 minutes with no word
+after the send, records it failed ("The machine never said how it went."), so recovery and later changes go on.
 
 The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu's pinned cloud image with the
 cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,

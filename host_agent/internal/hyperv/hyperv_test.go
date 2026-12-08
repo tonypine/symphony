@@ -59,6 +59,9 @@ func (r *seedRunner) Run(ctx context.Context, script string) (string, error) {
 
 func (f *fakeRunner) all() string { return strings.Join(f.scripts, "\n---\n") }
 
+// settings are what the machine gives the VM in these tests.
+var settings = Settings{CPUCores: 6, MemoryGB: 16, DiskGB: 100}
+
 func testVM(t *testing.T, run Runner) (*VM, *int) {
 	t.Helper()
 	vm := New(t.TempDir(), run)
@@ -146,16 +149,23 @@ func TestEnsureAutoStart(t *testing.T) {
 }
 
 func TestInspect(t *testing.T) {
-	run := &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true}` + "\r\n"}}
+	answer := `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true,"cpu_cores":4,"memory_gb":8,"disk_gb":100}`
+	run := &fakeRunner{answers: map[string]string{"Get-VM": answer + "\r\n"}}
 	vm, _ := testVM(t, run)
 	state, err := vm.Inspect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true}) {
+	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
 		t.Fatalf("state = %+v", state)
 	}
-	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") {
+	if state.Settings() != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+		t.Fatalf("settings = %+v", state.Settings())
+	}
+	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") ||
+		!strings.Contains(run.scripts[0], "cpu_cores = $vm.ProcessorCount") ||
+		!strings.Contains(run.scripts[0], "memory_gb = [int]($vm.MemoryStartup / 1GB)") ||
+		!strings.Contains(run.scripts[0], "Get-VHD -Path '"+filepath.Join(vm.Dir, vm.Name+".vhdx")+"'") {
 		t.Fatalf("script = %s", run.scripts[0])
 	}
 
@@ -182,10 +192,10 @@ func TestCreate(t *testing.T) {
 	run := &seedRunner{}
 	vm, fetched := testVM(t, run)
 	run.dir = vm.Dir
-	if err := vm.Create(context.Background(), "#cloud-config\n"); err != nil {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := vm.Create(context.Background(), "#cloud-config\n"); err != nil {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err != nil {
 		t.Fatal(err)
 	}
 	if *fetched != 1 {
@@ -229,7 +239,7 @@ func TestCreate(t *testing.T) {
 func TestAFailedScriptAbortsItsStep(t *testing.T) {
 	run := &fakeRunner{fail: "New-VM"}
 	vm, _ := testVM(t, run)
-	if err := vm.Create(context.Background(), "#cloud-config\n"); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
+	if err := vm.Create(context.Background(), "#cloud-config\n", settings); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(run.scripts) != 1 {
@@ -241,7 +251,7 @@ func TestAFailedScriptAbortsItsStep(t *testing.T) {
 
 	run = &fakeRunner{fail: "Remove-VM"}
 	vm, _ = testVM(t, run)
-	if err := vm.Recreate(context.Background(), "x"); err == nil || len(run.scripts) != 1 {
+	if err := vm.Recreate(context.Background(), "x", settings); err == nil || len(run.scripts) != 1 {
 		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
 	}
 }
@@ -298,18 +308,18 @@ func TestRemoveSeedDetachesAndDeletesTheSeedDisk(t *testing.T) {
 
 func TestCreateReportsWhatFails(t *testing.T) {
 	vm, _ := testVM(t, &fakeRunner{fail: "New-VM"})
-	if err := vm.Create(context.Background(), "x"); err == nil {
+	if err := vm.Create(context.Background(), "x", settings); err == nil {
 		t.Fatal("a refused New-VM is an error")
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Fetch = func(context.Context, Image, string) error { return errors.New("offline") }
-	if err := vm.Create(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "offline") {
+	if err := vm.Create(context.Background(), "x", settings); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("err = %v", err)
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Dir = filepath.Join(vm.Dir, "file")
 	os.WriteFile(vm.Dir, nil, 0o600)
-	if err := vm.Create(context.Background(), "x"); err == nil {
+	if err := vm.Create(context.Background(), "x", settings); err == nil {
 		t.Fatal("a folder that cannot be made is an error")
 	}
 }
@@ -332,7 +342,7 @@ func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
 	vm, _ := testVM(t, run)
-	if err := vm.Recreate(context.Background(), "#cloud-config\n"); err != nil {
+	if err := vm.Recreate(context.Background(), "#cloud-config\n", settings); err != nil {
 		t.Fatal(err)
 	}
 	if len(run.scripts) != 3 {
@@ -347,8 +357,72 @@ func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 
 	for _, fail := range []string{"Remove-VM", "Get-VMSwitch"} {
 		vm, _ = testVM(t, &fakeRunner{fail: fail})
-		if err := vm.Recreate(context.Background(), "x"); err == nil {
+		if err := vm.Recreate(context.Background(), "x", settings); err == nil {
 			t.Fatalf("a refused %s is an error", fail)
+		}
+	}
+}
+
+// Reconfigure stops the VM, sets its cores and memory, grows its disk, and starts it again, in that
+// order; a smaller disk is refused before anything is touched.
+func TestReconfigureStopsSetsGrowsAndStartsInOrder(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VHD": "107374182400\r\n"}}
+	vm, _ := testVM(t, run)
+	if err := vm.Reconfigure(context.Background(), Settings{CPUCores: 8, MemoryGB: 24, DiskGB: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 2 || !strings.Contains(run.scripts[0], "(Get-VHD -Path '"+filepath.Join(vm.Dir, "symphony-host.vhdx")+"').Size") {
+		t.Fatalf("scripts:\n%s", run.all())
+	}
+	script := run.scripts[1]
+	steps := []string{
+		"Stop-VM -Name 'symphony-host' -Force",
+		"Set-VM -Name 'symphony-host' -ProcessorCount 8",
+		"Set-VMMemory -VMName 'symphony-host' -StartupBytes 24GB",
+		"Resize-VHD -Path '" + filepath.Join(vm.Dir, "symphony-host.vhdx") + "' -SizeBytes 200GB",
+		"} finally {\n  Start-VM -Name 'symphony-host'",
+	}
+	last := -1
+	for _, step := range steps {
+		at := strings.Index(script, step)
+		if at <= last {
+			t.Fatalf("%q is missing or out of order in\n%s", step, script)
+		}
+		last = at
+	}
+
+	// The same disk is not resized.
+	run = &fakeRunner{answers: map[string]string{"Get-VHD": "107374182400"}}
+	vm, _ = testVM(t, run)
+	if err := vm.Reconfigure(context.Background(), Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(run.all(), "Resize-VHD") {
+		t.Fatalf("an unchanged disk is resized:\n%s", run.all())
+	}
+}
+
+func TestReconfigureNeverShrinksTheDisk(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VHD": "107374182400"}}
+	vm, _ := testVM(t, run)
+	err := vm.Reconfigure(context.Background(), Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 99})
+	if !errors.Is(err, ErrDiskShrink) || !strings.Contains(err.Error(), "100 GB now") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.scripts) != 1 || strings.Contains(run.all(), "Stop-VM") {
+		t.Fatalf("a refused shrink touches the VM:\n%s", run.all())
+	}
+}
+
+func TestReconfigureReportsWhatFails(t *testing.T) {
+	for name, run := range map[string]*fakeRunner{
+		"the disk's size":    {fail: "Get-VHD"},
+		"an unreadable size": {answers: map[string]string{"Get-VHD": "WARNING"}},
+		"the set":            {answers: map[string]string{"Get-VHD": "107374182400"}, fail: "Set-VM"},
+	} {
+		vm, _ := testVM(t, run)
+		if err := vm.Reconfigure(context.Background(), settings); err == nil {
+			t.Fatalf("%s: a failure is an error", name)
 		}
 	}
 }

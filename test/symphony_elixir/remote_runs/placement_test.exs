@@ -124,6 +124,38 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :macos) == {:error, :no_host}
   end
 
+  test "a host VM draining for its machine's new settings takes no new run, its own ticket's included" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: "tony-pc", agent_version: "0.4.0", kind: "machine"})
+    {:ok, _machine} = Infrastructure.report_host(machine.id, %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}})
+    {:ok, _machine} = Infrastructure.change_host_vm_settings(machine.id, %{cpu_cores: 4, memory_gb: 8, disk_gb: 100}, "machine_page")
+
+    {:ok, %{user_data: user_data}} = Infrastructure.enrol_host_vm(machine.id)
+    [_, vm_token] = Regex.run(~r{enrolment-token\n    permissions: "0600"\n    content: "([^"]+)"}, user_data)
+    {:ok, %{host: host_vm}} = Infrastructure.enrol_host(vm_token, %{name: "symphony-host", agent_version: "0.4.0"})
+    capacity = %{host_kind: "linux", slots_total: 4, slots_used: 1}
+    {:ok, _host} = Infrastructure.report_host(host_vm.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
+    other = host!("other", "linux", 2, 1)
+    dispatched!(@ticket, "run-0", host_vm.id)
+    :ok = RunStore.put_run_spec("run-0", %{run_id: "run-0", host_id: host_vm.id, ticket: %{repo_key: "web", issue_id: "issue-1"}})
+
+    assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
+    {:ok, _machine} = Infrastructure.change_host_vm_settings(machine.id, %{cpu_cores: 8, memory_gb: 16, disk_gb: 200}, "mac_app")
+    assert Placement.pick(@ticket, :linux) == {:ok, other}
+
+    # Its last run ended: vm.reconfigure is sent and stops the VM, so no run is placed on it until the
+    # machine says how it went.
+    :ok = RunStore.delete_run_spec("run-0")
+    :ok = Infrastructure.after_run_finished(host_vm.id)
+    assert %{vm_settings_change: %{"sent_at" => _sent}} = Enum.find(Infrastructure.list_hosts(), &(&1.id == machine.id))
+    assert Placement.pick(@ticket, :linux) == {:ok, other}
+
+    applied = %{"state" => "Running", "guest_reachable" => true, "last_command" => %{"type" => "vm.reconfigure", "ok" => true}}
+    facts = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+    {:ok, _machine} = Infrastructure.report_host(machine.id, %{status: "live", services: %{}, machine: facts, host_vm: applied})
+    assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
+  end
+
   defp host!(name, host_kind, slots_total, slots_used, capabilities \\ %{}) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.1.4"})

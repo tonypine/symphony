@@ -2,10 +2,12 @@
 // as a systemd service with the channel's address and an enrolment token in /etc/symphony-agent/;
 // on a macOS host it is a launchd daemon, and runs no environments.
 //
-// On a Windows machine it is the symphony-agent service the installer makes (Symphony serves it at
-// /agent/install/windows), with the address and token in C:\ProgramData\Symphony\agent: it enrols
-// as a machine and owns the machine's host VM in Hyper-V (agent.RunMachine), and serves its status
-// page on 127.0.0.1 only. `symphony-agent tray` is the machine's tray icon, started at every login.
+// On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
+// person downloads the installer from Symphony's /join page), with Symphony's address in
+// C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types on its setup page,
+// pairs as a machine and owns the machine's host VM in Hyper-V (agent.RunMachine), and serves its
+// status and setup pages on 127.0.0.1 only. `symphony-agent tray` is the machine's tray icon,
+// started at every login.
 //
 // `symphony-agent as-user <uid> <gid> -- <program> [arguments...]` is its own helper on macOS: it
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
@@ -28,6 +30,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/service"
+	"github.com/tonypine/symphony/host_agent/internal/setup"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/tray"
 )
@@ -48,7 +51,7 @@ func main() {
 		return
 	}
 	windows := runtime.GOOS == "windows"
-	configDir := flag.String("config-dir", choose(windows, windowsData("agent"), "/etc/symphony-agent"), "where cloud-init (or the Windows installer) wrote url and enrolment-token")
+	configDir := flag.String("config-dir", choose(windows, windowsData("agent"), "/etc/symphony-agent"), "where cloud-init (or the Windows installer) wrote url and, for a host, enrolment-token")
 	stateDir := flag.String("state-dir", choose(windows, windowsData(`agent\state`), "/var/lib/symphony-agent"), "where the agent keeps its identity and projects")
 	interval := flag.Duration("interval", 30*time.Second, "time between passes")
 	maxSlots := flag.Int("max-slots", 4, "the most tickets' sandboxes the host takes at once")
@@ -92,7 +95,7 @@ func main() {
 }
 
 // runMachine is a machine's agent: it owns the host VM in Hyper-V, logs to logPath and to its status
-// board, and serves the status page on the loopback only.
+// board, and serves the status and setup pages on the loopback only.
 func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string, interval time.Duration) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
@@ -105,11 +108,6 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		output = file
 	}
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
-	go func() {
-		if err := board.Serve(ctx, status.Address); err != nil {
-			logger.Printf("status page: %v", err)
-		}
-	}()
 	a := &agent.Agent{
 		ConfigDir: configDir,
 		StateDir:  stateDir,
@@ -122,6 +120,12 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		Board:     board,
 		Log:       logger,
 	}
+	board.Setup = setup.Page{Machine: a, Address: status.Address}.Handler()
+	go func() {
+		if err := board.Serve(ctx, status.Address); err != nil {
+			logger.Printf("status page: %v", err)
+		}
+	}()
 	return a.Run(ctx)
 }
 

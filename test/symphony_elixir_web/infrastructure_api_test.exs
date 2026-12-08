@@ -4,7 +4,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   # and compared with the Mac app's fixtures, which must keep the read API's shape.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
@@ -213,15 +213,59 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
 
     test "refuses every write without the control token" do
-      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments"]
+      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments", "/pairing_codes"]
 
       for route <- routes do
         conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure" <> route, "{}")
         assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401), route
       end
 
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> put("/api/v1/control/infrastructure/hosts/hst_any/vm_settings", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+
       assert Infrastructure.list_provider_accounts() |> Enum.map(& &1.id) == ["pac_owned"]
       assert Infrastructure.list_hosts() == []
+    end
+
+    test "Add a machine… mints a pairing code, answered once with the onboarding page's address" do
+      assert %{"code" => code, "expires_at" => _at, "join_url" => "https://symphony.test/join"} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+      assert code =~ ~r/^[A-Z2-9]{4}-[A-Z2-9]{4}$/
+      refute inspect(Infrastructure.events()) =~ code
+
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, url: nil, tailscale_cli: "/nonexistent/tailscale")
+      assert %{"join_url" => nil} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+
+      assert %{"error" => %{"code" => "unknown_owner"}} = "/pairing_codes" |> control(%{owner_id: "pac_nothing"}) |> json_response(404)
+    end
+
+    test "the Mac app changes a machine's host VM settings, through the one write path, with its limits read back" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => %{"id" => machine_id}} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      machine = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+      {:ok, _} = Infrastructure.report_host(machine_id, %{status: "live", services: %{}, machine: machine})
+
+      settings = fn body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{machine_id}/vm_settings", Jason.encode!(body))
+      end
+
+      assert %{"host" => %{"vm_settings" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}}} =
+               settings.(%{cpu_cores: 4, memory_gb: 8, disk_gb: 100}) |> json_response(200)
+
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "The disk can grow but not shrink."}} =
+               settings.(%{cpu_cores: 4, memory_gb: 8, disk_gb: 60}) |> json_response(422)
+
+      assert [%{payload: %{action: "change_host_vm_settings", by: "mac_app"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+
+      hosts = read!("hosts")["hosts"]
+      assert %{"vm_settings_limits" => %{"cpu_cores" => %{"min" => 1, "max" => 14}, "disk_gb" => %{"min" => 100, "max" => 480}}} = Enum.find(hosts, &(&1["id"] == machine_id))
+
+      %{"host" => %{"id" => bare_id}} = ok!("/hosts/enrol", %{token: ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})["token"], name: "bare", kind: "machine"})
+      assert %{"vm_settings_limits" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == bare_id))
     end
 
     test "checks and removes a host provider's account and a domain provider's account, each through the context" do

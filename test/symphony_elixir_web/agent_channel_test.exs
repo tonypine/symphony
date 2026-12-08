@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   # emit: the manifest here must equal the fixture, and the fixture's report must be accepted.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, json_response: 2, response: 2]
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
@@ -50,6 +50,13 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     conn = if credential, do: put_req_header(conn, "authorization", "Bearer " <> credential), else: conn
     post(conn, path, Jason.encode!(body))
   end
+
+  defp from_address(address) do
+    {:ok, ip} = address |> String.to_charlist() |> :inet.parse_address()
+    %{build_conn() | remote_ip: ip}
+  end
+
+  defp post_json_on(conn, path, body), do: conn |> put_req_header("content-type", "application/json") |> post(path, Jason.encode!(body))
 
   defp agent_get(path, credential, params \\ %{}), do: build_conn() |> put_req_header("authorization", "Bearer " <> credential) |> get(path, params)
 
@@ -191,12 +198,60 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
   describe "a machine" do
     setup do
-      %{"token" => token, "windows_command" => command} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
-      assert command =~ "/agent/install/windows"
-      assert command =~ "-Token '#{token}'"
-      enrolment = %{token: token, name: "tony-pc", agent_version: "0.3.0", kind: "machine"}
-      %{"host_id" => machine_id, "agent_credential" => credential} = post_json("/agent/enrol", enrolment) |> json_response(200)
+      {:ok, %{code: code}} = Infrastructure.mint_pairing_code("pac_owned")
+      pairing = %{code: code, name: "tony-pc", agent_version: "0.3.0", cpu_cores: 16, memory_gb: 32, disk_free_gb: 400}
+
+      assert %{"host_id" => machine_id, "agent_credential" => credential, "vm_settings" => %{"current" => nil, "suggested" => suggested}} =
+               from_address("100.64.1.1") |> post_json_on("/agent/pairing", pairing) |> json_response(200)
+
+      assert suggested == %{"cpu_cores" => 8, "memory_gb" => 16, "disk_gb" => 100}
       %{machine_id: machine_id, credential: credential}
+    end
+
+    test "pairs once with its code; a used, wrong or missing code is refused, and the sixth wrong one from an address", %{} do
+      {:ok, %{code: code}} = Infrastructure.mint_pairing_code("pac_owned")
+      pairing = %{code: code, name: "lab-pc", cpu_cores: 8, memory_gb: 16, disk_free_gb: 200}
+      assert %{"agent_credential" => _credential} = from_address("100.64.1.2") |> post_json_on("/agent/pairing", pairing) |> json_response(200)
+      assert %{"error" => %{"code" => "used"}} = from_address("100.64.1.2") |> post_json_on("/agent/pairing", pairing) |> json_response(401)
+      assert %{"error" => %{"code" => "missing_code"}} = from_address("100.64.1.2") |> post_json_on("/agent/pairing", %{name: "x"}) |> json_response(422)
+
+      {:ok, %{code: fresh}} = Infrastructure.mint_pairing_code("pac_owned")
+      assert %{"error" => %{"code" => "missing_name"}} = from_address("100.64.1.4") |> post_json_on("/agent/pairing", %{code: fresh}) |> json_response(422)
+
+      for _attempt <- 1..5 do
+        assert %{"error" => %{"code" => "unknown", "message" => "Symphony knows no such code."}} =
+                 from_address("100.64.1.3") |> post_json_on("/agent/pairing", %{pairing | code: "AAAA-AAAA"}) |> json_response(401)
+      end
+
+      assert %{"error" => %{"code" => "too_many_attempts"}} = from_address("100.64.1.3") |> post_json_on("/agent/pairing", %{pairing | code: "AAAA-AAAA"}) |> json_response(429)
+    end
+
+    test "changes its host VM's settings from its page, through the one write path", %{machine_id: machine_id, credential: credential} do
+      put_settings = fn body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> credential)
+        |> put_req_header("content-type", "application/json")
+        |> put("/agent/vm_settings", Jason.encode!(body))
+      end
+
+      assert %{"vm_settings" => %{"current" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}}} =
+               put_settings.(%{cpu_cores: 4, memory_gb: 8, disk_gb: 100}) |> json_response(200)
+
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "CPU cores must be from 1 to 14."}} =
+               put_settings.(%{cpu_cores: 15, memory_gb: 8, disk_gb: 100}) |> json_response(422)
+
+      assert [%{payload: %{action: "change_host_vm_settings", by: "machine_page", host_id: ^machine_id}}] = Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+
+      # Its report's answer carries them back.
+      report = %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}}
+
+      assert %{"vm_settings" => %{"current" => %{"cpu_cores" => 4}}} =
+               "/agent/report" |> post_json(report, credential) |> json_response(200)
+
+      %{"agent_credential" => host_credential} = enrolled!()
+
+      assert %{"error" => %{"code" => "not_a_machine"}} =
+               build_conn() |> put_req_header("authorization", "Bearer " <> host_credential) |> put("/agent/vm_settings", %{}) |> json_response(422)
     end
 
     test "asks for its host VM's cloud-init, and reads the VM back with each report", %{machine_id: machine_id, credential: credential} do
@@ -232,10 +287,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
   end
 
-  test "the Windows installer is served to anyone, as PowerShell" do
-    conn = build_conn() |> get("/agent/install/windows")
-    assert response(conn, 200) =~ "[Parameter(Mandatory = $true)][string]$Token"
-    assert ["text/plain" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+  test "the PowerShell installer is gone: a machine joins from /join" do
+    assert build_conn() |> get("/agent/install/windows") |> response(404)
   end
 
   describe "the binary" do

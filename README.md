@@ -237,18 +237,21 @@ loopback only — to expose it remotely, front it with a reverse proxy that hand
 Cloudflare Access, nginx). See [docs/security.md](docs/security.md) for details.
 
 **Machines that run your environments** (Settings › Infrastructure) reach Symphony on its agent channel,
-`/agent/*`, and nothing else. Publish that path to your tailnet only, with Tailscale Serve, and build the
-agent the machines download (Go, from `mise install`):
+`/agent/*`, and a Windows PC opens its onboarding page, `/join`. Publish those two paths to your tailnet
+only, with Tailscale Serve, and build the agent and its Windows installer (Go, from `mise install`):
 
 ```bash
 tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
+tailscale serve --bg --set-path /join http://127.0.0.1:4000/join
 make host-agent
 ```
 
 With a Tailscale account added under Networks (an OAuth client allowed to create auth keys tagged
 `tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. A Windows PC joins
-with the PowerShell command Add a machine… shows: its agent runs as a Windows service and keeps a Hyper-V
-host VM that takes the runs. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+from `/join`: it downloads the installer (unsigned, so Windows asks before running it), and the person types
+the pairing code Add a machine… shows into the agent's setup page. Its agent runs as a Windows service and
+keeps a Hyper-V host VM that takes the runs; the VM's cores, memory and disk are set on that page or from
+VM settings… in Settings › Infrastructure. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
 
 ## Configuration
 

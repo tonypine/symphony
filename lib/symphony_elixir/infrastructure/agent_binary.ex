@@ -19,6 +19,11 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   @spec arches() :: [String.t()]
   def arches, do: ~w(amd64 arm64 darwin-arm64 windows-amd64)
 
+  @installer "symphony-agent-installer-windows-amd64.exe"
+  # Ends the installer Symphony serves: the agent channel's address, its length (4 bytes, big
+  # endian) and this marker, which the installer reads from its own file.
+  @address_marker "SYMPHONY-ADDRESS"
+
   @doc "The binary for `arch`, or why there is none."
   @spec path(String.t()) :: {:ok, Path.t()} | {:error, :unknown_arch | :not_built}
   def path(arch) do
@@ -27,6 +32,23 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
       :error -> {:error, :unknown_arch}
     end
   end
+
+  @doc """
+  The Windows installer (`host_agent/cmd/symphony-agent-installer`, built by
+  `scripts/build-agent-installer.sh`), or `:not_built`. It is served with Symphony's address after
+  it (`installer_with_address/2`).
+  """
+  @spec installer_path() :: {:ok, Path.t()} | {:error, :not_built}
+  def installer_path, do: find(@installer)
+
+  @doc """
+  The installer at `path` with `agent_url` after it: the address, its length in 4 bytes (big
+  endian) and the marker `#{@address_marker}`. Windows runs the program and ignores what follows it;
+  the installer reads the address from there. The address is no secret.
+  """
+  @spec installer_with_address(Path.t(), String.t()) :: binary()
+  def installer_with_address(path, agent_url) when is_binary(agent_url),
+    do: File.read!(path) <> agent_url <> <<byte_size(agent_url)::32-big>> <> @address_marker
 
   defp find(name) do
     case Enum.find(Enum.map(folders(), &Path.join(&1, name)), &File.regular?/1) do

@@ -1,7 +1,9 @@
 // Package status is what a machine's agent shows on the machine itself: a read-only status page
-// served on 127.0.0.1 only (no LAN or tailnet listener), and the line and colour of the tray icon.
-// It is kept by the agent as things happen, so it answers when Symphony does not: it is how a person
-// at the machine sees that Symphony is unreachable.
+// served on 127.0.0.1 only (no LAN or tailnet listener), beside the setup page (Board.Setup, where a
+// person pairs the machine and chooses its host VM's settings), and the line and colour of the tray
+// icon. It is kept by the agent as things happen, so it answers when Symphony does not: it is how a
+// person at the machine sees that Symphony is unreachable. The page has the Mac app's look
+// (webui).
 package status
 
 import (
@@ -15,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/webui"
 )
 
 // Address is where the status page listens: the loopback interface only.
@@ -60,14 +65,20 @@ type Snapshot struct {
 	VM                VM        `json:"vm"`
 	HostVM            *HostVM   `json:"host_vm,omitempty"`
 	// Doing is what the agent is doing to the VM now ("Restarting VM"), empty when nothing.
-	Doing  string   `json:"doing,omitempty"`
-	Events []Event  `json:"events"`
-	Log    []string `json:"log"`
+	Doing string `json:"doing,omitempty"`
+	// WaitingForPairing: the machine holds no identity yet and waits for a code on its setup page.
+	WaitingForPairing bool `json:"waiting_for_pairing,omitempty"`
+	// Settings is what Symphony last said of the host VM's settings; nil before it said anything.
+	Settings *channel.VMSettings `json:"vm_settings,omitempty"`
+	Events   []Event             `json:"events"`
+	Log      []string            `json:"log"`
 }
 
 // Board is the agent's status, kept as things happen. Its Write takes the agent's log lines.
 type Board struct {
 	Now func() time.Time
+	// Setup is the setup page, served beside the status page under /setup; nil serves none.
+	Setup http.Handler
 
 	mu       sync.Mutex
 	snapshot Snapshot
@@ -91,6 +102,20 @@ func (b *Board) Reported(err error, hostVM *HostVM) {
 	b.snapshot.SymphonyReachable, b.snapshot.SymphonyError = true, ""
 	b.snapshot.LastReportAt = b.Now()
 	b.snapshot.HostVM = hostVM
+}
+
+// WaitingForPairing records whether the machine waits for a pairing code.
+func (b *Board) WaitingForPairing(waiting bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.WaitingForPairing = waiting
+}
+
+// SawSettings records what Symphony said of the host VM's settings.
+func (b *Board) SawSettings(settings *channel.VMSettings) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.Settings = settings
 }
 
 // SawVM records the VM's state.
@@ -158,10 +183,14 @@ const (
 // Summary is the tray's colour and its one-line hover for snapshot.
 func Summary(snapshot Snapshot) (Light, string) {
 	switch {
+	case snapshot.WaitingForPairing:
+		return Amber, "Not paired yet"
 	case !snapshot.SymphonyReachable:
 		return Red, "Symphony unreachable"
 	case snapshot.Doing != "":
 		return Amber, snapshot.Doing
+	case !snapshot.VM.Exists && snapshot.Settings != nil && snapshot.Settings.Current == nil:
+		return Amber, "Choose the host VM's settings"
 	case !snapshot.VM.Exists:
 		return Amber, "No host VM yet"
 	case snapshot.VM.State != "Running":
@@ -179,9 +208,14 @@ func Summary(snapshot Snapshot) (Light, string) {
 	return Green, fmt.Sprintf("Host up · %d runs", runs)
 }
 
-// Handler is the read-only page: GET / (HTML) and GET /status.json; nothing else.
+// Handler is the read-only page, GET / (HTML) and GET /status.json, and the setup page under
+// /setup when the board has one; nothing else.
 func (b *Board) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if b.Setup != nil {
+		mux.Handle("/setup", b.Setup)
+		mux.Handle("/setup/", b.Setup)
+	}
 	mux.HandleFunc("/status.json", func(w http.ResponseWriter, r *http.Request) {
 		if !readOnly(w, r) {
 			return
@@ -199,12 +233,15 @@ func (b *Board) Handler() http.Handler {
 		}
 		snapshot := b.Snapshot()
 		light, line := Summary(snapshot)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		page.Execute(w, struct {
+		var body strings.Builder
+		_ = page.Execute(&body, struct {
 			Snapshot
-			Light Light
-			Line  string
-		}{snapshot, light, line})
+			Light    Light
+			Line     string
+			HasSetup bool
+		}{snapshot, light, line, b.Setup != nil})
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = webui.Render(w, webui.Page{Title: "Symphony agent", Body: template.HTML(body.String()), Refresh: true})
 	})
 	return mux
 }
@@ -243,26 +280,26 @@ func (b *Board) Serve(ctx context.Context, address string) error {
 	return nil
 }
 
-var page = template.Must(template.New("status").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>Symphony agent</title>
-<style>
-body { font: 14px -apple-system, "Segoe UI", sans-serif; margin: 24px; color: #222; }
-h1 { font-size: 18px; } h2 { font-size: 15px; margin-top: 24px; }
-.green { color: #1a7f37; } .amber { color: #9a6700; } .red { color: #cf222e; }
-td { padding: 2px 12px 2px 0; vertical-align: top; } pre { background: #f6f8fa; padding: 8px; overflow: auto; }
-</style></head><body>
-<h1 class="{{.Light}}">{{.Line}}</h1>
-<table>
-<tr><td>Symphony</td><td>{{if .SymphonyReachable}}reachable{{else}}unreachable{{if .SymphonyError}}: {{.SymphonyError}}{{end}}{{end}}</td></tr>
-<tr><td>Last report</td><td>{{if .LastReportAt.IsZero}}none yet{{else}}{{.LastReportAt.Format "2006-01-02 15:04:05"}}{{end}}</td></tr>
-<tr><td>Host VM</td><td>{{if .VM.Exists}}{{.VM.State}}, heartbeat {{.VM.Heartbeat}}, guest {{if .VM.GuestReachable}}answers{{else}}does not answer{{end}}{{else}}none{{end}}</td></tr>
-{{with .HostVM}}<tr><td>Host agent</td><td>{{if .LastReportedAt}}last reported {{.LastReportedAt}}{{else}}never reported{{end}}{{if .Status}} · {{.Status}}{{end}}</td></tr>{{end}}
-<tr><td>Agent</td><td>{{.Version}}</td></tr>
-</table>
-<h2>Recent events</h2>
-<table>{{range .Events}}<tr><td>{{.At.Format "15:04:05"}}</td><td>{{.Text}}{{if .Reason}} · {{.Reason}}{{end}}</td></tr>{{else}}<tr><td>None yet.</td></tr>{{end}}</table>
-<h2>Log</h2>
-<pre>{{range .Log}}{{.}}
-{{end}}</pre>
-</body></html>
+// page is the status page's body: the summary, the machine, the host VM's settings, the events
+// and the log, each drawn only when it has something.
+var page = template.Must(template.New("status").Parse(`<h1><span class="dot {{.Light}}"></span>{{.Line}}</h1>
+{{if .WaitingForPairing}}{{if .HasSetup}}<div class="actions"><a class="btn btn-primary" href="/setup">Pair this machine</a></div>{{end}}{{end}}
+<section class="group"><h2>Machine</h2><div class="card">
+<div class="row"><span class="label">Symphony</span><span class="value{{if not .SymphonyReachable}} problem{{end}}">{{if .SymphonyReachable}}reachable{{else}}unreachable{{if .SymphonyError}}: {{.SymphonyError}}{{end}}{{end}}</span></div>
+{{if not .LastReportAt.IsZero}}<div class="row"><span class="label">Last report</span><span class="value">{{.LastReportAt.Format "2006-01-02 15:04:05"}}</span></div>{{end}}
+<div class="row"><span class="label">Host VM</span><span class="value">{{if .VM.Exists}}{{.VM.State}}, heartbeat {{.VM.Heartbeat}}, guest {{if .VM.GuestReachable}}answers{{else}}does not answer{{end}}{{else}}none{{end}}</span></div>
+{{with .HostVM}}<div class="row"><span class="label">Host agent</span><span class="value">{{if .LastReportedAt}}last reported {{.LastReportedAt}}{{else}}never reported{{end}}{{if .Status}} · {{.Status}}{{end}}</span></div>{{end}}
+<div class="row"><span class="label">Agent</span><span class="mono">{{.Version}}</span></div>
+</div></section>
+{{with .Settings}}{{with .Current}}<section class="group"><h2>Host VM settings</h2><div class="card">
+<div class="row"><span class="label">CPU</span><span class="value">{{.CPUCores}} cores</span></div>
+<div class="row"><span class="label">Memory</span><span class="value">{{.MemoryGB}} GB</span></div>
+<div class="row"><span class="label">Disk</span><span class="value">{{.DiskGB}} GB</span></div>
+</div></section>{{end}}{{end}}
+{{if .HasSetup}}{{if not .WaitingForPairing}}<div class="actions"><a class="btn" href="/setup">Change settings…</a></div>{{end}}{{end}}
+{{if .Events}}<section class="group"><h2>Recent events</h2><div class="card">
+{{range .Events}}<div class="row"><span class="mono">{{.At.Format "15:04:05"}}</span><span class="label">{{.Text}}{{if .Reason}} · {{.Reason}}{{end}}</span></div>
+{{end}}</div></section>{{end}}
+{{if .Log}}<section class="group"><h2>Log</h2><div class="card"><pre class="log">{{range .Log}}{{.}}
+{{end}}</pre></div></section>{{end}}
 `))

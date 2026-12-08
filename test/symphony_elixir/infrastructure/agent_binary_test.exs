@@ -46,4 +46,12 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     expected = if File.regular?(built), do: {:ok, built}, else: {:error, :not_built}
     assert AgentBinary.path("amd64") == expected
   end
+
+  test "the Windows installer answers when built, and is served with Symphony's address after it", %{tmp_dir: tmp_dir} do
+    assert AgentBinary.installer_path() == {:error, :not_built}
+    path = Path.join(tmp_dir, "symphony-agent-installer-windows-amd64.exe")
+    File.write!(path, "MZ")
+    assert AgentBinary.installer_path() == {:ok, path}
+    assert AgentBinary.installer_with_address(path, "https://a.test/agent") == "MZhttps://a.test/agent" <> <<20::32-big>> <> "SYMPHONY-ADDRESS"
+  end
 end

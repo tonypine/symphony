@@ -61,6 +61,11 @@ type HostVM struct {
 	GuestReachable bool           `json:"guest_reachable"`
 	Address        string         `json:"address,omitempty"`
 	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+	// The VM's cores, memory and disk now: Symphony settles a settings change from them when the
+	// command's outcome was lost.
+	CPUCores int `json:"cpu_cores,omitempty"`
+	MemoryGB int `json:"memory_gb,omitempty"`
+	DiskGB   int `json:"disk_gb,omitempty"`
 }
 
 // HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
@@ -78,6 +83,9 @@ type Machine struct {
 	CPUPercent float64 `json:"cpu_percent"`
 	RAMUsedMB  float64 `json:"ram_used_mb"`
 	DiskUsedGB float64 `json:"disk_used_gb"`
+	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
+	// may grow into.
+	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
 }
 
 // Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of

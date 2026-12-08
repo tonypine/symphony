@@ -2335,6 +2335,11 @@ MainActor.assumeIsolated {
                 .background(DesignTokens.Surface.window.color),
             scheme, to: "infrastructure-add-machine-\(suffix).png"
         )
+        render(infrastructureVMSettingsSheet(), scheme, to: "infrastructure-vm-settings-\(suffix).png")
+        render(
+            infrastructureVMSettingsSheet(refused: "The host VM is applying its settings; change them once it has."), scheme,
+            to: "infrastructure-vm-settings-refused-\(suffix).png"
+        )
         // Move to… (TP-1328): the move's sheet, also with a refusal.
         render(moveSheet(), scheme, to: "move-sheet-\(suffix).png")
         render(moveSheet(error: "Couldn't move SHOP-430 to In Progress: Symphony has no record of SHOP-430 yet, so it can't move it (HTTP 409)"),

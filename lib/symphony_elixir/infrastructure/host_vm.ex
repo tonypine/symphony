@@ -23,6 +23,22 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     restart is still followed by the recreate; after a failed recreate Symphony waits (the machine
     prepares the VM again by itself), and the Director may act.
 
+  The VM's settings (`SymphonyElixir.Infrastructure.HostVmSettings`: cores, memory, disk) are the
+  machine's `vm_settings`. The first ones, chosen on the machine's setup page before the VM is made,
+  are taken as they are: the machine makes the VM with them. A later change (`change_settings/5`,
+  from the machine's page or the Mac app) is kept as the machine's `vm_settings_change` and drains
+  the VM: placement puts no new run on it (`draining?/2`) until the change is settled, no run is
+  stopped, and when the last run's spec is gone (`apply_settings_when_drained/1`, at the change, at
+  each run's end and at each machine report) `vm.reconfigure` goes to the machine with the wanted
+  settings. The machine's agent stops the VM, sets them, grows the disk and starts it, and says how
+  it went with its next report: done, the settings become `vm_settings`; failed, the old ones stay,
+  with the reason. The change settles from what survives a restart of either side too: the VM's
+  cores, memory and disk the machine reports (equal to the wanted ones: applied); the command sent
+  again whenever the machine's stream connects (`resend_settings/1`; the agent does nothing to a VM
+  that has them already); a decline (failed); and a deadline of 15 minutes after the send (failed,
+  "The machine never said how it went."). The host VM reads "Applying settings · waiting for N
+  runs", then "Applying settings", or "Settings failed".
+
   A host VM that never reported is given its first boot (cloud-init installs Docker and the agent)
   from when its row was made. Each step is the host's `recovery` field and an
   `infrastructure.host_vm_recovery` event; its end an `infrastructure.host_recovered` event. The
@@ -33,7 +49,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   require Logger
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, Store}
   alias SymphonyElixir.RemoteRuns.{Placement, Report}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -43,7 +59,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @boot_seconds 300
   # How long a VM that never reported has for its first boot: cloud-init installs Docker and the agent.
   @first_boot_seconds 900
-  @host_vm_fields ~w(state heartbeat guest_reachable address)
+  # How long a machine has to say how a vm.reconfigure went (stop, set, grow the disk, start) before
+  # the change is recorded failed, so recovery and later changes go on.
+  @settings_deadline_seconds 900
+  @host_vm_fields ~w(state heartbeat guest_reachable address cpu_cores memory_gb disk_gb)
+  @settings_fields ~w(cpu_cores memory_gb disk_gb)
 
   @type step :: :restart | :recreate
   @typedoc "How the last command a machine's agent was sent ended (`read_command/1`)."
@@ -94,7 +114,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   What Symphony does for `host` (a host VM) of `machine` at `now`: `:restart`, `:recreate` or
-  `:none` (see the moduledoc).
+  `:none` (see the moduledoc); nothing while the machine applies the VM's settings.
   """
   @spec decide(map(), map(), DateTime.t()) :: decision()
   def decide(machine, host, %DateTime{} = now) do
@@ -102,12 +122,19 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
     cond do
       not reporting?(machine, now) -> :none
+      applying_settings?(machine) -> :none
       not silent?(host, now) -> :none
       recovery == nil -> :restart
       recovery["step"] == "restart" and seconds_since(recovery["at"], now) >= @boot_seconds -> :recreate
       true -> :none
     end
   end
+
+  # The machine stops the VM to apply settings: its silence then is no reason to recover it.
+  defp applying_settings?(machine), do: sent_unsettled?(Map.get(machine, :vm_settings_change))
+
+  defp sent_unsettled?(%{"sent_at" => _at} = change), do: not is_map_key(change, "failed")
+  defp sent_unsettled?(_change), do: false
 
   @doc """
   The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Machine
@@ -125,11 +152,25 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       match?(%{"step" => "recreate", "failed" => _error}, Map.get(host, :recovery)) -> "Recreate failed"
       match?(%{"step" => "restart"}, Map.get(host, :recovery)) -> "Restarting host"
       match?(%{"step" => "recreate"}, Map.get(host, :recovery)) -> "Recreating host"
-      true -> nil
+      true -> settings_status(Map.get(machine, :vm_settings_change), host)
     end
   end
 
   def status(_host, nil, _now), do: nil
+
+  # The VM's settings change: waiting for its runs, applied, or failed.
+  defp settings_status(%{"failed" => _reason}, _host), do: "Settings failed"
+  defp settings_status(%{"sent_at" => _at}, _host), do: "Applying settings"
+
+  defp settings_status(%{"wanted" => _wanted}, host) do
+    case length(run_ids_on(host.id)) do
+      0 -> "Applying settings"
+      1 -> "Applying settings · waiting for 1 run"
+      runs -> "Applying settings · waiting for #{runs} runs"
+    end
+  end
+
+  defp settings_status(_change, _host), do: nil
 
   @doc "The status of `host` (`status/3`), its machine read from the store."
   @spec status(map()) :: String.t() | nil
@@ -155,6 +196,183 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
+  What machine `machine_id`'s page reads of its host VM's settings: the ones it has (`current`, nil
+  before the VM is made), the change waiting or being applied (`wanted`, nil for none), the change's
+  failure (`failed`, nil for none), the values each may take (`limits`, `min` and `max`) and what a
+  new VM is offered (`suggested`). Nil before the machine said what it has.
+  """
+  @spec settings_view(map()) :: map() | nil
+  def settings_view(machine) do
+    with %{} = facts <- HostVmSettings.facts(machine) do
+      change = Map.get(machine, :vm_settings_change) || %{}
+
+      %{
+        current: Map.get(machine, :vm_settings),
+        wanted: change["wanted"],
+        failed: change["failed"],
+        limits: facts |> HostVmSettings.limits() |> HostVmSettings.limits_json(),
+        suggested: facts |> HostVmSettings.suggest() |> HostVmSettings.to_map()
+      }
+    end
+  end
+
+  @doc """
+  Changes the settings of the host VM of the machine `host_id` names (the machine, or its host VM)
+  to `params`, as `by` (`mac_app` or `machine_page`) asks, with `events` (the person's
+  `person.action`) in the same transaction. Before the VM is made they are its settings at once;
+  after, they wait as the machine's `vm_settings_change` while the VM drains, and are sent when it
+  has (`apply_settings_when_drained/1`). Settings equal to the VM's end a change that waits or
+  failed. Refused: settings that do not fit the machine (`{:invalid_settings, reasons}`), a change
+  while another is being applied (`:settings_being_applied`), a machine that has not said what it
+  has (`:no_machine_facts`).
+  """
+  @spec change_settings(String.t(), map(), String.t(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
+  def change_settings(host_id, params, by, %DateTime{} = now, events) when by in ["mac_app", "machine_page"] do
+    with {:ok, settings} <- settings(params),
+         {:ok, machine, _events} <- Store.write(fn -> record_change(host_id, settings, by, now, events) end) do
+      apply_settings_when_drained(machine.id)
+      {:ok, Store.read(fn -> Store.get(Host, machine.id) end)}
+    end
+  end
+
+  defp settings(params) do
+    case HostVmSettings.new(params) do
+      {:ok, settings} -> {:ok, settings}
+      {:error, reasons} -> {:error, {:invalid_settings, reasons}}
+    end
+  end
+
+  defp record_change(host_id, settings, by, now, events) do
+    with {:ok, machine} <- machine_of(Store.get(Host, host_id), host_id),
+         %{} = facts <- HostVmSettings.facts(machine) || {:error, :no_machine_facts},
+         current = HostVmSettings.read(machine.vm_settings),
+         :ok <- changeable(machine.vm_settings_change, now),
+         :ok <- validate(settings, current, facts) do
+      wanted = HostVmSettings.to_map(settings)
+      changes = change(current, settings, wanted, by, now)
+      {:ok, machine} = Store.update(Host, machine.id, changes, now)
+      payload = Map.merge(%{machine_id: machine.id, by: by}, Map.new(wanted, fn {field, value} -> {String.to_existing_atom(field), value} end))
+      {:ok, machine, [event("infrastructure.host_vm_settings_changed", payload, now) | events]}
+    end
+  end
+
+  defp machine_of(%{kind: "machine"} = machine, _host_id), do: {:ok, machine}
+  defp machine_of(%{machine_id: machine_id}, _host_id) when is_binary(machine_id), do: machine_of(Store.get(Host, machine_id), machine_id)
+  defp machine_of(nil, host_id), do: {:error, {:unknown_host, host_id}}
+  defp machine_of(_host, _host_id), do: {:error, :no_machine}
+
+  # A change sent and not settled blocks another, until its deadline (the next report records it failed).
+  defp changeable(change, now) do
+    if sent_unsettled?(change) and not past_deadline?(change, now), do: {:error, :settings_being_applied}, else: :ok
+  end
+
+  defp past_deadline?(%{"sent_at" => sent_at}, now), do: seconds_since(sent_at, now) >= @settings_deadline_seconds
+
+  defp validate(settings, current, facts) do
+    case HostVmSettings.validate(settings, current, facts) do
+      :ok -> :ok
+      {:error, reasons} -> {:error, {:invalid_settings, reasons}}
+    end
+  end
+
+  # The first settings are the VM's at once; the VM's own settings end a change; others wait.
+  defp change(nil, _settings, wanted, _by, _now), do: %{vm_settings: wanted, vm_settings_change: nil}
+  defp change(current, current, _wanted, _by, _now), do: %{vm_settings_change: nil}
+  defp change(_current, _settings, wanted, by, now), do: %{vm_settings_change: %{"wanted" => wanted, "by" => by, "at" => DateTime.to_iso8601(now)}}
+
+  @doc """
+  Whether the host VM `host` (a row of `hosts`, with its machine among them) drains for a settings
+  change: from the change until it is settled or failed, sent or not, placement puts no new run on
+  it, since `vm.reconfigure` stops the VM.
+  """
+  @spec draining?(map(), [map()]) :: boolean()
+  def draining?(host, hosts) do
+    case Map.get(host, :machine_id) && Enum.find(hosts, &(&1.id == host.machine_id)) do
+      %{vm_settings_change: %{"wanted" => _wanted} = change} -> not is_map_key(change, "failed")
+      _none -> false
+    end
+  end
+
+  @doc """
+  Sends the settings change of the machine whose host VM is `host_id` (or of machine `host_id`) once
+  the VM holds no run: `vm.reconfigure` with the wanted settings on the machine's stream, the change
+  marked sent in the same transaction, so it is sent once. Nothing when no change waits or a run is
+  still on the VM.
+  """
+  @spec apply_settings_when_drained(String.t()) :: :ok
+  def apply_settings_when_drained(host_id) when is_binary(host_id) do
+    case Store.write(fn -> mark_sent(host_id, DateTime.utc_now()) end) do
+      {:ok, {machine, host_vm_id}, _events} ->
+        {:ok, _id} = CommandStream.send(machine.id, reconfigure_command(machine, host_vm_id))
+        :ok
+
+      {:ok, :none, _events} ->
+        :ok
+    end
+  end
+
+  defp reconfigure_command(machine, host_vm_id) do
+    Map.merge(%{type: "vm.reconfigure", host_id: host_vm_id}, atom_keys(machine.vm_settings_change["wanted"]))
+  end
+
+  defp atom_keys(settings), do: Map.new(settings, fn {field, value} -> {String.to_existing_atom(field), value} end)
+
+  @doc """
+  Sends again the `vm.reconfigure` of machine `machine_id`'s change that was sent and not settled,
+  when its stream connects: the command lives in memory on both sides, so a restart of Symphony,
+  the agent or the machine would lose it. The command stream keeps one of a command still waiting;
+  the agent does nothing to a VM that has the settings already. Nothing for any other host.
+  """
+  @spec resend_settings(String.t()) :: :ok
+  def resend_settings(machine_id) when is_binary(machine_id) do
+    with %{kind: "machine"} = machine <- Store.read(fn -> Store.get(Host, machine_id) end),
+         true <- sent_unsettled?(Map.get(machine, :vm_settings_change)) do
+      host_vm = host_vm(machine_id)
+      {:ok, _id} = CommandStream.send(machine_id, reconfigure_command(machine, (host_vm && host_vm.id) || machine_id))
+    end
+
+    :ok
+  end
+
+  @doc """
+  Records the change of machine `machine_id` failed with `why` when its agent declined the
+  `vm.reconfigure` sent (an agent that does not know it): the old settings stay, and another change
+  may follow.
+  """
+  @spec settings_declined(String.t(), String.t()) :: :ok
+  def settings_declined(machine_id, why) when is_binary(machine_id) and is_binary(why) do
+    now = DateTime.utc_now()
+
+    {:ok, _result, _events} =
+      Store.write(fn ->
+        machine = Store.get(Host, machine_id)
+        change = machine && Map.get(machine, :vm_settings_change)
+        if sent_unsettled?(change), do: fail_settings(machine, change, why, now), else: {:ok, :none, []}
+      end)
+
+    :ok
+  end
+
+  defp fail_settings(machine, change, error, now) do
+    {:ok, machine} = Store.update(Host, machine.id, %{vm_settings_change: Map.put(change, "failed", error)}, now)
+    {:ok, machine, [event("infrastructure.host_vm_settings_failed", %{machine_id: machine.id, error: error}, now)]}
+  end
+
+  defp mark_sent(host_id, now) do
+    with {:ok, machine} <- machine_of(Store.get(Host, host_id), host_id),
+         %{"wanted" => _wanted} = change
+         when not is_map_key(change, "sent_at") and not is_map_key(change, "failed") <- machine.vm_settings_change,
+         host_vm = child(machine.id),
+         host_vm_id = host_vm && host_vm.id,
+         [] <- if(host_vm_id, do: run_ids_on(host_vm_id), else: []) do
+      {:ok, machine} = Store.update(Host, machine.id, %{vm_settings_change: Map.put(change, "sent_at", DateTime.to_iso8601(now))}, now)
+      {:ok, {machine, host_vm_id || machine.id}, []}
+    else
+      _nothing_to_send -> {:ok, :none, []}
+    end
+  end
+
+  @doc """
   After machine `machine_id` reported at `now`, with how the last command it was sent ended
   (`command`, nil for none): records a failed step on its host VM, then decides the VM's recovery
   and, for a step, records it and sends it to the machine. The decision and its record are one
@@ -166,10 +384,56 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       {:ok, {host, step, reason, lost_run_ids}, _events} -> carry_out(host, step, reason, lost_run_ids)
       {:ok, :none, _events} -> :ok
     end
+
+    apply_settings_when_drained(machine_id)
   end
 
   defp decide_and_record(machine_id, command, now) do
-    with %{} = machine <- Store.get(Host, machine_id),
+    {settled, settings_events} = settle_settings(Store.get(Host, machine_id), command, now)
+
+    {:ok, decided, events} = decide_recovery(settled, machine_id, command, now)
+    {:ok, decided, settings_events ++ events}
+  end
+
+  # How a vm.reconfigure that was sent ended: its settings are the VM's, or it failed and the old
+  # ones stay, with the reason. Said by the command's outcome; else by the VM's cores, memory and disk
+  # the machine reports, equal to the wanted ones; else, past the deadline, failed.
+  defp settle_settings(%{vm_settings_change: %{"sent_at" => _at, "wanted" => wanted} = change} = machine, command, now)
+       when not is_map_key(change, "failed") do
+    cond do
+      match?(%{type: "vm.reconfigure", ok: true}, command) -> applied_settings(machine, wanted, now)
+      match?(%{type: "vm.reconfigure", ok: false}, command) -> failed_settings(machine, change, command.error, now)
+      reported_settings(machine) == wanted -> applied_settings(machine, wanted, now)
+      past_deadline?(change, now) -> failed_settings(machine, change, "The machine never said how it went.", now)
+      true -> {machine, []}
+    end
+  end
+
+  defp settle_settings(machine, _command, _now), do: {machine, []}
+
+  defp applied_settings(machine, wanted, now) do
+    {:ok, machine} = Store.update(Host, machine.id, %{vm_settings: wanted, vm_settings_change: nil}, now)
+    {machine, [event("infrastructure.host_vm_settings_applied", Map.put(atom_keys(wanted), :machine_id, machine.id), now)]}
+  end
+
+  defp failed_settings(machine, change, error, now) do
+    {:ok, machine, events} = fail_settings(machine, change, error, now)
+    {machine, events}
+  end
+
+  # The VM's cores, memory and disk as the machine's last report says them; nil when it said none.
+  defp reported_settings(machine) do
+    with %{"host_vm" => %{} = host_vm} <- Map.get(machine, :last_report),
+         reported = Map.take(host_vm, @settings_fields),
+         true <- map_size(reported) == length(@settings_fields) do
+      reported
+    else
+      _none -> nil
+    end
+  end
+
+  defp decide_recovery(machine, machine_id, command, now) do
+    with %{} = machine <- machine,
          %{} = host <- child(machine_id) do
       {host, failed} = record_failure(host, command, now)
 
@@ -292,7 +556,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   def read_command(_host_vm), do: nil
 
-  defp command(type, ok, error) when type in ["vm.restart", "vm.recreate"] and is_boolean(ok) do
+  defp command(type, ok, error) when type in ["vm.restart", "vm.recreate", "vm.reconfigure"] and is_boolean(ok) do
     %{type: type, ok: ok, error: error_text(error, ok)}
   end
 
@@ -309,6 +573,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
 
   defp kept?("guest_reachable", value), do: is_boolean(value)
+  defp kept?(field, value) when field in @settings_fields, do: is_integer(value) and value > 0
   defp kept?(_field, value), do: is_binary(value)
 
   defp reason(:restart, host, now),
