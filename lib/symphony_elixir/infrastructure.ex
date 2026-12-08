@@ -27,6 +27,8 @@ defmodule SymphonyElixir.Infrastructure do
   plan, an apply or a deploy answer `{:error, :not_yet}`.
   """
 
+  alias SymphonyElixir.BuildInfo
+
   alias SymphonyElixir.Infrastructure.{
     AgentUrl,
     Compose,
@@ -42,6 +44,7 @@ defmodule SymphonyElixir.Infrastructure do
     Pairing,
     Provider,
     ProviderAccount,
+    RunnerTarball,
     Secret,
     Seed,
     Store
@@ -57,6 +60,9 @@ defmodule SymphonyElixir.Infrastructure do
   # The scope of Symphony's own application secrets, which every repository's run credentials fall
   # back to: no repository key starts with "@" (`SymphonyElixir.Config.SystemSchema`).
   @symphony_scope "@symphony"
+  # Symphony's own secret that reads the private run image (`image_pull_credential/2`): its name is
+  # no variable name, so no run's credential names it.
+  @image_pull_credential "#{@symphony_scope}/image-pull:ghcr.io"
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
@@ -288,8 +294,10 @@ defmodule SymphonyElixir.Infrastructure do
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
   `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
-  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, and
-  the `capabilities` it offers runs, such as `node` with its version), the
+  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, the
+  `capabilities` it offers runs, such as `node` with its version, the `platform` its sandboxes run,
+  which picks the runner a run on it gets, and the `run_images` it holds, whose runs need no image
+  pull), the
   `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
   `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
@@ -668,8 +676,68 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
+  @doc """
+  Keeps the image pull credential: a GitHub user and a token that reads the private run image
+  (`read:packages`), Symphony's own application secret. A second put replaces it. It is never read
+  back to a person (`image_pull_credential_set?/0` says whether there is one); a host gets it for a
+  pull only (`image_pull_credential/2`).
+  """
+  @spec put_image_pull_credential(String.t(), String.t()) :: :ok | error()
+  def put_image_pull_credential(username, token) when is_binary(username) and is_binary(token) do
+    username = String.trim(username)
+    token = String.trim(token)
+
+    cond do
+      username == "" or String.starts_with?(username, "-") -> {:error, {:invalid_field, "username"}}
+      token == "" -> {:error, {:missing_field, "token"}}
+      true -> with {:ok, _secret_id} <- put_secret("application_secret", @image_pull_credential, %{"username" => username, "token" => token}), do: :ok
+    end
+  end
+
+  @doc "What `host_id`'s agent last reported of its capacity (`report_host/2`), nil when nothing."
+  @spec host_capacity(String.t()) :: map() | nil
+  def host_capacity(host_id) when is_binary(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{last_report: %{"capacity" => %{} = capacity}} -> capacity
+      _none -> nil
+    end
+  end
+
+  @doc "Whether the image pull credential is set (`put_image_pull_credential/2`)."
+  @spec image_pull_credential_set?() :: boolean()
+  def image_pull_credential_set?, do: Store.read(fn -> application_secret(@image_pull_credential) end) != nil
+
+  @doc """
+  The image pull credential (`username`, `token`) a host asks for to pull a run's image
+  (`GET /agent/image_pull_credential?run_id=`): the run `run_id` must be placed on `host_id` and its
+  image be a run image (`BuildInfo.run_image_repository/0`). `:not_found` for any other run or host,
+  `:no_pull_credential` when none is set.
+  """
+  @spec image_pull_credential(String.t(), String.t()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential}
+  def image_pull_credential(host_id, run_id) when is_binary(host_id) and is_binary(run_id) do
+    with {:ok, %{host_id: ^host_id, image: image}} when is_binary(image) <- RunSpec.stored(run_id),
+         true <- String.starts_with?(image, BuildInfo.run_image_repository() <> ":") do
+      stored_pull_credential()
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  defp stored_pull_credential do
+    case Store.read(fn -> application_secret(@image_pull_credential) end) do
+      %{id: secret_id} -> pull_credential_value(Vault.fetch(secret_id))
+      nil -> {:error, :no_pull_credential}
+    end
+  end
+
+  defp pull_credential_value({:ok, %{"username" => username, "token" => token}}), do: {:ok, %{"username" => username, "token" => token}}
+  defp pull_credential_value(_none), do: {:error, :no_pull_credential}
+
   defp run_application_secret(repo_key, name, spec) do
-    fallbacks = if name in List.wrap(spec[:credentials]), do: ["#{@symphony_scope}/#{name}"], else: []
+    fallback = "#{@symphony_scope}/#{name}"
+    # The image pull credential is the host's, for a pull: never a run's.
+    fallbacks = if name in List.wrap(spec[:credentials]) and fallback != @image_pull_credential, do: [fallback], else: []
     Enum.find_value(["#{repo_key}/#{name}" | fallbacks], &application_secret/1)
   end
 
@@ -1103,11 +1171,23 @@ defmodule SymphonyElixir.Infrastructure do
     total = attr(capacity, :slots_total)
     used = attr(capacity, :slots_used)
 
-    if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0,
-      do: %{"host_kind" => kind, "slots_total" => total, "slots_used" => used, "capabilities" => capabilities(attr(capacity, :capabilities))}
+    if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0 do
+      %{"host_kind" => kind, "slots_total" => total, "slots_used" => used, "capabilities" => capabilities(attr(capacity, :capabilities))}
+      |> Map.merge(runner_facts(String.to_existing_atom(kind), capacity))
+    end
   end
 
   defp capacity(_capacity), do: nil
+
+  # What picks a run's runner and image on the host: the platform its sandboxes run, one of its
+  # kind's runner platforms (`RunnerTarball.platforms/1`), and the run images it holds. A platform
+  # that is not one is left out, and the host's runs wait for one.
+  defp runner_facts(kind, capacity) do
+    platform = attr(capacity, :platform)
+    images = for image <- List.wrap(attr(capacity, :run_images)), is_binary(image), do: image
+    facts = %{"run_images" => images}
+    if platform in RunnerTarball.platforms(kind), do: Map.put(facts, "platform", platform), else: facts
+  end
 
   # What the host offers runs beyond its kind (`node` => "24", `accessibility-grant` => "true"),
   # which placement checks a run's needs against; a value that is not text is dropped.

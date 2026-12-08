@@ -86,6 +86,13 @@ defmodule SymphonyElixir.BuildInfo do
   end
 
   @doc """
+  The run image's repository, a private package: a host pulls its images with the image pull
+  credential Symphony hands over (`SymphonyElixir.Infrastructure.image_pull_credential/2`).
+  """
+  @spec run_image_repository() :: String.t()
+  def run_image_repository, do: @run_image_repository
+
+  @doc """
   The tree of UI adapter `name` in this build: the git tree hash of its folder, `adapters/<name>`,
   which the release workflow publishes its artifact under (`scripts/build-adapter.sh`). A released
   build has the trees it recorded (`:adapter_trees`); a build from a checkout reads its `HEAD`'s

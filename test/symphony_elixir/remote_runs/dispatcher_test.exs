@@ -74,8 +74,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"} = start}
       %{spec: spec, run_token: token, caches: caches, runner: runner} = start
       assert RunToken.verify("run-1", token) == :ok
-      linux_digests = %{"linux-amd64" => sha256("runner linux-amd64"), "linux-arm64" => sha256("runner linux-arm64")}
-      assert runner == %{tree: BuildInfo.runner_tree(), sha256: linux_digests}
+      assert runner == %{tree: BuildInfo.runner_tree(), platform: "linux-arm64", sha256: sha256("runner linux-arm64")}
       assert caches == [%{path: "yarn.lock", sha256: :sha256 |> :crypto.hash("lock\n") |> Base.encode16(case: :lower)}]
 
       assert RunStore.get_run_spec("run-1") == spec
@@ -123,7 +122,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
 
     test "names the image, the limits, the branch and the address it is given" do
-      host_id = host!("linux", 2, 0)
+      host_id = host!("linux", 2, 0, %{}, run_images: ["ghcr.io/symphony/sandbox:abc"])
 
       opts = [run_id: "run-1", image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, branch: "sy-1", symphony_url: "http://mac.tailnet:4000/"]
       assert Dispatcher.dispatch(@ticket, :rework, opts) == {:ok, "run-1"}
@@ -182,11 +181,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert %{host_id: ^host_id, image: nil, runner_tree: runner_tree} = RunStore.get_run_spec("run-1")
       assert runner_tree == BuildInfo.runner_tree()
-      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{tree: ^runner_tree, sha256: digests}}}
-      assert digests == %{"darwin-arm64" => sha256("runner darwin-arm64")}
+      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{tree: ^runner_tree, platform: "darwin-arm64", sha256: digest}}}
+      assert digest == sha256("runner darwin-arm64")
     end
 
-    test "a run waits while Symphony does not hold the runner tarball of every platform of its host's kind", %{runners: runners} do
+    test "a run waits while Symphony does not hold the runner tarball of its host's platform, and needs no other", %{runners: runners} do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
       File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")))
@@ -198,6 +197,41 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
       assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"Symphony holds no runner of its build for linux-arm64", :no_runner}
+
+      # A linux-amd64 host's run needs only its own tarball.
+      File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-amd64")))
+      File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")), "runner linux-arm64")
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{platform: "linux-arm64"}}}
+    end
+
+    test "a run waits while its host reports no platform" do
+      _host_id = host!("linux", 2, 0, %{}, platform: nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_platform}
+      assert Dispatcher.hold(@ticket) == :no_platform
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_runner}
+    end
+
+    test "a run on a host without the private run image waits for an image pull credential, never on a host that holds it" do
+      host_id = host!("linux", 2, 0, %{}, run_images: [])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_pull_credential}
+      assert Dispatcher.hold(@ticket) == :no_pull_credential
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"its host does not hold the run image, and no image pull credential is set", :no_pull_credential}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start"} = start}
+      refute start |> inspect(limit: :infinity, printable_limit: :infinity) |> String.contains?("fake-pull-token")
     end
 
     test "a kind whose hosts are all full is held for a slot" do
@@ -578,10 +612,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   defp restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
   defp restore_app_env(key, value), do: Application.put_env(:symphony_elixir, key, value)
 
-  defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}) do
+  # A host that reports its kind's usual platform and, on Linux, holds this build's run image, unless
+  # `facts` names another `platform` (nil: none) or other `run_images`.
+  defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
-    capacity = %{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}
+    {platform, images} = if host_kind == "linux", do: {"linux-arm64", [BuildInfo.run_image()]}, else: {"darwin-arm64", []}
+    platform = Keyword.get(facts, :platform, platform)
+    runner_facts = %{platform: platform, run_images: Keyword.get(facts, :run_images, images)}
+    capacity = Map.merge(%{host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities}, runner_facts)
     {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
     host.id
   end

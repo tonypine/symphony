@@ -70,7 +70,8 @@ defmodule SymphonyElixirWeb.Router do
     get("/manifest", AgentChannelController, :manifest, log: false)
     get("/secrets", AgentChannelController, :secret, log: false)
     post("/report", AgentChannelController, :report, log: false)
-    get("/runner/:tree/:arch", AgentChannelController, :runner, log: false)
+    get("/runner/:tree/:platform", AgentChannelController, :runner, log: false)
+    get("/image_pull_credential", AgentChannelController, :image_pull_credential, log: false)
     post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
     put("/vm_settings", AgentChannelController, :vm_settings, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)
@@ -142,6 +143,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
     put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
+    post("/infrastructure/image_pull_credential", InfrastructureController, :put_image_pull_credential, log: false)
   end
 
   # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps
@@ -191,6 +193,7 @@ defmodule SymphonyElixirWeb.Router do
     get("/api/v1/infrastructure/providers", InfrastructureController, :providers)
     get("/api/v1/infrastructure/hosts", InfrastructureController, :hosts)
     get("/api/v1/infrastructure/environments", InfrastructureController, :environments)
+    get("/api/v1/infrastructure/image_pull_credential", InfrastructureController, :image_pull_credential)
 
     match(:*, "/api/v1/health", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/state", ObservabilityApiController, :method_not_allowed)
@@ -233,6 +236,7 @@ defmodule SymphonyElixirWeb.Router do
     match(:*, "/api/v1/infrastructure/providers", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/hosts", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/environments", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/image_pull_credential", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/refresh", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/issues/:issue_identifier/watch/check", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/github/webhook", ObservabilityApiController, :method_not_allowed)

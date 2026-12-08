@@ -36,31 +36,36 @@ defmodule SymphonyElixir.Infrastructure.RunnerTarballTest do
     assert RunnerTarball.platforms(:macos) == ~w(darwin-arm64)
   end
 
-  test "another tree, an architecture not served, or a tarball not built has none", %{tmp_dir: tmp_dir} do
+  test "another tree, a platform not served, or a tarball not built has none", %{tmp_dir: tmp_dir} do
     File.write!(Path.join(tmp_dir, "symphony-runner-#{String.duplicate("f", 40)}-darwin-arm64.tar.gz"), "old")
 
     assert RunnerTarball.path(String.duplicate("f", 40), "darwin-arm64") == {:error, :unknown_tree}
-    assert RunnerTarball.path(@tree, "arm64") == {:error, :unknown_arch}
+    assert RunnerTarball.path(@tree, "arm64") == {:error, :unknown_platform}
     assert RunnerTarball.path(@tree, "darwin-arm64") == {:error, :not_built}
   end
 
-  test "a host kind's digests name each of its platforms' tarball, once all are built", %{tmp_dir: tmp_dir} do
+  test "a platform's digest names its tarball once it is built, and is read again when it changes", %{tmp_dir: tmp_dir} do
     File.write!(Path.join(tmp_dir, "symphony-runner-#{@tree}-linux-amd64.tar.gz"), "amd64")
 
-    assert RunnerTarball.missing_platforms(@tree, :linux) == ["linux-arm64"]
-    assert RunnerTarball.digests(@tree, :linux) == {:error, {:not_built, ["linux-arm64"]}}
-    assert RunnerTarball.missing_platforms(nil, :macos) == ["darwin-arm64"]
+    assert RunnerTarball.digest(@tree, "linux-amd64") == {:ok, sha256("amd64")}
+    assert RunnerTarball.digest(@tree, "linux-arm64") == {:error, :not_built}
+    assert RunnerTarball.digest(nil, "darwin-arm64") == {:error, :unknown_tree}
+    assert RunnerTarball.digest(@tree, "amd64") == {:error, :unknown_platform}
 
     arm64 = Path.join(tmp_dir, "symphony-runner-#{@tree}-linux-arm64.tar.gz")
     File.write!(arm64, "arm64")
-    assert RunnerTarball.missing_platforms(@tree, :linux) == []
-    assert {:ok, %{"linux-amd64" => sha256("amd64"), "linux-arm64" => sha256("arm64")}} == RunnerTarball.digests(@tree, :linux)
+    assert RunnerTarball.digest(@tree, "linux-arm64") == {:ok, sha256("arm64")}
 
     # Read again once the file changes, as a checkout's rebuild changes it.
     File.write!(arm64, "rebuilt arm64")
     File.touch!(arm64, System.os_time(:second) + 5)
-    assert {:ok, %{"linux-arm64" => digest}} = RunnerTarball.digests(@tree, :linux)
-    assert digest == sha256("rebuilt arm64")
+    assert RunnerTarball.digest(@tree, "linux-arm64") == {:ok, sha256("rebuilt arm64")}
+
+    # A new tree's tarball takes the platform's place.
+    tree = String.duplicate("d", 40)
+    Application.put_env(:symphony_elixir, :build, runner_tree: tree)
+    File.write!(Path.join(tmp_dir, "symphony-runner-#{tree}-linux-arm64.tar.gz"), "next")
+    assert RunnerTarball.digest(tree, "linux-arm64") == {:ok, sha256("next")}
   end
 
   test "with no folder configured, the release's priv folder, then the checkout's build" do

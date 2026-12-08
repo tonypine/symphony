@@ -51,7 +51,11 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			"mayor-profile-staging/redis":    "healthy",
 		},
 		Machine:      Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
-		Capacity:     &Capacity{HostKind: "linux", SlotsTotal: 2, SlotsUsed: 1, Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"}},
+		Capacity: &Capacity{
+			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1,
+			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
+			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
+		},
 		Runs:         []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true}},
 		AgentVersion: "0.1.0",
 	}

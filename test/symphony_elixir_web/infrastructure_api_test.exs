@@ -381,6 +381,35 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
   end
 
+  describe "the image pull credential" do
+    test "the Mac app sets it through the control API and reads back only whether it is set" do
+      assert read!("image_pull_credential") == %{"set" => false}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ok!("/image_pull_credential", %{"username" => "fake-user", "token" => "fake-pull-token"}) == %{"set" => true}
+        end)
+
+      refute log =~ "fake-pull-token"
+      assert read!("image_pull_credential") == %{"set" => true}
+      refute Jason.encode!(read!("image_pull_credential")) =~ "fake-pull-token"
+    end
+
+    test "a missing field is refused as 422, and a write without the control token as 401" do
+      assert %{"error" => %{"code" => _code}} = "/image_pull_credential" |> control(%{"username" => "fake-user"}) |> json_response(422)
+      assert %{"error" => %{"code" => _code}} = "/image_pull_credential" |> control(%{"username" => " ", "token" => "fake-pull-token"}) |> json_response(422)
+
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure/image_pull_credential", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+      assert read!("image_pull_credential") == %{"set" => false}
+    end
+
+    test "the read route answers 405 to another method" do
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/infrastructure/image_pull_credential", "{}")
+      assert conn.status == 405
+    end
+  end
+
   describe "the Mac app's fixtures" do
     test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
       for name <- ["providers", "hosts", "environments"] do

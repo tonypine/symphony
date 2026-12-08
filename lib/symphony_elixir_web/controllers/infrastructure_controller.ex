@@ -7,6 +7,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
+      GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool}: never the credential
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
@@ -18,6 +19,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
+      POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -95,6 +97,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec environments(Conn.t(), map()) :: Conn.t()
   def environments(conn, _params), do: json(conn, %{environments: Enum.map(Infrastructure.environments(:all), &Payload.environment/1)})
+
+  @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def image_pull_credential(conn, _params), do: json(conn, %{set: Infrastructure.image_pull_credential_set?()})
 
   # Control
 
@@ -194,6 +199,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
          attrs = Map.take(params, ~w(host_id services domain rollout saved_by status)),
          {:ok, revision} <- Infrastructure.save_environment(repository_id, name, attrs) do
       {:ok, %{revision: Payload.revision(revision)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec put_image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def put_image_pull_credential(conn, params) do
+    with {:ok, username} <- field(params, "username"),
+         {:ok, token} <- field(params, "token"),
+         :ok <- Infrastructure.put_image_pull_credential(username, token) do
+      {:ok, %{set: true}}
     end
     |> answer(conn)
   end

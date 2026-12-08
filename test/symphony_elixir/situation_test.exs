@@ -705,6 +705,7 @@ defmodule SymphonyElixir.SituationTest do
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
       {:no_runner, "Symphony holds no runner of its build for linux-arm64", "waiting_for_build", "No runner build"},
+      {:no_pull_credential, "its host does not hold the run image, and no image pull credential is set", "paused_by_rule", "No image pull credential"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]
 

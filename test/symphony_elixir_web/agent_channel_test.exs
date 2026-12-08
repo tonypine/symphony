@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure}
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
@@ -136,11 +136,19 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
       assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
       assert [%{"last_report" => %{"capacity" => %{"host_kind" => "linux", "slots_total" => _total, "slots_used" => _used, "capabilities" => %{"node" => "24"}}}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"capacity" => %{"platform" => "linux-amd64", "run_images" => ["ghcr.io/tonypine/symphony-run:" <> _tree]}}}] = hosts["hosts"]
       assert [%{"last_report" => %{"vm_platform" => "hyperv", "capacity" => %{"capabilities" => %{"android-emulator" => "kvm"}}}}] = hosts["hosts"]
 
       odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
       refute Map.has_key?(Store.read(fn -> Store.get(Host, host_id) end).last_report, "vm_platform")
+
+      # A platform that is not one of its kind's is left out, as are run images that are not text.
+      macos_platform = put_in(report, ["capacity", "platform"], "darwin-arm64") |> put_in(["capacity", "run_images"], [7, "ghcr.io/tonypine/symphony-run:x"])
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", macos_platform, credential) |> json_response(200)
+      assert %{last_report: %{"capacity" => capacity}} = Store.read(fn -> Store.get(Host, host_id) end)
+      refute Map.has_key?(capacity, "platform")
+      assert capacity["run_images"] == ["ghcr.io/tonypine/symphony-run:x"]
 
       odd_capacity = Map.put(report, "capacity", %{"host_kind" => "windows", "slots_total" => 2, "slots_used" => 0})
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_capacity, credential) |> json_response(200)
@@ -185,6 +193,30 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       # The repository's own comes first.
       {:ok, _id} = Infrastructure.put_secret("application_secret", "web/CLAUDE_CODE_OAUTH_TOKEN", "test-web-token")
       assert %{"value" => "test-web-token"} = agent_get("/agent/secrets", credential, %{name: "CLAUDE_CODE_OAUTH_TOKEN", run_id: "run-1"}) |> json_response(200)
+    end
+
+    test "the image pull credential: only for a run on the run image placed on the host, never its value elsewhere", %{host_id: host_id, credential: credential} do
+      ticket = %{repo_key: "web", issue_id: "issue-1"}
+      image = BuildInfo.run_image_repository() <> ":" <> String.duplicate("c", 40)
+      spec = %{run_id: "run-1", host_id: host_id, ticket: ticket, image: image, credentials: ["image-pull:ghcr.io"]}
+      :ok = RunStore.put_run_spec("run-1", spec)
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2", host_id: "hst_other"})
+      :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3", image: "postgres:16"})
+      :ok = RunStore.put_run_spec("run-4", %{spec | run_id: "run-4", image: nil})
+
+      assert %{"error" => %{"code" => "no_pull_credential"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(404)
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+
+      assert %{"username" => "puller", "token" => "fake-pull-token"} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
+
+      for run_id <- ~w(run-2 run-3 run-4 run-9) do
+        assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: run_id}) |> json_response(404)
+      end
+
+      assert %{"error" => %{"code" => "missing_run_id"}} = agent_get("/agent/image_pull_credential", credential) |> json_response(422)
+      assert %{"error" => %{"code" => "unauthorized"}} = build_conn() |> get("/agent/image_pull_credential", %{run_id: "run-1"}) |> json_response(401)
+      # A run naming it as a credential never gets it: it is the host's, for a pull.
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "image-pull:ghcr.io", run_id: "run-1"}) |> json_response(404)
     end
 
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
@@ -351,7 +383,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       end
 
       assert %{"error" => %{"code" => "unknown_tree"}} = agent_get("/agent/runner/#{String.duplicate("f", 40)}/darwin-arm64", credential) |> json_response(404)
-      assert %{"error" => %{"code" => "unknown_arch"}} = agent_get("/agent/runner/#{tree}/amd64", credential) |> json_response(404)
+      assert %{"error" => %{"code" => "unknown_platform"}} = agent_get("/agent/runner/#{tree}/amd64", credential) |> json_response(404)
       File.rm!(Path.join(tmp_dir, "symphony-runner-#{tree}-darwin-arm64.tar.gz"))
       assert %{"error" => %{"code" => "not_built"}} = agent_get("/agent/runner/#{tree}/darwin-arm64", credential) |> json_response(404)
     end

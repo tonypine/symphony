@@ -14,7 +14,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
-      GET  /agent/runner/:tree/:arch  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
+      GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
+      GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token"}
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
@@ -29,8 +30,10 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   The binary holds no secret, so it needs none: cloud-init downloads it before the agent enrols. The
   router keeps Phoenix from logging these calls' parameters (`log: false`). A refusal is
   `{"error": {"code", "message"}}`: `401` for a token that cannot enrol or a code that cannot pair
-  (`429` for an address refused after wrong codes), `404` for a secret, a binary or a runner there
-  is none of, `422` for the rest.
+  (`429` for an address refused after wrong codes), `404` for a secret, a binary, a runner or an
+  image pull credential there is none of, `422` for the rest. The image pull credential (a GitHub
+  token that reads the private run image) is handed over for one pull: only for a run placed on the
+  caller's host whose image is the run image, which the host pulls when it does not hold it.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -162,8 +165,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   end
 
   @spec runner(Conn.t(), map()) :: Conn.t()
-  def runner(conn, %{"tree" => tree, "arch" => arch}) do
-    case RunnerTarball.path(tree, arch) do
+  def runner(conn, %{"tree" => tree, "platform" => platform}) do
+    case RunnerTarball.path(tree, platform) do
       {:ok, path} ->
         conn
         |> put_resp_content_type("application/gzip", nil)
@@ -173,6 +176,16 @@ defmodule SymphonyElixirWeb.AgentChannelController do
         refuse(conn, 404, reason)
     end
   end
+
+  @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def image_pull_credential(conn, %{"run_id" => run_id}) when is_binary(run_id) do
+    case Infrastructure.image_pull_credential(conn.assigns.host.id, run_id) do
+      {:ok, credential} -> json(conn, credential)
+      {:error, reason} -> refuse(conn, 404, reason)
+    end
+  end
+
+  def image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
 
   defp refuse(conn, status, reason) do
     code = if is_tuple(reason), do: elem(reason, 0), else: reason

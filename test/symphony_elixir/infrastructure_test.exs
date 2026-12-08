@@ -670,6 +670,32 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, :missing_owner} = Infrastructure.put_secret("opentofu_state", " ", "v")
     end
 
+    test "the image pull credential is put trimmed, refused blank or flag-like, and read back only as set" do
+      refute Infrastructure.image_pull_credential_set?()
+      assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential(" ", "fake-pull-token")
+      assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential("-u", "fake-pull-token")
+      assert {:error, {:missing_field, "token"}} = Infrastructure.put_image_pull_credential("puller", "  ")
+      refute Infrastructure.image_pull_credential_set?()
+
+      assert :ok = Infrastructure.put_image_pull_credential(" puller ", " fake-pull-token ")
+      assert Infrastructure.image_pull_credential_set?()
+      assert [%{name: "@symphony/image-pull:ghcr.io", id: id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, %{"username" => "puller", "token" => "fake-pull-token"}} = Vault.fetch(id)
+    end
+
+    test "a stored pull credential of another shape is no credential" do
+      host = owned_host!()
+      image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, image: image})
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/image-pull:ghcr.io", "plain")
+
+      assert Infrastructure.image_pull_credential(host.id, "run-1") == {:error, :no_pull_credential}
+    end
+
+    test "host_capacity is nil for a host that never reported" do
+      assert Infrastructure.host_capacity("hst_none") == nil
+    end
+
     test "secret_names_for_host names the application secrets of the repositories on that host" do
       host = owned_host!()
       other = owned_host!("lab")
