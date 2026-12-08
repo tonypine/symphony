@@ -477,7 +477,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert_received {:qa_verification_on_host, %Issue{identifier: "MT-QA-HOST"}, opts}
       assert %Config.Schema{} = opts[:settings]
       assert opts[:host_run_recipient] == self()
-      assert is_pid(opts[:linear_comment_registry])
+      refute opts[:linear_comment_registry]
       opts[:on_message].(%{event: :notification})
       assert_received {:codex_worker_update, "issue-qa-host", %{event: :notification}}
       refute File.exists?(workspace)

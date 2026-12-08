@@ -407,13 +407,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @run_commit {:map, [sha: :string, subject: {:optional, :string}]}
   # A QA run's pass as its runner ends it: the `qa_verdict` the agent recorded (its arguments, as
   # `SymphonyElixir.QaAgent.Verdict.from_map/1` reads them), what the UI adapters could not do, the
-  # runner's ids of the evidence it kept and whether an app was started.
+  # runner's ids of the evidence it kept, whether an app was started, and what the host could not
+  # give its products (`SymphonyElixir.Runner.UiTools.faults/1`).
+  @run_qa_fault {:map,
+                 [
+                   kind: {:string, 20},
+                   product: {:string, 200},
+                   detail: {:string, 8_000},
+                   grant: {:optional, {:string, 200}}
+                 ]}
   @run_qa {:map,
            [
              verdict: {:optional, :map},
              gaps: {:list, {:map, [tool: {:string, 200}, adapter: {:string, 200}, reason: {:string, 2_000}]}, 200},
              evidence: {:list, {:string, 100}, 1_000},
-             app_started: :boolean
+             app_started: :boolean,
+             faults: {:optional, {:list, @run_qa_fault, 50}}
            ]}
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it

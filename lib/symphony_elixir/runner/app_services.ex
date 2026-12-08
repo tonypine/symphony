@@ -12,9 +12,13 @@ defmodule SymphonyElixir.Runner.AppServices do
   starts open to the app with no password (`POSTGRES_HOST_AUTH_METHOD=trust`, and the like), and
   `sqlite` is a file of the app's, so no container.
 
-  The agent answers the start once every service is running and, where its image declares a
-  healthcheck, healthy: it pulls the images it lacks within 10 minutes, then waits up to 3 minutes
-  for the services to be ready, so the start is waited for 14 minutes.
+  A service's `port` is the manifest entry's, else the one its image listens on (`5432` for
+  `postgres`, ...); a name the schema does not know and an entry with no port have none.
+
+  The agent answers the start once every service is running, healthy where its image declares a
+  healthcheck, and answering on its port where it has one: it pulls the images it lacks within 10
+  minutes, then waits up to 3 minutes for the services to be ready, so the start is waited for 14
+  minutes.
 
   A host that cannot start them (a macOS host, a refused image, a pull or a service past its bound)
   is an environment fault naming why, which the products that need them answer at their start
@@ -48,6 +52,26 @@ defmodule SymphonyElixir.Runner.AppServices do
     "mailcatcher" => "sj26/mailcatcher",
     "localstack" => "localstack/localstack"
   }
+  @ports %{
+    "postgres" => 5432,
+    "mysql" => 3306,
+    "mariadb" => 3306,
+    "redis" => 6379,
+    "valkey" => 6379,
+    "memcached" => 11_211,
+    "clickhouse" => 8123,
+    "mongodb" => 27_017,
+    "elasticsearch" => 9200,
+    "opensearch" => 9200,
+    "rabbitmq" => 5672,
+    "kafka" => 9092,
+    "nats" => 4222,
+    "minio" => 9000,
+    "mailpit" => 1025,
+    "mailhog" => 1025,
+    "mailcatcher" => 1025,
+    "localstack" => 4566
+  }
   @open_env %{
     "postgres" => %{"POSTGRES_HOST_AUTH_METHOD" => "trust"},
     "mysql" => %{"MYSQL_ALLOW_EMPTY_PASSWORD" => "yes"},
@@ -57,8 +81,16 @@ defmodule SymphonyElixir.Runner.AppServices do
   }
   @fileless ~w(sqlite)
 
-  @typedoc "One service to start: its name (its address on the network), its image and its environment."
-  @type service :: %{name: String.t(), image: String.t(), env: %{String.t() => String.t()}}
+  @typedoc """
+  One service to start: its name (its address on the network), its image, its environment and,
+  when known, the port it is ready once it answers on.
+  """
+  @type service :: %{
+          required(:name) => String.t(),
+          required(:image) => String.t(),
+          required(:env) => %{String.t() => String.t()},
+          optional(:port) => pos_integer()
+        }
 
   @doc """
   The services the products of `manifest` with an app environment name in `app.services`, once
@@ -79,7 +111,13 @@ defmodule SymphonyElixir.Runner.AppServices do
   end
 
   defp service(name, entry) do
-    %{name: name |> String.split("/") |> List.last(), image: Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest"), env: Map.get(@open_env, name, %{})}
+    image = Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest")
+    service = %{name: name |> String.split("/") |> List.last(), image: image, env: Map.get(@open_env, name, %{})}
+
+    case entry["port"] || Map.get(@ports, name) do
+      port when is_integer(port) and port > 0 -> Map.put(service, :port, port)
+      _none -> service
+    end
   end
 
   @doc """

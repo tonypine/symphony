@@ -236,8 +236,18 @@ defmodule SymphonyElixir.UsageLimit do
   """
   @spec from_report(map()) :: map()
   def from_report(reported) when is_map(reported) do
-    for field <- @reported_fields, value = Map.get(reported, field, Map.get(reported, Atom.to_string(field))), into: %{provider: nil, window: nil, resets_at: nil, utilization: nil} do
+    unknown = %{provider: nil, window: nil, resets_at: nil, utilization: nil}
+
+    for field <- @reported_fields, {:ok, value} <- [reported_field(reported, field)], into: unknown do
       {field, read_reported(field, value)}
+    end
+  end
+
+  # A field the run reported, `false` as much as any other value; nil is none.
+  defp reported_field(reported, field) do
+    case Map.get(reported, field, Map.get(reported, Atom.to_string(field))) do
+      nil -> :error
+      value -> {:ok, value}
     end
   end
 

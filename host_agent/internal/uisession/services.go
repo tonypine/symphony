@@ -23,6 +23,8 @@ type Service struct {
 	Name  string            `json:"name"`
 	Image string            `json:"image"`
 	Env   map[string]string `json:"env"`
+	// Port is the port the service listens on, which its start waits to answer; 0 when none is known.
+	Port int `json:"port,omitempty"`
 }
 
 // ServicesRequest is what the runner asks for: the pass's services.
@@ -54,6 +56,8 @@ func (r ServicesRequest) Check() error {
 			return fmt.Errorf("service %q is named twice", service.Name)
 		case !imageName.MatchString(service.Image):
 			return fmt.Errorf("%q is not an image", service.Image)
+		case service.Port < 0 || service.Port > 65535:
+			return fmt.Errorf("service %q: %d is not a port", service.Name, service.Port)
 		}
 		seen[service.Name] = true
 		for name := range service.Env {
@@ -68,9 +72,9 @@ func (r ServicesRequest) Check() error {
 // Services starts and removes the app services of the sandbox the server answers for.
 type Services interface {
 	// Start replaces the sandbox's services with these, started: it pulls the images the host
-	// lacks, runs each, and returns once every one is running and, where its image declares a
-	// healthcheck, healthy. Each step has its own bound; an error names the service that did not
-	// start or get ready in time.
+	// lacks, runs each, and returns once every one is running, healthy where its image declares a
+	// healthcheck and, where it has a Port, answering a connect on it. Each step has its own bound;
+	// an error names the service that did not start or get ready in time, and its port.
 	Start(ctx context.Context, services []Service) error
 	// Stop removes the sandbox's services; with none it is done.
 	Stop(ctx context.Context) error

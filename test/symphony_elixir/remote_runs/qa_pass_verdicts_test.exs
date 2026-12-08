@@ -3,14 +3,16 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
   # twin in qa_verification_test.exs ("blocked runs", "steps QA cannot prove here", "the app's
   # environments in the report's header"), and drives the whole host path: the guards on
   # Symphony's clone at the pull request's head (`QaVerification.run_on_host/2`), the dispatch, and
-  # the run's end as the runner reports it in `run.finished` (`QaPass.apply_end/4`). Twins whose
-  # input only the Mac's own QA tools produce (a QA-host tunnel, a missing QA tool, the Mac's
-  # verification dev server, an SSH worker, a step Symphony marked before a stepped session) have
-  # no host input and are not here.
+  # the run's end as the runner reports it in `run.finished` (`QaPass.apply_end/4`). The Mac's own
+  # QA tools' failures (its dev server, a missing QA tool, the QA host) are a host's faults here,
+  # as its runner reports them (`HostFaults`): the twins of those cases name the host's cause. Twins
+  # whose input has no host counterpart at all (a QA-host tunnel, an SSH worker, a step Symphony
+  # marked before a stepped session) are not here.
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
   alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.QaVerificationSupport.{AppPolicy, FakeFixer, LivePolicy, NoPlaybookPolicy, RunPolicy}
   alias SymphonyElixir.RemoteRuns.QaPass
 
@@ -97,6 +99,17 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
   defp blocked_verdict(blocked_steps, reason) do
     steps = for name <- blocked_steps, do: %{name: name, status: "blocked", details: reason, evidence: []}
     %{verdict: :blocked, summary: "Blocked.", steps: steps, reason: reason}
+  end
+
+  # A run that ended without a verdict on what its host could not give it, as the runner reports it.
+  defp faulted(faults), do: %{"outcome" => "failed", "qa" => %{"verdict" => nil, "app_started" => false, "faults" => faults}}
+
+  defp app_fault(log), do: %{"kind" => "app", "product" => "Web", "detail" => "Web: build `make app` exited with status 3: " <> log}
+  defp adapter_fault(detail), do: %{"kind" => "adapter", "product" => "Web", "detail" => detail}
+
+  defp lift_fix_ticket_hold do
+    fix_ticket_record!("Done")
+    assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, build: %{sha: nil})
   end
 
   defp dev_server_block, do: needs_dev_server([%{name: "Open the Pipeline board", status: "blocked", details: "no hub", evidence: []}])
@@ -341,6 +354,92 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert Enum.all?(verdicts(), &(&1.head_sha == head))
     end
 
+    test "a QA-host dev server that fails is reported with its log and files its fix ticket in the project's repo" do
+      clone!()
+
+      assert :ok = host_run(faulted([app_fault("FATAL: could not create shared memory")]))
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "Reason: the app Web did not build or start on the QA host: Web: build `make app` exited with status 3: FATAL: could not create shared memory"
+
+      # The log differs from run to run; the second attempt is the same failure, and files the fix.
+      assert :ok = host_run(faulted([app_fault("FATAL: shared memory again")]))
+      assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
+      assert description =~ "FATAL: shared memory again"
+      assert fix_waits(@issue_id) == [@fix_ticket]
+    end
+
+    test "a QA host block that keeps changing retries, until the change runs out of attempts" do
+      clone!()
+
+      assert :ok = host_run(faulted([adapter_fault("the adapter web-playwright is not installed")]))
+      assert :ok = host_run(faulted([adapter_fault("the adapter web-playwright is not installed")]))
+      assert_received {:fixer_create, %{component: "qa_environment", scope: @symphony_repo_key}}
+      lift_fix_ticket_hold()
+
+      # Each run meets another fault: real progress, so each earns a retry while the change has
+      # attempts left.
+      for detail <- ["the browser did not start", "the display server is gone"] do
+        assert :ok = host_run(faulted([adapter_fault(detail)]))
+        refute deciding()
+      end
+
+      # The fifth blocked run on the same change escalates however the failure changed.
+      assert :ok = host_run(faulted([adapter_fault("the browser crashed")]))
+
+      assert %{} = decision = deciding()
+      assert decision.question =~ "over 5 blocked runs of the same change"
+      assert Enum.count(verdicts(), &(&1.outcome == "blocked")) == 5
+    end
+
+    test "an injected failing dev-server command retries, files one fix ticket, holds the ticket, and resumes when the fix lands" do
+      clone!()
+
+      # The app's build fails on the host, so the run is blocked by its environment: the first
+      # attempt retries, the second files the fix ticket and holds the ticket on it.
+      assert :ok = host_run(faulted([app_fault("make: *** [app] Error 3")]))
+      refute blocked?(@issue_id)
+
+      assert :ok = host_run(faulted([app_fault("make: *** [app] Error 3")]))
+      assert_received {:fixer_create, attrs}
+      assert attrs.component == "dev_server"
+
+      # The app's own build belongs to the repo that hit the block, not to Symphony.
+      assert attrs.scope == @repo_key
+      assert attrs.description =~ "exited with status 3"
+      assert fix_waits(@issue_id) == [@fix_ticket]
+      assert Enum.map(verdicts(), & &1.outcome) == ["blocked", "blocked"]
+
+      # The fix lands: the hold lifts and the ticket resumes with nothing asked of a person. The
+      # failure signature stays, so the same break coming back is compared against it.
+      lift_fix_ticket_hold()
+      refute blocked?(@issue_id)
+
+      assert %{component: "dev_server", fix_ticket: nil, signature: signature} =
+               RunStore.get_ticket_state(@issue_id) |> SymphonyElixir.TicketState.self_heal()
+
+      assert signature == "Web: build `make app` exited with status 3"
+
+      # The break comes back unchanged: no new information means no next step to try, so the machine
+      # asks a person instead of filing another fix ticket.
+      assert :ok = host_run(faulted([app_fault("make: *** [app] Error 3 again")]))
+
+      refute_received {:fixer_create, _}
+      assert %{question: stuck} = deciding()
+      assert stuck =~ "The dev server block on"
+    end
+
+    test "a grant the host lacks takes the hold at once, naming the grant, and files nothing" do
+      clone!()
+      grant = %{"kind" => "grant", "product" => "Desk", "detail" => "the desktop session cannot record the screen", "grant" => "Screen Recording"}
+
+      log = capture_log(fn -> assert :ok = host_run(faulted([adapter_fault("the browser did not start"), grant])) end)
+
+      assert blocked?(@issue_id)
+      assert log =~ "the QA host lacks the Screen Recording grant Desk needs"
+      refute_received {:fixer_create, _}
+      assert Enum.map(verdicts(), & &1.outcome) == ["blocked"]
+    end
+
     test "a block only a person can clear takes the hold immediately" do
       clone!()
       blocked = %{verdict: :blocked, summary: "No emulator.", steps: [], needs_person: true, reason: "the Android emulator is not set up"}
@@ -489,21 +588,22 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
     test "a block that names its own cause stays blocked, whatever its unprovable steps" do
       steps = [step("Start a run", "pass"), step("Watch the run on Android", "unprovable", "the Android playbook is not in this pass")]
 
-      # A pass a small QA screen limited, the ticket that already covers the gap, and the project's
-      # server on a repo that has not ruled it out. (A QA tool's own failure, the Mac twin's fourth
-      # cause, is no field of the verdict a host's agent records.)
+      # A pass a small QA screen limited, the ticket that already covers the gap, the host's own
+      # fault (the Mac's QA tool failure), and the project's server on a repo that has not ruled it
+      # out.
       causes = [
-        %{needs_person: true, reason: "the QA screen is too small for the QA target window"},
-        %{covered_by: "TP-716"},
-        %{needs_dev_server: true}
+        {%{needs_person: true, reason: "the QA screen is too small for the QA target window"}, %{}},
+        {%{covered_by: "TP-716"}, %{}},
+        {%{}, %{"faults" => [adapter_fault("the adapter web-playwright is not installed")]}},
+        {%{needs_dev_server: true}, %{}}
       ]
 
-      for cause <- causes do
+      for {cause, reported} <- causes do
         RunStore.delete_ticket_state(@issue_id)
         clone!()
         result = Map.merge(%{verdict: :blocked, summary: "The run started.", steps: steps, reason: "blocked"}, cause)
 
-        capture_log(fn -> assert :ok = run_hub(result, app_repo_settings()) end)
+        capture_log(fn -> assert :ok = host_run(ended(result, reported), settings: app_repo_settings()) end)
 
         refute_received {:memory_tracker_state_update, @issue_id, "Merging"}
         assert [%{outcome: "blocked"} | _] = verdicts()

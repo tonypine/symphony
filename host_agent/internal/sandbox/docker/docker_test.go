@@ -24,8 +24,9 @@ import (
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
 // script), and the kill of its session is only recorded. An app service started with `run -d` is
 // kept by name in services, which `ps` lists and `rm` takes from, as a container whose status is
-// $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH. An
-// image is held once pulled; the pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS
+// $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
+// connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
+// exists, and `update` is only recorded. An image is held once pulled; the pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS
 // every pull takes that long.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
@@ -76,8 +77,15 @@ pull)
   [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
   touch "$state/image-$last"; exit 0 ;;
 ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
+update) exit 0 ;;
 exec)
   case "$*" in
+  *"/dev/tcp/"*)
+    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
+    name=""; previous=""
+    for argument; do name="$previous"; previous="$argument"; done
+    [ -f "$state/closed-$name" ] && { echo "bash: connect: Connection refused" >&2; exit 1; }
+    exit 0 ;;
   *" setsid "*)
     # The adapter's script runs here in an environment like a container's, with a secret in it;
     # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.

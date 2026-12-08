@@ -337,6 +337,12 @@ defmodule SymphonyElixir.UsageLimitTest do
       assert UsageLimit.from_report(reported) == %{unknown | provider: "anthropic"} |> Map.merge(%{source: "a_new_source", scope: :all})
       assert UsageLimit.from_report(%{scope: :all, cause: "sign_in"}) == Map.merge(unknown, %{scope: :all, cause: :sign_in})
     end
+
+    test "keeps a false value as reported" do
+      unknown = %{provider: nil, window: nil, resets_at: nil, utilization: nil}
+      reported = %{scope: :all, overage: false} |> UsageLimit.to_report() |> Jason.encode!() |> Jason.decode!()
+      assert UsageLimit.from_report(reported) == Map.merge(unknown, %{scope: :all, overage: false})
+    end
   end
 
   test "snapshot lists holds soonest first with the window's utilization" do

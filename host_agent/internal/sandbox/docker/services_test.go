@@ -52,11 +52,15 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	response.Body.Close()
 
 	started := f.linesStarting(t, "run -d ")
+	// The two services hold half the slot between them; the sandbox gives that half up first.
 	want := "run -d --name symphony-svc-formbricks-SY-1-postgres --label symphony.ticket=formbricks-SY-1 --label symphony.service=postgres " +
 		"--network symphony-sbx-formbricks-SY-1-net --network-alias postgres --security-opt no-new-privileges " +
-		"--cpus 2 --memory 4096m --pids-limit 2048 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
-	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 2 --memory 4096m --pids-limit 2048 redis:latest") {
+		"--cpus 0.5 --memory 1024m --pids-limit 2048 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
+	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 1024m --pids-limit 2048 redis:latest") {
 		t.Fatalf("started %q", started)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sandbox sized %q", updates)
 	}
 	if got := f.runningServices(t); len(got) != 2 {
 		t.Fatalf("running %v", got)
@@ -68,6 +72,11 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	}
 	if got := f.runningServices(t); len(got) != 1 || got[0] != "symphony-svc-formbricks-SY-1-redis" {
 		t.Fatalf("running %v", got)
+	}
+	// The old services gone, the sandbox has its slot back; then gives up the one service's half.
+	updates := f.linesStarting(t, "update ")
+	if len(updates) != 3 || updates[1] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sandbox sized %q", updates)
 	}
 
 	if err := f.driver.Remove(ctx, box); err != nil {
@@ -179,5 +188,49 @@ func TestAPullPastItsOwnBoundIsNamed(t *testing.T) {
 	}
 	if time.Since(started) > 3*time.Second {
 		t.Fatalf("the pull outlived its bound: %s", time.Since(started))
+	}
+}
+
+func TestAServiceWithNoHealthcheckIsReadyOnlyOnceItsPortAnswers(t *testing.T) {
+	f := setup(t)
+	shortBounds(t, time.Minute, 5*time.Second)
+	closed := filepath.Join(f.state, "closed-postgres")
+	if err := os.WriteFile(closed, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.Remove(closed)
+	}()
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16", Port: 5432}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 bash -c")
+	if len(probes) < 2 || !strings.HasSuffix(probes[0], " postgres 5432") {
+		t.Fatalf("ready before its port answered: %q", probes)
+	}
+}
+
+func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
+	f := setup(t)
+	shortBounds(t, time.Minute, 50*time.Millisecond)
+	if err := os.WriteFile(filepath.Join(f.state, "closed-mysql"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "mysql", Image: "mysql:8", Port: 3306}})
+	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 50ms: nothing answers on port 3306" {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlot(t *testing.T) {
+	three := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(3)
+	if three != (sandbox.Limits{CPUs: 0.33, MemoryMB: 682}) {
+		t.Fatalf("limits %+v", three)
+	}
+	tiny := appServices{limits: sandbox.Limits{CPUs: 0.01, MemoryMB: 8}}.serviceLimits(4)
+	if tiny != (sandbox.Limits{CPUs: 0.01, MemoryMB: serviceMinMemoryMB}) {
+		t.Fatalf("limits %+v", tiny)
 	}
 }

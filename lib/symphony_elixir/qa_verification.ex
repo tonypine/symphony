@@ -118,7 +118,8 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Verdict}
-  alias SymphonyElixir.RemoteRuns.QaPass
+  alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass}
+  alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketEvents.VerdictFacts
 
   @verdict_kind "qa"
@@ -162,13 +163,15 @@ defmodule SymphonyElixir.QaVerification do
   dispatches nothing; one that lets it go sends the pass to a host
   (`SymphonyElixir.RemoteRuns.QaPass.dispatch/4`). A ticket with no open pull request pauses as in
   `run/3`. A head the clone cannot fetch is the run's error, retried as a failed run, never a
-  verdict; nor is a workspace re-synced: a local diff GitHub disagrees with pauses the ticket at
-  once. `opts` are `run/3`'s.
+  verdict. No workspace is re-synced: a local diff GitHub disagrees with fetches the clone's origin
+  once (`opts[:fetch_origin]`, `SymphonyElixir.Repo.Fetcher.fetch_origin/1` by default), reads the
+  head again and decides again, and one that still disagrees pauses the ticket. `opts` are
+  `run/3`'s.
   """
   @spec run_on_host(Issue.t(), keyword()) :: :ok | {:error, term()}
   def run_on_host(%Issue{} = issue, opts) do
     settings = Keyword.fetch!(opts, :settings)
-    opts = Keyword.merge(opts, qa_host_pass: true, qa_change_resynced: true)
+    opts = Keyword.put(opts, :qa_host_pass, true)
 
     case TicketPullRequest.current_url(issue, repo_key(issue, opts)) do
       nil ->
@@ -406,19 +409,41 @@ defmodule SymphonyElixir.QaVerification do
 
     case EmptyChange.check(issue, pr_url, head, empty_opts) do
       {:empty, heads} -> hold(issue, opts, head, {:no_change, pr_url, heads})
-      {:not_empty, heads} -> out_of_sync(issue, workspace, opts, settings, heads, empty_opts)
+      {:not_empty, heads} -> out_of_sync(issue, workspace, opts, settings, {heads, pr_url}, empty_opts)
       {:error, reason} -> blocked(issue, opts, settings, head, blocked_outcome("GitHub's diff of the pull request could not be read: #{inspect(reason)}", %{}))
     end
   end
 
-  defp out_of_sync(issue, workspace, opts, settings, heads, empty_opts) do
-    if Keyword.get(opts, :qa_change_resynced, false) do
-      EmptyChange.pause(issue, heads, empty_opts)
+  defp out_of_sync(issue, workspace, opts, settings, {heads, pr_url}, empty_opts) do
+    cond do
+      Keyword.get(opts, :qa_change_resynced, false) ->
+        EmptyChange.pause(issue, heads, empty_opts)
+
+      Keyword.get(opts, :qa_host_pass, false) ->
+        refetch_clone(issue, workspace, Keyword.put(opts, :qa_change_resynced, true), settings, {heads, pr_url}, empty_opts)
+
+      true ->
+        case EmptyChange.resync(issue, workspace, heads, [sync_opts: sync_opts(issue, opts)] ++ empty_opts) do
+          :resynced -> read_synced_head(issue, workspace, Keyword.put(opts, :qa_change_resynced, true), settings)
+          paused_or_error -> paused_or_error
+        end
+    end
+  end
+
+  # A pass on a host decides on Symphony's clone, which no workspace sync touches: its origin (the
+  # base branch with it) is fetched again once, the pull request's head read again, and the pass
+  # decides again.
+  defp refetch_clone(issue, clone, opts, settings, {heads, pr_url}, empty_opts) do
+    with {_fetched, 0} <- Keyword.get(opts, :fetch_origin, &Fetcher.fetch_origin/1).(clone),
+         {:ok, %{clone: clone, head: head}} <- QaPass.head(issue, repo_key(issue, opts)) do
+      verify_change(issue, clone, opts, settings, head, pr_url)
     else
-      case EmptyChange.resync(issue, workspace, heads, [sync_opts: sync_opts(issue, opts)] ++ empty_opts) do
-        :resynced -> read_synced_head(issue, workspace, Keyword.put(opts, :qa_change_resynced, true), settings)
-        paused_or_error -> paused_or_error
-      end
+      {output, status} when is_integer(status) ->
+        Logger.warning("#{issue_label(issue)}'s clone could not fetch its origin again (status #{status}): #{String.trim(output)}")
+        EmptyChange.pause(issue, heads, empty_opts)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -525,13 +550,16 @@ defmodule SymphonyElixir.QaVerification do
   `gaps` (tools its adapters do not offer, never findings), whether an app started
   (`app_started`, which a `scope: none` pass rests on), the run's `error`, and the `files` of its
   evidence (each evidence path its steps may name, to the artifact Symphony keeps). A run that
-  ended without a verdict, or with one the tool would refuse, is a block naming why. `opts` are
-  `run/3`'s, with `repo_key` and the run's `run_id`.
+  ended without a verdict, or with one the tool would refuse, is a block naming why. What the host
+  could not give the pass (`faults`) names a block that does not name its own cause
+  (`SymphonyElixir.RemoteRuns.HostFaults`): the project's app, Symphony's QA environment, or a
+  grant a person gives. `opts` are `run/3`'s, with `repo_key` and the run's `run_id`.
   """
   @spec apply_host_pass(Issue.t(), map(), map(), keyword()) :: :ok | {:error, term()}
   def apply_host_pass(%Issue{} = issue, pass, pass_end, opts) do
     settings = Keyword.fetch!(opts, :settings)
     opts = Keyword.put(opts, :pr_url, pass.pr_url)
+    fault = HostFaults.block(Map.get(pass_end, :faults))
     extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps}
 
     case Verdict.from_map(pass_end.verdict) do
@@ -543,15 +571,23 @@ defmodule SymphonyElixir.QaVerification do
           |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, app_check: %{built: started, launched: started, checked: started}})
           |> run_outcome(nil, [])
           |> Map.merge(extra)
+          |> with_host_fault(fault)
           |> settle_unprovable(pass.unprovable)
 
         apply_outcome(issue, opts, settings, pass.head, outcome)
 
       {:error, reason} ->
         cause = "the QA run on its host ended without a verdict: #{host_pass_error(pass_end.verdict, reason, pass_end.error)}"
-        blocked(issue, opts, settings, pass.head, blocked_outcome(cause, extra))
+        blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(extra) |> Map.merge(fault || %{}))
     end
   end
+
+  # A block the agent gave no cause of takes the host's fault as its cause.
+  defp with_host_fault(%{verdict: :blocked} = outcome, %{} = fault) do
+    if own_block?(outcome), do: outcome, else: Map.merge(outcome, fault)
+  end
+
+  defp with_host_fault(outcome, _fault), do: outcome
 
   defp host_pass_error(nil, _reason, error) when is_binary(error), do: error
   defp host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"
@@ -911,6 +947,9 @@ defmodule SymphonyElixir.QaVerification do
   defp tool_cause?({:qa_host_tunnel_failed, _reason}), do: true
   defp tool_cause?({:qa_dev_server_failed, _cause}), do: true
   defp tool_cause?({:qa_dev_server_failed, _cause, _log}), do: true
+  # What a QA run's host could not give the pass (`SymphonyElixir.RemoteRuns.HostFaults`).
+  defp tool_cause?({:qa_host_app_failed, _product, _detail}), do: true
+  defp tool_cause?({:qa_host_fault, _kind, _product, _detail}), do: true
   defp tool_cause?(_cause), do: false
 
   # A pass that keeps ending without a verdict and names nothing the machine can repair: the ticket

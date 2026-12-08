@@ -7,7 +7,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   import SymphonyElixir.QaVerificationSupport
 
   alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
-  alias SymphonyElixir.QaVerificationSupport.{FakeFixer, RunPolicy, SkipPolicy}
+  alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, QaPass}
 
   @repo_key "repo-qa-verification"
@@ -73,17 +73,23 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert Task.await(task) == :ok
     end
 
-    test "send the steps of phases.qa, and no branch when the pull request names none" do
+    test "send the steps of phases.qa, and no branch when the pull request names none: its head is read on the pull request's own" do
       clone_at_head!()
       :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url})
       task = Task.async(fn -> run_on_host(run_profile: @profile) end)
 
+      assert_receive {:qa_head, {:pull, 816}}, 10_000
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
       assert %{pr_branch: nil} = opts[:qa]
       assert opts[:qa_steps] == SymphonyElixir.PhaseSteps.steps(:qa)
 
       :ok = HostRun.notify_end(run_id, :decided)
       assert Task.await(task) == :ok
+
+      # A pull request URL that names no number names no head.
+      :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: "https://github.com/acme/repo"})
+      QaPass.head(issue(), @repo_key)
+      assert_received {:qa_head, nil}
     end
 
     test "that end the pass record their outcome and dispatch nothing" do
@@ -113,6 +119,61 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert run_on_host(run_profile: @profile) == {:error, {:qa_head_unreachable, "auto/TP-816", "fatal: couldn't find remote ref"}}
       refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
       assert verdicts() == []
+    end
+
+    test "on a local nothing to verify GitHub disagrees with fetch the clone's origin once, read the head again and decide again" do
+      {clone, head} = clone_at_head!()
+      test = self()
+
+      fetch_origin = fn path ->
+        send(test, {:fetched, path})
+        {"", 0}
+      end
+
+      opts = [run_profile: @profile, qa_steps: [], qa_policy: OnceEmptyPolicy, gh_runner: github_diff(head, 3)]
+      task = Task.async(fn -> run_on_host([fetch_origin: fetch_origin] ++ opts) end)
+
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, _opts}, 10_000
+      assert_received {:qa_head, "auto/TP-816"}
+      assert_received {:fetched, ^clone}
+      assert_received {:qa_head, "auto/TP-816"}
+
+      :ok = HostRun.notify_end(run_id, :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "pause the ticket when the clone still finds nothing, or cannot fetch its origin, and end in the error of a head it cannot read again" do
+      {clone, head} = clone_at_head!()
+      test = self()
+      paused? = fn -> match?({:ok, %{reasons: [_ | _]}}, SymphonyElixir.Pauses.get({:ticket, @repo_key, @issue_id})) end
+      nothing = [run_profile: @profile, qa_policy: NothingToVerifyPolicy, gh_runner: github_diff(head, 3)]
+
+      capture_log(fn -> assert :ok = run_on_host([fetch_origin: fn _clone -> {"", 0} end] ++ nothing) end)
+      assert paused?.()
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+
+      :ok = RunStore.clear()
+      :ok = put_ticket_record(@issue_id, @repo_key)
+      :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url, branch: "auto/TP-816"})
+
+      refused = fn path ->
+        send(test, {:fetched, path})
+        {"fatal: no origin", 128}
+      end
+
+      log = capture_log(fn -> assert :ok = run_on_host([fetch_origin: refused] ++ nothing) end)
+      assert log =~ "clone could not fetch its origin again (status 128): fatal: no origin"
+      assert_received {:fetched, ^clone}
+      assert paused?.()
+
+      unreachable = {:error, {:qa_head_unreachable, "auto/TP-816", "fatal: couldn't find remote ref"}}
+
+      fetch_origin = fn _clone ->
+        HostDispatchDouble.qa_head_at(unreachable)
+        {"", 0}
+      end
+
+      assert run_on_host([fetch_origin: fetch_origin] ++ nothing) == unreachable
     end
 
     test "ask the dispatcher whether the pass goes to a host; a ticket with no repository stays here" do

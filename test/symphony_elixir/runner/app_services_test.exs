@@ -51,15 +51,24 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     manifest = %RepoManifest{
       version: 6,
       products: [product("Api", ["postgres", "redis", "sqlite"]), product("Web", ["redis", "mongodb", "acme/search"]), %Product{name: "Lib", kind: :library, path: "."}],
-      raw: %{"services" => [%{"name" => "postgres", "version" => "16"}, %{"name" => "mongodb", "version" => "7"}]}
+      raw: %{
+        "services" => [
+          %{"name" => "postgres", "version" => "16"},
+          %{"name" => "mongodb", "version" => "7", "port" => 27_018},
+          %{"name" => "acme/search", "port" => 7700}
+        ]
+      }
     }
 
     assert AppServices.needed(manifest) == [
-             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}},
-             %{name: "redis", image: "redis:latest", env: %{}},
-             %{name: "mongodb", image: "mongo:7", env: %{}},
-             %{name: "search", image: "acme/search:latest", env: %{}}
+             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432},
+             %{name: "redis", image: "redis:latest", env: %{}, port: 6379},
+             %{name: "mongodb", image: "mongo:7", env: %{}, port: 27_018},
+             %{name: "search", image: "acme/search:latest", env: %{}, port: 7700}
            ]
+
+    assert [%{name: "spicedb"} = unknown] = AppServices.needed(%RepoManifest{version: 6, products: [product("Api", ["authzed/spicedb"])]})
+    refute Map.has_key?(unknown, :port)
 
     assert AppServices.needed(%RepoManifest{version: 6, products: [product("Api", [])]}) == []
   end

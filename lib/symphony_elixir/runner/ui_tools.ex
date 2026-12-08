@@ -31,6 +31,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
   each at its name.
+
+  The pass keeps what its host could not give it (`faults/1`), one per product, each of a `kind`
+  that says whose it is: `app` (the product's own app did not build or start, its log in the
+  detail; the project's to fix, and cleared once the app starts), `grant` (an OS grant only a
+  person gives, named), `adapter` (the adapter's own environment), `services` (the app services
+  the host did not start) or `host` (what the host never gives, such as secrets on a desktop app).
+  The run reports them when it ends, so Symphony can name the fix.
   """
 
   alias SymphonyElixir.RepoManifest
@@ -110,6 +117,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             environments: %{},
             gaps: [],
             faults: %{},
+            app_failures: %{},
             built: MapSet.new(),
             evidence: []
 
@@ -188,6 +196,23 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc "The gaps the pass met so far, in the order it met them."
   @spec gaps(t()) :: [map()]
   def gaps(%__MODULE__{gaps: gaps}), do: Enum.reverse(gaps)
+
+  @typedoc "Something the pass's host could not give a product (see the moduledoc)."
+  @type fault :: %{
+          required(:kind) => String.t(),
+          required(:product) => String.t(),
+          required(:detail) => String.t(),
+          optional(:grant) => String.t()
+        }
+
+  @doc "What the pass's host could not give its products (`t:fault/0`), by product name."
+  @spec faults(t()) :: [fault()]
+  def faults(%__MODULE__{faults: faults, app_failures: app_failures}) do
+    for {product, fault} <- Enum.sort(Map.merge(faults, app_failures)) do
+      grant = if fault["grant"], do: %{grant: fault["grant"]}, else: %{}
+      Map.merge(%{kind: fault["kind"], product: product, detail: fault["detail"]}, grant)
+    end
+  end
 
   @doc "The evidence the pass gathered since the last take, oldest first, and the state without it."
   @spec take_evidence(t()) :: {[evidence()], t()}
@@ -307,7 +332,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A product with a fault answers it; a declared gap is answered without calling the adapter.
   defp on_session(state, entry, tool, variants, action) do
     cond do
-      fault = state.faults[entry.product.name] -> {{:fault, fault}, state}
+      fault = state.faults[entry.product.name] -> {{:fault, Map.delete(fault, "kind")}, state}
       gap = declared_gap(entry, [tool | variants]) -> add_gap(state, gap)
       true -> action.(entry, state)
     end
@@ -325,7 +350,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp request(state, entry, method, params, timeout_ms \\ nil) do
     case Session.call(entry.session, method, params, timeout_ms || state.call_timeout_ms) do
       {:ok, result} -> {{:ok, result}, state}
-      {:error, %{code: :environment_fault} = error} -> add_fault(state, entry.product.name, error)
+      {:error, %{code: :environment_fault} = error} -> add_fault(state, entry.product.name, adapter_fault_kind(error), error)
       {:error, %{code: :gap, detail: reason}} -> add_gap(state, %{"gap" => Protocol.tool(method), "adapter" => entry.adapter, "reason" => reason})
       {:error, %{code: code, detail: detail}} -> {{:error, Atom.to_string(code), detail}, state}
     end
@@ -340,12 +365,16 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp add_fault(state, product, error) do
+  # The fault the adapter answers to the agent; the pass keeps it with its kind.
+  defp add_fault(state, product, kind, error) do
     fault = error |> Map.take([:detail, :grant]) |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
     label = "#{product}: #{fault["detail"]}" <> if(fault["grant"], do: " (missing #{fault["grant"]})", else: "")
-    state = %{state | faults: Map.put(state.faults, product, fault)}
+    state = %{state | faults: Map.put(state.faults, product, Map.put(fault, "kind", kind))}
     {{:fault, fault}, keep(state, %{kind: :fault, label: label})}
   end
+
+  defp adapter_fault_kind(%{grant: grant}) when is_binary(grant) and grant != "", do: "grant"
+  defp adapter_fault_kind(_error), do: "adapter"
 
   defp primary_product(arguments, state) do
     named = arguments["product"]
@@ -400,14 +429,19 @@ defmodule SymphonyElixir.Runner.UiTools do
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
          :ok <- refusal(product, products, state.services_fault),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
-      {:ok, %{state | environments: Map.put(state.environments, product.name, environment)}}
+      app_failures = Map.delete(state.app_failures, product.name)
+      {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures}}
     else
       {:environment, _started} -> {:ok, state}
-      {:refused, detail} -> state |> add_fault(product.name, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
+      {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
-      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, state}
+      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, reason)}
     end
   end
+
+  # An app that did not build or start stays the agent's error to answer (it may start it again),
+  # and the pass keeps it, with the log its words end with, until the app starts.
+  defp app_failed(state, product, reason), do: %{state | app_failures: Map.put(state.app_failures, product, %{"kind" => "app", "detail" => reason})}
 
   # What the pass cannot give a product, asked of the product and of those its app needs.
   defp refusal(product, products, services_fault) do
@@ -416,10 +450,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     cond do
       with_services != [] and services_fault != nil ->
         names = Enum.map_join(with_services, ", ", &"#{&1.name} (#{Enum.join(&1.app.services, ", ")})")
-        {:refused, "#{names} need app.services the host did not start: #{services_fault}"}
+        {:refused, "services", "#{names} need app.services the host did not start: #{services_fault}"}
 
       (AppEnvironment.desktop_app?(product) and product.app) && product.app.secrets != [] ->
-        {:refused, "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}
+        {:refused, "host", "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}
 
       true ->
         :ok
@@ -428,7 +462,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp open_entry(state, product) do
     if fault = state.faults[product.name] do
-      {:halt, {:fault, fault}, state}
+      {:halt, {:fault, Map.delete(fault, "kind")}, state}
     else
       case state.open_session.(product) do
         {:ok, opened} ->
@@ -436,7 +470,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           {:ok, entry, %{state | sessions: Map.put(state.sessions, product.name, entry)}}
 
         {:error, {:environment_fault, error}} ->
-          {body, state} = add_fault(state, product.name, error)
+          {body, state} = add_fault(state, product.name, adapter_fault_kind(error), error)
           {:halt, body, state}
 
         {:error, {code, detail}} ->

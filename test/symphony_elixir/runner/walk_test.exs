@@ -497,8 +497,26 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:services_stopped, ^socket, "run-1"}
 
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
-    assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false}
+    assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => []}
     refute Map.has_key?(payload, "workspace")
+  end
+
+  test "a pass that ends on what its host could not give it reports the fault, and whose it is", context do
+    Process.register(self(), :walk_test)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      call.("ui_start_app", %{})
+      {:ok, %{}}
+    end
+
+    capture_log(fn -> Walk.run(qa_spec(context, [nosuch]), Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+
+    assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
+             context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+
+    assert %{"kind" => "services", "product" => "Web", "detail" => "Web (nosuch) need app.services the host did not start: " <> _why} = fault
   end
 
   test "app services the host cannot start leave the products a fault; a stop removes them; a QA run with none asks nothing", context do

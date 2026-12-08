@@ -483,6 +483,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.qa_head(@ticket, "feature") == {:ok, %{clone: clone, head: head}}
       assert rev_parse!(clone, "refs/remotes/origin/feature") == head
 
+      # A pull request whose branch is not known is read on its own head.
+      git!(Path.join(root, "seed"), ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "#{head}:refs/pull/7/head"])
+      assert Dispatcher.qa_head(@ticket, {:pull, 7}) == {:ok, %{clone: clone, head: head}}
+      assert {:error, {:qa_head_unreachable, {:pull, 8}, _output}} = Dispatcher.qa_head(@ticket, {:pull, 8})
+
       assert Dispatcher.qa_head(@ticket, nil) == {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
       assert {:error, {:qa_head_unreachable, "gone", _output}} = Dispatcher.qa_head(@ticket, "gone")
       assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, {:no_clone, "nope"}}

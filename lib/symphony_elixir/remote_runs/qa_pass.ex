@@ -61,11 +61,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @doc """
   The head of `issue`'s pull request in Symphony's clone of `repo_key`, which the guards of its pass
   read (`SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`, through `HostRun.dispatcher/0`), on the
-  pull request's branch as `SymphonyElixir.TicketPullRequest` keeps it.
+  pull request's branch as `SymphonyElixir.TicketPullRequest` keeps it, else on the pull request's
+  own head (`refs/pull/<number>/head`, the number read from its URL).
   """
   @spec head(Issue.t(), String.t()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
   def head(%Issue{} = issue, repo_key) do
-    HostRun.dispatcher().qa_head(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, pr_branch(repo_key, issue.id))
+    HostRun.dispatcher().qa_head(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, pull_request(repo_key, issue.id))
   end
 
   @doc """
@@ -99,6 +100,18 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   defp pr_branch(repo_key, issue_id) do
     case TicketPullRequest.get(repo_key, issue_id) do
       %{branch: branch} when is_binary(branch) -> branch
+      _none -> nil
+    end
+  end
+
+  # The pull request's branch, else its number (`{:pull, number}`), which names its own head.
+  defp pull_request(repo_key, issue_id) do
+    with nil <- pr_branch(repo_key, issue_id),
+         %{pr_url: pr_url} when is_binary(pr_url) <- TicketPullRequest.get(repo_key, issue_id),
+         [_url, number] <- Regex.run(~r{/pull/(\d+)}, pr_url) do
+      {:pull, String.to_integer(number)}
+    else
+      branch when is_binary(branch) -> branch
       _none -> nil
     end
   end
@@ -172,7 +185,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   # What the run reported of its pass: the verdict it held (string keys, as the agent sent it), the
-  # gaps, whether an app started, why it ended without a verdict, and the files of its evidence as
+  # gaps, whether an app started, what its host could not give it (`faults`), why it ended without
+  # a verdict, and the files of its evidence as
   # this Mac keeps them: each note the runner recorded with a picture or report names its path as
   # the tool answered it, which a step's `evidence` names, and carries its artifact. Each file is
   # found by that whole path and by its artifact id, never by its file name alone: two products'
@@ -184,6 +198,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       verdict: stringify(field(qa, :verdict)),
       gaps: Enum.map(List.wrap(field(qa, :gaps)), &%{tool: field(&1, :tool), adapter: field(&1, :adapter), reason: field(&1, :reason)}),
       app_started: field(qa, :app_started) == true,
+      faults: List.wrap(field(qa, :faults)),
       error: field(payload, :error),
       files: evidence_files(run_id, issue_id)
     }

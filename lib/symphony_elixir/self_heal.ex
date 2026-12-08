@@ -785,6 +785,10 @@ defmodule SymphonyElixir.SelfHeal do
   defp component_for({:qa_host_missing_tool, _names}), do: @worker_host
   defp component_for({:qa_host_tool_check_failed, _reason}), do: @worker_host
   defp component_for({:qa_host_desktop_busy, _reason}), do: @worker_host
+  # What a QA run's host could not give the pass (`SymphonyElixir.RemoteRuns.HostFaults`): the
+  # project's app is its own to fix; the adapter, the services and the host are Symphony's.
+  defp component_for({:qa_host_app_failed, _product, _detail}), do: @dev_server
+  defp component_for({:qa_host_fault, _kind, _product, _detail}), do: @default_component
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 
@@ -826,6 +830,11 @@ defmodule SymphonyElixir.SelfHeal do
     do: signature_for({:qa_dev_server_failed, {:dev_server_port_busy, port}})
 
   defp signature_for({:qa_dev_server_failed, cause, _log}), do: signature_for({:qa_dev_server_failed, cause})
+  # A host app's failure is its words up to the log they end with (`Api: build `make` exited with
+  # status 2: <log>`), which changes from run to run.
+  defp signature_for({:qa_host_app_failed, _product, detail}) when is_binary(detail),
+    do: detail |> String.split(": ", parts: 3) |> Enum.take(2) |> Enum.join(": ") |> normalize()
+
   defp signature_for(nil), do: ""
   defp signature_for(cause), do: cause |> inspect() |> normalize()
 

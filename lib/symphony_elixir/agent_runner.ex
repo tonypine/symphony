@@ -205,11 +205,9 @@ defmodule SymphonyElixir.AgentRunner do
   # Symphony's clone at the pull request's head (`QaVerification.run_on_host/2`), which send the
   # pass on and wait for its end: no workspace, hook or dev server is built on this Mac.
   defp run_qa_on_host(issue, codex_update_recipient, opts) do
-    with {:ok, linear_comment_registry} <- CommentRegistry.start_link([]),
-         {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
+    with {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
       qa_opts =
         Keyword.merge(opts,
-          linear_comment_registry: linear_comment_registry,
           on_message: codex_message_handler(codex_update_recipient, claimed_issue),
           host_run_recipient: codex_update_recipient
         )

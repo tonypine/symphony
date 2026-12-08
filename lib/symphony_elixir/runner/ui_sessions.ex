@@ -64,10 +64,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   @typedoc """
   What a pass came to (`pass_result/1`): the `qa_verdict` arguments it holds (nil while the agent
-  recorded none), its gaps as `%{tool, adapter, reason}`, the ids of the evidence it kept, and
-  whether an app was started.
+  recorded none), its gaps as `%{tool, adapter, reason}`, the ids of the evidence it kept, whether
+  an app was started, and what its host could not give its products (`UiTools.faults/1`).
   """
-  @type pass_result :: %{verdict: map() | nil, gaps: [gap()], evidence: [String.t()], app_started: boolean()}
+  @type pass_result :: %{verdict: map() | nil, gaps: [gap()], evidence: [String.t()], app_started: boolean(), faults: [UiTools.fault()]}
 
   @typedoc "A tool the pass's adapter does not offer: never a finding."
   @type gap :: %{tool: String.t(), adapter: String.t(), reason: String.t()}
@@ -105,7 +105,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   def handle_call(:pass_result, _from, state) do
     gaps = for gap <- UiTools.gaps(state.tools), do: %{tool: gap["gap"], adapter: gap["adapter"], reason: gap["reason"]}
-    {:reply, %{verdict: state.verdict, gaps: gaps, evidence: state.evidence, app_started: state.app_started}, state}
+    result = %{verdict: state.verdict, gaps: gaps, evidence: state.evidence, app_started: state.app_started, faults: UiTools.faults(state.tools)}
+    {:reply, result, state}
   end
 
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do

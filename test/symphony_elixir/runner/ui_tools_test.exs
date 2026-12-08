@@ -346,6 +346,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {^fault, true, state} = call!(state, "ui_app_status")
     {^fault, true, state} = call!(state, "ui_click", %{"target" => %{"point" => %{"x" => 1, "y" => 1}}})
     assert methods(fake) == ["hello", "start", "status"]
+    assert UiTools.faults(state) == [%{kind: "grant", product: "Web", detail: "the desktop session is locked", grant: "desktop-session"}]
 
     {[%{kind: :fault, label: "Web: the desktop session is locked (missing desktop-session)"}], _state} = UiTools.take_evidence(state)
   end
@@ -356,8 +357,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"environment_fault" => %{"detail" => "no Accessibility grant", "grant" => "accessibility-grant"}}, true, state} = call!(state, "ui_start_app")
     assert_received {:opened, "Web"}
-    {%{"environment_fault" => _fault}, true, _state} = call!(state, "ui_start_app")
+    {%{"environment_fault" => _fault}, true, state} = call!(state, "ui_start_app")
     refute_received {:opened, "Web"}
+    assert [%{kind: "grant", grant: "accessibility-grant"}] = UiTools.faults(state)
+
+    # The adapter's own environment, with no grant to name.
+    unready = {:error, {:environment_fault, %{code: :environment_fault, detail: "no display server"}}}
+    state = new_state(context, [web("Web")], %{"Web" => unready})
+    {%{"environment_fault" => %{"detail" => "no display server"}}, true, state} = call!(state, "ui_start_app")
+    assert UiTools.faults(state) == [%{kind: "adapter", product: "Web", detail: "no display server"}]
 
     state = new_state(context, [web("Web")], %{"Web" => {:error, {"no_adapter", "Web has no adapter"}}})
     {%{"error" => %{"code" => "no_adapter"}}, false, _state} = call!(state, "ui_start_app")
@@ -413,7 +421,16 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     broken = web("App", app: %App{prepare: [step("exit 1")]})
     state = new_state(context, [broken], %{"App" => fixture(context)})
-    {%{"error" => %{"code" => "app_not_started", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, _state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "app_not_started", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, state} = call!(state, "ui_start_app")
+    assert UiTools.faults(state) == [%{kind: "app", product: "App", detail: "App: prepare `exit 1` exited with status 1: "}]
+
+    # An app that starts on the agent's next try is no fault of the pass's.
+    flaky = web("App", app: %App{prepare: [step("[ -f tried ] || { touch tried; exit 1; }")]})
+    state = new_state(context, [flaky], %{"App" => fixture(context)})
+    {%{"error" => %{"code" => "app_not_started"}}, false, state} = call!(state, "ui_start_app")
+    assert [%{kind: "app"}] = UiTools.faults(state)
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+    assert UiTools.faults(state) == []
 
     looping = [web("A", app: %App{needs: ["B"]}), web("B", app: %App{needs: ["A"]}, ui: nil)]
     state = new_state(context, looping, %{"A" => fixture(context)})
@@ -473,12 +490,14 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, products, %{"Web" => fixture(context)}, services_fault: "app.services need a Linux host")
     fault = %{"environment_fault" => %{"detail" => "Database (postgres) need app.services the host did not start: app.services need a Linux host"}}
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
-    {^fault, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     refute_received {:opened, "Web"}
+    assert [%{kind: "services", product: "Web"}] = UiTools.faults(state)
 
     keyed = desktop("Symphony.app", app: %App{secrets: ["API_KEY"]})
     state = new_state(context, [keyed], %{"Symphony.app" => fixture(context)}, secrets: fn "API_KEY" -> "k" end)
-    {%{"environment_fault" => %{"detail" => detail}}, true, _state} = call!(state, "ui_start_app")
+    {%{"environment_fault" => %{"detail" => detail}}, true, state} = call!(state, "ui_start_app")
+    assert [%{kind: "host", product: "Symphony.app"}] = UiTools.faults(state)
     assert detail == "Symphony.app declares app.secrets (API_KEY), and a desktop app gets none: symphony-desktop holds no secret"
     refute_received {:opened, "Symphony.app"}
   end

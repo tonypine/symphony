@@ -53,11 +53,11 @@ func TestAppServicesAreStartedAndRemovedThroughTheAgentSocket(t *testing.T) {
 	services := &fakeServices{}
 	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}, Services: services})
 
-	status, body := send(t, socket, http.MethodPost, `{"pass_id":"run-1","services":[{"name":"postgres","image":"postgres:16","env":{"POSTGRES_HOST_AUTH_METHOD":"trust"}},{"name":"redis","image":"redis:latest","env":{}}]}`)
+	status, body := send(t, socket, http.MethodPost, `{"pass_id":"run-1","services":[{"name":"postgres","image":"postgres:16","port":5432,"env":{"POSTGRES_HOST_AUTH_METHOD":"trust"}},{"name":"redis","image":"redis:latest","env":{}}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("start %d %s", status, body)
 	}
-	if len(services.started) != 1 || len(services.started[0]) != 2 || services.started[0][0].Env["POSTGRES_HOST_AUTH_METHOD"] != "trust" {
+	if len(services.started) != 1 || len(services.started[0]) != 2 || services.started[0][0].Env["POSTGRES_HOST_AUTH_METHOD"] != "trust" || services.started[0][0].Port != 5432 {
 		t.Fatalf("started %+v", services.started)
 	}
 
@@ -81,6 +81,8 @@ func TestARequestForServicesThatAreNotOnesStartsNone(t *testing.T) {
 		`{"services":[{"name":"db","image":"postgres"},{"name":"db","image":"mysql"}]}`,
 		`{"services":[{"name":"db","image":"postgres","env":{"A B":"x"}}]}`,
 		`{"pass_id":"../x","services":[{"name":"db","image":"postgres"}]}`,
+		`{"services":[{"name":"db","image":"postgres","port":70000}]}`,
+		`{"services":[{"name":"db","image":"postgres","port":-1}]}`,
 	} {
 		if status, answer := send(t, socket, http.MethodPost, body); status != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", body, status, answer)

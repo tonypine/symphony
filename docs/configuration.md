@@ -1497,11 +1497,16 @@ block. These settings still shape the pass (its playbooks, its agent's turns). T
 `app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
-Each gets the run's CPU and memory and a process limit; a missing image is pulled first (up to 10
-minutes) and the run waits up to 3 minutes for each to run and, when its image declares a
-healthcheck, to be healthy. A service past either bound, or one that exits, is reported as an
-environment fault naming it. A macOS host starts none, so a product that needs them is reported as
-an environment fault there.
+The services share half the run's CPU and memory, evenly, and a process limit each; the sandbox
+keeps the other half while they run. A missing image is pulled first (up to 10 minutes) and the
+run waits up to 3 minutes for each to run, to be healthy when its image declares a healthcheck,
+and to answer on its port: the service's `port` in the manifest, else its image's own (`5432`,
+`6379`, ...). A service past either bound, or one that exits, is reported as an environment fault
+naming it (and the port that did not answer). A macOS host starts none, so a product that needs
+them is reported as an environment fault there. A pass that ends blocked on what the host could
+not give it self-heals as on the Mac: an app that did not build or start files a `dev_server` fix
+ticket in the repository, an adapter, service or host fault a `qa_environment` one in Symphony,
+and a missing grant asks a person once.
 
 ```yaml
 auto_review:
