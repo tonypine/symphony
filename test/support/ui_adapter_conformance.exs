@@ -220,6 +220,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert %{"state" => "stopped"} = call!(session, "stop", %{})
       :ok
     after
+      # A failure above skips the stop: stop here so the target is down before the next test starts it.
+      Session.call(session, "stop", %{}, @call_timeout_ms)
       Session.close(session)
     end
   end
