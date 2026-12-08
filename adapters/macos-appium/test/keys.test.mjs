@@ -5,7 +5,11 @@ import { keyPress, MODIFIER_FLAGS } from "../lib/keys.mjs";
 test("a named key becomes its XCUIKeyboardKey, with its modifiers' flags", () => {
   assert.deepEqual(keyPress("Tab"), { key: "\t", modifierFlags: 0 });
   assert.deepEqual(keyPress("ArrowDown", ["shift", "meta"]), { key: "", modifierFlags: MODIFIER_FLAGS.shift | MODIFIER_FLAGS.meta });
-  assert.deepEqual(keyPress("a", ["meta"]), { key: "a", modifierFlags: 1 << 20 });
+  // XCUIKeyModifierShift, Control, Option and Command.
+  assert.deepEqual(
+    ["shift", "control", "alt", "meta"].map((modifier) => keyPress("a", [modifier]).modifierFlags),
+    [1 << 1, 1 << 2, 1 << 3, 1 << 4],
+  );
 });
 
 test("a key that is neither one character nor a named key is invalid", () => {

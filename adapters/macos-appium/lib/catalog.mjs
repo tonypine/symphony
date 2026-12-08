@@ -64,16 +64,27 @@ export function drawArguments(catalog, values) {
 }
 
 // Draws one entry with the gallery at executable into a new folder under evidenceDirectory and
-// answers the pictures it wrote, relative to evidenceDirectory.
+// answers the pictures it wrote, relative to evidenceDirectory. A gallery that fails to draw an
+// entry it does not list answers not_found: a gallery exits non-zero on an unknown entry.
 export async function drawEntry({ catalog, executable, environment, runTool, evidenceDirectory, entry }) {
   const out = await mkdtemp(join(evidenceDirectory, "catalog-"));
   const args = drawArguments(catalog, { ...entry, out });
   try {
     await runTool(executable, args, { timeout: DRAW_TIMEOUT_MS, env: { ...process.env, ...environment } });
   } catch (error) {
-    throw new AdapterError("adapter_fault", `the gallery did not draw ${entry.component}/${entry.state}: ${String(error?.stderr || error?.message || error).trim()}`);
+    const reason = String(error?.stderr || error?.message || error).trim();
+    if (!(await isListed({ executable, environment, runTool }, entry))) throw new AdapterError("not_found", `${entry.component}/${entry.state} is not one of the gallery's entries (catalog_list): ${reason}`);
+    throw new AdapterError("adapter_fault", `the gallery did not draw ${entry.component}/${entry.state}: ${reason}`);
   }
   const pictures = (await readdir(out, { recursive: true })).filter((name) => name.endsWith(".png")).sort();
   if (pictures.length === 0) throw new AdapterError("not_found", `the gallery drew no picture of ${entry.component}/${entry.state}: is it one of its entries (catalog_list)?`);
   return pictures.map((name) => relative(evidenceDirectory, join(out, name)));
+}
+
+// Whether the gallery lists the entry; a gallery that cannot list its entries is taken to list it,
+// so its draw failure stays the gallery's fault.
+async function isListed(gallery, { component, state }) {
+  const entries = await listEntries(gallery).catch(() => null);
+  if (!entries) return true;
+  return entries.some((listed) => listed.component === component && (state === undefined || state === null || listed.states.includes(state)));
 }

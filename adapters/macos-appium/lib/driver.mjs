@@ -28,9 +28,10 @@ import { basename, join } from "node:path";
 import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
-import { keyPress } from "./keys.mjs";
+import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
 import { startFeed } from "./feed.mjs";
+import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
 import { describe, flatten, frameOf, isVisible, nodeAt, nodeWithSignature, parseSource, queryOf, roleOf, scrollAreaOf, signatureOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
@@ -49,16 +50,29 @@ const WINDOW_TYPES = new Set(["Window"]);
 // The variable a QA-mode Symphony app (and the fixture) writes its element report under.
 const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
-// The launch arguments that force an appearance on the app whatever the system's: the argument
-// domain comes before the global one, so the system's own appearance is never read.
-const APPEARANCE_ARGUMENTS = {
-  dark: ["-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
-  light: ["-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
-};
+// Where the desktop user's appearance from before the session's first change is recorded.
+const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearance.json");
+// How long a click waits for its answer. XCTest answers a click only once the app is idle again,
+// so a click on a button that hangs the app would wait out the hang and hide it from the next
+// call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
+// so the next call waits behind it and meets the hang as a timeout.
+const CLICK_ANSWER_WAIT_MS = 500;
+const MISSES_KEPT = 3;
+// XCTest's snapshot keeps at most this many children of an element: on ci-macos a pane of 1800
+// lines read as 1000, without the button after them. XCTest's own query still finds such an
+// element, as an XCUITest does (Mac2's "predicate string" is an XCUIElementQuery).
+const SNAPSHOT_CHILDREN_LIMIT = 1000;
+// The attributes a queried element is read with, as the page source gives them.
+const QUERIED_ATTRIBUTES = ["identifier", "label", "title", "value", "placeholderValue", "enabled", "selected"];
 const DRAG_STEPS = 30;
 const DRAG_MOVE_MS = 10;
-// The shortest pointer move WebDriverAgentMac takes: it refuses one of 0 ms.
-const SHORTEST_MOVE_MS = 1;
+// The shortest pointer move XCTest takes: it refuses "events that last 1ms or less".
+const SHORTEST_MOVE_MS = 2;
+// A pause after each move. A move leaves an event at its end, at its offset in seconds plus its
+// duration, and XCTest refuses an event that starts before it; WebDriverAgentMac counts offsets in
+// ms, so the next move starts at exactly that end, which floating point can put just past it
+// (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
+const MOVE_GAP = { type: "pause", duration: 1 };
 // An edge scroll scrolls a page at a time until the content stays where it is twice running.
 const EDGE_ROUNDS = 40;
 const EDGE_STILL = 2;
@@ -87,14 +101,39 @@ export function reportElements(report, generation) {
   });
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, crashReports = CRASH_REPORTS }) {
+// Whether an element has every field a find asked for.
+function isWanted(element, wanted) {
+  return Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value);
+}
+
+// Whether the snapshot cut some element's children short.
+function isCutShort(root) {
+  return flatten(root).some((node) => node.children.length >= SNAPSHOT_CHILDREN_LIMIT);
+}
+
+// A string as an NSPredicate literal.
+function predicateLiteral(text) {
+  return `"${String(text).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+// The NSPredicate an XCTest query finds a find's elements with, wider than the find (describe
+// picks among label, title and value); null when the find names no text to query by.
+function predicateOf({ name, test_id: testId, text }) {
+  const anyOf = (keys, value) => `(${keys.map((key) => `${key} == ${predicateLiteral(value)}`).join(" OR ")})`;
+  const clauses = [];
+  if (name !== undefined) clauses.push(anyOf(["label", "title", "placeholderValue"], name));
+  if (testId !== undefined) clauses.push(anyOf(["identifier"], testId));
+  if (text !== undefined) clauses.push(anyOf(["value", "label", "title"], text));
+  return clauses.length > 0 ? clauses.join(" AND ") : null;
+}
+
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   let pid = null;
   let processName = null;
   let launchedAt = 0;
   let reportRoot = null;
-  let appearanceMode = null;
   let stops = 0;
   let generation = 0;
   let ids = new Map();
@@ -106,11 +145,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // The copies install registered with Launch Services, unregistered at close: a copy left
   // registered is a second app of the bundle id, which a later launch by bundle id may pick.
   const registered = new Set();
+  const systemAppearance = createSystemAppearance({ runTool: host.run, previousAppearanceFile });
   let catalogEntry = null;
   let roots = [];
   let feed = null;
   let relaunchStandIn = null;
   let screenScale = null;
+  let lastSource = null;
+  // The elements found by a query past a snapshot cut short, by their handle's index.
+  let queried = [];
+  let missesKept = 0;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -140,11 +184,27 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   const execute = (method, args = {}) => bounded(running().execute(method, args));
 
+  // A click answered within its wait, or delivered: an error past the wait is only logged.
+  async function clicked(method, where) {
+    let timer;
+    const answer = execute(method, where);
+    const waited = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), clickAnswerWaitMs);
+    });
+    try {
+      const answered = await Promise.race([answer.then(() => true), waited]);
+      if (!answered) answer.catch((error) => stage(`a late ${method} failed: ${error.message}`));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function newView() {
     generation += 1;
     ids = new Map();
     paths = [];
     report = [];
+    queried = [];
   }
 
   function handleOf(node) {
@@ -162,20 +222,38 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   async function source() {
-    return parseSource(await bounded(running().getPageSource()));
+    lastSource = await bounded(running().getPageSource());
+    return parseSource(lastSource);
   }
 
+  // The page source a find matched nothing in, kept as evidence for the first few misses of a
+  // session: what the app showed is what tells a missing element from a wrongly read one.
+  async function keepMissedSource() {
+    if (missesKept >= MISSES_KEPT || lastSource === null) return;
+    missesKept += 1;
+    await writeFile(join(evidenceDirectory, await evidenceFile("find-miss", "xml")), lastSource).catch(() => {});
+  }
+
+  // A handle's generation and kind: a page source node's (1.4), the app report's (1.r4), or a
+  // queried element's (1.q4).
   function parseHandle(handle) {
-    const match = /^(\d+)\.(r?)(\d+)$/.exec(handle);
+    const match = /^(\d+)\.([rq]?)(\d+)$/.exec(handle);
     if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
     if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
-    return { fromReport: match[2] === "r", index: Number(match[3]) };
+    return { fromReport: match[2] === "r", fromQuery: match[2] === "q", index: Number(match[3]) };
   }
 
-  // The node a handle stands for in a fresh page source, or not_found.
+  function queriedIdOf(handle, index) {
+    const entry = queried[index];
+    if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
+    return entry.elementId;
+  }
+
+  // The node a handle stands for in a fresh page source (a queried element read afresh), or not_found.
   async function nodeOf(handle, root = null) {
-    const { fromReport, index } = parseHandle(handle);
+    const { fromReport, fromQuery, index } = parseHandle(handle);
     if (fromReport) throw new AdapterError("invalid_params", `${handle} is from the app's report: it has a frame, not an element; use it as a target`);
+    if (fromQuery) return queriedNode(queriedIdOf(handle, index));
     const known = paths[index];
     if (!known) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
     const node = nodeWithSignature(root ?? (await source()), known);
@@ -197,7 +275,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // A target as Mac2's arguments: the element's id, or a point on the screen.
   async function located(where) {
     if (where.point) return { x: where.point.x, y: where.point.y };
-    const { fromReport, index } = parseHandle(where.handle);
+    const { fromReport, fromQuery, index } = parseHandle(where.handle);
+    if (fromQuery) return { elementId: queriedIdOf(where.handle, index) };
     if (fromReport) {
       const element = report[index];
       if (!element) throw new AdapterError("not_found", `${where.handle} is not in the app's report`);
@@ -210,6 +289,39 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     if (where.point) return where.point;
     if (parseHandle(where.handle).fromReport) return located(where);
     return center(frameOf(await nodeOf(where.handle)));
+  }
+
+  // A queried element as a page source node, read attribute by attribute; it has no parent or
+  // children, since the query answers the element alone.
+  async function queriedNode(elementId) {
+    const browser = running();
+    const attributes = {};
+    for (const key of QUERIED_ATTRIBUTES) {
+      const value = await bounded(browser.getElementAttribute(elementId, key));
+      if (value !== null && value !== undefined) attributes[key] = String(value);
+    }
+    const rect = await bounded(browser.getElementRect(elementId));
+    for (const key of ["x", "y", "width", "height"]) attributes[key] = String(rect[key]);
+    const type = String(await bounded(browser.getElementTagName(elementId))).replace(/^XCUIElementType/, "");
+    return { type, attributes, path: `query:${elementId}`, children: [], counts: {}, parent: null };
+  }
+
+  // The elements XCTest's query finds for what a find asked, with their handles: none when the
+  // find names nothing to query by (a role alone).
+  async function queriedElements(wanted) {
+    const predicate = predicateOf(wanted);
+    if (!predicate) return [];
+    const found = await bounded(running().findElements("predicate string", predicate));
+    const elements = [];
+    for (const reference of found ?? []) {
+      const elementId = reference?.[ELEMENT_KEY] ?? reference?.ELEMENT;
+      if (!elementId) continue;
+      const element = describe(await queriedNode(elementId));
+      if (!isWanted(element, wanted)) continue;
+      queried.push({ elementId });
+      elements.push({ ...element, handle: `${generation}.q${queried.length - 1}` });
+    }
+    return elements;
   }
 
   async function evidenceFile(prefix, extension) {
@@ -236,8 +348,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   function launchArguments() {
-    const given = [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
-    return appearanceMode ? [...given, ...APPEARANCE_ARGUMENTS[appearanceMode]] : given;
+    return [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
   }
 
   // The app's copy to launch: the installed build's, the target's built app, or the one Launch
@@ -473,7 +584,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         await stopFeed();
       }
       target = appTarget;
-      appearanceMode = null;
+      await systemAppearance.restore();
       catalogEntry = null;
       await endInstances(target.bundle_id);
       stage(`start ${target.bundle_id}: waiting for the servers`);
@@ -569,9 +680,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const wanted = { role, name, test_id: testId, text };
       const elements = flatten(scope)
         .map((node) => ({ node, element: describe(node) }))
-        .filter(({ element }) => Object.entries(wanted).every(([field, value]) => value === undefined || element[field] === value))
+        .filter(({ element }) => isWanted(element, wanted))
         .map(({ node }) => toWire(node, 1));
-      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      if (elements.length === 0 && !within && isCutShort(root)) elements.push(...(await queriedElements(wanted)));
+      if (elements.length === 0) {
+        await keepMissedSource();
+        throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      }
       return { elements };
     },
 
@@ -581,17 +696,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
-      if (button === "right") await execute("macos: rightClick", where);
-      else if (count === 2) await execute("macos: doubleClick", where);
-      else for (let click = 0; click < count; click += 1) await execute("macos: click", where);
+      if (button === "right") await clicked("macos: rightClick", where);
+      else if (count === 2) await clicked("macos: doubleClick", where);
+      else for (let click = 0; click < count; click += 1) await clicked("macos: click", where);
       return {};
     },
 
+    // Text goes in through XCUIElement typeText (WebDriver's send keys) on an element; with no
+    // element, one key at a time, since `macos: keys` takes single keys only.
     async type({ target: typeTarget, text, replace = false }) {
       const where = typeTarget ? await located(typeTarget) : null;
       if (where) await execute("macos: click", where);
       if (replace) await execute("macos: keys", { keys: [keyPress("a", ["meta"]), keyPress("Backspace")] });
-      if (text !== "") await execute("macos: keys", { keys: [text] });
+      if (text === "") return {};
+      if (where?.elementId) await bounded(running().elementSendKeys(where.elementId, text));
+      else await execute("macos: keys", { keys: typedKeys(text) });
       return {};
     },
 
@@ -622,11 +741,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const start = await pointOf(from);
       const end = await pointOf(to);
       const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction - origin.x), y: Math.round(start.y + (end.y - start.y) * fraction - origin.y) });
+      const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
       const actions = [
-        { type: "pointerMove", duration: SHORTEST_MOVE_MS, origin: "viewport", ...at(0) },
+        ...moveTo(0, SHORTEST_MOVE_MS),
         { type: "pointerDown", button: 0 },
         { type: "pause", duration: holdMs },
-        ...Array.from({ length: steps }, (_each, step) => ({ type: "pointerMove", duration: DRAG_MOVE_MS, origin: "viewport", ...at((step + 1) / steps) })),
+        ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
         { type: "pointerUp", button: 0 },
       ];
       await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
@@ -656,11 +776,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { width: Math.round(rect.width), height: Math.round(rect.height) };
     },
 
-    // The app follows the system's appearance; the adapter relaunches it with the appearance
-    // forced by its arguments, light as well as dark, so the change never reaches another app or
-    // the next session, and the system's own appearance never shows through.
+    // The app follows the desktop user's appearance, which the adapter sets (system_appearance.mjs)
+    // and puts back at the next start and at close. The app is relaunched on it: an app that did
+    // not take the theme-changed notification reads it as it launches.
     async appearance({ mode }) {
-      appearanceMode = mode;
+      await systemAppearance.force(mode);
       await relaunchApp();
       return { mode };
     },
@@ -735,6 +855,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await stopFeed();
       for (const app of registered) await host.run(LSREGISTER, ["-u", app]).catch(() => {});
       registered.clear();
+      await systemAppearance.restore().catch((error) => stage(`close: the appearance was not put back: ${error.message}`));
       await servers.stop();
     },
   };

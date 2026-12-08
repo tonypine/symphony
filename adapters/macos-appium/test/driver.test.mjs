@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,33 +32,69 @@ function findByXPath(world, query) {
   return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
 }
 
+// Refuses pointer actions as XCTest refused them on ci-macos. A move of 1 ms or less fails
+// "duration > 0.001". A move leaves an event at its end, its offset in seconds plus its duration
+// (WebDriverAgentMac counts offsets in ms and turns each into seconds), and an event that starts
+// before the last one fails "decreasing offsets": 0.152 + 0.010 is past 0.162 in floating point.
+function refuseAsXCTest(items) {
+  let offsetMs = 0;
+  let lastEventAt = 0;
+  for (const item of items) {
+    if (item.type === "pause") {
+      offsetMs += item.duration ?? 0;
+      continue;
+    }
+    const startsAt = offsetMs / 1000;
+    if (startsAt < lastEventAt) throw new Error(`Events cannot be added to paths with decreasing offsets (new event at ${startsAt}s)`);
+    if (item.type !== "pointerMove") {
+      lastEventAt = startsAt;
+      continue;
+    }
+    if (!(item.duration > 1)) throw new Error("Invalid parameter not satisfying: duration > 0.001");
+    lastEventAt = startsAt + item.duration / 1000;
+    offsetMs += item.duration;
+  }
+}
+
 // A WebdriverIO session stand-in, recording the Mac2 methods the driver executes.
 function fakeSession(world) {
   return {
     getPageSource: async () => world.source,
+    // `macos: keys` takes single keys, as WebDriverAgentMac does: it refused "Ada" on ci-macos.
     execute: async (method, args) => {
+      if (method === "macos: keys" && args.keys.some((key) => typeof key === "string" && Array.from(key).length > 1))
+        throw new Error("Input key is too long. Use XCUIElement.typeText to type text");
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
     },
-    // WebDriverAgentMac refuses a pointer move under 1 ms, as it refused the drag on ci-macos.
     performActions: async (actions) => {
-      if (actions.some((source) => source.actions.some((action) => action.type === "pointerMove" && !(action.duration >= 1))))
-        throw new Error("Pointer move duration must be greater or equal to 1ms");
+      for (const source of actions) refuseAsXCTest(source.actions);
       world.executed.push(["actions", actions]);
     },
+    elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
     findElement: async (_using, query) => findByXPath(world, query),
-    findElements: async () => (world.hang ? new Promise(() => {}) : []),
+    // XCTest's query, which "predicate string" is: it finds elements the snapshot cut away.
+    findElements: async (using, value) => {
+      if (world.hang) return new Promise(() => {});
+      if (using !== "predicate string") return [];
+      world.predicates.push(value);
+      return Object.keys(world.queryable).map((id) => ({ [ELEMENT_KEY]: id }));
+    },
+    getElementTagName: async (id) => world.queryable[id].tag,
+    getElementAttribute: async (id, key) => world.queryable[id].attributes[key] ?? null,
+    getElementRect: async (id) => world.queryable[id].rect,
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
 }
 
-async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true } } = {}) {
+async function fixture({ windows = [{ isMain: true }], recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [], queryable: {}, predicates: [] };
   world.answers = { "macos: listWindows": () => windows, "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
@@ -89,8 +125,8 @@ async function fixture({ windows = [{ isMain: true }], recordedGrants = { "scree
     world.alive = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, crashReports });
-  return { driver, world, evidenceDirectory, crashReports };
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, actionTimeoutMs: 200, clickAnswerWaitMs, previousAppearanceFile, crashReports });
+  return { driver, world, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
 const target = { bundle_id: "com.tonypine.symphony.qa-fixture", launch_arguments: ["-QaFixturePad", "conformance"] };
@@ -203,13 +239,81 @@ test("typing with replace selects all and deletes before typing", async () => {
   await driver.type({ target: { handle: name.handle }, text: "Ada", replace: true });
 
   assert.deepEqual(
-    world.executed.map(([method, args]) => [method, args.keys ?? args.elementId]),
+    world.executed.map(([method, args]) => [method, args.keys ?? args.text ?? args.elementId]),
     [
       ["macos: click", "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeTextField[1]"],
-      ["macos: keys", [{ key: "a", modifierFlags: 1 << 20 }, { key: "\u007f", modifierFlags: 0 }]],
-      ["macos: keys", ["Ada"]],
+      ["macos: keys", [{ key: "a", modifierFlags: 1 << 4 }, { key: "\u007f", modifierFlags: 0 }]],
+      ["send keys", "Ada"],
     ],
   );
+});
+
+test("typing with no target sends the text a key at a time, a line break as Return", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.executed = [];
+
+  await driver.type({ text: "Hi\nyo" });
+
+  assert.deepEqual(world.executed, [["macos: keys", { keys: ["H", "i", "\r", "y", "o"] }]]);
+});
+
+test("a find that matches nothing keeps the page source it searched as evidence, for the first three misses", async () => {
+  const { driver, evidenceDirectory } = await fixture();
+  await driver.start({ target });
+
+  for (let miss = 0; miss < 4; miss += 1) await assert.rejects(driver.find({ name: "Collapse deep" }), (error) => error.code === "not_found");
+
+  const kept = (await readdir(evidenceDirectory)).filter((name) => name.startsWith("find-miss-"));
+  assert.equal(kept.length, 3);
+  assert.equal(await readFile(join(evidenceDirectory, kept[0]), "utf8"), SOURCE);
+});
+
+// A window whose pane holds more lines than XCTest's snapshot keeps (1000), the button after them
+// cut away, as the QA fixture's qa-key-deep window read on ci-macos.
+const CUT_SHORT_SOURCE = `<?xml version="1.0" encoding="UTF-8"?>
+<XCUIElementTypeApplication elementType="2" identifier="" label="Fixture" title="" enabled="true" selected="false" x="0" y="0" width="1440" height="900">
+  <XCUIElementTypeWindow identifier="" title="qa-key-deep" enabled="true" x="720" y="200" width="200" height="82">
+    <XCUIElementTypeGroup identifier="" label="" enabled="true" x="728" y="208" width="184" height="66">
+${Array.from({ length: 1000 }, (_each, line) => `      <XCUIElementTypeStaticText value="Line ${line}" enabled="true" x="728" y="208" width="1" height="1"/>`).join("\n")}
+    </XCUIElementTypeGroup>
+  </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>`;
+
+test("a find past a snapshot cut short asks XCTest's query, and its handle clicks the element", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.source = CUT_SHORT_SOURCE;
+  world.queryable = {
+    "deep-button": { tag: "XCUIElementTypeButton", attributes: { identifier: "", label: "", title: "Collapse deep", enabled: "true", selected: "false" }, rect: { x: 736, y: 240, width: 110, height: 22 } },
+    "deep-line": { tag: "XCUIElementTypeStaticText", attributes: { value: "Collapse deep", enabled: "true" }, rect: { x: 728, y: 208, width: 1, height: 1 } },
+  };
+
+  const { elements } = await driver.find({ role: "button", name: "Collapse deep" });
+
+  assert.deepEqual(world.predicates, ['(label == "Collapse deep" OR title == "Collapse deep" OR placeholderValue == "Collapse deep")']);
+  assert.equal(elements.length, 1, "the static text the wider query also found is not a button");
+  assert.equal(elements[0].role, "button");
+  assert.deepEqual(elements[0].frame, { x: 736, y: 240, width: 110, height: 22 });
+  assert.match(elements[0].handle, /^\d+\.q0$/);
+  assert.equal((await driver.read({ handle: elements[0].handle })).element.name, "Collapse deep");
+
+  world.executed = [];
+  await driver.click({ target: { handle: elements[0].handle } });
+  assert.deepEqual(world.executed, [["macos: click", { elementId: "deep-button" }]]);
+});
+
+test("a find in a source not cut short asks no query, and a quote in a name stays in its literal", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.queryable = { stray: { tag: "XCUIElementTypeButton", attributes: { title: 'Say "hi"' }, rect: { x: 0, y: 0, width: 1, height: 1 } } };
+
+  await assert.rejects(driver.find({ name: 'Say "hi"' }), (error) => error.code === "not_found");
+  assert.deepEqual(world.predicates, []);
+
+  world.source = CUT_SHORT_SOURCE;
+  assert.equal((await driver.find({ name: 'Say "hi"' })).elements.length, 1);
+  assert.match(world.predicates[0], /label == "Say \\"hi\\""/);
 });
 
 test("revealing an element scrolls its scroll area until it shows", async () => {
@@ -270,6 +374,19 @@ test("a call to a hung app is a timeout, and stop ends it by its pid without Web
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
+test("a click that hangs the app counts as delivered, and the next call meets the hang as a timeout", async () => {
+  const { driver, world } = await fixture({ clickAnswerWaitMs: 50 });
+  await driver.start({ target });
+  // XCTest answers a click once the app is idle again: a click that hangs it does not answer.
+  world.answers["macos: click"] = () => {
+    world.hang = true;
+    return new Promise(() => {});
+  };
+
+  assert.deepEqual(await driver.click({ target: { point: { x: 1, y: 1 } } }), {});
+  await assert.rejects(driver.type({ text: "a" }), (error) => error.code === "timeout");
+});
+
 test("an app that went away is crashed, with its crash reports kept", async () => {
   const { driver, world, crashReports, evidenceDirectory } = await fixture();
   await driver.start({ target });
@@ -284,22 +401,60 @@ test("an app that went away is crashed, with its crash reports kept", async () =
   await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
 });
 
-test("resize answers the window's new size; appearance forces dark or light whatever the system's, and none sets nothing", async () => {
-  const { driver, world } = await fixture();
+test("resize answers the window's new size", async () => {
+  const { driver } = await fixture();
   await driver.start({ target });
-  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
 
   assert.deepEqual(await driver.resize({ width: 800, height: 600 }), { width: 800, height: 600 });
-  assert.deepEqual(world.sessions[0].capabilities["appium:arguments"], target.launch_arguments, "no appearance asked for: none given");
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+});
 
-  assert.deepEqual(launches(), [
-    [...target.launch_arguments, "-AppleInterfaceStyle", "Dark", "-AppleInterfaceStyleSwitchesAutomatically", "NO"],
-    [...target.launch_arguments, "-AppleInterfaceStyle", "Light", "-AppleInterfaceStyleSwitchesAutomatically", "NO", "-NSRequiresAquaSystemAppearance", "YES"],
-  ]);
+// The desktop user's global defaults as `defaults` keeps them, and the theme-changed posts.
+function globalDefaults(world, style) {
+  world.globalStyle = style;
+  world.themeChanges = 0;
+  world.toolAnswers = {
+    "/usr/bin/defaults": async ([verb, , , value]) => {
+      if (verb === "read") return world.globalStyle === null ? Promise.reject(new Error("does not exist")) : `${world.globalStyle}\n`;
+      if (verb === "write") world.globalStyle = value;
+      if (verb === "delete") world.globalStyle = null;
+      return "";
+    },
+    "/usr/bin/osascript": async () => void (world.themeChanges += 1),
+  };
+}
+
+test("appearance sets the desktop user's global appearance and relaunches the app; start and close put the user's back", async () => {
+  const { driver, world } = await fixture();
   await driver.start({ target });
-  assert.deepEqual(world.sessions[1].capabilities["appium:arguments"], target.launch_arguments, "a new start forgets the appearance");
+  globalDefaults(world, null);
+  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
+
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.equal(world.globalStyle, "Dark");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.equal(world.globalStyle, null);
+  assert.deepEqual(launches(), [target.launch_arguments, target.launch_arguments], "relaunched on each, with no appearance arguments");
+  assert.equal(world.themeChanges, 2);
+
+  await driver.appearance({ mode: "dark" });
+  await driver.start({ target });
+  assert.equal(world.globalStyle, null, "a new start puts back the user's light appearance");
+
+  world.globalStyle = "Dark";
+  await driver.appearance({ mode: "light" });
+  await driver.close();
+  assert.equal(world.globalStyle, "Dark", "close puts back the user's dark appearance");
+});
+
+test("start puts back the appearance an adapter killed before its close left recorded", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, "Dark");
+  await writeFile(previousAppearanceFile, JSON.stringify({ style: null }));
+
+  await driver.start({ target });
+
+  assert.equal(world.globalStyle, null);
+  await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
 });
 
 test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in steps, released", async () => {
@@ -310,10 +465,12 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: 500 }), { via: "hid", moves: 30 });
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
-  assert.deepEqual(actions.slice(0, 3), [{ type: "pointerMove", duration: 1, origin: "viewport", x: 160, y: 135 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
+  assert.deepEqual(actions.slice(0, 4), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pause", duration: 1 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
-  assert.deepEqual(actions.at(-2), { type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 });
-  assert.deepEqual(actions.at(-1), { type: "pointerUp", button: 0 });
+  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 10, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
+
+  // The holds the conformance cases asked for on ci-macos, where the moves' offsets clashed.
+  for (const hold of [150, 200]) assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: hold }), { via: "hid", moves: 30 });
 
   assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { point: { x: 150, y: 200 } }, steps: 4 }), { via: "hid", moves: 4 });
   const [, [{ actions: stepped }]] = world.executed.findLast(([method]) => method === "actions");
@@ -503,6 +660,17 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
 
   world.toolAnswers = {};
   await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+
+  // A gallery exits non-zero on an entry it does not have, as the QA fixture's did on ci-macos.
+  const listedOnlyButton = JSON.stringify({ entries: [{ id: "Button", variations: ["pressed"] }] });
+  world.toolAnswers = {
+    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async (args) => {
+      if (args[0] === "--entries") return listedOnlyButton;
+      throw Object.assign(new Error("exit 1"), { stderr: "no such component" });
+    },
+  };
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Button", state: "pressed" }), (error) => error.code === "adapter_fault", "a listed entry it fails to draw is the gallery's fault");
 });
 
 test("a target without a catalog has none to list or open", async () => {

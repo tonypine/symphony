@@ -31,10 +31,17 @@ mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
 const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
 const stage = host.stageLog(logs);
 
+const driver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage });
+// A signal ends the adapter as input ending does: the driver closes first, which puts the desktop
+// user's appearance back.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.once(signal, () => Promise.resolve(driver.close()).catch(() => {}).finally(() => process.exit(0)));
+}
+
 await serve({
   input: process.stdin,
   output: process.stdout,
   identity: { adapter: capabilities.adapter, version: `${ownVersion} (appium ${appiumVersion}, mac2 ${mac2Version})`, capabilities },
-  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage }),
+  driver,
 });
 process.exit(0);
