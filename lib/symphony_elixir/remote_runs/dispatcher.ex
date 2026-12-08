@@ -118,7 +118,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
-    with {:ok, place} <- place(ticket, [kind: kind] ++ Keyword.take(opts, [:subject, :image])),
+    with {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true] ++ Keyword.take(opts, [:subject, :image])),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
          :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]),
          {:ok, symphony_url} <- symphony_url(opts) do
@@ -211,7 +211,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   """
   @spec qa_head(ticket(), head_source()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
   def qa_head(%{repo_key: repo_key}, head_source) do
-    with {:ok, clone} <- RepoClone.path(repo_key),
+    with {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true),
          {:ok, head} <- fetch_qa_head(clone, head_source) do
       {:ok, %{clone: clone, head: head}}
     end
@@ -234,12 +234,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   The commit a run of `repo_key` starts from: its base branch as Symphony's clone last fetched it,
-  else its local branch. The orchestrator reads it once per poll for every repository and hands it
-  to the dispatch gate (`hold/2`).
+  else its local branch. The orchestrator's poll task reads it once per poll for every repository
+  and hands it to the dispatch gate (`hold/2`); it makes Symphony's clone when it is missing
+  (`RepoClone.path/2`), so the gate never does.
   """
   @spec base_commit(String.t()) :: {:ok, String.t()} | {:error, term()}
   def base_commit(repo_key) when is_binary(repo_key) do
-    with {:ok, clone} <- RepoClone.path(repo_key), do: read_base_commit(clone, Config.base_branch(repo_key))
+    with {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true), do: read_base_commit(clone, Config.base_branch(repo_key))
   end
 
   @doc """
@@ -366,7 +367,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp place(%{repo_key: repo_key} = ticket, opts) do
     base_branch = Config.base_branch(repo_key)
 
-    with {:ok, clone} <- clone(repo_key),
+    with {:ok, clone} <- clone(repo_key, opts),
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
          entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
@@ -433,9 +434,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp pull_credential(:refused), do: {:held, :pull_credential_refused}
   defp pull_credential(:not_set), do: {:held, :no_pull_credential}
 
-  # A repository whose clone is not named, or not on this Mac, holds its runs until it is.
-  defp clone(repo_key) do
-    case RepoClone.path(repo_key) do
+  # A repository whose clone is not named, or not on this Mac, holds its runs until it is. Only a
+  # dispatch makes a missing clone (`clone_if_missing`); the gate (`hold/2`) runs in the
+  # orchestrator, so it only reads whether the clone is there.
+  defp clone(repo_key, opts) do
+    case RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])) do
       {:ok, clone} -> {:ok, clone}
       {:error, missing} -> {:held, missing}
     end

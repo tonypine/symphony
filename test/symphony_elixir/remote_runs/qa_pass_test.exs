@@ -6,10 +6,11 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
-  alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, QaPass}
+  alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass}
 
   @repo_key "repo-qa-verification"
   @issue_id "issue-qa-verification"
@@ -72,6 +73,26 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
       :ok = HostRun.notify_end(run_id, :decided)
       assert Task.await(task) == :ok
+    end
+
+    test "a pass whose host refuses runs, or that the dispatch holds, is held as a coding run is, never failed" do
+      clone_at_head!()
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "mac-vm", agent_version: "0.3.0"})
+      HostDispatchDouble.place_on(host.id)
+      why = "this host has no runner cache"
+
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: []) end)
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, _opts}, 10_000
+      {:ok, command_id} = CommandStream.send(host.id, %{type: "run.start", run_id: run_id})
+
+      capture_log(fn ->
+        assert {:ok, _command} = Control.decline(host.id, command_id, why, {:permanent, "2026-12-08T10:00:00Z"})
+        assert Task.await(task, 10_000) == {:error, {:host_held, {:start_refused, "mac-vm", why}}}
+      end)
+
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      assert run_on_host(run_profile: @profile, qa_steps: []) == {:error, {:host_held, :no_free_slot}}
     end
 
     test "send the steps of phases.qa, and no branch when the pull request names none: its head is read on the pull request's own" do

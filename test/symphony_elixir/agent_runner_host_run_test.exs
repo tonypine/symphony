@@ -87,6 +87,38 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     assert RunStore.get_run_spec("run-refused") == nil
   end
 
+  test "every run a host loses while it refuses runs is held, whichever run's decline came last" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
+    HostDispatchDouble.place_on(host.id)
+    why = "this host has no runner cache"
+
+    first = start_run(issue("TP-FIRST", "In Progress"), "run-first")
+    assert_receive {:host_dispatched, "run-first", _ticket, :implementation, _spec}, 5_000
+    second = start_run(issue("TP-SECOND", "In Progress"), "run-second")
+    assert_receive {:host_dispatched, "run-second", _ticket, :implementation, _spec}, 5_000
+    {:ok, first_command} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-first"})
+    {:ok, second_command} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-second"})
+
+    capture_log(fn ->
+      # Both declined for good, one after the other: the second's refusal replaces the first's.
+      assert {:ok, _command} = Control.decline(host.id, first_command, why, {:permanent, "2026-12-08T10:00:00Z"})
+      assert {:ok, _command} = Control.decline(host.id, second_command, why, {:permanent, "2026-12-08T10:00:00Z"})
+      assert Task.await(first, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
+      assert Task.await(second, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
+    end)
+
+    # A run lost on the host for another cause while it refuses runs is held as well: the gate holds it.
+    third = start_run(issue("TP-THIRD", "In Progress"), "run-third")
+    assert_receive {:host_dispatched, "run-third", _ticket, :implementation, _spec}, 5_000
+    {:ok, third_command} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-third"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host.id, third_command, "secret DATABASE_URL: not found")
+      assert Task.await(third, 5_000) == {:exited, {:shutdown, {:host_held, {:start_refused, "linux-vm", why}}}}
+    end)
+  end
+
   test "a run another run's transient decline lost, or a dispatch the gate holds, is as before" do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})

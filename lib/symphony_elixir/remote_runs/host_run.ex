@@ -25,8 +25,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       run ended, and its ticket is not dispatched again while it waits
       (`SymphonyElixir.Dispatch.HostRunHold`); the decision, once made, dispatches its next run;
     * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`;
-    * a run held: one the dispatch holds (`{:held, reason}`), or one lost because its host's agent
-      declined its start permanently (`SymphonyElixir.Infrastructure.start_refused_run/1`) →
+    * a run held: one the dispatch holds (`{:held, reason}`), or one lost while its host refuses
+      runs because its agent declined a start permanently
+      (`SymphonyElixir.Infrastructure.run_start_refusal_of/1`) →
       `{:error, {:host_held, reason}}`, which the orchestrator holds rather than retries: the
       ticket's next pass reads the dispatch gate (`SymphonyElixir.Dispatch.HostHold`) at once;
     * a QA run a provider's usage limit ended (`SymphonyElixir.RemoteRuns.QaPass`) → `{:error,
@@ -89,8 +90,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
         Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
-        tell_host(recipient, issue.id, run_id)
-        await_end(run_id, recipient)
+        host_id = dispatched_host_id(run_id)
+        tell_host(recipient, issue.id, run_id, host_id)
+        await_end(run_id, host_id, recipient)
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
@@ -181,42 +183,46 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp run_settings(settings, %Config.Runs.Run{} = run), do: Config.for_run(settings, run)
   defp run_settings(settings, _profile), do: settings
 
-  defp tell_host(recipient, issue_id, run_id) when is_pid(recipient) do
-    host_id =
-      case RunStore.get_run_spec(run_id) do
-        %{host_id: host_id} when is_binary(host_id) -> host_id
-        _unread -> nil
-      end
-
-    send(recipient, {:host_run, issue_id, %{run_id: run_id, host_id: host_id}})
+  # The host the dispatch sent the run to, read once while its spec is kept: the run's end may
+  # remove the spec before the waiting task reads it.
+  defp dispatched_host_id(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) -> host_id
+      _unread -> nil
+    end
   end
 
-  defp tell_host(_recipient, _issue_id, _run_id), do: :ok
+  defp tell_host(recipient, issue_id, run_id, host_id) when is_pid(recipient),
+    do: send(recipient, {:host_run, issue_id, %{run_id: run_id, host_id: host_id}})
 
-  defp await_end(run_id, recipient) do
+  defp tell_host(_recipient, _issue_id, _run_id, _host_id), do: :ok
+
+  defp await_end(run_id, host_id, recipient) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
 
     receive do
-      {__MODULE__, ^run_id, run_end} -> result(run_id, run_end)
+      {__MODULE__, ^run_id, run_end} -> result(host_id, run_end)
       {:DOWN, ^monitor, :process, _pid, reason} -> {:error, {:orchestrator_down, reason}}
     end
   end
 
-  defp result(_run_id, :decided), do: :ok
-  defp result(_run_id, :skipped), do: :ok
-  defp result(_run_id, {:awaiting, _head, _reason}), do: :ok
-  defp result(_run_id, {:failed, error}), do: {:error, {:host_run_undecided, error}}
+  defp result(_host_id, :decided), do: :ok
+  defp result(_host_id, :skipped), do: :ok
+  defp result(_host_id, {:awaiting, _head, _reason}), do: :ok
+  defp result(_host_id, {:failed, error}), do: {:error, {:host_run_undecided, error}}
 
-  # A run lost because its host's agent declined its start permanently did not fail: its host
-  # refuses runs, so its ticket is held as a dispatch the gate holds is, not retried.
-  defp result(run_id, {:ended, "lost", error}) do
-    case Infrastructure.start_refused_run(run_id) do
+  # A run lost while its host refuses runs did not fail: its host's agent declined a start for good
+  # (this run's, or another's on the same host just before it), so its ticket is held as a dispatch
+  # the gate holds is, not retried. It is read from the host, not from the run, so declines that
+  # follow each other on one host hold every run they lost.
+  defp result(host_id, {:ended, "lost", error}) when is_binary(host_id) do
+    case Infrastructure.run_start_refusal_of(host_id) do
       {host, why} -> {:error, {:host_held, {:start_refused, host, why}}}
       nil -> {:error, {:host_run_ended, "lost", error}}
     end
   end
 
-  defp result(_run_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
-  defp result(_run_id, {:held, reason}), do: {:error, reason}
-  defp result(_run_id, {:pass, pass_end}), do: {:ok, pass_end}
+  defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
+  defp result(_host_id, {:held, reason}), do: {:error, reason}
+  defp result(_host_id, {:pass, pass_end}), do: {:ok, pass_end}
 end

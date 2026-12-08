@@ -348,6 +348,30 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(ticket) == nil
     end
 
+    test "the gate never makes Symphony's own clone: it holds the run while the poll's read or the dispatch makes it", %{clone: clone, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      File.rm_rf!(clone)
+      cloning = {:clone_missing, clone, "Symphony is cloning it"}
+
+      # The gate, as the orchestrator reads it, runs no git: the clone stays missing.
+      assert Dispatcher.hold(@ticket) == cloning
+      refute Dispatcher.qa_on_host?(@ticket)
+      refute File.exists?(clone)
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"its repository's clone #{clone} is not on this Mac: Symphony is cloning it", :clone_missing}
+
+      # The poll task's read of the base commit makes it.
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
+      assert Dispatcher.hold(@ticket) == nil
+
+      # So does a dispatch, which runs in the run's own task.
+      File.rm_rf!(clone)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert File.dir?(Path.join(clone, ".git"))
+    end
+
     test "a repository named by its own checkout (workspace.repo) is dispatched from it", %{root: root, base_commit: base_commit} do
       host_id = host!("linux", 2, 0)
       own = Path.join(root, "own")

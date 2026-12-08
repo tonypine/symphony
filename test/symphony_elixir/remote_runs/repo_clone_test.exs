@@ -30,24 +30,38 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     %{root: root, own: own, loose: loose, remotes: remotes}
   end
 
-  test "the managed clone of workspace.source, made when it is not there, pushed to the GitHub repository it names", %{root: root, remotes: remotes} do
+  test "the managed clone of workspace.source is read without being made, made only when asked, and pushed to the GitHub repository it names",
+       %{root: root, remotes: remotes} do
     write!(root, "  - key: web\n    route: {projects: [web]}\n    workspace: {source: git@github.com:acme/web.git}\n")
     clone = Path.join([root, "clones", "acme/web"])
     refute File.exists?(clone)
 
-    assert RepoClone.path("web") == {:ok, clone}
+    # A read, as the dispatch gate's, makes nothing: the clone is being made.
+    assert RepoClone.path("web") == {:error, {:clone_missing, clone, "Symphony is cloning it"}}
+    assert RepoClone.origin_url("web") == {:error, {:clone_missing, clone, "Symphony is cloning it"}}
+    refute File.exists?(clone)
+
+    assert RepoClone.path("web", clone_if_missing: true) == {:ok, clone}
     assert File.dir?(Path.join(clone, ".git"))
+    assert RepoClone.path("web") == {:ok, clone}
+    assert RepoClone.path("web", clone_if_missing: true) == {:ok, clone}
     assert RepoClone.origin_url("web") == {:ok, Path.join(remotes, "acme/web.git")}
   end
 
-  test "a managed clone that cannot be made is missing, saying why", %{root: root} do
+  test "a managed clone that cannot be made is missing, saying why, until an attempt makes it", %{root: root, remotes: remotes} do
     write!(root, "  - key: gone\n    route: {projects: [gone]}\n    workspace: {source: git@github.com:acme/gone.git}\n")
     clone = Path.join([root, "clones", "acme/gone"])
 
-    {path, _log} = with_log(fn -> RepoClone.path("gone") end)
-    assert {:error, {:clone_missing, ^clone, "git exited with status" <> _why}} = path
-    {origin_url, _log} = with_log(fn -> RepoClone.origin_url("gone") end)
-    assert {:error, {:clone_missing, ^clone, _why}} = origin_url
+    {path, _log} = with_log(fn -> RepoClone.path("gone", clone_if_missing: true) end)
+    assert {:error, {:clone_missing, ^clone, "git exited with status" <> _why = why}} = path
+    # A read says why the last attempt failed, and tries nothing itself.
+    assert RepoClone.path("gone") == {:error, {:clone_missing, clone, why}}
+    assert RepoClone.origin_url("gone") == {:error, {:clone_missing, clone, why}}
+
+    git!(root, ["init", "-q", "--bare", "-b", "main", Path.join(remotes, "acme/gone.git")])
+    assert RepoClone.path("gone", clone_if_missing: true) == {:ok, clone}
+    File.rm_rf!(clone)
+    assert RepoClone.path("gone") == {:error, {:clone_missing, clone, "Symphony is cloning it"}}
   end
 
   test "a checkout workspace.repo names that is not a git checkout is missing", %{root: root} do
@@ -55,6 +69,7 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     write!(root, "  - key: absent\n    route: {projects: [absent]}\n    workspace: {repo: #{absent}}\n")
 
     assert RepoClone.path("absent") == {:error, {:clone_missing, absent, "it is not a git checkout"}}
+    assert RepoClone.path("absent", clone_if_missing: true) == {:error, {:clone_missing, absent, "it is not a git checkout"}}
     assert RepoClone.origin_url("absent") == {:error, {:clone_missing, absent, "it is not a git checkout"}}
   end
 

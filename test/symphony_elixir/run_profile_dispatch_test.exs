@@ -458,7 +458,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert argv_lines(ctx.argv_trace) == []
     end
 
-    test "a QA ticket whose pass goes to a host builds no workspace here, and a usage limit on its run is held as on the Mac", ctx do
+    test "a QA ticket whose pass goes to a host builds no workspace here, and a usage limit or a host's hold on its run is held as on the Mac",
+         ctx do
       write_profile_workflow!(ctx)
       workspace = Path.join([ctx.test_root, "workspaces", "MT-QA-HOST"])
       run_issue = issue("issue-qa-host", "MT-QA-HOST", %{state: "QA"})
@@ -486,6 +487,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       info = %{provider: "anthropic", scope: :all, source: :rate_limit_event, window: "seven_day", resets_at: nil}
       Application.put_env(:symphony_elixir, :qa_verification_result, {:error, {:usage_limited, info}})
       assert catch_exit(capture_log(run)) == {:usage_limited, info}
+
+      # A pass whose host refuses runs is held, as a coding run's is: the orchestrator holds its ticket.
+      held = {:host_held, {:start_refused, "mac-vm", "this host has no runner cache"}}
+      Application.put_env(:symphony_elixir, :qa_verification_result, {:error, held})
+      assert catch_exit(capture_log(run)) == {:shutdown, held}
     end
 
     test "a designed epic parent the epic review handles starts no agent", ctx do

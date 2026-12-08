@@ -734,6 +734,9 @@ public struct TicketPage: Equatable {
             return (.done, "done")
         case "stopped", "canceled", "cancelled":
             return (.stopped, "stopped")
+        // A run on a host that never started: its host refuses runs, or the dispatch found no room. It did not fail.
+        case "held":
+            return (.stopped, "held")
         case let other?:
             return (.failed, other == "failure" || other == "error" ? "failed" : other.replacingOccurrences(of: "_", with: " "))
         }

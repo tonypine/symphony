@@ -111,7 +111,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   defp run(conn, run_id) do
     with {:spec, %{ticket: %{repo_key: repo_key}} = spec} <- {:spec, RunStore.get_run_spec(run_id)},
-         {:ok, clone} <- RepoClone.path(repo_key),
+         {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true),
          {:ok, origin_url} <- RepoClone.origin_url(repo_key) do
       base_branch = Config.base_branch(repo_key)
       {:ok, %{run_id: run_id, spec: spec, clone: clone, origin_url: origin_url, base_branch: base_branch}}

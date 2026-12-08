@@ -470,6 +470,36 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert [%{status: "held", error: "host linux-vm refuses its runs: " <> _why}] =
                Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-held"))
     end
+
+    test "a dispatch held in a race with the gate waits for the next poll and counts towards the dispatch-loop guard" do
+      pid = start_orchestrator(:HostRaceHeld)
+      next_poll_at = System.monotonic_time(:millisecond) + 60_000
+      :sys.replace_state(pid, &%{&1 | next_poll_due_at_ms: next_poll_at, cycle_requested: false})
+
+      log = send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_free_slot}})
+      state = :sys.get_state(pid)
+
+      assert log =~ "is held on its host: every host that takes its runs is full"
+      refute log =~ "Retrying"
+      refute Map.has_key?(state.retry_attempts, @issue_id)
+      refute MapSet.member?(state.claimed, @issue_id)
+      # No cycle reads the same gate before the next poll reads the base commit again.
+      refute state.cycle_requested
+      assert state.next_poll_due_at_ms > System.monotonic_time(:millisecond) + 30_000
+
+      assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: true}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
+    test "a pull request's run held on its host ends as a failed one does, saying it was held" do
+      pid = start_orchestrator(:HostHeldPullRequestRun)
+      log = send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_free_slot}}, run_kind: :pr)
+
+      assert log =~ "PR runs are not retried"
+      assert ticket_events(@repo_key, @issue_id, "run.ended") == []
+
+      assert [%{status: "held", error: "agent exited: held on its host: every host that takes its runs is full"}] =
+               Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-held"))
+    end
   end
 
   describe "a run Grooming left to the ticket's next dispatch" do

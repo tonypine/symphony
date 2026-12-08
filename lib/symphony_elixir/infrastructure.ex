@@ -704,7 +704,7 @@ defmodule SymphonyElixir.Infrastructure do
   declined the start of run `run_id` permanently, saying `why`
   (`SymphonyElixir.RemoteRuns.Control.decline/4`): a start that cannot succeed on the host until a
   person acts. The refusal names this build's runner tree, the start of the agent that declined and
-  the run it declined (`start_refused_run/1`), and holds while the runner tree and the agent's
+  the run it declined, and holds while the runner tree and the agent's
   start both stand (`run_start_refusal/1`).
   """
   @spec refuse_run_starts(String.t(), String.t(), String.t() | nil, String.t()) :: :ok | error()
@@ -767,18 +767,17 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  The host (its name) that refuses runs since its agent declined run `run_id`'s start permanently
-  (`refuse_run_starts/4`), and why; nil when no host refuses runs for it.
+  The name of host `host_id` and why it refuses runs now (`run_start_refusal/1`); nil when it takes
+  them, or when the host cannot be read.
   """
-  @spec start_refused_run(String.t()) :: {String.t(), String.t()} | nil
-  def start_refused_run(run_id) when is_binary(run_id) do
-    # Hosts that cannot be read refuse nothing known: the run's end is then a failure, as before.
-    hosts = with {:error, _reason} <- list_hosts(), do: []
-
-    Enum.find_value(hosts, fn
-      %{start_refusal: %{"run_id" => ^run_id}} = host -> if why = run_start_refusal(host), do: {host.name, why}
-      _host -> nil
-    end)
+  @spec run_start_refusal_of(String.t()) :: {name :: String.t(), why :: String.t()} | nil
+  def run_start_refusal_of(host_id) when is_binary(host_id) do
+    with %{} = host <- Store.read(fn -> Store.get(Host, host_id) end),
+         why when is_binary(why) <- run_start_refusal(host) do
+      {host.name, why}
+    else
+      _takes_runs -> nil
+    end
   end
 
   @doc "What `host_id`'s agent last reported of its capacity (`report_host/2`), nil when nothing."

@@ -1019,7 +1019,9 @@ defmodule SymphonyElixir.Orchestrator do
               state |> handle_held_agent_exit(issue_id, running_entry, session_id) |> request_cycle()
 
             {:host_held, hold} ->
-              state |> handle_host_held_agent_exit(issue_id, running_entry, session_id, hold) |> request_cycle()
+              state
+              |> handle_host_held_agent_exit(issue_id, running_entry, session_id, hold)
+              |> cycle_after_host_hold(hold)
 
             _ ->
               handle_abnormal_agent_exit(state, issue_id, running_entry, session_id, reason)
@@ -1171,10 +1173,13 @@ defmodule SymphonyElixir.Orchestrator do
   defp held_exit({:shutdown, :groom_again}, _running_entry), do: :groom_again
 
   # A run on a host held by its dispatch, or whose host refused its start for good
-  # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried, and a
-  # dispatch cycle runs at once, so the ticket shows the gate that holds it
-  # (`SymphonyElixir.Dispatch.HostHold`) or goes to another host.
-  defp held_exit({:shutdown, {:host_held, _hold} = held}, _running_entry), do: held
+  # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried
+  # (`cycle_after_host_hold/2`). A pull request's run has no ticket and no gate: its hold ends it
+  # as a failed run does, so the person who dispatched it sees why (`handle_failed_agent_exit/5`).
+  defp held_exit({:shutdown, {:host_held, _hold} = held}, running_entry) do
+    if pr_run_entry?(running_entry), do: {:host_held_pull_request_run, held}, else: held
+  end
+
   defp held_exit(reason, _running_entry), do: reason
 
   # The ticket is dispatched again as any held ticket is: by the poll that finds its hold lifted, or
@@ -1187,6 +1192,15 @@ defmodule SymphonyElixir.Orchestrator do
     |> complete_issue(issue_id, running_entry)
     |> release_issue_claim(issue_id)
   end
+
+  # A host that refused the run's start holds the ticket at its gate, read from the host's record, so
+  # a cycle runs at once and the ticket shows "Host refuses runs" (or goes to another host). A
+  # dispatch that held in a race with the gate (which read the poll's base commit) waits for the
+  # next poll instead, which reads the base again: a cycle now would read the same gate and dispatch
+  # the ticket into the same hold, and that exit counts towards the dispatch-loop guard
+  # (`uncounted_exit?/1`).
+  defp cycle_after_host_hold(%State{} = state, {:start_refused, _host, _why}), do: request_cycle(state)
+  defp cycle_after_host_hold(%State{} = state, _hold), do: state
 
   defp handle_host_held_agent_exit(%State{} = state, issue_id, running_entry, session_id, hold) do
     persist_run_completion(running_entry, "held", HostHold.describe(hold))
@@ -1580,6 +1594,10 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp agent_exit_reason_summary({%RuntimeError{message: message}, _stacktrace}) when is_binary(message) do
     strip_ansi(message)
+  end
+
+  defp agent_exit_reason_summary({:host_held_pull_request_run, {:host_held, hold}}) do
+    "held on its host: #{HostHold.describe(hold)}"
   end
 
   defp agent_exit_reason_summary({:model_api_unreachable, info}) do
@@ -6489,7 +6507,8 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :host_held], do: true
+  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
+  defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
 
@@ -9045,6 +9064,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp terminal_status_for_reason({:timeout, _reason}), do: "timeout"
   defp terminal_status_for_reason({:tool_failure_circuit_breaker, _payload}), do: "blocked"
   defp terminal_status_for_reason({:setup_block, _cause}), do: "blocked"
+  defp terminal_status_for_reason({:host_held_pull_request_run, _held}), do: "held"
   defp terminal_status_for_reason(_reason), do: "failure"
 
   defp ignore_missing_run({:error, :run_not_found}), do: :ok
