@@ -449,6 +449,110 @@ func TestTheSeedIsRemovedOnceTheHostHasReported(t *testing.T) {
 	}
 }
 
+// The status page says the host VM has reported only once a report newer than the VM is answered:
+// an earlier one (of the VM a recreate replaced, or of the one before this start) does not count.
+func TestTheBoardSaysTheHostVMReportedOnlyAfterTheVMWasMade(t *testing.T) {
+	reportedAt := func(fake *symphony, at string) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.hostVM = `{"host_id":"hst_vm","name":"symphony-host","status":null,"last_reported_at":"` + at + `","slots_used":0}`
+	}
+	fake := &symphony{}
+	reportedAt(fake, "2026-12-07T08:00:00Z")
+	vm := &fakeVM{}
+	a := machineAgent(t, fake, vm)
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.PrepareVM(ctx)
+	a.MachinePass(ctx)
+	a.MachinePass(ctx)
+	if a.Board.Snapshot().HostVMReported {
+		t.Fatal("a report from before the VM was made counts for nothing")
+	}
+	reportedAt(fake, "2026-12-07T09:05:00Z")
+	a.MachinePass(ctx)
+	if !a.Board.Snapshot().HostVMReported {
+		t.Fatal("the host reported after the VM was made")
+	}
+
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate"})
+	a.machine.work.Wait()
+	if a.Board.Snapshot().HostVMReported {
+		t.Fatal("the recreated VM has not reported yet")
+	}
+	a.MachinePass(ctx)
+	if a.Board.Snapshot().HostVMReported {
+		t.Fatal("the report before the recreate counts for nothing")
+	}
+	reportedAt(fake, "2026-12-07T09:20:00Z")
+	a.MachinePass(ctx)
+	if !a.Board.Snapshot().HostVMReported {
+		t.Fatal("the recreated VM's host reported")
+	}
+}
+
+// A recreate Symphony asked for while the VM was being made (the start's replacement of a VM made
+// for another pairing) leaves the new VM as it is.
+func TestARecreateAskedBeforeTheVMWasMadeLeavesTheNewVM(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old"}}
+	a := machineAgent(t, fake, vm)
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.machine.changing.Lock()
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate"})
+	a.PrepareVM(ctx)
+	a.machine.changing.Unlock()
+	a.machine.work.Wait()
+	if strings.Count(vm.seen(), "recreate") != 1 || fake.vmEnrolments != 1 {
+		t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
+	}
+	if command := a.machine.lastCommand; command == nil || command.Type != "vm.recreate" || !command.OK {
+		t.Fatalf("outcome = %+v", command)
+	}
+
+	// One asked after the VM was made recreates it.
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate"})
+	a.machine.work.Wait()
+	if strings.Count(vm.seen(), "recreate") != 2 {
+		t.Fatalf("calls = %s", vm.seen())
+	}
+}
+
+// A VM made for another pairing is reported as foreign, with none of its figures, until it is
+// replaced; a machine whose identity names no host prepares nothing.
+func TestAForeignVMIsReportedAsForeignAndAnIdentityWithNoHostPreparesNothing(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old"}}
+	a := machineAgent(t, fake, vm)
+	a.machine.settings = nil
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.MachinePass(ctx)
+	report := fake.reports[len(fake.reports)-1]
+	if report.HostVM == nil || report.HostVM.State != status.ForeignVM || report.HostVM.GuestReachable || report.HostVM.CPUCores != 0 {
+		t.Fatalf("host VM = %+v", report.HostVM)
+	}
+	if board := a.Board.Snapshot().VM; board.State != status.ForeignVM || board.GuestReachable {
+		t.Fatalf("board VM = %+v", board)
+	}
+
+	a.machine.mu.Lock()
+	a.hostID = ""
+	a.machine.mu.Unlock()
+	before := vm.seen()
+	a.PrepareVM(ctx)
+	if vm.seen() != before || a.machine.prepared || a.machine.lastError != errNoMachineID.Error() {
+		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.lastError)
+	}
+}
+
 func TestAFolderThatCannotBeLockedDownStopsThePreparation(t *testing.T) {
 	fake := &symphony{}
 	vm := &fakeVM{fail: map[string]error{"lockdown": errors.New("icacls could not lock down the host VM's folder")}}

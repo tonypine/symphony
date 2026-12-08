@@ -20,11 +20,14 @@ type machine struct {
 	codes    []string
 	changes  []channel.Settings
 	err      error
+	// pairCtxErr is the pairing context's error when Pair was called.
+	pairCtxErr error
 }
 
 func (m *machine) Paired() bool                    { return m.paired }
 func (m *machine) VMSettings() *channel.VMSettings { return m.settings }
-func (m *machine) Pair(_ context.Context, code string) error {
+func (m *machine) Pair(ctx context.Context, code string) error {
+	m.pairCtxErr = ctx.Err()
 	m.codes = append(m.codes, code)
 	if m.err == nil {
 		m.paired = true
@@ -70,6 +73,17 @@ func TestAnUnpairedMachineAsksForTheCodeAndPairsWithIt(t *testing.T) {
 	response, _ = serve(m, postForm("/setup/pair", url.Values{"code": {" k7mp-2xqd "}}))
 	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/setup" || len(m.codes) != 1 || m.codes[0] != "k7mp-2xqd" {
 		t.Fatalf("%d %s, codes %v", response.StatusCode, response.Header.Get("Location"), m.codes)
+	}
+}
+
+// The code's trade goes on when whoever sent it stops waiting: Symphony may have taken it already.
+func TestAPairingGoesOnWhenTheSenderStopsWaiting(t *testing.T) {
+	m := &machine{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	serve(m, postForm("/setup/pair", url.Values{"code": {"K7MP-2XQD"}}).WithContext(ctx))
+	if len(m.codes) != 1 || m.pairCtxErr != nil {
+		t.Fatalf("codes %v, context %v", m.codes, m.pairCtxErr)
 	}
 }
 

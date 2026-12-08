@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/webui"
@@ -56,6 +57,9 @@ const (
 	RefusedOther         = "other"
 )
 
+// PairTimeout is how long a code's trade may take, whether or not the page that sent it waits.
+var PairTimeout = time.Minute
+
 // Handler serves GET /setup, POST /setup/pair and POST /setup/settings.
 func (p Page) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -75,7 +79,11 @@ func (p Page) Handler() http.Handler {
 		if p.Machine.Paired() {
 			return &Refusal{Code: RefusedAlreadyPaired, Message: "This machine is paired already."}
 		}
-		return refusal(p.Machine.Pair(r.Context(), code))
+		// Symphony takes the one-use code at once: a page or window closed meanwhile must not
+		// cancel the trade before the machine keeps what it got for it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), PairTimeout)
+		defer cancel()
+		return refusal(p.Machine.Pair(ctx, code))
 	}))
 	mux.HandleFunc("/setup/settings", p.post(func(r *http.Request) *Refusal {
 		settings, ok := formSettings(r)

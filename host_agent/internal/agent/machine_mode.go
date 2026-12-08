@@ -61,10 +61,13 @@ type machineState struct {
 	// lastCommand is how the last vm.restart or vm.recreate ended, until a report has carried it.
 	lastCommand *manifest.HostVMCommand
 	// seedPending: the VM may still hold its cloud-init seed, removed once its host has reported
-	// after it was made. seedBaseline is the host's last report Symphony answered first after
-	// that; nil until an answer is read.
-	seedPending  bool
-	seedBaseline *string
+	// after it was made (hostReported). reportBaseline is the host's last report Symphony answered
+	// first after that; nil until an answer is read.
+	seedPending    bool
+	reportBaseline *string
+	hostReported   bool
+	// madeAt is when this agent last made the VM (created or replaced it); zero before it did.
+	madeAt time.Time
 	// settings is what Symphony last said of the host VM's settings: at pairing, in a report's
 	// answer, in the answer to a change; nil before it has said anything.
 	settings *channel.VMSettings
@@ -285,17 +288,25 @@ func (a *Agent) PrepareVM(ctx context.Context) {
 	}
 	a.machine.lastError = ""
 	a.Board.SawVMError("")
-	// A seed left by a VM made before this start is removed as one made now.
-	a.awaitSeedRemoval()
+	// A VM made before this start is waited for as one made now: its report, then its seed's removal.
+	a.awaitHostReport()
 }
 
-// awaitSeedRemoval has the seed removed once the host reports after now. The caller holds
-// machine.mu.
-func (a *Agent) awaitSeedRemoval() {
-	a.machine.seedPending, a.machine.seedBaseline = true, nil
+// awaitHostReport waits for the host to report after now: until then the host VM has not reported
+// since it was made, and then its seed is removed. The caller holds machine.mu.
+func (a *Agent) awaitHostReport() {
+	a.machine.seedPending, a.machine.reportBaseline, a.machine.hostReported = true, nil, false
+	a.Board.SawHostVMReport(false)
 }
+
+// errNoMachineID: the machine's identity names no host, so no VM can be told apart as its own.
+var errNoMachineID = errors.New("the machine's identity names no host: pair the machine again")
 
 func (a *Agent) prepareVM(ctx context.Context) error {
+	machineID := a.machineID()
+	if machineID == "" {
+		return errNoMachineID
+	}
 	if err := a.VM.LockDown(ctx); err != nil {
 		return err
 	}
@@ -306,7 +317,6 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	machineID := a.machineID()
 	if state.Exists && state.Owner.MachineID == machineID {
 		return a.VM.EnsureAutoStart(ctx)
 	}
@@ -330,6 +340,7 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		if err := a.VM.Create(ctx, enrolment.UserData, settings, owner); err != nil {
 			return err
 		}
+		a.madeVM()
 		a.Log.Printf("created the host VM for host %s", enrolment.HostID)
 		a.Board.Record("Created the host VM", "")
 		return nil
@@ -337,9 +348,24 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, owner); err != nil {
 		return err
 	}
+	a.madeVM()
 	a.Log.Printf("replaced the host VM made for machine %q with one for host %s", state.Owner.MachineID, enrolment.HostID)
-	a.Board.Record("Replaced the host VM", "It was made for an earlier pairing.")
+	a.Board.Record("Replaced the host VM", "Its notes named another pairing, or none.")
 	return nil
+}
+
+// madeVM records that the VM was made (created or replaced) now.
+func (a *Agent) madeVM() {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.madeAt = time.Now()
+}
+
+// madeVMSince is whether the VM was made after since.
+func (a *Agent) madeVMSince(since time.Time) bool {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.madeAt.After(since)
 }
 
 // machineID is the machine's own host, as Symphony made it at pairing (or enrolment).
@@ -363,10 +389,15 @@ func (a *Agent) MachinePass(ctx context.Context) {
 
 	hostVM := manifest.HostVM{State: "Missing"}
 	state, err := a.VM.Inspect(ctx)
+	ownerID := a.machineID()
 	switch {
 	case err != nil:
 		a.Log.Printf("host VM: %v", err)
 		hostVM.State = "Unknown"
+	case state.Exists && (ownerID == "" || state.Owner.MachineID != ownerID):
+		// Not this pairing's VM: it is replaced, and none of its figures are this machine's host VM's.
+		hostVM.State = status.ForeignVM
+		state = hyperv.State{Exists: true, State: status.ForeignVM}
 	case state.Exists:
 		hostVM = manifest.HostVM{
 			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: hyperv.GuestAddress,
@@ -405,20 +436,27 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	a.removeSeedOnceEnrolled(ctx, answer.HostVM)
 }
 
-// removeSeedOnceEnrolled removes the VM's seed once Symphony's answer shows its host reported after
-// the VM was made: a last report other than the one the first answer after that showed.
+// removeSeedOnceEnrolled notes when Symphony's answer shows the host reported after the VM was
+// made (a last report other than the one the first answer after that showed), for the status page,
+// and then removes the VM's seed.
 func (a *Agent) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.HostVMSummary) {
 	reported := ""
 	if hostVM != nil {
 		reported = hostVM.LastReportedAt
 	}
 	a.machine.mu.Lock()
-	pending, baseline := a.machine.seedPending, a.machine.seedBaseline
-	if pending && baseline == nil {
-		a.machine.seedBaseline = &reported
+	baseline := a.machine.reportBaseline
+	if baseline == nil {
+		a.machine.reportBaseline = &reported
 	}
+	fresh := baseline != nil && reported != "" && reported != *baseline
+	if fresh && !a.machine.hostReported {
+		a.machine.hostReported = true
+		a.Board.SawHostVMReport(true)
+	}
+	pending := a.machine.seedPending
 	a.machine.mu.Unlock()
-	if !pending || baseline == nil || reported == "" || reported == *baseline {
+	if !pending || !fresh {
 		return
 	}
 	// A change in progress (a recreate) makes a new seed: the next pass looks again.
@@ -459,11 +497,20 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		return fmt.Errorf("a machine takes no %s", command.Type)
 	}
 	a.Board.Record("Symphony asked: "+command.Type, body.Reason)
+	received := time.Now()
 	a.machine.work.Add(1)
 	go func() {
 		defer a.machine.work.Done()
 		a.machine.changing.Lock()
 		defer a.machine.changing.Unlock()
+		// A VM made while the recreate waited (the start's replacement) is the new VM it asked for.
+		if command.Type == "vm.recreate" && a.madeVMSince(received) {
+			a.machine.mu.Lock()
+			a.machine.lastCommand = &manifest.HostVMCommand{Type: command.Type, OK: true}
+			a.machine.mu.Unlock()
+			a.Board.Record("Left the host VM as it is: it was made after Symphony asked", body.Reason)
+			return
+		}
 		a.changeVM(ctx, command.Type, body.Reason, body.Settings)
 	}()
 	return nil
@@ -515,7 +562,7 @@ func (a *Agent) recordOutcome(step string, err error) {
 		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
 		return
 	}
-	a.awaitSeedRemoval()
+	a.awaitHostReport()
 }
 
 func (a *Agent) recreate(ctx context.Context) error {
@@ -527,7 +574,11 @@ func (a *Agent) recreate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
-	return a.VM.Recreate(ctx, enrolment.UserData, settings, hyperv.Owner{MachineID: a.machineID(), HostID: enrolment.HostID})
+	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hyperv.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {
+		return err
+	}
+	a.madeVM()
+	return nil
 }
 
 // reconfigure gives the VM settings (stopped, changed, started again) and keeps them as its own. A

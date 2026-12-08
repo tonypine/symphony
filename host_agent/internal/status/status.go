@@ -46,6 +46,11 @@ type VM struct {
 	GuestReachable bool   `json:"guest_reachable"`
 }
 
+// ForeignVM is the State reported for a VM under the host VM's name that was not made for this
+// machine's pairing (its notes name another, or none): the agent replaces it and holds it as none
+// of its own meanwhile.
+const ForeignVM = "Foreign"
+
 // HostVM is what Symphony said of the host VM in its answer to the last report: the host's status
 // beside its heartbeat, when its agent last reported and the run slots it holds.
 type HostVM struct {
@@ -74,9 +79,12 @@ type Snapshot struct {
 	VMStage *VMStage `json:"vm_stage,omitempty"`
 	// VMError is why the host VM could not be prepared last time, until it is; the agent tries
 	// again by itself.
-	VMError string   `json:"vm_error,omitempty"`
-	Events  []Event  `json:"events"`
-	Log     []string `json:"log"`
+	VMError string `json:"vm_error,omitempty"`
+	// HostVMReported: the host VM's own agent has reported to Symphony since the agent made the VM
+	// (or, for a VM made before it started, since it started), as Symphony's answers show it.
+	HostVMReported bool     `json:"host_vm_reported,omitempty"`
+	Events         []Event  `json:"events"`
+	Log            []string `json:"log"`
 }
 
 // VMStage is a step of making the host VM (hyperv.StagePrepare, StageImage, StageCreate) and, while the
@@ -160,6 +168,13 @@ func (b *Board) SawVMError(text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot.VMError = text
+}
+
+// SawHostVMReport records whether the host VM's agent has reported since the VM was made.
+func (b *Board) SawHostVMReport(reported bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.HostVMReported = reported
 }
 
 // Record adds an event, with Symphony's reason when it has one; the oldest go past maxEvents.
