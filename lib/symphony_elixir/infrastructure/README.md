@@ -175,11 +175,15 @@ back to the window as event lines in a file the window reads. The window then se
 agent's setup page (`http://127.0.0.1:47100/setup/pair`, bound to localhost, a POST only with that Host and
 Origin; asked for JSON it answers 204 or the refusal's `code` and message, which the window says in plain
 words) and shows the agent's own progress from its status page (`/status.json`: paired, the VM's settings,
-`vm_stage` while it makes the VM with the image's bytes as they download, `vm_error`, the VM's state and the
-host VM's last report): agent installed, machine enrolled, VM size chosen ("Choose VM size in Symphony"
-while none is), host VM image, VM created, VM booting, host agent reporting. It says "This PC is joined"
-only once the host VM's agent has reported; it may be closed earlier, and the agent goes on. The uninstall
-(Add/Remove Programs) stops and deletes the service and the tray icon and removes the agent's files, its
+`vm_stage` while it makes the VM with the image's bytes as they download, `vm_error`, the VM's state, and
+`host_vm_reported`: whether the host VM's agent has reported since the agent made the VM, or since the agent
+started for a VM made before): agent installed, machine enrolled, VM size chosen ("Choose VM size in
+Symphony" while none is), host VM image, VM created, VM booting, host agent reporting. It says "This PC is
+joined" only once `host_vm_reported` is true, the VM runs and Symphony says nothing wrong of the host; it may
+be closed earlier (not while the install or the code's trade runs), and the agent goes on. A window opened
+while the service exists but does not answer (just after a restart) waits for it, keeping the agent's last
+answer, and never offers the install again. The uninstall (Add/Remove Programs) stops and deletes the
+service, the tray icon and any window opened from the Start menu, and removes the agent's files, its
 shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
 host VM". It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.
 
@@ -206,8 +210,11 @@ folder (`C:\ProgramData\Symphony\agent\vm` by default) is locked down to SYSTEM 
 switch, the NAT and the auto start are asserted again at every agent start. The VM's Hyper-V notes name the
 enrolment it was made for (`symphony-machine=<the machine's host id> symphony-host=<the host VM's host id>`);
 at every start a VM of that name whose notes name another machine, or none (an earlier pairing, another
-Symphony, one made by hand), is replaced: once the settings are chosen the agent enrols the host VM and
-recreates the VM with the fresh cloud-init, as a `vm.recreate` would. The cloud-init seed carries the
+Symphony, one made by hand, or one made by an agent from before owners were written: upgrading such a machine
+replaces its VM once, and its runs end `lost`), is replaced: once the settings are chosen the agent enrols the
+host VM and recreates the VM with the fresh cloud-init, as a `vm.recreate` would. Until then the machine
+reports that VM's `state` as `Foreign`, with none of its figures. A `vm.recreate` that arrived before the VM
+was made leaves the new VM as it is. A machine whose identity names no host prepares no VM. The cloud-init seed carries the
 host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
 is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
 PowerShell script block that stops at its first failure, run with no window on the person's screen
