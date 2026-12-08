@@ -445,11 +445,13 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       unprovable = %{unselected: [], dev_server_ruled_out: nil}
       qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
-      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1") == {:ok, "run-qa"}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
 
       spec = RunStore.get_run_spec("run-qa")
       assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
       assert [%{name: "web-playwright"}] = spec.adapters
+      assert "Verify it.\n\n## The products this pass drives" <> products = spec.prompt
+      assert products =~ "driven by `web-playwright`"
       assert [%{id: "qa_pass", mode: "delegated"}] = spec.steps
       assert rev_parse!(clone, "refs/heads/qa/SY-1") == base_commit
     end

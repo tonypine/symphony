@@ -18,8 +18,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
 
   A QA run goes to a host only when the manifest has a product with an app environment
-  (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products and the pass's
-  context (`qa`), which Symphony applies the verdict with once the run ends
+  (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
+  with those products, their adapters' gaps and their catalogs (`QaProducts.prompt_section/1`), and
+  the pass's context (`qa`), which Symphony applies the verdict with once the run ends
   (`SymphonyElixir.RemoteRuns.QaPass`).
 
   The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
@@ -39,10 +40,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
-  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, RunSpec, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RunSpec, RunToken, TicketContext}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.UiDriver.Registry
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -452,7 +452,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       limits: Keyword.get(opts, :limits, @default_limits),
       image: Keyword.get_lazy(opts, :image, fn -> image(place.host_kind, runner_tree) end),
       runner_tree: runner_tree,
-      prompt: opts[:prompt],
+      prompt: prompt(kind, opts[:prompt], place.manifest),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -474,27 +474,26 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp image(:linux, runner_tree), do: BuildInfo.run_image(runner_tree)
   defp image(:macos, _runner_tree), do: nil
 
+  # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
+  defp prompt(:qa, prompt, manifest) when is_binary(prompt) do
+    case QaProducts.prompt_section(manifest) do
+      "" -> prompt
+      section -> String.trim_trailing(prompt) <> "\n\n" <> section
+    end
+  end
+
+  defp prompt(_kind, prompt, _manifest), do: prompt
+
   # A QA run drives every product with an app environment through its UI adapter: the one its
   # manifest names (`ui.adapter`), else its platform's default.
   defp adapters(:qa, %RepoManifest{products: products}) do
     products
     |> Enum.filter(&match?(%Product{app: %Product.App{}}, &1))
-    |> Enum.flat_map(&List.wrap(adapter_name(&1)))
+    |> Enum.flat_map(&List.wrap(QaProducts.adapter_name(&1)))
     |> Enum.uniq()
   end
 
   defp adapters(_kind, _manifest), do: []
-
-  defp adapter_name(%Product{ui: %Product.Ui{adapter: adapter}}) when is_binary(adapter), do: adapter
-
-  defp adapter_name(%Product{platform: platform}) when is_atom(platform) and not is_nil(platform) do
-    case Registry.default_for(Atom.to_string(platform)) do
-      {:ok, %{name: adapter}} -> adapter
-      _none -> nil
-    end
-  end
-
-  defp adapter_name(_product), do: nil
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

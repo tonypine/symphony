@@ -1,0 +1,60 @@
+defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
+  # The products a QA run on a host drives, as its prompt names them (SymphonyElixir.RemoteRuns.QaProducts).
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RemoteRuns.QaProducts
+  alias SymphonyElixir.RepoManifest
+
+  defp manifest!(products) do
+    {:ok, manifest} = RepoManifest.parse("version: 6\nstatus: empty\nproducts:\n" <> products)
+    manifest
+  end
+
+  test "a macOS product's entry names the Mac2 adapter's gaps, each with its reason or limit, and its gallery" do
+    manifest =
+      manifest!("""
+        - name: Symphony.app
+          kind: frontend
+          platform: macos
+          path: macos
+          source: Makefile
+          app: {foreground: true}
+          catalog: {kind: gallery, product: SymphonyGallery}
+      """)
+
+    section = QaProducts.prompt_section(manifest)
+
+    assert section =~ "## The products this pass drives"
+    assert section =~ "- **Symphony.app**, driven by `macos-appium`:"
+    assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
+    assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
+    assert section =~ "  - Gap: `ui_requests` limited: the requests a QA-mode app logs under its QA root"
+    assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
+    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) == ~w(ui_device ui_logs ui_requests)
+  end
+
+  test "a product with no adapter, a catalog of its own and a product with no app environment" do
+    manifest =
+      manifest!("""
+        - {name: Api, kind: backend, roles: [api], path: api, source: package.json, app: {foreground: true}}
+        - {name: Web, kind: frontend, platform: web, path: web, source: package.json, app: {foreground: true}, catalog: {kind: storybook, url_template: "http://localhost:6006/iframe.html?id={component}--{state}"}}
+        - {name: Cli, kind: cli, path: cli, source: mix.exs}
+      """)
+
+    section = QaProducts.prompt_section(manifest)
+
+    assert section =~ "- **Api**: no UI adapter drives it"
+    assert section =~ "- **Web**, driven by `web-playwright`:"
+    assert section =~ "  - Catalog: a storybook. List"
+    refute section =~ "Cli"
+    assert QaProducts.prompt_section(manifest!("  - {name: Cli, kind: cli, path: cli, source: mix.exs}\n")) == ""
+    assert QaProducts.gaps("nowhere-adapter") == []
+  end
+
+  test "a product's own adapter wins over its platform's default; a platform with no default has none" do
+    product = %RepoManifest.Product{name: "App", kind: :frontend, path: "."}
+    assert QaProducts.adapter_name(%{product | ui: %RepoManifest.Product.Ui{adapter: "web-playwright"}, platform: :macos}) == "web-playwright"
+    assert QaProducts.adapter_name(%{product | platform: :ios}) == nil
+    assert QaProducts.adapter_name(product) == nil
+  end
+end
