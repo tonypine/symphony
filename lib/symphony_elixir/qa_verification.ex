@@ -226,22 +226,31 @@ defmodule SymphonyElixir.QaVerification do
   # agent recorded: a `fail` keeps its own findings beside the build's, and anything else is replaced
   # by the build failure. It never becomes a fix ticket of the environment.
   defp host_build_failed(issue, opts, settings, pass, pass_end, build, extra) do
+    outcome = pass_end.verdict |> host_build_outcome(build) |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil}) |> Map.merge(extra)
+    fail_to_rework(issue, opts, settings, pass.head, outcome)
+  end
+
+  @doc """
+  The `fail` a pass on a host makes of a change that did not build there (`build`,
+  `HostFaults.build_failure/1`), whatever the agent recorded (`verdict`, its `qa_verdict`
+  arguments): a `fail` keeps its own findings beside the build's, and anything else is replaced by
+  the build failure, whose summary carries the build's output. A ticket's pass sends it to Rework;
+  an epic review's files it as a follow-up, as it does a red base branch.
+  """
+  @spec host_build_outcome(map() | nil, HostFaults.build_failure()) :: map()
+  def host_build_outcome(verdict, build) do
     built = build_failed_outcome(build)
 
-    outcome =
-      case Verdict.from_map(pass_end.verdict) do
-        {:ok, %{verdict: :fail} = result} ->
-          build_details = for line <- built.findings, do: %{line: line, step: nil, viewport: nil, evidence: []}
-          details = Map.get(result, :finding_details, []) ++ build_details
-          findings = Enum.uniq(QaAgent.failure_findings(result) ++ built.findings)
-          Map.merge(result, %{summary: result.summary <> "\n\n" <> built.summary, findings: findings, finding_details: details, reason: nil, needs_person: false})
+    case Verdict.from_map(verdict) do
+      {:ok, %{verdict: :fail} = result} ->
+        build_details = for line <- built.findings, do: %{line: line, step: nil, viewport: nil, evidence: []}
+        details = Map.get(result, :finding_details, []) ++ build_details
+        findings = Enum.uniq(QaAgent.failure_findings(result) ++ built.findings)
+        Map.merge(result, %{summary: result.summary <> "\n\n" <> built.summary, findings: findings, finding_details: details, reason: nil, needs_person: false})
 
-        _no_fail ->
-          %{built | summary: "The change did not build on the QA host (#{build.product}), so QA judged nothing on it. " <> built.summary}
-      end
-
-    outcome = outcome |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil}) |> Map.merge(extra)
-    fail_to_rework(issue, opts, settings, pass.head, outcome)
+      _no_fail ->
+        %{built | summary: "The change did not build on the QA host (#{build.product}), so QA judged nothing on it. " <> built.summary}
+    end
   end
 
   @doc """

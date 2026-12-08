@@ -409,6 +409,23 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert faulted_reason =~ "the QA host could not give app what it needs"
     end
 
+    test "a base head that does not build comes back, from the run's end, as a fail whose finding the review files, never a block" do
+      HostDispatchDouble.qa_on_host(true)
+      task = Task.async(fn -> review_epic() end)
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, _opts}, 10_000
+
+      build = %{"kind" => "build", "product" => "Web", "detail" => "Web: prepare `make app` exited with status 2: ld: missing", "command" => "make app", "exit_status" => 2, "output" => "ld: missing"}
+      blocked = %{"verdict" => "blocked", "summary" => "No app.", "reason" => "the app never started", "steps" => []}
+      payload = %{"outcome" => "passed", "qa" => %{"verdict" => blocked, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => [build]}}
+
+      assert QaPass.apply_end(run_id, epic_spec(), payload, settings: settings!()) == :decided
+      assert {:ok, %{result: result}} = Task.await(task)
+      assert %{verdict: :fail, findings: [finding], needs_person: false} = result
+      assert finding =~ "`make app` exits with status 2"
+      assert result.summary =~ "ld: missing"
+      refute Map.has_key?(result, :cause)
+    end
+
     test "a run that did not end as a pass is the review's error, and a usage limit stays one" do
       assert {{:error, {:host_run_failed, {:host_run_ended, "failed", "boom"}}, _tokens}, _opts} = await_epic({:ended, "failed", "boom"})
 

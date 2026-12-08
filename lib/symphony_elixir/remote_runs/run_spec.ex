@@ -108,6 +108,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   and what no playbook of the pass can prove (`unprovable`).
   """
   @type qa :: %{
+          optional(:epic_review) => boolean(),
           head: String.t(),
           pr_url: String.t() | nil,
           pr_branch: String.t() | nil,

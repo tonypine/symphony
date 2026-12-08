@@ -24,7 +24,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
   An epic review's pass (`review_epic/3`, `SymphonyElixir.EpicReview`) goes to a host the same way,
   at the head of the base branch: its end is handed back to the waiting review, which decides it
-  (files the follow-ups, closes the epic, or blocks), rather than applied here.
+  (files the follow-ups, closes the epic, or blocks), rather than applied here. A base head that
+  does not build there is a `fail` the review files as a follow-up, as a red base branch is.
   """
 
   require Logger
@@ -80,9 +81,11 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   agent's job the guards built (`QaVerification`), `pass` the pass's context (`t:SymphonyElixir.RemoteRuns.RunSpec.qa/0`
   without `pr_branch`, read here). `opts` are the run's: `run_profile`, `repo_key`, `settings`,
   `host_run_recipient` (the orchestrator, told the run's host) and `qa_steps` (the steps of
-  `phases.qa`, `SymphonyElixir.PhaseSteps.steps/1` by default).
+  `phases.qa`, `SymphonyElixir.PhaseSteps.steps/1` by default). A ticket's pass answers `:ok` once
+  its end is applied (`apply_end/4`); an epic review's answers `{:ok, pass_end}`, the end handed
+  back to it.
   """
-  @spec dispatch(Issue.t(), map(), map(), keyword()) :: :ok | {:error, term()}
+  @spec dispatch(Issue.t(), map(), map(), keyword()) :: :ok | {:ok, map()} | {:error, term()}
   def dispatch(%Issue{} = issue, job, pass, opts) do
     repo_key = Keyword.get(opts, :repo_key) || issue.repo_key
     pass = Map.put_new_lazy(pass, :pr_branch, fn -> pr_branch(repo_key, issue.id) end)
@@ -137,7 +140,30 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     end
   end
 
+  # The base head that does not build is the epic's gap, as a red base branch is: a `fail` whose
+  # findings the review files as a follow-up, never a block for self-heal or a fix ticket of the
+  # environment.
   defp epic_pass({:ok, pass_end}) do
+    case HostFaults.build_failure(pass_end.faults) do
+      nil ->
+        epic_verdict(pass_end)
+
+      build ->
+        {:ok,
+         %{
+           result: pass_end.verdict |> QaVerification.host_build_outcome(build) |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, gaps: pass_end.gaps}),
+           tokens: QaAgent.empty_tokens()
+         }}
+    end
+  end
+
+  # `HostRun.run/3` answers a bare `:ok` only for a run decided, skipped or awaiting, which a QA
+  # run is never told: no pass came back.
+  defp epic_pass(:ok), do: {:error, {:host_run_failed, :no_pass}, QaAgent.empty_tokens()}
+  defp epic_pass({:error, {:usage_limited, _info} = reason}), do: {:error, reason, QaAgent.empty_tokens()}
+  defp epic_pass({:error, reason}), do: {:error, {:host_run_failed, reason}, QaAgent.empty_tokens()}
+
+  defp epic_verdict(pass_end) do
     fault = HostFaults.block(pass_end.faults)
 
     result =
@@ -154,9 +180,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
     {:ok, %{result: result, tokens: QaAgent.empty_tokens()}}
   end
-
-  defp epic_pass({:error, {:usage_limited, _info} = reason}), do: {:error, reason, QaAgent.empty_tokens()}
-  defp epic_pass({:error, reason}), do: {:error, {:host_run_failed, reason}, QaAgent.empty_tokens()}
 
   defp pr_branch(repo_key, issue_id) do
     case TicketPullRequest.get(repo_key, issue_id) do
