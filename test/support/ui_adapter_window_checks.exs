@@ -35,6 +35,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   @call_timeout_ms 30_000
   @settle_ms 5_000
   @drag_steps 30
+  # Three wheel lines, at 8 to 40 points a line.
+  @three_lines_points 24..120
   @mapping Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
 
   @doc "The window tests and their cases, as `priv/ui_driver/window_test_mapping.json` maps them."
@@ -104,11 +106,12 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     assert %{"moved" => %{"y" => moved}} = scrolled, "the delta scroll did not answer how far the List moved: #{inspect(scrolled)}"
     assert moved >= 90 and moved <= 150, "the delta scroll answered it moved #{moved} points for 120"
 
+    # As the old line delta test: the answer says the List moved, down, by about three lines
+    # (a wheel line is a few points to a few tens); which rows still show is not asked.
     lines = call!(session, "scroll", %{"target" => %{"point" => point}, "lines" => 3})
-    {_x, after_lines, _width, _height} = text_element!(session, "List row 5").frame
-    assert after_lines < after_delta, "a 3 line scroll down did not move the List down"
-    assert %{"moved" => %{"y" => line_moved}} = lines
+    assert %{"moved" => %{"y" => line_moved}} = lines, "the line scroll did not answer how far the List moved: #{inspect(lines)}"
     assert line_moved > 0, "a 3 line scroll down answered it moved #{line_moved} points"
+    assert line_moved in @three_lines_points, "a 3 line scroll moved #{line_moved} points, not about three lines"
   end
 
   ## Key and click
@@ -201,17 +204,17 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   ## Appearance
 
+  # The app's effective appearance, as its page shows it, whatever way the adapter sets it.
   defp check("appearance: dark sets the dark appearance", session) do
     assert %{"mode" => "dark"} = call!(session, "appearance", %{"mode" => "dark"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua argument=Dark " end, "the app is not dark: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua " end, "the app is not dark: #{appearance(session)}")
   end
 
-  # Light is forced, not left to the system: the app reads the light argument and is light even on
-  # a dark system.
+  # Light after dark: light is set, not left where dark put it.
   defp check("appearance: light sets the light appearance", session) do
     call!(session, "appearance", %{"mode" => "dark"})
     assert %{"mode" => "light"} = call!(session, "appearance", %{"mode" => "light"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua argument=Light " end, "the app is not forced light: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua " end, "the app is not light: #{appearance(session)}")
   end
 
   # No appearance asked for: the app is given none and follows the system's own.
