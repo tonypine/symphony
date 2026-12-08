@@ -1,10 +1,10 @@
 // The XPath 1.0 that source_model.mjs xpathOf writes, evaluated over a parsed page source as
 // UiAutomator2 evaluates it on the device: `//*[condition]` from the root or `.//*[condition]` from
 // an element, the condition made of or, and, not(), parentheses, @attribute, string literals, =,
-// contains() and concat(). A node's package is its window's, as UiAutomator2 gives every node one.
+// contains(), concat() and `.//*[condition]` (whether any node under it matches). A node's package is its window's, as UiAutomator2 gives every node one.
 import { flatten } from "../lib/source_model.mjs";
 
-const TOKEN = /\s*(?:("[^"]*"|'[^']*')|(@[\w-]+)|([\w-]+)\(|(\(|\)|,|=))/y;
+const TOKEN = /\s*(?:("[^"]*"|'[^']*')|(@[\w-]+)|([\w-]+)\(|(\.\/\/\*\[)|(\(|\)|\]|,|=))/y;
 
 function tokensOf(text) {
   const tokens = [];
@@ -13,10 +13,11 @@ function tokensOf(text) {
     const at = TOKEN.lastIndex;
     const match = TOKEN.exec(text);
     if (!match) throw new Error(`cannot read the XPath at ${text.slice(at, at + 20)}`);
-    const [, literal, attribute, call, punctuation] = match;
+    const [, literal, attribute, call, descendant, punctuation] = match;
     if (literal) tokens.push({ literal: literal.slice(1, -1) });
     else if (attribute) tokens.push({ attribute: attribute.slice(1) });
     else if (call) tokens.push({ call });
+    else if (descendant) tokens.push({ descendant: true });
     else tokens.push({ punctuation });
   }
   return tokens;
@@ -57,6 +58,12 @@ function parse(tokens) {
       const inner = or();
       take(")");
       return (node) => !inner(node);
+    }
+    if (token.descendant) {
+      at += 1;
+      const inner = or();
+      take("]");
+      return (node) => flatten(node).slice(1).some(inner);
     }
     if (token.punctuation === "(") {
       at += 1;

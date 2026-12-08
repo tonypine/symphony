@@ -144,14 +144,6 @@ export function isVisible(node) {
   return frame.width > 0 && frame.height > 0;
 }
 
-// The nearest scrollable node holding the node, or null.
-export function scrollAreaOf(node) {
-  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
-    if (ancestor.attributes.scrollable === "true") return ancestor;
-  }
-  return null;
-}
-
 const blank = (text) => (text === undefined || text === "" ? null : text);
 
 // The protocol's element of one node, without its handle or children.
@@ -261,20 +253,28 @@ export function selectorOfElement(attributes, appPackage) {
   return selector;
 }
 
-// The UiSelector of a scroll area of the page source: its class and resource-id, else its class
-// and its place among the app's scrollable nodes of that class, as UiSelector counts instances.
-export function selectorOfScrollArea(root, area, appPackage) {
-  const { class: type = area.type, "resource-id": resourceId } = area.attributes;
-  let selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(type)}).scrollable(true)`;
-  if (resourceId) return `${selector}.resourceId(${javaString(resourceId)})`;
-  const alike = flatten(root).filter((node) => (node.attributes.class ?? node.type) === type && node.attributes.scrollable === "true" && packageOf(node) === appPackage);
-  return `${selector}.instance(${alike.indexOf(area)})`;
+// The XPath of the app's scroll areas holding an element alike the one described natively (its
+// class, resource-id and text or content description, as selectorOfElement names it), outermost
+// first: UiAutomator2 evaluates it on the device, so a reveal reads no page source.
+export function xpathOfScrollAreasHolding(attributes, appPackage) {
+  const alike = [`@class=${xpathString(attributes.class ?? "")}`];
+  if (attributes["resource-id"]) alike.push(`@resource-id=${xpathString(attributes["resource-id"])}`);
+  if (attributes.text) alike.push(`@text=${xpathString(attributes.text)}`);
+  else if (attributes["content-desc"]) alike.push(`@content-desc=${xpathString(attributes["content-desc"])}`);
+  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and .//*[${alike.join(" and ")}]]`;
 }
 
-// The package of a node's window.
-function packageOf(node) {
-  for (let each = node; each; each = each.parent) if (each.attributes.package) return each.attributes.package;
-  return null;
+// The XPath of the app's scrollable elements of one class, in the order UiSelector counts their
+// instances.
+export function xpathOfScrollablesOf(type, appPackage) {
+  return `//*[@package=${xpathString(appPackage)} and @scrollable="true" and @class=${xpathString(type)}]`;
+}
+
+// The UiSelector of a scroll area described natively: its class and resource-id, else its class
+// and `instance`, its place among the app's scrollable elements of that class.
+export function selectorOfScrollArea(attributes, instance, appPackage) {
+  const selector = `new UiSelector().packageName(${javaString(appPackage)}).className(${javaString(attributes.class ?? "")}).scrollable(true)`;
+  return attributes["resource-id"] ? `${selector}.resourceId(${javaString(attributes["resource-id"])})` : `${selector}.instance(${instance})`;
 }
 
 // An XPath string literal, or null for a text holding both kinds of quote.

@@ -300,12 +300,15 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));
   world.finds = [];
+  const sourceReads = world.sourceReads;
   world.answers.scrollIntoView = (selector) => {
     world.source = world.source.replace('bounds="[0,0][0,0]" displayed="false"', 'bounds="[42,900][1038,1026]" displayed="true"');
     return { [ELEMENT_KEY]: "id:found" };
   };
   await driver.scroll({ reveal: last.handle });
+  assert.equal(world.sourceReads, sourceReads, "a reveal reads no page source");
   assert.deepEqual(world.finds, [
+    ['//*[@package="com.tonypine.symphony.qafixture" and @scrollable="true" and .//*[@class="android.widget.TextView" and @text="Item 30 & more"]]', null],
     [
       'new UiScrollable(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.ScrollView").scrollable(true).resourceId("com.tonypine.symphony.qafixture:id/items")).setMaxSearchSwipes(20).scrollIntoView(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.TextView").text("Item 30 & more"))',
       null,
@@ -315,6 +318,19 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   world.finds = [];
   await driver.scroll({ reveal: last.handle });
   assert.deepEqual(world.finds, [], "an element that shows is not scrolled to");
+});
+
+test("a reveal names a scroll area with no resource-id by its place among the app's scroll areas of its class", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace(`resource-id="${target.app_package}:id/items"`, 'resource-id=""');
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.finds = [];
+  await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found");
+  assert.deepEqual(world.finds.map(([query]) => query).slice(1), [
+    '//*[@package="com.tonypine.symphony.qafixture" and @scrollable="true" and @class="android.widget.ScrollView"]',
+    'new UiScrollable(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.ScrollView").scrollable(true).instance(0)).setMaxSearchSwipes(20).scrollIntoView(new UiSelector().packageName("com.tonypine.symphony.qafixture").className("android.widget.TextView").text("Item 30 & more"))',
+  ]);
 });
 
 test("a reveal whose scroll leaves the handle's own element hidden is not_found", async () => {

@@ -7,8 +7,8 @@
 // A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device,
 // from the app's root or from the `within` element. Its answer carries each element's attributes
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
-// with no further call; were they missing, each element's are read, all at once. A gap kept: a
-// reveal still reads the whole page source once, to name the element's scroll area. Handles are
+// with no further call; were they missing, each element's are read, all at once. A reveal finds the
+// element's scroll area by XPath too and scrolls it with UiScrollable: it reads no page source. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, scrollAreaOf, selectorOfElement, selectorOfScrollArea, xpathOf } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodeMatching, parseSource, selectorOfElement, selectorOfScrollArea, xpathOf, xpathOfScrollAreasHolding, xpathOfScrollablesOf } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -193,11 +193,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
   // read from the element. UiAutomator2 leaves an attribute that is null out of the answer (org.json
   // drops a null value), so the answer carries attributes when it has the rect and the class, which
   // every element has, and an attribute it lacks is null.
-  async function describeFound(found) {
+  async function nativeFound(found) {
     const elementId = idOfFound(found);
-    const carried = "rect" in found && "attribute/class" in found;
-    const element = carried ? describeNative(Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`] ?? null])), found.rect) : await nativeElement(elementId);
-    return { ...element, handle: handleFor({ elementId }) };
+    if ("rect" in found && "attribute/class" in found) return { attributes: Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`] ?? null])), rect: found.rect };
+    const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+    return { attributes, rect };
+  }
+
+  async function describeFound(found) {
+    const { attributes, rect } = await nativeFound(found);
+    return { ...describeNative(attributes, rect), handle: handleFor({ elementId: idOfFound(found) }) };
   }
 
   // The first `limit` elements a find's fields match, from the root or from an element, each with
@@ -295,19 +300,35 @@ export function createDriver({ servers, remote, evidenceDirectory, host, actionT
     await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
   }
 
-  // UiScrollable's scrollIntoView on the element's own scroll area (the nearest scrollable node
-  // holding it, from one page source), looking for the element's own selector (its class,
-  // resource-id and text or description): it scrolls that area, at most REVEAL_SWIPES swipes each
-  // way, until the element shows. The handle's element must then show, as itself: a scroll that
-  // found another element alike, or an element UiScrollable never finds, is not_found.
+  // The UiSelector of the scroll area holding an element alike the one described: the innermost of
+  // the app's scrollable elements UiAutomator2's XPath finds holding one, named by its class and
+  // resource-id, else by its place among the app's scrollable elements of its class (UiSelector's
+  // instance, counted in the same order). Null when no scroll area holds one.
+  async function scrollAreaSelectorOf(attributes) {
+    const session = await running();
+    const holding = (await bounded(session.findElements("xpath", xpathOfScrollAreasHolding(attributes, target.app_package)))) ?? [];
+    const innermost = holding.filter((each) => idOfFound(each) !== null).at(-1);
+    if (!innermost) return null;
+    const area = await nativeFound(innermost);
+    if (area.attributes["resource-id"]) return selectorOfScrollArea(area.attributes, null, target.app_package);
+    const alike = (await bounded(session.findElements("xpath", xpathOfScrollablesOf(area.attributes.class, target.app_package)))) ?? [];
+    const rects = await Promise.all(alike.filter((each) => idOfFound(each) !== null).map(async (each) => (await nativeFound(each)).rect));
+    const sameRect = (rect) => ["x", "y", "width", "height"].every((side) => rect[side] === area.rect[side]);
+    return selectorOfScrollArea(area.attributes, Math.max(0, rects.findIndex(sameRect)), target.app_package);
+  }
+
+  // UiScrollable's scrollIntoView on the element's own scroll area (scrollAreaSelectorOf), looking
+  // for the element's own selector (its class, resource-id and text or description): it scrolls
+  // that area, at most REVEAL_SWIPES swipes each way, until the element shows. The handle's element
+  // must then show, as itself: a scroll that found another element alike, or an element
+  // UiScrollable never finds, is not_found.
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
     if (String(attributes.displayed) === "true") return;
-    const root = await source();
-    const area = scrollAreaOf(await nodeOf(handle, root));
+    const area = await scrollAreaSelectorOf(attributes);
     if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
-    const scrolling = `new UiScrollable(${selectorOfScrollArea(root, area, target.app_package)}).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
+    const scrolling = `new UiScrollable(${area}).setMaxSearchSwipes(${REVEAL_SWIPES}).scrollIntoView(${selectorOfElement(attributes, target.app_package)})`;
     const shown = idOfFound(await bounded((await running()).findElement(UIAUTOMATOR, scrolling)));
     if (!shown) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area`);
     const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
