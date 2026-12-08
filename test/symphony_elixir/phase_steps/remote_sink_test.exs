@@ -52,6 +52,39 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert entry["artifact_meta"] == %{"kind" => "step_output", "label" => "Tests output", "extension" => ".log"}
   end
 
+  test "a QA pass's evidence: each picture, tree, report and gap list is a note carrying it; a fault a note alone", %{context: context, buffer: buffer, directory: directory} do
+    picture = Path.join(directory, "look-1.png")
+    File.mkdir_p!(directory)
+    File.write!(picture, <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>)
+
+    evidence = [
+      %{kind: :picture, label: "look-1.png", path: picture},
+      %{kind: :tree, label: "look-1.tree.json", bytes: ~s({"role":"window"})},
+      %{kind: :gaps, label: "gaps.json", bytes: ~s([{"gap":"ui_resize"}])},
+      %{kind: :report, label: "sample-1.weird_extension!", bytes: "sampled"},
+      %{kind: :fault, label: "Symphony.app: no grant (missing accessibility-grant)"}
+    ]
+
+    log = capture_log(fn -> assert :ok = RemoteSink.keep_ui_evidence(context, evidence ++ [%{kind: :report, label: "gone.ips", path: Path.join(directory, "gone.ips")}]) end)
+    assert log =~ "Runner could not read gone.ips"
+
+    entries = ReportBuffer.unacked(buffer)
+    assert Enum.map(entries, & &1["type"]) == List.duplicate("note", 6)
+
+    assert Enum.map(entries, & &1["payload"]["text"]) == [
+             "QA picture: look-1.png",
+             "QA element tree: look-1.tree.json",
+             "QA gap list: gaps.json",
+             "QA report: sample-1.weird_extension!",
+             "QA environment fault: Symphony.app: no grant (missing accessibility-grant)",
+             "QA report: gone.ips"
+           ]
+
+    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "kind"])) == ["screenshot", "report", "report", "log", nil, nil]
+    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "extension"])) == [".png", ".json", ".json", ".txt", nil, nil]
+    assert Base.decode64!(Enum.at(entries, 1)["artifact"]) == ~s({"role":"window"})
+  end
+
   test "a type the Run API does not take fails loudly instead of being buffered", %{context: context, buffer: buffer} do
     assert_raise ArgumentError, ~r/"verdict.recorded" is not a type a runner may report/, fn -> RemoteSink.record_event(context, "verdict.recorded", %{text: "x"}, []) end
     assert ReportBuffer.unacked(buffer) == []

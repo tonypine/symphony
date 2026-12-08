@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{Steers, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.Workspace
 
@@ -63,7 +63,9 @@ defmodule SymphonyElixir.Runner.Walk do
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
-  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs), and the runner's processes:
+  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs),
+  `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
+  which relays a QA run's UI sessions the sandbox cannot open itself), and the runner's processes:
   `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -80,7 +82,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
           context = Map.merge(context, %{manifest: manifest, walker: walker})
-          walk_from(steps, entry(steps, context), context)
+          walk_from(steps, entry(steps, context), start_ui_sessions(context, options))
         end
       end)
 
@@ -220,6 +222,27 @@ defmodule SymphonyElixir.Runner.Walk do
     }
   end
 
+  # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
+  # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. It ends with
+  # the walk's task, and every app it started stops then.
+  defp start_ui_sessions(%{kind: "qa"} = context, options) do
+    {:ok, ui_sessions} =
+      UiSessions.start_link(
+        manifest: context.manifest,
+        workspace: context.workspace,
+        evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}"),
+        adapters: List.wrap(context.spec["adapters"]),
+        secrets: Mcp.secret_reader(context.spec),
+        toolchain: Prepare.toolchain(context.spec["manifest"]),
+        agent_socket: Keyword.get(options, :agent_socket),
+        keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
+      )
+
+    Map.put(context, :ui_sessions, ui_sessions)
+  end
+
+  defp start_ui_sessions(context, _options), do: context
+
   # On a macOS host the agent serves the desktop socket, and the end-to-end suites that need the
   # desktop run as its desktop jobs.
   defp e2e_tests_opts(socket) when is_binary(socket) do
@@ -346,7 +369,10 @@ defmodule SymphonyElixir.Runner.Walk do
   # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
   defp run_turn(step, carry, notes, context) do
     harness = context.harness
-    session_options = Keyword.merge(Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer), context.session_options)
+
+    session_options =
+      Keyword.merge(Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer, ui_sessions: context[:ui_sessions]), context.session_options)
+
     prompt = steered(context) <> context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
     owner = self()
 

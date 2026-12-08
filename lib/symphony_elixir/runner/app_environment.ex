@@ -1,0 +1,349 @@
+defmodule SymphonyElixir.Runner.AppEnvironment do
+  @moduledoc """
+  A QA pass's app environment in the run's sandbox: the products a target needs, started in the
+  order `SymphonyElixir.RepoManifest.app_order/2` gives (each product's `app.needs` first).
+
+  For each product with an `app` that runs in the sandbox, `start/2` runs its `prepare` steps, then
+  its `start` (in the background when `foreground`, holding the process until `stop/1`), and waits
+  for `ready` (a URL answering 2xx, or a command exiting 0) for at most `ready_timeout_ms`. A
+  product whose app runs on the desktop (`desktop_app?/1`: a macOS app, run by `symphony-desktop`
+  in the host's desktop session) gets nothing here: no command runs and nothing is written for it,
+  since its UI adapter launches it (`ui.target`) and `symphony-desktop` holds no secret.
+
+  Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
+  `TMPDIR`, `LANG`, `LC_*`), the product's `app.env`, the step's own `env`, and the secrets named
+  in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
+  (its run token, the model's credentials) reaches the app, and no secret value is logged.
+
+  What the commands print goes to one log file per product in `log_directory`
+  (`app-<product>.log`), which `ui_logs` reads and `ui_app_status` names as a crash report when a
+  started app exits. `app.services` are the sandbox's: this module starts none.
+  """
+
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.App
+  alias SymphonyElixir.Runner.Prepare
+
+  @kept_variables ~w(PATH HOME TMPDIR LANG)
+  @ready_timeout_ms 120_000
+  @command_timeout_ms 600_000
+  @ready_poll_ms 500
+  @ready_check_timeout_ms 5_000
+  @tail_bytes 4_000
+
+  defstruct products: [], started: [], options: []
+
+  @typedoc "One product started: its name, its log file and the process holding its foreground app, if any."
+  @type started :: %{
+          product: String.t(),
+          log: Path.t(),
+          keeper: pid() | nil,
+          stop: map() | nil,
+          environment: [{charlist(), charlist() | false}],
+          directory: Path.t()
+        }
+
+  @type t :: %__MODULE__{products: [String.t()], started: [started()], options: keyword()}
+
+  @typedoc "How a started product's app is: running, or exited with its status."
+  @type health :: %{product: String.t(), log: Path.t(), state: :running | {:exited, integer()}}
+
+  @doc "Whether a product's app runs on the host's desktop rather than in the sandbox: a macOS app."
+  @spec desktop_app?(Product.t()) :: boolean()
+  def desktop_app?(%Product{platform: platform}), do: platform == :macos
+
+  @doc """
+  Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
+  (required), `secrets` (the run's secret reader, `name -> value | nil`), `toolchain` (its
+  runtimes wrap each command), `ready_timeout_ms` and `command_timeout_ms`. On a failure the
+  products already started are stopped and the answer says which step failed, with the end of
+  what it printed.
+  """
+  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t()}
+  def start(products, options) do
+    environment = %__MODULE__{products: Enum.map(products, & &1.name), options: options}
+
+    Enum.reduce_while(products, {:ok, environment}, fn product, {:ok, environment} ->
+      case start_product(product, options) do
+        :skipped ->
+          {:cont, {:ok, environment}}
+
+        {:ok, started} ->
+          {:cont, {:ok, %{environment | started: environment.started ++ [started]}}}
+
+        {:error, reason} ->
+          stop(environment)
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp start_product(%Product{app: nil}, _options), do: :skipped
+
+  defp start_product(%Product{app: %App{}} = product, options) do
+    if desktop_app?(product), do: :skipped, else: start_in_sandbox(product, options)
+  end
+
+  defp start_in_sandbox(%Product{name: name, app: app}, options) do
+    log = log_path(Keyword.fetch!(options, :log_directory), name)
+    File.mkdir_p!(Path.dirname(log))
+    File.write!(log, "")
+
+    with {:ok, environment} <- environment(app, Keyword.get(options, :secrets, fn _name -> nil end)),
+         started = %{product: name, log: log, keeper: nil, stop: app.stop, environment: environment, directory: Keyword.fetch!(options, :workspace)},
+         :ok <- run_steps(app.prepare, "prepare", started, options),
+         {:ok, started} <- run_start(app, started, options),
+         :ok <- await_ready(app.ready, started, options) do
+      {:ok, started}
+    else
+      {:error, reason, started} ->
+        stop_started(started, options)
+        {:error, "#{name}: #{reason}"}
+
+      {:error, reason} ->
+        {:error, "#{name}: #{reason}"}
+    end
+  end
+
+  @doc "The log file of product `name` in `log_directory`."
+  @spec log_path(Path.t(), String.t()) :: Path.t()
+  def log_path(log_directory, name), do: Path.join(log_directory, "app-#{String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")}.log")
+
+  # The app's variables: the allow-listed ones of the runner, then app.env, then its secrets. A
+  # secret the reader does not hold stops the start, naming it (never its value).
+  defp environment(%App{env: env, secrets: secrets}, read_secret) do
+    missing = Enum.reject(secrets, &read_secret.(&1))
+
+    if missing == [] do
+      values = Map.merge(env, Map.new(secrets, &{&1, read_secret.(&1)}))
+      {:ok, unset_variables(Map.keys(values)) ++ Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)}
+    else
+      {:error, "the run holds no value for the secrets #{Enum.join(missing, ", ")}"}
+    end
+  end
+
+  defp unset_variables(set) do
+    for {name, _value} <- System.get_env(), not kept?(name), name not in set, do: {String.to_charlist(name), false}
+  end
+
+  defp kept?(name), do: name in @kept_variables or String.starts_with?(name, "LC_")
+
+  defp run_steps([], _label, _started, _options), do: :ok
+
+  defp run_steps([step | rest], label, started, options) do
+    case run_command(step, started, options) do
+      {:ok, 0} -> run_steps(rest, label, started, options)
+      {:ok, status} -> {:error, "#{label} `#{step["run"]}` exited with status #{status}: #{tail(started.log)}"}
+      {:error, reason} -> {:error, "#{label} `#{step["run"]}` #{reason}: #{tail(started.log)}"}
+    end
+  end
+
+  defp run_start(%App{start: nil}, started, _options), do: {:ok, started}
+
+  defp run_start(%App{start: step, foreground: true}, started, options) do
+    {:ok, keeper} = __MODULE__.Keeper.start_link(spawn_options(step, started, options), started.log)
+    {:ok, %{started | keeper: keeper}}
+  end
+
+  defp run_start(%App{start: step}, started, options) do
+    case run_steps([step], "start", started, options) do
+      :ok -> {:ok, started}
+      {:error, reason} -> {:error, reason, started}
+    end
+  end
+
+  # The ready check runs until it passes, the app's foreground process exits, or the bound.
+  defp await_ready(nil, _started, _options), do: :ok
+
+  defp await_ready(ready, started, options) do
+    deadline = System.monotonic_time(:millisecond) + Keyword.get(options, :ready_timeout_ms, @ready_timeout_ms)
+    poll_ready(ready, started, options, deadline)
+  end
+
+  defp poll_ready(ready, started, options, deadline) do
+    cond do
+      ready?(ready, started, options) ->
+        :ok
+
+      exited = exit_status(started.keeper) ->
+        {:error, "exited with status #{exited} before `#{ready}` answered: #{tail(started.log)}", started}
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, "was not ready: `#{ready}` did not answer within #{Keyword.get(options, :ready_timeout_ms, @ready_timeout_ms)} ms", started}
+
+      true ->
+        Process.sleep(@ready_poll_ms)
+        poll_ready(ready, started, options, deadline)
+    end
+  end
+
+  defp ready?("http" <> _rest = url, _started, _options) do
+    match?({:ok, %Req.Response{status: status}} when status in 200..299, Req.get(url, retry: false, receive_timeout: @ready_check_timeout_ms))
+  end
+
+  defp ready?(command, started, options), do: run_command(%{"run" => command}, started, Keyword.put(options, :command_timeout_ms, @ready_check_timeout_ms)) == {:ok, 0}
+
+  defp exit_status(nil), do: nil
+
+  defp exit_status(keeper) do
+    case __MODULE__.Keeper.state(keeper) do
+      {:exited, status} -> status
+      :running -> nil
+    end
+  end
+
+  @doc "How each started product's app is: a product with a foreground process reports whether it still runs."
+  @spec health(t()) :: [health()]
+  def health(%__MODULE__{started: started}) do
+    for product <- started do
+      state = if status = exit_status(product.keeper), do: {:exited, status}, else: :running
+      %{product: product.product, log: product.log, state: state}
+    end
+  end
+
+  @doc "The last `count` lines each started product printed, oldest first, with the product's name."
+  @spec log_lines(t(), pos_integer()) :: [{String.t(), String.t()}]
+  def log_lines(%__MODULE__{started: started}, count) do
+    for product <- started,
+        line <- product.log |> read_log() |> String.split("\n", trim: true) |> Enum.take(-count),
+        do: {product.product, line}
+  end
+
+  @doc """
+  Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
+  variables `product`'s app gets, as `ui_install` builds one of its `app.builds`: its exit status,
+  or why it could not run. What it prints is added to the product's log. `options` as `start/2`'s.
+  """
+  @spec run_step(Product.t(), map(), keyword()) :: {:ok, integer()} | {:error, String.t()}
+  def run_step(%Product{name: name, app: app}, step, options) do
+    log = log_path(Keyword.fetch!(options, :log_directory), name)
+    File.mkdir_p!(Path.dirname(log))
+
+    with {:ok, environment} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)) do
+      run_command(step, %{log: log, environment: environment, directory: Keyword.fetch!(options, :workspace)}, options)
+    end
+  end
+
+  @doc "The end of a log file, for an error message."
+  @spec tail(Path.t()) :: String.t()
+  def tail(log) do
+    contents = read_log(log)
+    size = byte_size(contents)
+    if size > @tail_bytes, do: "…" <> binary_part(contents, size - @tail_bytes, @tail_bytes), else: contents
+  end
+
+  defp read_log(log) do
+    case File.read(log) do
+      {:ok, contents} -> contents
+      {:error, _reason} -> ""
+    end
+  end
+
+  @doc "Stops every started product, last first: its `app.stop` step, then its foreground process."
+  @spec stop(t()) :: :ok
+  def stop(%__MODULE__{started: started, options: options}) do
+    started |> Enum.reverse() |> Enum.each(&stop_started(&1, options))
+  end
+
+  defp stop_started(started, options) do
+    if started.stop, do: run_command(started.stop, started, options)
+    if started.keeper, do: __MODULE__.Keeper.stop(started.keeper)
+    :ok
+  end
+
+  defp run_command(step, started, options) do
+    __MODULE__.Keeper.run(spawn_options(step, started, options), started.log, Keyword.get(options, :command_timeout_ms, @command_timeout_ms))
+  end
+
+  defp spawn_options(step, started, options) do
+    command = Prepare.in_runtimes(step["run"], Keyword.get(options, :toolchain))
+    variables = Enum.map(step["env"] || %{}, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
+    directory = Path.join(started.directory, step["dir"] || ".")
+    environment = started.environment ++ variables
+    [:binary, :exit_status, :stderr_to_stdout, args: ["-c", command], cd: directory, env: environment]
+  end
+
+  defmodule Keeper do
+    @moduledoc """
+    Holds one command of an app environment: writes what it prints to the product's log and keeps
+    its exit status. `run/3` runs a command to its end (or its bound); `start_link/2` keeps one in
+    the background, as a foreground app's `start`, until `stop/1`.
+    """
+
+    use GenServer
+
+    @doc "Runs a command to its end and answers its exit status, or why it did not end."
+    @spec run(keyword(), Path.t(), pos_integer()) :: {:ok, integer()} | {:error, String.t()}
+    def run(port_options, log, timeout_ms) do
+      {:ok, keeper} = GenServer.start(__MODULE__, {port_options, log, self()})
+      monitor = Process.monitor(keeper)
+
+      receive do
+        {__MODULE__, ^keeper, {:exited, status}} ->
+          Process.demonitor(monitor, [:flush])
+          stop(keeper)
+          {:ok, status}
+
+        {:DOWN, ^monitor, :process, _pid, reason} ->
+          {:error, "could not run: #{inspect(reason)}"}
+      after
+        timeout_ms ->
+          Process.demonitor(monitor, [:flush])
+          stop(keeper)
+          {:error, "did not end within #{timeout_ms} ms"}
+      end
+    end
+
+    @doc "Starts a command in the background."
+    @spec start_link(keyword(), Path.t()) :: GenServer.on_start()
+    def start_link(port_options, log), do: GenServer.start_link(__MODULE__, {port_options, log, nil})
+
+    @doc "Whether the command still runs, or how it exited."
+    @spec state(pid()) :: :running | {:exited, integer()}
+    def state(keeper), do: GenServer.call(keeper, :state)
+
+    @doc "Stops the command: its process and its children are sent TERM."
+    @spec stop(pid()) :: :ok
+    def stop(keeper) do
+      GenServer.stop(keeper, :normal)
+    catch
+      :exit, _reason -> :ok
+    end
+
+    @impl true
+    def init({port_options, log, notify}) do
+      Process.flag(:trap_exit, true)
+      port = Port.open({:spawn_executable, "/bin/sh"}, port_options)
+      {:ok, %{port: port, os_pid: port |> Port.info(:os_pid) |> elem(1), log: log, notify: notify, state: :running}}
+    end
+
+    @impl true
+    def handle_call(:state, _from, keeper), do: {:reply, keeper.state, keeper}
+
+    @impl true
+    def handle_info({port, {:data, data}}, %{port: port} = keeper) do
+      File.write(keeper.log, data, [:append])
+      {:noreply, keeper}
+    end
+
+    def handle_info({port, {:exit_status, status}}, %{port: port} = keeper) do
+      if keeper.notify, do: send(keeper.notify, {__MODULE__, self(), {:exited, status}})
+      {:noreply, %{keeper | state: {:exited, status}}}
+    end
+
+    def handle_info(_message, keeper), do: {:noreply, keeper}
+
+    @impl true
+    def terminate(_reason, %{state: :running, os_pid: os_pid}) do
+      send_terminate("pkill", ["-TERM", "-P", Integer.to_string(os_pid)])
+      send_terminate("kill", ["-TERM", Integer.to_string(os_pid)])
+      :ok
+    end
+
+    def terminate(_reason, _keeper), do: :ok
+
+    defp send_terminate(command, arguments) do
+      if executable = System.find_executable(command), do: System.cmd(executable, arguments, stderr_to_stdout: true)
+    end
+  end
+end

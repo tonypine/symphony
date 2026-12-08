@@ -1004,6 +1004,8 @@ defmodule SymphonyElixir.McpServer do
   # that never ends would hold every later call on it, the ones its client gave up on included.
   # QA tools keep the timeouts their drivers set: a `qa_build` runs as long as its playbook allows.
   defp tool_timeout_ms("qa_" <> _rest, _context), do: :infinity
+  # The runner bounds each `ui_*` call itself (`SymphonyElixir.Runner.UiTools`).
+  defp tool_timeout_ms("ui_" <> _rest, _context), do: :infinity
 
   # `run_tests` stops its own commands at `TestRunner.timeout_ms/0`, so it outlives them by a minute
   # and returns what they printed rather than being stopped first.
@@ -1206,6 +1208,12 @@ defmodule SymphonyElixir.McpServer do
     )
   end
 
+  # A remote QA run's session (`runner_tools` in its context) also lists the runner's own tools, the
+  # `ui_*` QA tools (`SymphonyElixir.Runner.UiTools`), which the runner answers itself.
+  defp tool_specs_for_context(%{runner_tools: %{specs: specs}} = context) do
+    (context |> Map.delete(:runner_tools) |> tool_specs_for_context()) ++ specs
+  end
+
   # A remote run's session (`forward_tool` in its context) lists the tools its runner answers and
   # the ones it forwards, and no other.
   defp tool_specs_for_context(%{forward_tool: _forward} = context) do
@@ -1215,6 +1223,12 @@ defmodule SymphonyElixir.McpServer do
 
   defp tool_specs_for_context(%{tool_scope: scope}), do: DynamicTool.tool_specs(scope)
   defp tool_specs_for_context(_context), do: tool_specs()
+
+  defp execute_tool(tool, arguments, %{runner_tools: %{specs: specs, call: call}} = context) do
+    if Enum.any?(specs, &(&1["name"] == tool)),
+      do: call.(tool, arguments),
+      else: execute_tool(tool, arguments, Map.delete(context, :runner_tools))
+  end
 
   defp execute_tool(tool, arguments, %{forward_tool: forward} = context) do
     cond do

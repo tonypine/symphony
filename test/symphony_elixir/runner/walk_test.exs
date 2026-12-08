@@ -413,6 +413,38 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert reason == "The runner runs Claude Code only, and the run's agent is codex: set runs.implementation.harness to claude."
   end
 
+  test "a QA run's agent gets the runner's ui_* tools, answered by one pass of UI sessions that ends with the walk", context do
+    web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+    manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
+    spec = %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      %{specs: specs, call: call} = session.options[:runner_tools]
+      assert "ui_look" in Enum.map(specs, & &1["name"])
+      # The run carries no adapter: the fault is answered, and kept as the run's evidence.
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "the run carries no web-playwright adapter for this host"
+      # The call holds the pass's process: the test watches it end with the walk.
+      {:env, environment} = :erlang.fun_info(call, :env)
+      send(test, {:ui_sessions, Enum.find(List.flatten(environment), &is_pid/1)})
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:ui_sessions, ui_sessions}
+    monitor = Process.monitor(ui_sessions)
+    assert_receive {:DOWN, ^monitor, :process, ^ui_sessions, _reason}
+
+    # Another kind of run has none.
+    script = fn "code", _prompt, session, _turn_options ->
+      refute session.options[:runner_tools]
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, script) == {:done, :handed_off}
+  end
+
   test "a ticket whose last run stopped mid-step goes on at that step, resuming its session", context do
     started = %Event{id: "event-0", seq: 1, at: DateTime.utc_now(), type: "step.started", actor: %{kind: :machine}, run_id: "run-0"}
     started = %{started | payload: %{step_id: "code"}}

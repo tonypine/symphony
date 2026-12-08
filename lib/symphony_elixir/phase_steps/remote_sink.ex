@@ -70,6 +70,46 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     end
   end
 
+  @doc """
+  Keeps a QA pass's evidence (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
+  tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
+  the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
+  as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
+  with a warning, as `keep_artifact/3` does, and the note is still recorded.
+  """
+  @spec keep_ui_evidence(map(), [map()]) :: :ok
+  def keep_ui_evidence(context, evidence), do: Enum.each(evidence, &keep_one_evidence(context, &1))
+
+  @evidence_titles %{picture: {"screenshot", "QA picture"}, tree: {"report", "QA element tree"}, gaps: {"report", "QA gap list"}, report: {"log", "QA report"}}
+
+  defp keep_one_evidence(context, %{kind: :fault, label: label}), do: record_event(context, "note", %{text: note_text("QA environment fault: ", label)}, [])
+
+  defp keep_one_evidence(context, %{kind: kind, label: label} = evidence) do
+    {artifact_kind, title} = Map.fetch!(@evidence_titles, kind)
+
+    artifacts =
+      case evidence_bytes(evidence) do
+        {:ok, bytes} ->
+          keep_artifact(context, bytes, %{kind: artifact_kind, label: String.slice(Path.basename(label), 0, 200), extension: evidence_extension(label)})
+
+        {:error, reason} ->
+          Logger.warning("Runner could not read #{label}: #{:file.format_error(reason)}")
+          []
+      end
+
+    record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: artifacts)
+  end
+
+  defp evidence_bytes(%{bytes: bytes}), do: {:ok, bytes}
+  defp evidence_bytes(%{path: path}), do: File.read(path)
+
+  defp evidence_extension(label) do
+    extension = label |> Path.extname() |> String.downcase()
+    if Regex.match?(~r/\A\.[a-z0-9]{1,10}\z/, extension), do: extension, else: ".txt"
+  end
+
+  defp note_text(prefix, text), do: String.slice(prefix <> text, 0, 4_000)
+
   @impl true
   def step_events(context) do
     past = context.ticket_context.events

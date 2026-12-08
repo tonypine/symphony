@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Runner do
   """
 
   alias SymphonyElixir.BuildInfo
-  alias SymphonyElixir.Runner.{DesktopJobs, ReportBuffer, RunApiClient, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, ReportBuffer, RunApiClient, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -87,7 +87,9 @@ defmodule SymphonyElixir.Runner do
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
-      walk_options = [run_token: read_run_token, desktop_socket: DesktopJobs.socket_path(control_path)] ++ Keyword.get(options, :walk_options, [])
+      walk_options =
+        [run_token: read_run_token, desktop_socket: DesktopJobs.socket_path(control_path), agent_socket: UiSessions.agent_socket_path(control_path)] ++ Keyword.get(options, :walk_options, [])
+
       walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, walk_options) end)
 
       result =

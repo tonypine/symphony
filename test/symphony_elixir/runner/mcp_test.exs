@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Runner.McpTest do
 
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.{McpServer, RepoManifest}
-  alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiTools}
 
   @spec_map %{"run_id" => "run-1", "ticket" => %{"issue_id" => "issue-1"}, "manifest" => %{"version" => 5}}
 
@@ -70,6 +70,44 @@ defmodule SymphonyElixir.Runner.McpTest do
       :socket.close(socket)
       McpServer.stop_session(session, server: context.server)
     end
+  end
+
+  test "a QA run's session also lists the runner's ui_* tools and answers them in the runner", context do
+    forwarding = start_client(context, tool_result("ok"))
+    start_supervised!({McpServer, name: context.server})
+    test = self()
+
+    ui_sessions =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:call_tool, name, arguments}} ->
+            send(test, {:ui_tool, name, arguments})
+            GenServer.reply(from, %{"output" => ~s({"elements":[]}), "success" => true})
+        end
+      end)
+
+    options = Mcp.session_options(@spec_map, "code", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions])
+    assert Enum.map(options[:runner_tools].specs, & &1["name"]) == UiTools.tool_names()
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      names = socket |> request!(1, "tools/list") |> get_in(["result", "tools"]) |> Enum.map(& &1["name"])
+      assert "ui_look" in names and "run_checks" in names and "ticket_record" in names
+
+      response = request!(socket, 2, "tools/call", %{"name" => "ui_find", "arguments" => %{"test_id" => "save"}})
+      assert_receive {:ui_tool, "ui_find", %{"test_id" => "save"}}
+      assert response["result"]["isError"] == false
+
+      response = request!(socket, 3, "tools/call", %{"name" => "linear_add_comment", "arguments" => %{"body" => "hi"}})
+      assert_receive {:request, "POST", "/api/v1/runs/run-1/tools/linear_add_comment", %{"body" => "hi"}}
+      assert response["result"]["isError"] == false
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+
+    refute Mcp.session_options(@spec_map, "code")[:runner_tools]
   end
 
   test "session options name the manifest the workspace tools read, the host's sandbox and the run" do

@@ -1,0 +1,486 @@
+defmodule SymphonyElixir.Runner.UiToolsTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
+  alias SymphonyElixir.Runner.AppEnvironment.Keeper
+  alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol, Session}
+  alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
+
+  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
+                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list ui_requests
+                 ui_logs ui_relaunch ui_install ui_menu_bar ui_put_state ui_device ui_sample)
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
+    workspace = Path.join(root, "workspace")
+    File.mkdir_p!(workspace)
+    on_exit(fn -> File.rm_rf(root) end)
+    %{workspace: workspace, evidence: Path.join(root, "evidence")}
+  end
+
+  defp web(name, extra \\ []) do
+    ui = %Ui{target: %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}}
+    struct!(%Product{name: name, kind: :frontend, path: ".", platform: :web, ui: ui}, extra)
+  end
+
+  defp desktop(name, extra) do
+    struct!(%Product{name: name, kind: :frontend, path: ".", platform: :macos, ui: %Ui{target: %{bundle_id: "dev.symphony.#{name}"}}}, extra)
+  end
+
+  defp manifest(products), do: %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: products}
+
+  # A pass whose sessions open on the fake adapters `fakes` (by product name), opened in this process.
+  defp new_state(context, products, fakes, options \\ []) do
+    test = self()
+
+    open_session = fn product ->
+      send(test, {:opened, product.name})
+
+      case Map.fetch!(fakes, product.name) do
+        {:error, _reason} = refused ->
+          refused
+
+        fake ->
+          {:ok, session} = Session.open(fake.connect)
+          {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+      end
+    end
+
+    UiTools.new([manifest: manifest(products), workspace: context.workspace, evidence_directory: context.evidence, open_session: open_session, wait_poll_ms: 20] ++ options)
+  end
+
+  defp fixture(context, options \\ []), do: FixtureApp.start([evidence_directory: context.evidence] ++ options)
+
+  defp call!(state, name, arguments \\ %{}) do
+    {%{"output" => output, "success" => success}, state} = UiTools.call(name, arguments, state)
+    {Jason.decode!(output), success, state}
+  end
+
+  defp started(context, product \\ web("Web"), options \\ []) do
+    fake = fixture(context, options)
+    state = new_state(context, [product], %{product.name => fake})
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+    {fake, state}
+  end
+
+  defp methods(fake), do: fake |> FakeAdapter.calls() |> Enum.map(&elem(&1, 0))
+
+  test "the tools are the design's table, each an MCP tool with an object schema" do
+    assert Enum.map(UiTools.tools(), & &1["name"]) == @tool_names
+    assert UiTools.tool_names() == @tool_names
+    assert Enum.all?(UiTools.tools(), &(&1["inputSchema"]["type"] == "object" and is_binary(&1["description"])))
+
+    look = Enum.find(UiTools.tools(), &(&1["name"] == "ui_look"))
+    assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full scope)
+  end
+
+  test "an unsupported tool answers its gap without calling the adapter, and the gap list grows once", context do
+    capabilities = FakeAdapter.capabilities(%{"ui_resize" => %{"status" => "unsupported", "reason" => "Mac2 has no window rect"}})
+    {fake, state} = started(context, web("Web"), capabilities: capabilities, honour_gaps: false)
+
+    {gap, true, state} = call!(state, "ui_resize", %{"width" => 800, "height" => 600})
+    assert gap == %{"gap" => "ui_resize", "adapter" => "web-fake", "reason" => "Mac2 has no window rect"}
+    refute "resize" in methods(fake)
+
+    {^gap, true, state} = call!(state, "ui_resize", %{"width" => 900, "height" => 600})
+    assert UiTools.gaps(state) == [gap]
+    {evidence, state} = UiTools.take_evidence(state)
+    assert [%{kind: :gaps, label: "gaps.json", bytes: bytes}] = evidence
+    assert Jason.decode!(bytes) == [gap]
+    assert {[], _state} = UiTools.take_evidence(state)
+  end
+
+  test "an adapter answering gap is a gap too; a variant the adapter declares unsupported is one before the call", context do
+    # The adapter declares every tool supported, then answers gap.
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"menu_bar", {:error, :gap, "web has no menu bar"}}
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"gap" => "ui_menu_bar", "reason" => "web has no menu bar"}, true, state} = call!(state, "ui_menu_bar")
+    assert [%{"gap" => "ui_menu_bar"}] = UiTools.gaps(state)
+
+    capabilities = FakeAdapter.capabilities(%{"ui_look.crop" => %{"status" => "unsupported", "reason" => "no crop"}})
+    {fake, state} = started(context, web("Web"), capabilities: capabilities, honour_gaps: false)
+    {%{"gap" => "ui_look.crop", "reason" => "no crop"}, true, _state} = call!(state, "ui_look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}})
+    refute "look" in methods(fake)
+  end
+
+  test "ui_wait_for gives up at its bound with timeout", context do
+    {_fake, state} = started(context)
+    started_at = System.monotonic_time(:millisecond)
+
+    {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "nothing", "timeout_ms" => 300})
+
+    elapsed = System.monotonic_time(:millisecond) - started_at
+    assert elapsed >= 300 and elapsed < 2_000
+    assert detail =~ ~s(nothing matching {"test_id":"nothing"} was visible within 300 ms)
+  end
+
+  test "ui_wait_for answers the element once it is in the state, an absent one once it is gone, and an adapter's other errors at once", context do
+    {_fake, state} = started(context)
+
+    {%{"element" => %{"test_id" => "save"}}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "save", "state" => "enabled"})
+    {%{}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "gone", "absent" => true})
+    {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "save", "absent" => true, "timeout_ms" => 100})
+    # Item 20 is in the tree but not visible.
+    {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "timeout_ms" => 100})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
+  end
+
+  test "ui_wait_for keeps waiting through the adapter's own timeouts, within its bound", context do
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "find", _params, 0 -> {{:error, :timeout, "busy"}, 1}
+          "find", _params, 1 -> {{:result, %{"elements" => [element("1:ready")]}}, 2}
+        end,
+        0
+      )
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"element" => %{"handle" => "1:ready"}}, true, _state} = call!(state, "ui_wait_for", %{"name" => "Ready"})
+  end
+
+  defp element(handle), do: %{"role" => "button", "states" => ["visible"], "frame" => %{"x" => 0, "y" => 0, "width" => 1, "height" => 1}, "handle" => handle}
+
+  test "ui_open {component, state} opens on the catalog's product and ui_open {route} returns to the primary", context do
+    app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--gallery"]}, app: %App{env: %{"SYMPHONY_FIXTURE" => "1"}})
+    gallery = desktop("SymphonyGallery", [])
+    {app_fake, gallery_fake} = {fixture(context), fixture(context)}
+    state = new_state(context, [app, gallery], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
+
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
+    assert [{"hello", _}, {"start", %{"target" => %{"bundle_id" => "dev.symphony.Symphony.app", "environment" => %{"SYMPHONY_FIXTURE" => "1"}}}}] = FakeAdapter.calls(app_fake)
+
+    {%{}, true, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
+    assert [{"hello", _}, {"start", %{"target" => %{"launch_arguments" => ["--gallery"]}}}, {"open", %{"component" => "QueueRow", "state" => "dragging"}}] = FakeAdapter.calls(gallery_fake)
+    assert state.current == "SymphonyGallery"
+
+    {_look, true, state} = call!(state, "ui_look")
+    assert "look" in methods(gallery_fake)
+    refute "look" in methods(app_fake)
+
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+    assert List.last(FakeAdapter.calls(app_fake)) == {"open", %{"location" => "/"}}
+    assert state.current == "Symphony.app"
+
+    # The catalog's session is open: a second entry reuses it.
+    {%{}, true, _state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    assert ["hello", "start", "open", "look", "status", "open"] = methods(gallery_fake)
+  end
+
+  test "a catalog on another host is refused cross_host; a catalog the product draws opens on it; no catalog is a gap", context do
+    web_app = web("Web", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
+    state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
+
+    {%{"error" => %{"code" => "cross_host", "detail" => detail}}, false, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    assert detail =~ "SymphonyGallery runs on a macos host and this pass on a linux one"
+    refute_received {:opened, "SymphonyGallery"}
+    assert state.current == "Web"
+
+    {_fake, state} = started(context, web("Storybook", catalog: %Catalog{kind: :storybook}))
+    {%{}, true, _state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+
+    {_fake, state} = started(context)
+    {%{"gap" => "ui_open.catalog", "reason" => "Web declares no catalog"}, true, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_open", %{"location" => "/"})
+
+    missing = web("Web", catalog: %Catalog{kind: :gallery, product: "Nowhere"})
+    {_fake, state} = started(context, missing)
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+  end
+
+  test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do
+    {:ok, tree} = Agent.start_link(fn -> "tree-1" end)
+    build = %{name: "release-pair", run: "echo built >> builds.log", artifact: nil}
+    product = web("Web", app: %App{builds: [build]})
+    fake = fixture(context)
+    state = new_state(context, [product], %{"Web" => fake}, head_tree: fn _workspace -> {:ok, Agent.get(tree, & &1)} end)
+    {_status, true, state} = call!(state, "ui_start_app")
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_install", %{"build" => "anything"})
+    assert detail == ~s("anything" is not a build of Web; its builds: release-pair)
+    refute "install" in methods(fake)
+
+    {%{"installed" => "release-pair"}, true, state} = call!(state, "ui_install", %{"build" => "release-pair"})
+    {%{"installed" => "release-pair"}, true, state} = call!(state, "ui_install", %{"build" => "release-pair"})
+    assert File.read!(Path.join(context.workspace, "builds.log")) == "built\n"
+
+    Agent.update(tree, fn _tree -> "tree-2" end)
+    {%{"installed" => "release-pair"}, true, _state} = call!(state, "ui_install", %{"build" => "release-pair"})
+    assert File.read!(Path.join(context.workspace, "builds.log")) == "built\nbuilt\n"
+  end
+
+  test "ui_install of a product with no builds, a build that fails, and a tree that cannot be read", context do
+    {_fake, state} = started(context)
+    {%{"error" => %{"detail" => ~s("x" is not a build of Web; its builds: none)}}, false, _state} = call!(state, "ui_install", %{"build" => "x"})
+
+    failing = web("Web", app: %App{builds: [%{name: "broken", run: "exit 7", artifact: nil}, %{name: "slow", run: "sleep 5", artifact: nil}]})
+    {_fake, state} = started(context, failing)
+    read_from_git = state.head_tree
+    state = %{state | head_tree: fn _workspace -> {:ok, "tree"} end}
+    {%{"error" => %{"code" => "build_failed", "detail" => "broken (`exit 7`) exited with status 7"}}, false, state} = call!(state, "ui_install", %{"build" => "broken"})
+
+    state = %{state | app_options: Keyword.put(state.app_options, :command_timeout_ms, 50)}
+    {%{"error" => %{"code" => "build_failed", "detail" => "slow (`sleep 5`) did not end within 50 ms"}}, false, _state} = call!(state, "ui_install", %{"build" => "slow"})
+
+    # The workspace here is no git repository.
+    {%{"error" => %{"code" => "build_failed", "detail" => detail}}, false, _state} = call!(%{state | head_tree: read_from_git}, "ui_install", %{"build" => "broken"})
+    assert detail =~ "the workspace's HEAD tree could not be read"
+  end
+
+  test "a tool result never carries a key outside the protocol schema", context do
+    {fake, state} = started(context)
+    {%{"elements" => [save | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "save"})
+    {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    target = %{"handle" => save["handle"]}
+
+    calls = [
+      {"ui_app_status", %{}},
+      {"ui_find", %{"test_id" => "save"}},
+      {"ui_look", %{}},
+      {"ui_look", %{"scope" => "view", "full" => true, "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}}},
+      {"ui_click", %{"target" => target}},
+      {"ui_type", %{"target" => target, "text" => "hi"}},
+      {"ui_key", %{"key" => "Enter", "modifiers" => ["shift"]}},
+      {"ui_scroll", %{"reveal" => item["handle"]}},
+      {"ui_read", %{"handle" => save["handle"]}},
+      {"ui_drag", %{"from" => target, "to" => %{"point" => %{"x" => 1, "y" => 2}}}},
+      {"ui_hover", %{"target" => target, "hold_ms" => 10}},
+      {"ui_context_menu", %{"target" => target}},
+      {"ui_resize", %{"width" => 800, "height" => 600}},
+      {"ui_appearance", %{"mode" => "dark"}},
+      {"ui_catalog_list", %{}},
+      {"ui_requests", %{}},
+      {"ui_logs", %{}},
+      {"ui_menu_bar", %{}},
+      {"ui_device", %{"rotation" => "landscape"}},
+      {"ui_sample", %{"seconds" => 1}},
+      {"ui_open", %{"route" => "/"}},
+      {"ui_relaunch", %{}}
+    ]
+
+    state =
+      Enum.reduce(calls, state, fn {tool, arguments}, state ->
+        {output, success, state} = call!(state, tool, arguments)
+        assert success, "#{tool} failed: #{inspect(output)}"
+        method = Enum.find(Protocol.methods(), &(Protocol.tool(&1) == tool))
+        assert Protocol.validate_result(method, output) == :ok, "#{tool} answered #{inspect(output)}"
+        state
+      end)
+
+    assert "relaunch" in methods(fake)
+    {%{"state" => "stopped"}, true, _state} = call!(state, "ui_stop_app")
+  end
+
+  test "ui_look is scoped to the view or a handle, its tree shallow unless full; its picture and tree are evidence", context do
+    {fake, state} = started(context)
+    {_look, true, state} = call!(state, "ui_look")
+    {_look, true, state} = call!(state, "ui_look", %{"scope" => "1:items", "full" => true})
+    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"scope" => "0:items"})
+
+    assert [{"look", %{"depth" => 4}}, {"look", %{"within" => "1:items"}}, {"look", %{"within" => "0:items", "depth" => 4}}] =
+             fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "look"))
+
+    {evidence, _state} = UiTools.take_evidence(state)
+    assert [%{kind: :picture, label: picture, path: path}, %{kind: :tree} = tree_evidence | _more] = evidence
+    %{label: tree_label, bytes: tree} = tree_evidence
+    assert path == Path.join(context.evidence, picture) and File.exists?(path)
+    assert tree_label == Path.rootname(picture) <> ".tree.json"
+    assert %{"role" => "window"} = Jason.decode!(tree)
+  end
+
+  test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"status", {:error, :environment_fault, "the desktop session is locked", "desktop-session"}}
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+
+    fault = %{"environment_fault" => %{"detail" => "the desktop session is locked", "grant" => "desktop-session"}}
+    {^fault, true, state} = call!(state, "ui_app_status")
+    {^fault, true, state} = call!(state, "ui_app_status")
+    {^fault, true, state} = call!(state, "ui_click", %{"target" => %{"point" => %{"x" => 1, "y" => 1}}})
+    assert methods(fake) == ["hello", "start", "status"]
+
+    {[%{kind: :fault, label: "Web: the desktop session is locked (missing desktop-session)"}], _state} = UiTools.take_evidence(state)
+  end
+
+  test "a session that cannot open for want of a grant is a fault, asked once; other open failures are errors", context do
+    refused = {:error, {:environment_fault, %{code: :environment_fault, detail: "no Accessibility grant", grant: "accessibility-grant"}}}
+    state = new_state(context, [web("Web")], %{"Web" => refused})
+
+    {%{"environment_fault" => %{"detail" => "no Accessibility grant", "grant" => "accessibility-grant"}}, true, state} = call!(state, "ui_start_app")
+    assert_received {:opened, "Web"}
+    {%{"environment_fault" => _fault}, true, _state} = call!(state, "ui_start_app")
+    refute_received {:opened, "Web"}
+
+    state = new_state(context, [web("Web")], %{"Web" => {:error, {"no_adapter", "Web has no adapter"}}})
+    {%{"error" => %{"code" => "no_adapter"}}, false, _state} = call!(state, "ui_start_app")
+  end
+
+  test "ui_start_app picks the primary product, and a started one answers its status", context do
+    fakes = %{"One" => fixture(context), "Two" => fixture(context)}
+    state = new_state(context, [web("One"), web("Two")], fakes)
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => "Name the product to start: one of One, Two."}}, false, state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Three"})
+    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})
+    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", %{"component" => "a", "state" => "b"})
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
+    {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+    assert methods(fakes["One"]) == ["hello", "start", "status"]
+
+    {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
+    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app")
+
+    {%{"error" => %{"code" => "not_found", "detail" => "ui_teleport is not a QA tool"}}, false, _state} = call!(state, "ui_teleport")
+  end
+
+  test "the app environment starts before the session, once; its failures, a cycle in app.needs and its crashes are reported", context do
+    server = web("Server", app: %App{start: step("echo server up; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    app = web("App", app: %App{needs: ["Server"], env: %{"A" => "1"}})
+    fake = fixture(context)
+    state = new_state(context, [server, app], %{"App" => fake})
+
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    # The target of a web app carries no environment.
+    assert [{"hello", _}, {"start", %{"target" => %{"base_url" => "http://fixture.test", "test_id_attribute" => "data-cy"}}}] = FakeAdapter.calls(fake)
+    {%{"state" => "running"}, true, state} = call!(state, "ui_app_status")
+
+    {%{"entries" => entries}, true, state} = call!(state, "ui_logs")
+    assert %{"level" => "info", "text" => "server up", "source" => "app:Server"} in entries
+
+    [environment] = Map.values(state.environments)
+    started = Enum.find(environment.started, &(&1.product == "Server"))
+    Keeper.stop(started.keeper)
+    crashed_environment = %{environment | started: [%{started | keeper: crashed_keeper()}]}
+    state = %{state | environments: %{"App" => crashed_environment}}
+
+    {status, true, state} = call!(state, "ui_app_status")
+    assert %{"state" => "crashed", "detail" => "Server exited with status 9", "crash_reports" => ["app-Server.log"]} = status
+    {evidence, _state} = UiTools.take_evidence(state)
+    assert %{kind: :report, label: "app-Server.log"} in Enum.map(evidence, &Map.take(&1, [:kind, :label]))
+
+    broken = web("App", app: %App{prepare: [step("exit 1")]})
+    state = new_state(context, [broken], %{"App" => fixture(context)})
+    {%{"error" => %{"code" => "app_not_started", "detail" => "App: prepare `exit 1` exited with status 1: "}}, false, _state} = call!(state, "ui_start_app")
+
+    looping = [web("A", app: %App{needs: ["B"]}), web("B", app: %App{needs: ["A"]}, ui: nil)]
+    state = new_state(context, looping, %{"A" => fixture(context)})
+    {%{"error" => %{"code" => "app_not_started", "detail" => "app.needs come back round: A → B → A"}}, false, _state} = call!(state, "ui_start_app")
+  end
+
+  test "an app whose secret the run lacks, an adapter that cannot start the app, a catalog that cannot start, a log the adapter cannot give", context do
+    keyed = web("Web", app: %App{secrets: ["API_KEY"]})
+    state = new_state(context, [keyed], %{"Web" => fixture(context)})
+    {%{"error" => %{"code" => "app_not_started", "detail" => "Web: the run holds no value for the secrets API_KEY"}}, false, _state} = call!(state, "ui_start_app")
+
+    refusing = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :app_crashed, "the app quit at launch"}}])
+    state = new_state(context, [web("Web")], %{"Web" => refusing})
+    {%{"error" => %{"code" => "app_crashed", "detail" => "the app quit at launch"}}, false, _state} = call!(state, "ui_start_app")
+
+    gallery_fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :app_crashed, "the gallery quit"}}])
+    app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
+    app_fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"logs", {:error, :adapter_fault, "no log stream"}}])
+    state = new_state(context, [app, desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
+    {%{"error" => %{"code" => "app_crashed"}}, false, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
+    assert state.current == "Symphony.app"
+    {%{"error" => %{"code" => "adapter_fault", "detail" => "no log stream"}}, false, _state} = call!(state, "ui_logs")
+  end
+
+  test "builds are keyed by the workspace's HEAD tree, read from git", context do
+    System.cmd("git", ["init", "-q", context.workspace])
+    System.cmd("git", ["-C", context.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "start"])
+    {_fake, state} = started(context, web("Web", app: %App{builds: [%{name: "debug", run: "true", artifact: nil}]}))
+    {%{"installed" => "debug"}, true, state} = call!(state, "ui_install", %{"build" => "debug"})
+    assert [{"debug", tree}] = MapSet.to_list(state.built)
+    assert tree =~ ~r/\A[0-9a-f]{40}\z/
+  end
+
+  defp step(run), do: %{"run" => run, "source" => "test"}
+
+  # A keeper whose command already exited with status 9.
+  defp crashed_keeper do
+    {:ok, keeper} = Keeper.start_link([:binary, :exit_status, args: ["-c", "exit 9"]], "/dev/null")
+    await_exit(keeper)
+  end
+
+  defp await_exit(keeper) do
+    if Keeper.state(keeper) == :running, do: await_exit(keeper), else: keeper
+  end
+
+  test "ui_measure answers frames and the space between them; ui_put_state writes into the workspace", context do
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "read", %{"handle" => "a"}, state -> {{:result, %{"element" => frame("a", 0, 0, 100, 20)}}, state}
+          "read", %{"handle" => "b"}, state -> {{:result, %{"element" => frame("b", 0, 30, 100, 20)}}, state}
+          "read", %{"handle" => _other}, state -> {{:error, :stale, "the view changed"}, state}
+        end,
+        nil
+      )
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+
+    {measured, true, state} = call!(state, "ui_measure", %{"handles" => ["a", "b"]})
+
+    assert measured["frames"] == [
+             %{"handle" => "a", "frame" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 20}},
+             %{"handle" => "b", "frame" => %{"x" => 0, "y" => 30, "width" => 100, "height" => 20}}
+           ]
+
+    assert measured["distances"] == [%{"from" => "a", "to" => "b", "horizontal" => -100, "vertical" => 10}]
+    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_measure", %{"handles" => ["a", "c"]})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_measure", %{"handles" => []})
+
+    {%{"written" => "seed/state.json"}, true, state} = call!(state, "ui_put_state", %{"path" => "seed/state.json", "content" => "{}"})
+    {%{"written" => "copy.json"}, true, state} = call!(state, "ui_put_state", %{"path" => "copy.json", "from" => "seed/state.json"})
+    assert File.read!(Path.join(context.workspace, "copy.json")) == "{}"
+
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "../escape", "content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "/etc/x", "content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x"})
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x", "from" => "missing"})
+    File.write!(Path.join(context.workspace, "file"), "")
+    {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_put_state", %{"path" => "file/inside", "content" => "x"})
+  end
+
+  defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
+
+  test "close stops every session and app" do
+    root = Path.join(System.tmp_dir!(), "ui-tools-close-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    context = %{workspace: root, evidence: Path.join(root, "evidence")}
+    File.mkdir_p!(root)
+    {fake, state} = started(context)
+
+    state = UiTools.close(state)
+    assert state.sessions == %{}
+    assert List.last(methods(fake)) == "stop"
+  end
+end

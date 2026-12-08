@@ -1,0 +1,201 @@
+defmodule SymphonyElixir.Runner.UiSessionsTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.Ui
+  alias SymphonyElixir.Runner.UiSessions
+  alias SymphonyElixir.UiDriver.{FakeAdapter, Session}
+  alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "ui-sessions-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    %{root: root, socket: Path.join(root, "agent.sock"), evidence: Path.join(root, "evidence")}
+  end
+
+  defp desktop_app, do: %Product{name: "Symphony.app", kind: :frontend, path: ".", platform: :macos, ui: %Ui{adapter: "macos-mac2", target: %{bundle_id: "dev.symphony.app"}}}
+  defp web_app(ui \\ %Ui{target: %{base_url: "http://app.test"}}), do: %Product{name: "Web", kind: :frontend, path: ".", platform: :web, ui: ui}
+
+  defp options(context, extra \\ []) do
+    Keyword.merge(
+      [
+        adapters: [%{"name" => "macos-mac2", "tree" => "aaa"}, %{"name" => "web-playwright", "tree" => "bbb"}],
+        adapters_root: context.root,
+        agent_socket: context.socket,
+        evidence_directory: context.evidence
+      ],
+      extra
+    )
+  end
+
+  # A host agent on `socket` that hands each session request to the test and answers it with `answer`.
+  defp start_agent(socket, answer) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    test = self()
+
+    acceptor =
+      spawn_link(fn ->
+        {:ok, connection} = :gen_tcp.accept(listener)
+        send(test, {:session_request, read_request(connection, "")})
+        answer.(connection)
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+  end
+
+  defp read_request(connection, buffer) do
+    with [head, body] <- :binary.split(buffer, "\r\n\r\n"),
+         [_line, length] <- Regex.run(~r/Content-Length: (\d+)/, head),
+         true <- byte_size(body) >= String.to_integer(length) do
+      %{line: head |> String.split("\r\n") |> hd(), body: Jason.decode!(body)}
+    else
+      _incomplete ->
+        {:ok, data} = :gen_tcp.recv(connection, 0)
+        read_request(connection, buffer <> data)
+    end
+  end
+
+  # Answers 101, then relays the connection to `fake`'s adapter.
+  defp relay_to(fake) do
+    fn connection ->
+      :ok = :gen_tcp.send(connection, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: symphony-ui-session\r\n\r\n")
+      {:ok, adapter} = fake.connect.()
+      :ok = :inet.setopts(connection, active: true)
+      :ok = :inet.setopts(adapter, active: true)
+      relay(connection, adapter)
+    end
+  end
+
+  defp relay(connection, adapter) do
+    receive do
+      {:tcp, ^connection, data} -> :gen_tcp.send(adapter, data) && relay(connection, adapter)
+      {:tcp, ^adapter, data} -> :gen_tcp.send(connection, data) && relay(connection, adapter)
+      {:tcp_closed, _either} -> Enum.each([connection, adapter], &:gen_tcp.close/1)
+    end
+  end
+
+  test "a desktop app's session is relayed by the host agent, which starts the adapter at the run's tree", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+
+    assert {:ok, opened} = UiSessions.open_session(desktop_app(), options(context))
+    assert %{session: session, adapter: "macos-mac2", capabilities: capabilities} = opened
+    assert capabilities.adapter == "web-fake"
+
+    assert_received {:session_request, %{line: "POST /run/ui-session HTTP/1.1", body: body}}
+    assert body == %{"adapter" => "macos-mac2", "tree" => "aaa", "target" => %{"bundle_id" => "dev.symphony.app"}, "evidence_dir" => context.evidence}
+
+    assert {:ok, %{"state" => "running"}} = Session.call(session, "start", %{"target" => %{"bundle_id" => "dev.symphony.app"}}, 5_000)
+    Session.close(session)
+  end
+
+  test "an adapter the sandbox does not hold is relayed too; a product with no ui sends no target", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+
+    assert {:ok, %{adapter: "web-playwright"}} = UiSessions.open_session(web_app(nil), options(context))
+    assert_received {:session_request, %{body: %{"adapter" => "web-playwright", "tree" => "bbb", "target" => %{}}}}
+  end
+
+  test "the host refusing to start the adapter is an environment fault naming what it lacks", context do
+    start_agent(context.socket, fn connection ->
+      body = "the host lacks the Accessibility grant\n"
+      :gen_tcp.send(connection, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\n")
+      Process.sleep(20)
+      :gen_tcp.send(connection, "Content-Length: #{byte_size(body)}\r\n\r\nthe host lacks ")
+      Process.sleep(20)
+      :gen_tcp.send(connection, "the Accessibility grant\n")
+    end)
+
+    assert UiSessions.open_session(desktop_app(), options(context)) ==
+             {:error, {:environment_fault, %{detail: "the host could not start the adapter (502): the host lacks the Accessibility grant"}}}
+  end
+
+  test "an agent that ends its answer early or never answers is an environment fault", context do
+    start_agent(context.socket, fn connection -> :gen_tcp.send(connection, "HTTP/1.1 400 Bad Request\r\nContent-Length: 100\r\n\r\nbad tree") end)
+    assert {:error, {:environment_fault, %{detail: "the host could not start the adapter (400): bad tree"}}} = UiSessions.open_session(desktop_app(), options(context))
+
+    File.rm!(context.socket)
+    start_agent(context.socket, fn connection -> :gen_tcp.send(connection, "HTTP/1.1 503 Service Unavailable\r\n\r\n") end)
+    assert {:error, {:environment_fault, %{detail: "the host could not start the adapter (503): "}}} = UiSessions.open_session(desktop_app(), options(context))
+
+    File.rm!(context.socket)
+    start_agent(context.socket, &:gen_tcp.close/1)
+    assert {:error, {:environment_fault, %{detail: "the host agent did not answer the session request: :closed"}}} = UiSessions.open_session(desktop_app(), options(context))
+  end
+
+  test "an adapter whose hello names a missing grant is an environment fault with that grant", context do
+    fake = FakeAdapter.scripted([{"hello", {:error, :environment_fault, "Accessibility is not granted", "accessibility-grant"}}])
+    start_agent(context.socket, relay_to(fake))
+
+    assert {:error, {:environment_fault, fault}} = UiSessions.open_session(desktop_app(), options(context))
+    assert %{detail: "Accessibility is not granted", grant: "accessibility-grant"} = fault
+  end
+
+  test "no host agent, no adapter of the run, no adapter for the platform", context do
+    no_agent = options(context, agent_socket: nil)
+    assert {:error, {:environment_fault, %{detail: "this sandbox has no host agent socket"}}} = UiSessions.open_session(desktop_app(), no_agent)
+
+    assert {:error, {:environment_fault, %{detail: detail}}} = UiSessions.open_session(desktop_app(), options(context))
+    assert detail =~ "the host agent's socket #{context.socket} does not answer"
+
+    no_adapters = options(context, adapters: [])
+    detail = "the run carries no macos-mac2 adapter for this host"
+    assert {:error, {:environment_fault, %{detail: ^detail}}} = UiSessions.open_session(desktop_app(), no_adapters)
+
+    no_default = %{desktop_app() | ui: %Ui{target: %{}}}
+    assert {:error, {"no_adapter", "Symphony.app names no ui.adapter and its platform (macos) has no default adapter"}} = UiSessions.open_session(no_default, options(context))
+    assert {:error, {"no_adapter", "Symphony.app names no ui.adapter and its platform (none) has no default adapter"}} = UiSessions.open_session(%{no_default | platform: nil}, options(context))
+  end
+
+  test "an adapter the sandbox holds starts here, not through the agent", context do
+    folder = Path.join(context.root, "web-playwright-bbb")
+    File.mkdir_p!(Path.join(folder, "bin"))
+    File.write!(Path.join(folder, "bin/adapter"), "#!/bin/sh\nexit 3\n")
+    File.chmod!(Path.join(folder, "bin/adapter"), 0o755)
+
+    local = options(context, agent_socket: nil, hello_timeout_ms: 2_000)
+    assert {:error, {"adapter_fault", "the adapter's session could not open: " <> _reason}} = UiSessions.open_session(web_app(), local)
+  end
+
+  test "the pass runs each tool call, hands its evidence over, and stops its apps when it ends", context do
+    test = self()
+    fake = FixtureApp.start(evidence_directory: context.evidence)
+
+    open_session = fn _product ->
+      {:ok, session} = Session.open(fake.connect)
+      {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+    end
+
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+
+    {:ok, pass} =
+      UiSessions.start_link(
+        manifest: manifest,
+        workspace: context.root,
+        evidence_directory: context.evidence,
+        open_session: open_session,
+        keep_evidence: &send(test, {:evidence, &1})
+      )
+
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    refute_received {:evidence, _evidence}
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", nil)
+    assert_received {:evidence, [%{kind: :picture}, %{kind: :tree}]}
+
+    send(pass, :unrelated)
+    GenServer.stop(pass)
+    assert fake |> FakeAdapter.calls() |> List.last() |> elem(0) == "stop"
+
+    # Without keep_evidence the evidence is dropped.
+    {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
+    assert %{"success" => false} = UiSessions.call_tool(pass, "ui_look", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{})
+    GenServer.stop(pass)
+  end
+
+  test "the agent's socket sits beside the runner's control socket" do
+    assert UiSessions.agent_socket_path("/run/symphony/control.sock") == "/run/symphony/agent.sock"
+  end
+end

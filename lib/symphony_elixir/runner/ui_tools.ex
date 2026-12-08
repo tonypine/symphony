@@ -1,0 +1,767 @@
+defmodule SymphonyElixir.Runner.UiTools do
+  @moduledoc """
+  The QA tools (`ui_*`) a QA run's agent drives apps with, answered by the runner in the run's
+  sandbox. Each tool validates its arguments, calls the current target's UI adapter through its
+  session (`SymphonyElixir.UiDriver.Session`), keeps what it shows as evidence, and turns a known
+  gap into a reported result.
+
+  A pass has one primary target: the product `ui_start_app` starts (its app environment,
+  `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`). `ui_open {component, state}`
+  opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
+  is opened and started and becomes current; `ui_open {route}` makes the primary current again. A
+  session on a product whose app runs on another host is refused (`cross_host`): a pass does not
+  span hosts.
+
+  Results:
+
+    * an adapter's answer as the protocol defines it, never with a field it does not name;
+    * `{gap, adapter, reason}` for a tool the adapter declares `unsupported`, without calling the
+      adapter (or when the adapter answers `gap`); the gap is added to the pass's gap list;
+    * `{environment_fault: {detail, grant}}` when the host lacks what the adapter needs, such as an
+      OS grant or an unlocked desktop session. It is answered once from the adapter, then from the
+      pass for every later call on that product, so a missing grant never hangs, loops or fails QA;
+    * `{error: {code, detail}}` otherwise, as a failed tool call.
+
+  `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
+  and file writes, every wait bounded here.
+  """
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.Runner.AppEnvironment
+  alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
+
+  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
+                 ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list ui_requests
+                 ui_logs ui_relaunch ui_install ui_menu_bar ui_put_state ui_device ui_sample)
+  @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
+  @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
+                     ui_appearance ui_catalog_list ui_requests ui_relaunch ui_menu_bar ui_device ui_sample)
+  @locator_fields ~w(role name test_id text within)
+  @scoped_depth 4
+  @call_timeout_ms 30_000
+  @wait_default_ms 10_000
+  @wait_max_ms 60_000
+  @wait_poll_ms 250
+  @log_lines 200
+
+  @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
+  @type tool_result :: %{String.t() => term()}
+
+  @typedoc "An open session of the pass: its product, the session, the adapter's name and capabilities."
+  @type entry :: %{product: Product.t(), session: pid(), adapter: String.t(), capabilities: Capabilities.t()}
+
+  @typedoc "How `open_session` answers: an entry's session, adapter and capabilities, or why it could not open."
+  @type opened ::
+          {:ok, %{session: pid(), adapter: String.t(), capabilities: Capabilities.t()}}
+          | {:error, {:environment_fault, map()}}
+          | {:error, {String.t(), String.t()}}
+
+  @typedoc """
+  What the pass keeps as evidence (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`): a
+  `picture`, a `tree` or a `report` file, the `gaps` list so far, or an environment `fault`.
+  """
+  @type evidence :: %{
+          required(:kind) => :picture | :tree | :report | :gaps | :fault,
+          required(:label) => String.t(),
+          optional(:path) => Path.t(),
+          optional(:bytes) => binary()
+        }
+
+  defstruct manifest: nil,
+            workspace: nil,
+            evidence_directory: nil,
+            open_session: nil,
+            app_options: [],
+            head_tree: nil,
+            call_timeout_ms: @call_timeout_ms,
+            wait_poll_ms: @wait_poll_ms,
+            sessions: %{},
+            current: nil,
+            primary: nil,
+            environments: %{},
+            gaps: [],
+            faults: %{},
+            built: MapSet.new(),
+            evidence: []
+
+  @type t :: %__MODULE__{}
+
+  @doc """
+  The pass's state. Options: `manifest` (`t:SymphonyElixir.RepoManifest.t/0`), `workspace`,
+  `evidence_directory` (where adapters write pictures and the app environment its logs),
+  `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
+  `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
+  default), `call_timeout_ms`, `wait_poll_ms` and `app_options` (more options for
+  `AppEnvironment.start/2`). The evidence directory is made here, before any adapter writes to it.
+  """
+  @spec new(keyword()) :: t()
+  def new(options) do
+    workspace = Keyword.fetch!(options, :workspace)
+    evidence_directory = Keyword.fetch!(options, :evidence_directory)
+    File.mkdir_p!(evidence_directory)
+
+    app_options =
+      [workspace: workspace, log_directory: evidence_directory, secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
+        Keyword.get(options, :app_options, [])
+
+    %__MODULE__{
+      manifest: Keyword.fetch!(options, :manifest),
+      workspace: workspace,
+      evidence_directory: evidence_directory,
+      open_session: Keyword.fetch!(options, :open_session),
+      app_options: app_options,
+      head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
+      call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
+      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms)
+    }
+  end
+
+  @doc "The QA tools, as MCP tool specs."
+  @spec tools() :: [map()]
+  def tools, do: Enum.map(@tool_names, &tool_spec/1)
+
+  @doc "The QA tools' names."
+  @spec tool_names() :: [String.t()]
+  def tool_names, do: @tool_names
+
+  @doc "Runs the QA tool `name` with `arguments` (see the moduledoc)."
+  @spec call(String.t(), map() | nil, t()) :: {tool_result(), t()}
+  def call(name, arguments, state) do
+    {body, state} = if name in @tool_names, do: run(name, arguments || %{}, state), else: {{:error, "not_found", "#{name} is not a QA tool"}, state}
+    {tool_result(body), state}
+  end
+
+  @doc "The gaps the pass met so far, in the order it met them."
+  @spec gaps(t()) :: [map()]
+  def gaps(%__MODULE__{gaps: gaps}), do: Enum.reverse(gaps)
+
+  @doc "The evidence the pass gathered since the last take, oldest first, and the state without it."
+  @spec take_evidence(t()) :: {[evidence()], t()}
+  def take_evidence(%__MODULE__{evidence: evidence} = state), do: {Enum.reverse(evidence), %{state | evidence: []}}
+
+  @doc "Stops every app and closes every session of the pass."
+  @spec close(t()) :: t()
+  def close(state), do: state |> stop_everything() |> elem(1)
+
+  defp tool_result({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
+  defp tool_result({:gap, gap}), do: %{"output" => Jason.encode!(gap), "success" => true}
+  defp tool_result({:fault, fault}), do: %{"output" => Jason.encode!(%{"environment_fault" => fault}), "success" => true}
+  defp tool_result({:error, code, detail}), do: %{"output" => Jason.encode!(%{"error" => %{"code" => code, "detail" => detail}}), "success" => false}
+
+  ## The tools
+
+  defp run(tool, arguments, state) when tool in @passed_through do
+    method = Map.fetch!(@methods_by_tool, tool)
+
+    on_current(state, tool, [], fn entry, state ->
+      state |> request(entry, method, arguments) |> keep_report()
+    end)
+  end
+
+  defp run("ui_start_app", arguments, state) do
+    with {:ok, product} <- primary_product(arguments, state),
+         {:ok, _entry, result, state} <- start_session(state, product, []) do
+      {{:ok, result}, %{state | primary: product.name, current: product.name}}
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:halt, body, state} -> {body, state}
+    end
+  end
+
+  defp run("ui_stop_app", _arguments, state) do
+    {stopped, state} = stop_everything(state)
+    {{:ok, stopped}, state}
+  end
+
+  defp run("ui_app_status", _arguments, state) do
+    on_current(state, "ui_app_status", [], fn entry, state ->
+      case request(state, entry, "status", %{}) do
+        {{:ok, status}, state} -> with_environment_health(state, entry, status)
+        other -> other
+      end
+    end)
+  end
+
+  defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      entry -> on_session(%{state | current: state.primary}, entry, "ui_open", [], &request(&2, &1, "open", %{"location" => route}))
+    end
+  end
+
+  defp run("ui_open", %{"component" => component, "state" => entry_state}, state) when is_binary(component) and is_binary(entry_state) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      primary -> open_catalog(state, primary, %{"component" => component, "state" => entry_state})
+    end
+  end
+
+  defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, or a component and a state"}, state}
+
+  defp run("ui_look", arguments, state) do
+    variants = for {param, variant} <- [{"crop", "ui_look.crop"}, {"app_report", "ui_look.app_report"}], arguments[param] not in [nil, false], do: variant
+
+    on_current(state, "ui_look", variants, fn entry, state ->
+      case request(state, entry, "look", look_params(arguments)) do
+        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, look)}
+        other -> other
+      end
+    end)
+  end
+
+  defp run("ui_logs", _arguments, state) do
+    on_current(state, "ui_logs", [], fn entry, state ->
+      case request(state, entry, "logs", %{}) do
+        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => entries ++ environment_log_entries(state)}}, state}
+        other -> other
+      end
+    end)
+  end
+
+  defp run("ui_install", arguments, state) do
+    on_current(state, "ui_install", [], fn entry, state -> install(state, entry, arguments["build"]) end)
+  end
+
+  defp run("ui_wait_for", arguments, state) do
+    timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
+    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
+
+    on_current(state, "ui_wait_for", [], fn entry, state ->
+      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+    end)
+  end
+
+  defp run("ui_measure", %{"handles" => [_ | _] = handles}, state) do
+    on_current(state, "ui_measure", [], fn entry, state -> measure(state, entry, handles, []) end)
+  end
+
+  defp run("ui_measure", _arguments, state), do: {{:error, "invalid_params", "ui_measure takes handles: one or more element handles"}, state}
+
+  defp run("ui_put_state", arguments, state), do: put_state(state, arguments)
+
+  ## Sessions
+
+  defp on_current(state, tool, variants, action) do
+    case state.sessions[state.current] do
+      nil -> no_session(state)
+      entry -> on_session(state, entry, tool, variants, action)
+    end
+  end
+
+  defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call ui_start_app first."}, state}
+
+  # A product with a fault answers it; a declared gap is answered without calling the adapter.
+  defp on_session(state, entry, tool, variants, action) do
+    cond do
+      fault = state.faults[entry.product.name] -> {{:fault, fault}, state}
+      gap = declared_gap(entry, [tool | variants]) -> add_gap(state, gap)
+      true -> action.(entry, state)
+    end
+  end
+
+  defp declared_gap(entry, tools) do
+    Enum.find_value(tools, fn tool ->
+      case Capabilities.status(entry.capabilities, tool) do
+        {:unsupported, reason} -> %{"gap" => tool, "adapter" => entry.adapter, "reason" => reason}
+        _supported_or_limited -> nil
+      end
+    end)
+  end
+
+  defp request(state, entry, method, params, timeout_ms \\ nil) do
+    case Session.call(entry.session, method, params, timeout_ms || state.call_timeout_ms) do
+      {:ok, result} -> {{:ok, result}, state}
+      {:error, %{code: :environment_fault} = error} -> add_fault(state, entry.product.name, error)
+      {:error, %{code: :gap, detail: reason}} -> add_gap(state, %{"gap" => Protocol.tool(method), "adapter" => entry.adapter, "reason" => reason})
+      {:error, %{code: code, detail: detail}} -> {{:error, Atom.to_string(code), detail}, state}
+    end
+  end
+
+  defp add_gap(state, gap) do
+    if gap in state.gaps do
+      {{:gap, gap}, state}
+    else
+      state = %{state | gaps: [gap | state.gaps]}
+      {{:gap, gap}, keep(state, %{kind: :gaps, label: "gaps.json", bytes: Jason.encode!(gaps(state))})}
+    end
+  end
+
+  defp add_fault(state, product, error) do
+    fault = error |> Map.take([:detail, :grant]) |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+    label = "#{product}: #{fault["detail"]}" <> if(fault["grant"], do: " (missing #{fault["grant"]})", else: "")
+    state = %{state | faults: Map.put(state.faults, product, fault)}
+    {{:fault, fault}, keep(state, %{kind: :fault, label: label})}
+  end
+
+  defp primary_product(arguments, state) do
+    named = arguments["product"]
+
+    cond do
+      named && state.primary && named != state.primary ->
+        {:error, "primary_target_set", "This pass drives #{state.primary}: one primary target per pass."}
+
+      named ->
+        find_product(state, named)
+
+      state.primary ->
+        find_product(state, state.primary)
+
+      true ->
+        case Enum.filter(state.manifest.products, & &1.ui) do
+          [product] -> {:ok, product}
+          products -> {:error, "invalid_params", "Name the product to start: one of #{Enum.map_join(products, ", ", & &1.name)}."}
+        end
+    end
+  end
+
+  defp find_product(state, name) do
+    case Enum.find(state.manifest.products, &(&1.name == name)) do
+      nil -> {:error, "not_found", "#{name} is not a product of the manifest"}
+      product -> {:ok, product}
+    end
+  end
+
+  # A live session is asked its status; otherwise the app environment starts, a session opens and
+  # the adapter starts the app from the product's target.
+  defp start_session(state, product, launch_arguments) do
+    entry = state.sessions[product.name]
+
+    if entry && Process.alive?(entry.session) do
+      state |> request(entry, "status", %{}) |> continue_with(entry)
+    else
+      with {:ok, state} <- start_environment(state, product),
+           {:ok, entry, state} <- open_entry(state, product) do
+        state |> request(entry, "start", %{"target" => target(product, launch_arguments)}) |> continue_with(entry)
+      end
+    end
+  end
+
+  defp continue_with({{:ok, result}, state}, entry), do: {:ok, entry, result, state}
+  defp continue_with({body, state}, _entry), do: {:halt, body, state}
+
+  defp start_environment(state, product) do
+    started = state.environments |> Map.values() |> Enum.flat_map(& &1.products)
+
+    with {:environment, nil} <- {:environment, state.environments[product.name]},
+         {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
+         {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
+      {:ok, %{state | environments: Map.put(state.environments, product.name, environment)}}
+    else
+      {:environment, _started} -> {:ok, state}
+      {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
+      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, state}
+    end
+  end
+
+  defp open_entry(state, product) do
+    if fault = state.faults[product.name] do
+      {:halt, {:fault, fault}, state}
+    else
+      case state.open_session.(product) do
+        {:ok, opened} ->
+          entry = Map.put(opened, :product, product)
+          {:ok, entry, %{state | sessions: Map.put(state.sessions, product.name, entry)}}
+
+        {:error, {:environment_fault, error}} ->
+          {body, state} = add_fault(state, product.name, error)
+          {:halt, body, state}
+
+        {:error, {code, detail}} ->
+          {:halt, {:error, code, detail}, state}
+      end
+    end
+  end
+
+  # The product's ui.target; a desktop app's app.env rides on it, since nothing is written for the
+  # desktop user. No secret goes to an adapter.
+  defp target(product, launch_arguments) do
+    target = for {key, value} <- (product.ui && product.ui.target) || %{}, into: %{}, do: {Atom.to_string(key), value}
+    target = if launch_arguments == [], do: target, else: Map.put(target, "launch_arguments", launch_arguments)
+    environment = (product.app && product.app.env) || %{}
+    if AppEnvironment.desktop_app?(product) and environment != %{}, do: Map.put(target, "environment", environment), else: target
+  end
+
+  defp open_catalog(state, primary, entry_params) do
+    product = primary.product
+
+    case product.catalog do
+      nil ->
+        add_gap(state, %{"gap" => "ui_open.catalog", "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+
+      %{product: catalog_name} when catalog_name in [nil, product.name] ->
+        on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
+
+      %{product: catalog_name, launch_args: launch_arguments} ->
+        open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params)
+    end
+  end
+
+  defp open_catalog_product(state, primary, catalog_name, launch_arguments, entry_params) do
+    with {:ok, catalog_product} <- find_product(state, catalog_name),
+         :ok <- same_host(state, primary.product, catalog_product),
+         {:ok, entry, _started, state} <- start_session(state, catalog_product, launch_arguments) do
+      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:halt, body, state} -> {body, state}
+    end
+  end
+
+  defp same_host(state, primary, other) do
+    {primary_host, other_host} = {host(state, primary), host(state, other)}
+
+    if primary_host == other_host,
+      do: :ok,
+      else: {:error, "cross_host", "#{other.name} runs on a #{other_host} host and this pass on a #{primary_host} one: a pass does not span hosts."}
+  end
+
+  defp host(state, product) do
+    cond do
+      product.app && product.app.host -> product.app.host
+      AppEnvironment.desktop_app?(product) -> :macos
+      true -> RepoManifest.host_kind(state.manifest)
+    end
+  end
+
+  defp stop_everything(state) do
+    stopped =
+      Enum.reduce(state.sessions, %{"state" => "stopped"}, fn {name, entry}, stopped ->
+        answer = Session.call(entry.session, "stop", %{}, state.call_timeout_ms)
+        Session.close(entry.session)
+        if name == state.primary and match?({:ok, _result}, answer), do: elem(answer, 1), else: stopped
+      end)
+
+    Enum.each(state.environments, fn {_name, environment} -> AppEnvironment.stop(environment) end)
+    {stopped, %{state | sessions: %{}, environments: %{}, current: nil}}
+  end
+
+  ## The runner's own tools and what the adapters' answers add
+
+  defp look_params(arguments) do
+    within = if arguments["scope"] in [nil, "view"], do: %{}, else: %{"within" => arguments["scope"]}
+    depth = if arguments["full"] == true, do: %{}, else: %{"depth" => @scoped_depth}
+    arguments |> Map.take(~w(crop app_report)) |> Map.merge(within) |> Map.merge(depth)
+  end
+
+  defp keep_look(state, %{"picture" => picture, "tree" => tree}) do
+    state
+    |> keep(%{kind: :picture, label: picture, path: Path.join(state.evidence_directory, picture)})
+    |> keep(%{kind: :tree, label: Path.rootname(picture) <> ".tree.json", bytes: Jason.encode!(tree)})
+  end
+
+  defp keep_report({{:ok, %{"report" => report}} = body, state}), do: {body, keep(state, %{kind: :report, label: report, path: Path.join(state.evidence_directory, report)})}
+  defp keep_report(answer), do: answer
+
+  defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
+
+  # An app the environment started that has exited is crashed, its log named as a crash report.
+  defp with_environment_health(state, entry, status) do
+    exited = for environment <- environment_of(state, entry.product.name), %{state: {:exited, code}} = health <- AppEnvironment.health(environment), do: {health, code}
+
+    case exited do
+      [] ->
+        {{:ok, status}, state}
+
+      [{health, code} | _rest] ->
+        report = Path.relative_to(health.log, state.evidence_directory)
+        status = Map.merge(status, %{"state" => "crashed", "detail" => "#{health.product} exited with status #{code}", "crash_reports" => Map.get(status, "crash_reports", []) ++ [report]})
+        state = Enum.reduce(status["crash_reports"], state, &keep(&2, %{kind: :report, label: &1, path: Path.join(state.evidence_directory, &1)}))
+        {{:ok, status}, state}
+    end
+  end
+
+  defp environment_of(state, name), do: state.environments |> Map.get(name) |> List.wrap()
+
+  defp environment_log_entries(state) do
+    for environment <- Map.values(state.environments),
+        {product, line} <- AppEnvironment.log_lines(environment, @log_lines),
+        do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
+  end
+
+  defp install(state, entry, build_name) do
+    product = entry.product
+    builds = (product.app && product.app.builds) || []
+
+    case Enum.find(builds, &(&1.name == build_name)) do
+      nil ->
+        names = Enum.map_join(builds, ", ", & &1.name)
+        {{:error, "invalid_params", "#{inspect(build_name)} is not a build of #{product.name}; its builds: #{if names == "", do: "none", else: names}"}, state}
+
+      build ->
+        case build_once(state, product, build) do
+          {:ok, state} -> request(state, entry, "install", %{"build" => build.name})
+          {:error, detail} -> {{:error, "build_failed", detail}, state}
+        end
+    end
+  end
+
+  # A build is made once per HEAD tree: asking again for the same tree installs what was made.
+  defp build_once(state, product, build) do
+    with {:ok, tree} <- state.head_tree.(state.workspace) do
+      if MapSet.member?(state.built, {build.name, tree}), do: {:ok, state}, else: run_build(state, product, build, tree)
+    end
+  end
+
+  defp run_build(state, product, build, tree) do
+    case AppEnvironment.run_step(product, %{"run" => build.run}, state.app_options) do
+      {:ok, 0} -> {:ok, %{state | built: MapSet.put(state.built, {build.name, tree})}}
+      {:ok, status} -> {:error, "#{build.name} (`#{build.run}`) exited with status #{status}"}
+      {:error, reason} -> {:error, "#{build.name} (`#{build.run}`) #{reason}"}
+    end
+  end
+
+  defp read_head_tree(workspace) do
+    case System.cmd("git", ["-C", workspace, "rev-parse", "HEAD^{tree}"], stderr_to_stdout: true) do
+      {tree, 0} -> {:ok, String.trim(tree)}
+      {output, _status} -> {:error, "the workspace's HEAD tree could not be read: #{String.trim(output)}"}
+    end
+  end
+
+  defp bounded_wait(timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0, do: min(timeout_ms, @wait_max_ms)
+  defp bounded_wait(_timeout_ms), do: @wait_default_ms
+
+  # `find` until the condition holds or the bound passes; any error but not_found and timeout ends it.
+  defp wait_for(state, entry, condition, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      expected = if condition.absent, do: "gone", else: condition.state
+      {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
+    else
+      {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
+
+      case wait_outcome(answer, condition) do
+        :again -> wait_again(state, entry, condition, deadline)
+        {:done, body} -> {body, state}
+      end
+    end
+  end
+
+  # The protocol answers no match as not_found, never as an empty list.
+  defp wait_outcome({:ok, _found}, %{absent: true}), do: :again
+
+  defp wait_outcome({:ok, %{"elements" => elements}}, condition) do
+    case Enum.find(elements, &(condition.state in &1["states"])) do
+      nil -> :again
+      element -> {:done, {:ok, %{"element" => element}}}
+    end
+  end
+
+  defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: {:done, {:ok, %{}}}
+  defp wait_outcome({:error, code, _detail}, _condition) when code in ["not_found", "timeout"], do: :again
+  defp wait_outcome(answer, _condition), do: {:done, answer}
+
+  defp wait_again(state, entry, condition, deadline) do
+    Process.sleep(max(min(state.wait_poll_ms, deadline - System.monotonic_time(:millisecond)), 0))
+    wait_for(state, entry, condition, deadline)
+  end
+
+  defp measure(state, _entry, [], frames) do
+    frames = Enum.reverse(frames)
+    distances = for [from, to] <- Enum.chunk_every(frames, 2, 1, :discard), do: distance(from, to)
+    {{:ok, %{"frames" => frames, "distances" => distances}}, state}
+  end
+
+  defp measure(state, entry, [handle | rest], frames) do
+    case request(state, entry, "read", %{"handle" => handle}) do
+      {{:ok, %{"element" => %{"frame" => frame}}}, state} -> measure(state, entry, rest, [%{"handle" => handle, "frame" => frame} | frames])
+      other -> other
+    end
+  end
+
+  # The space between two frames on each axis: positive when they are apart, negative when they overlap.
+  defp distance(%{"handle" => from, "frame" => a}, %{"handle" => to, "frame" => b}) do
+    %{
+      "from" => from,
+      "to" => to,
+      "horizontal" => max(b["x"] - (a["x"] + a["width"]), a["x"] - (b["x"] + b["width"])),
+      "vertical" => max(b["y"] - (a["y"] + a["height"]), a["y"] - (b["y"] + b["height"]))
+    }
+  end
+
+  defp put_state(state, arguments) do
+    with {:ok, path} <- workspace_path(arguments["path"], "path"),
+         {:ok, contents} <- put_state_contents(state, arguments),
+         :ok <- File.mkdir_p(Path.dirname(Path.join(state.workspace, path))),
+         :ok <- File.write(Path.join(state.workspace, path), contents) do
+      {{:ok, %{"written" => path}}, state}
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:error, reason} -> {{:error, "write_failed", "#{arguments["path"]} could not be written: #{:file.format_error(reason)}"}, state}
+    end
+  end
+
+  defp put_state_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
+
+  defp put_state_contents(state, %{"from" => from}) do
+    with {:ok, source} <- workspace_path(from, "from") do
+      case File.read(Path.join(state.workspace, source)) do
+        {:ok, contents} -> {:ok, contents}
+        {:error, reason} -> {:error, "not_found", "#{source} cannot be read: #{:file.format_error(reason)}"}
+      end
+    end
+  end
+
+  defp put_state_contents(_state, _arguments), do: {:error, "invalid_params", "ui_put_state takes content, or from: a file in the workspace"}
+
+  defp workspace_path(path, field) when is_binary(path) and path != "" do
+    if Path.type(path) == :relative and ".." not in Path.split(path),
+      do: {:ok, path},
+      else: {:error, "invalid_params", "#{field} must be a path inside the workspace: #{path}"}
+  end
+
+  defp workspace_path(_path, field), do: {:error, "invalid_params", "#{field} must be a path inside the workspace"}
+
+  ## Tool specs
+
+  @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
+  @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
+  @target %{"type" => "object", "description" => "{handle} or {point: {x, y}} in screen points.", "properties" => %{"handle" => @handle, "point" => @point}}
+  @frame %{
+    "type" => "object",
+    "description" => "A region in screen points.",
+    "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
+    "required" => ["x", "y", "width", "height"]
+  }
+  @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
+  @element_state %{"type" => "string", "enum" => ~w(enabled selected focused expanded checked visible)}
+  @locator %{
+    "role" => @role,
+    "name" => %{"type" => "string", "description" => "The accessible name."},
+    "test_id" => %{"type" => "string", "description" => "The element's test id; the adapter knows which attribute holds it."},
+    "text" => %{"type" => "string"},
+    "within" => @handle
+  }
+  @hold %{"type" => "integer", "minimum" => 0, "maximum" => 10_000, "description" => "Milliseconds to hold."}
+
+  defp tool_spec("ui_start_app"),
+    do:
+      spec("ui_start_app", "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target.", %{
+        "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."}
+      })
+
+  defp tool_spec("ui_stop_app"), do: spec("ui_stop_app", "Stop every app of the pass and its app environment, and detach.", %{})
+  defp tool_spec("ui_app_status"), do: spec("ui_app_status", "The app's health and crash reports. A host lacking a grant answers environment_fault, never a QA failure.", %{})
+
+  defp tool_spec("ui_open"),
+    do:
+      spec(
+        "ui_open",
+        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened).",
+        %{"route" => %{"type" => "string"}, "component" => %{"type" => "string"}, "state" => %{"type" => "string"}}
+      )
+
+  defp tool_spec("ui_look"),
+    do:
+      spec(
+        "ui_look",
+        "A picture and the element tree of the current view (scope \"view\", the default) or of one element's subtree (scope: a handle). The tree is scoped to a few levels unless full is true.",
+        %{
+          "scope" => %{"type" => "string", "description" => "\"view\" or an element handle."},
+          "crop" => @frame,
+          "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
+          "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
+        }
+      )
+
+  defp tool_spec("ui_find"), do: spec("ui_find", "Elements matching a role, name, test id or text, with handles and frames.", @locator)
+
+  defp tool_spec("ui_click"),
+    do:
+      spec(
+        "ui_click",
+        "A real click on a target.",
+        %{"target" => @target, "button" => %{"type" => "string", "enum" => ["left", "right"]}, "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 3}},
+        ["target"]
+      )
+
+  defp tool_spec("ui_type"),
+    do: spec("ui_type", "Real typing into a target or the focused element.", %{"target" => @target, "text" => %{"type" => "string"}, "replace" => %{"type" => "boolean"}}, ["text"])
+
+  defp tool_spec("ui_key"),
+    do:
+      spec("ui_key", "A key press with modifiers.", %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}}, [
+        "key"
+      ])
+
+  defp tool_spec("ui_scroll"),
+    do:
+      spec("ui_scroll", "Scroll at a target by x and y, or until the element `reveal` names is shown.", %{
+        "target" => @target,
+        "x" => %{"type" => "number"},
+        "y" => %{"type" => "number"},
+        "reveal" => @handle
+      })
+
+  defp tool_spec("ui_read"), do: spec("ui_read", "One element's current state.", %{"handle" => @handle}, ["handle"])
+
+  defp tool_spec("ui_wait_for"),
+    do:
+      spec(
+        "ui_wait_for",
+        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true). Bounded: timeout_ms, at most #{@wait_max_ms}.",
+        Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
+      )
+
+  defp tool_spec("ui_measure"),
+    do: spec("ui_measure", "The frames of elements and the space between each one and the next.", %{"handles" => %{"type" => "array", "items" => @handle, "minItems" => 1}}, ["handles"])
+
+  defp tool_spec("ui_drag"),
+    do:
+      spec(
+        "ui_drag",
+        "A drag from one target to another, with a hold and steps.",
+        %{"from" => @target, "to" => @target, "hold_ms" => @hold, "steps" => %{"type" => "integer", "minimum" => 1, "maximum" => 100}},
+        ["from", "to"]
+      )
+
+  defp tool_spec("ui_hover"), do: spec("ui_hover", "Move the pointer over a target and hold it there.", %{"target" => @target, "hold_ms" => @hold}, ["target"])
+  defp tool_spec("ui_context_menu"), do: spec("ui_context_menu", "Open a target's context menu and list its items.", %{"target" => @target}, ["target"])
+
+  defp tool_spec("ui_resize"),
+    do:
+      spec(
+        "ui_resize",
+        "The window's or viewport's size.",
+        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}},
+        ["width", "height"]
+      )
+
+  defp tool_spec("ui_appearance"), do: spec("ui_appearance", "Light or dark.", %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}}, ["mode"])
+  defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{})
+  defp tool_spec("ui_requests"), do: spec("ui_requests", "The app's network requests to its API.", %{})
+  defp tool_spec("ui_logs"), do: spec("ui_logs", "The app's console and log entries, and what its app environment printed.", %{})
+  defp tool_spec("ui_relaunch"), do: spec("ui_relaunch", "Quit and start the app again.", %{})
+  defp tool_spec("ui_install"), do: spec("ui_install", "Install one of the product's builds (app.builds), built in the sandbox once per tree.", %{"build" => %{"type" => "string"}}, ["build"])
+  defp tool_spec("ui_menu_bar"), do: spec("ui_menu_bar", "The app's status-bar or menu-bar items.", %{})
+
+  defp tool_spec("ui_put_state"),
+    do:
+      spec(
+        "ui_put_state",
+        "Put a fixture or seed file into the app environment's root (the workspace): its content, or a copy of another workspace file (from).",
+        %{
+          "path" => %{"type" => "string"},
+          "content" => %{"type" => "string"},
+          "from" => %{"type" => "string"}
+        },
+        ["path"]
+      )
+
+  defp tool_spec("ui_device"),
+    do:
+      spec("ui_device", "Rotation, font scale and appearance on a mobile device.", %{
+        "rotation" => %{"type" => "string", "enum" => ["portrait", "landscape"]},
+        "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3},
+        "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+      })
+
+  defp tool_spec("ui_sample"),
+    do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
+
+  defp spec(name, description, properties, required \\ []) do
+    schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
+    %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
+  end
+end
