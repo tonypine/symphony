@@ -57,7 +57,7 @@ defmodule SymphonyElixir.QaVerification do
       the limit resets (SPEC §8.4.1)
 
   A pass's attempts count the passes in a row that reached no result on the ticket's current
-  change: since its last implementation or rework run ended, whatever head each judged
+  change: since its last coding run ended, whatever head each judged
   (`SymphonyElixir.TicketState.qa_verdicts_without_result_in/1`), so a merge of the base branch into
   the pull request starts no new count.
 
@@ -895,7 +895,7 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   # Whether the person already answered this question with "Run QA again" on the ticket's current
-  # change (since its last implementation or rework run ended), read from the recorded question
+  # change (since its last coding run ended), read from the recorded question
   # events: an answer that picked that option of a question Symphony asked.
   defp rerun_answered?(issue, opts) do
     events = qa_events(issue, opts)

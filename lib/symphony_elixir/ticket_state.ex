@@ -1266,8 +1266,9 @@ defmodule SymphonyElixir.TicketState do
   end
 
   @doc """
-  The events of `events` (oldest first) after the newest `run.ended` of an implementation or rework
-  run, oldest first: what happened to the ticket's current change, whatever head the pull request
+  The events of `events` (oldest first) after the newest `run.ended` of a coding run (a kind a host
+  runs, `SymphonyElixir.RunKind.host_kinds/0`: implementation, rework, CI Fix, Review Feedback),
+  oldest first: what happened to the ticket's current change, whatever head the pull request
   moved to since (a merge of the base branch is no change of its own). All of `events` when no such
   run ended.
   """
@@ -1282,7 +1283,7 @@ defmodule SymphonyElixir.TicketState do
   @doc """
   The `qa` verdicts on the ticket's current change that reached no result (`blocked` or
   `inconclusive`), newest first, back to the newest one that did (a pass, a fail, a skip): the
-  verdicts `events` (oldest first) record since the newest implementation or rework run ended
+  verdicts `events` (oldest first) record since the newest coding run ended
   (`events_since_coding_run_in/1`), on any head. A block on CI (its `component` `ci`) is passed
   over: CI's state is the PR watcher's, so it spends no QA attempt.
   """
@@ -1295,7 +1296,9 @@ defmodule SymphonyElixir.TicketState do
     |> Enum.take_while(&(&1.outcome in ["blocked", "inconclusive"]))
   end
 
-  defp coding_run_ended?(%Event{type: "run.ended", payload: payload}), do: map_string(payload, :run_kind) in ["implementation", "rework"]
+  defp coding_run_ended?(%Event{type: "run.ended", payload: payload}),
+    do: map_string(payload, :run_kind) in Enum.map(SymphonyElixir.RunKind.host_kinds(), &Atom.to_string/1)
+
   defp coding_run_ended?(_event), do: false
 
   @doc """

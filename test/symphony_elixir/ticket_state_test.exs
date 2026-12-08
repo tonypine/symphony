@@ -986,6 +986,16 @@ defmodule SymphonyElixir.TicketStateTest do
       assert TicketState.events_since_coding_run_in([]) == []
     end
 
+    test "every coding run a host runs ends the change: CI Fix and Review Feedback too" do
+      qa = event("run.ended", %{run_id: "run-1", run_kind: "qa", exit: "normal"}, at: at(1))
+      note = event("note", %{text: "after"}, at: at(3))
+
+      for kind <- SymphonyElixir.RunKind.host_kinds() do
+        coding = event("run.ended", %{run_id: "run-2", run_kind: Atom.to_string(kind), exit: "handoff"}, at: at(2))
+        assert TicketState.events_since_coding_run_in([qa, coding, note]) == [note], "#{kind} ends the change"
+      end
+    end
+
     test "TP-1550: its QA passes without a result count on across heads, pass over a block on CI and stop at a result" do
       qa = fn outcome, head, minute, details ->
         event("verdict.recorded", %{kind: "qa", outcome: outcome, head: head, details: details}, at: at(minute))
