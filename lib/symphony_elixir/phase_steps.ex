@@ -162,6 +162,18 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @type step :: Step.t() | ListStep.t()
 
+  @typedoc """
+  What `resume_point/2` reads the ticket's step events with: its `repo_key` and `issue_id` and the
+  `sink` it reads through. A run's whole `t:context/0` is one, and so is a dispatch's, which has no
+  workspace yet.
+  """
+  @type ticket_reader :: %{
+          required(:repo_key) => String.t(),
+          required(:issue_id) => String.t(),
+          required(:sink) => module(),
+          optional(atom()) => term()
+        }
+
   @typedoc "A step run's notice to its owner: a machine step starting (with its deadline) and ending."
   @type notice :: {:started, step(), DateTime.t()} | {:finished, step()}
 
@@ -1099,7 +1111,7 @@ defmodule SymphonyElixir.PhaseSteps do
   Question; else nil. It is how a step paused by a run that is gone (Symphony restarted while it
   waited) resumes on its answer.
   """
-  @spec resume_point([step()], context()) :: {step(), Questions.question()} | nil
+  @spec resume_point([step()], ticket_reader()) :: {step(), Questions.question()} | nil
   def resume_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- sink(context).step_events(context),
          [_ | _] = step_events <- Enum.filter(events, &(&1.type in ["step.started", "step.completed"])),
