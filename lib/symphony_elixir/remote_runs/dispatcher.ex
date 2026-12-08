@@ -476,10 +476,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
   defp prompt(:qa, prompt, manifest) when is_binary(prompt) do
-    case QaProducts.prompt_section(manifest) do
-      "" -> prompt
-      section -> String.trim_trailing(prompt) <> "\n\n" <> section
-    end
+    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
   end
 
   defp prompt(_kind, prompt, _manifest), do: prompt

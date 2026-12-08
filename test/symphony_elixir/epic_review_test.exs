@@ -1550,6 +1550,31 @@ defmodule SymphonyElixir.EpicReviewTest do
       refute_received {:memory_tracker_comment, _issue_id, _body}
     end
 
+    test "with no stand-in the pass goes to a host when the products have an app environment, and its end is the review's" do
+      SymphonyElixir.HostDispatchDouble.install()
+      SymphonyElixir.HostDispatchDouble.qa_on_host(true)
+      profile = %{kind: :epic_review, harness: "claude", model: "claude-test", effort: nil}
+      opts = Keyword.delete(default_opts(), :qa_agent) ++ [run_profile: profile]
+      task = Task.async(fn -> EpicReview.run(epic(), @workspace, opts) end)
+
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, dispatched}, 10_000
+      assert %{epic_review: true, head: "c0ffee001122" <> _rest} = dispatched[:qa]
+
+      pass_end = %{
+        verdict: %{"verdict" => "pass", "summary" => "Met.", "steps" => [%{"name" => "The settings window opens", "status" => "pass", "check" => "c1"}]},
+        gaps: [],
+        app_started: true,
+        error: nil,
+        faults: [],
+        files: %{}
+      }
+
+      :ok = SymphonyElixir.RemoteRuns.HostRun.notify_end(run_id, {:pass, pass_end})
+
+      assert Task.await(task, 10_000) == :ok
+      assert [%{outcome: "pass"} | _] = verdicts()
+    end
+
     test "a pass's gaps and the cause of its block reach the review's outcome" do
       gaps = [%{tool: "ui_drag", adapter: "mac2", reason: "no drag"}]
       agent_result(:blocked, %{summary: "No window.", reason: "The host could not start the app.", cause: {:qa_host_fault, "app", "app", "no window"}, gaps: gaps})

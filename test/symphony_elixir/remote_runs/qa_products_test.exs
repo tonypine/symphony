@@ -49,6 +49,10 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     refute section =~ "Cli"
     assert QaProducts.prompt_section(manifest!("  - {name: Cli, kind: cli, path: cli, source: mix.exs}\n")) == ""
     assert QaProducts.gaps("nowhere-adapter") == []
+
+    [web | _rest] = Enum.filter(manifest.products, & &1.app)
+    unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalog: nil}]}
+    assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Gaps: none.\n  - Catalog: none.\n"
   end
 
   test "a product's own adapter wins over its platform's default; a platform with no default has none" do
