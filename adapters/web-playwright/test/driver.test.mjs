@@ -6,11 +6,13 @@ import { test } from "node:test";
 import { createDriver } from "../lib/driver.mjs";
 
 // A Playwright stand-in that records the calls the driver makes, in order.
-function fakePlaywright({ launchError } = {}) {
+function fakePlaywright({ launchError, launched } = {}) {
   const calls = [];
   const page = {
     on: () => {},
     mainFrame: () => ({}),
+    // A page whose main thread never yields: no evaluate is ever answered.
+    evaluate: () => new Promise(() => {}),
     goto: async (location) => {
       calls.push(["goto", location]);
       return { status: () => 200 };
@@ -37,6 +39,7 @@ function fakePlaywright({ launchError } = {}) {
     chromium: {
       launch: async () => {
         if (launchError) throw launchError;
+        await launched;
         return browser;
       },
     },
@@ -86,4 +89,30 @@ test("a handle of an earlier view is stale and a call before start finds no app"
   await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
   await assert.rejects(driver.read({ handle: "7.1" }), (error) => error.code === "stale");
   await assert.rejects(driver.read({ handle: "not-a-handle" }), (error) => error.code === "not_found");
+});
+
+test("an evaluate the page never answers is a bounded timeout naming the page as not responding", async () => {
+  const playwright = fakePlaywright();
+  const driver = createDriver({ playwright, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-")), evaluateTimeoutMs: 30 });
+  await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
+
+  await assert.rejects(driver.find({ role: "button" }), (error) => {
+    assert.equal(error.code, "timeout");
+    assert.match(error.detail, /not responding/);
+    return true;
+  });
+});
+
+test("a stop that overtakes a start closes the browser the start launched", async () => {
+  let launch;
+  const playwright = fakePlaywright({ launched: new Promise((resolve) => (launch = resolve)) });
+  const driver = await driverWith(playwright);
+
+  const starting = driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
+  assert.deepEqual(await driver.stop(), { state: "stopped" });
+  launch();
+
+  await assert.rejects(starting, (error) => error.code === "app_crashed");
+  assert.deepEqual(playwright.calls.map(([name]) => name), ["close"]);
+  assert.deepEqual(await driver.status(), { state: "stopped" });
 });

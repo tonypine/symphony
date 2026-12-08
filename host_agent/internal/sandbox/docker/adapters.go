@@ -99,9 +99,8 @@ func (l adapterLauncher) Launch(ctx context.Context, folder, evidenceDir string)
 	}
 	pidFile := "/tmp/symphony-ui-session-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".pid"
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
-	script := `echo $$ > "$1" && exec "$2"`
-	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-e", "UI_EVIDENCE_DIR="+evidenceDir,
-		"-w", adaptersDir+"/"+relative, l.container, "setsid", "sh", "-c", script, "adapter", pidFile, executable)
+	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
+		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, evidenceDir, executable)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -120,6 +119,15 @@ func (l adapterLauncher) Launch(ctx context.Context, folder, evidenceDir string)
 	}()
 	return process, nil
 }
+
+// adapterScript writes its session's id, then runs the adapter ($3) with only the allow-listed part
+// of the sandbox's environment, as SymphonyElixir.UiDriver.Adapter starts one: PATH, HOME, TMPDIR,
+// LANG and LC_*, and UI_EVIDENCE_DIR ($2). The container's own (its proxy, a run's credentials
+// passed to the runner) never reaches it.
+const adapterScript = `echo $$ > "$1"; evidence="$2" executable="$3"; set --; ` +
+	`for name in PATH HOME TMPDIR LANG $(env | sed -n 's/^\(LC_[A-Za-z0-9_]*\)=.*/\1/p'); do ` +
+	`eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""; done; ` +
+	`exec env -i "$@" UI_EVIDENCE_DIR="$evidence" "$executable"`
 
 // adapterProcess is an adapter running in a container through `docker exec -i`.
 type adapterProcess struct {

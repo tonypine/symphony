@@ -55,7 +55,7 @@ test("hello answers the protocol, the adapter and its capabilities", async () =>
   await assert.rejects(answer({ identity, driver: {} }, { method: "fly", params: {} }), (error) => error.code === "invalid_params");
 });
 
-test("serve answers in order, one line per answer, and closes the driver when its input ends", async () => {
+test("serve answers calls in order, status at once, and closes the driver when its input ends", async () => {
   const input = new PassThrough();
   const output = new PassThrough();
   let closed = false;
@@ -64,6 +64,7 @@ test("serve answers in order, one line per answer, and closes the driver when it
       await new Promise((resolve) => setTimeout(resolve, 20));
       return { first: true };
     },
+    find: async () => ({ elements: [] }),
     status: async () => ({ state: "running" }),
     close: async () => (closed = true),
   };
@@ -73,13 +74,38 @@ test("serve answers in order, one line per answer, and closes the driver when it
   const served = serve({ input, output, identity, driver });
   input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
   input.write("not json\n\n");
-  input.write('{"jsonrpc":"2.0","id":2,"method":"status","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":2,"method":"find","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":3,"method":"status","params":{}}\n');
   input.end();
   await served;
 
   assert.deepEqual(lines.map((line) => JSON.parse(line)), [
+    { jsonrpc: "2.0", id: 3, result: { state: "running" } },
     { jsonrpc: "2.0", id: 1, result: { first: true } },
-    { jsonrpc: "2.0", id: 2, result: { state: "running" } },
+    { jsonrpc: "2.0", id: 2, result: { elements: [] } },
   ]);
+  assert.equal(closed, true);
+});
+
+test("a call that never answers holds neither stop nor the end of the session", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let closed = false;
+  const driver = {
+    look: () => new Promise(() => {}),
+    stop: async () => ({ state: "stopped" }),
+    close: async () => (closed = true),
+  };
+  const lines = [];
+  output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
+
+  const served = serve({ input, output, identity, driver, closeGraceMs: 50 });
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":2,"method":"stop","params":{}}\n');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(lines.map((line) => JSON.parse(line)), [{ jsonrpc: "2.0", id: 2, result: { state: "stopped" } }]);
+
+  input.end();
+  await served;
   assert.equal(closed, true);
 });

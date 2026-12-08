@@ -21,7 +21,8 @@ import (
 // holds containers and networks as JSON files there. `exec -d` keeps the values of the variables
 // it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
-// started with `exec -i … setsid` echoes its input, and the kill of its session is only recorded.
+// started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
+// script), and the kill of its session is only recorded.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -51,7 +52,13 @@ start) echo running > "$state/container-$last"; exit 0 ;;
 rm) rm -f "$state/container-$last"; exit 0 ;;
 exec)
   case "$*" in
-  *" setsid "*) exec cat ;;
+  *" setsid "*)
+    # The adapter's script runs here in an environment like a container's, with a secret in it;
+    # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.
+    while [ "$1" != "setsid" ]; do shift; done
+    [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
+    exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+      sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
   *" kill "*) exit 0 ;;
   *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
   *" -d "*)

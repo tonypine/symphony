@@ -294,12 +294,17 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       for job <- ["release gate / macos checks (scripts)", "release gate / macos checks (app)", "release gate / macos checks (tests)"],
           do: assert(ReleaseBuild.gate_failure?(gate.(job)))
 
+      # The UI adapters' conformance is part of the gate (release.yml's `ui-adapters` job).
+      assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / ui adapters (web: playwright)"))
+      assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / changes"))
+
       refute ReleaseBuild.gate_failure?(gate.("release"))
       refute ReleaseBuild.gate_failure?(%{failure: nil})
       refute ReleaseBuild.gate_failure?(nil)
 
       workflow = File.read!(Path.join(File.cwd!(), ".github/workflows/release.yml"))
       assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())}$/m
+      assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())} \/ ui adapters$/m
     end
 
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do

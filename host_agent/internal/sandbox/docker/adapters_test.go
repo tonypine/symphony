@@ -70,8 +70,8 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 		t.Fatalf("relayed %q %v", line, err)
 	}
 	folder := "/opt/symphony/adapters/web-playwright-" + adapterTree
-	launch := f.linesStarting(t, "exec -i -u runner -e UI_EVIDENCE_DIR=/tmp/symphony-ui-evidence -w "+folder+" symphony-sbx-formbricks-SY-1 setsid ")
-	if len(launch) != 1 || !strings.HasSuffix(launch[0], folder+"/bin/adapter") {
+	launch := f.linesStarting(t, "exec -i -u runner -w "+folder+" symphony-sbx-formbricks-SY-1 setsid ")
+	if len(launch) != 1 || !strings.HasSuffix(launch[0], " /tmp/symphony-ui-evidence "+folder+"/bin/adapter") {
 		t.Fatalf("launch %v", f.commandLines(t))
 	}
 	if _, err := os.Stat(filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree, "bin", "adapter")); err != nil {
@@ -148,5 +148,50 @@ func TestALinuxHostOffersTheRunImagesNode(t *testing.T) {
 	}
 	if !strings.Contains(string(dockerfile), "\nARG NODE_VERSION="+CapabilityNode+"\n") {
 		t.Fatalf("the run image's Node is not %s", CapabilityNode)
+	}
+}
+
+func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	executable := filepath.Join(t.TempDir(), "adapter")
+	script := "#!/bin/sh\nenv > \"$UI_EVIDENCE_DIR.env\"\nexec cat\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ADAPTER_EXEC", executable)
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+	evidence := filepath.Join(f.state, "evidence")
+
+	connection, reader := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"),
+		`{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{},"evidence_dir":"`+evidence+`"}`)
+	defer connection.Close()
+	fmt.Fprintln(connection, "ping")
+	if line, err := reader.ReadString('\n'); err != nil || line != "ping\n" {
+		t.Fatalf("relayed %q %v", line, err)
+	}
+
+	data, err := os.ReadFile(evidence + ".env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		names[name] = true
+	}
+	delete(names, "PWD") // the shell's own
+	delete(names, "SHLVL")
+	delete(names, "_")
+	want := map[string]bool{"PATH": true, "HOME": true, "LC_ALL": true, "UI_EVIDENCE_DIR": true}
+	if fmt.Sprint(names) != fmt.Sprint(want) {
+		t.Fatalf("the adapter's environment is %v, want %v", names, want)
+	}
+	if !strings.Contains(string(data), "UI_EVIDENCE_DIR="+evidence+"\n") {
+		t.Fatalf("environment %s", data)
 	}
 }

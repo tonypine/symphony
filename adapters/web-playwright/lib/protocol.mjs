@@ -1,5 +1,6 @@
 // The UI driver protocol on a byte stream: JSON-RPC 2.0, one object per line. Requests are answered
-// one at a time, in the order they came, so an answer never overtakes the one before it.
+// one at a time, in the order they came, so an answer never overtakes the one before it; only
+// hello, status and stop are answered at once, beside the call in progress (AT_ONCE).
 // A tool the adapter declares unsupported (capabilities.json) answers gap with its reason and never
 // reaches the driver.
 import { createInterface } from "node:readline";
@@ -65,27 +66,43 @@ export async function answer({ identity, driver }, request) {
   return driver[method](params);
 }
 
-// Serves the protocol on input and output until input ends; then stops the driver.
-export function serve({ input, output, identity, driver }) {
+// The methods answered as soon as they come, beside the call in progress: whether the app answers
+// and stopping it must work while a call waits on a page that never yields.
+const AT_ONCE = new Set(["hello", "status", "stop"]);
+// How long the calls in progress have to answer once input ends and the driver is closed.
+const CLOSE_GRACE_MS = 5_000;
+
+// Serves the protocol on input and output until input ends; then stops the driver at once, so a
+// stuck call never keeps the browser (or this process) alive after the session.
+export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GRACE_MS }) {
   const lines = createInterface({ input, crlfDelay: Infinity });
   let queue = Promise.resolve();
+  const atOnce = new Set();
 
   const send = (frame) => output.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
 
   lines.on("line", (line) => {
-    if (line.trim() === "") return;
-    queue = queue.then(() => handle(line));
+    const request = parse(line);
+    if (request === null) return;
+    if (AT_ONCE.has(request.method)) {
+      const handled = handle(request).finally(() => atOnce.delete(handled));
+      atOnce.add(handled);
+    } else {
+      queue = queue.then(() => handle(request));
+    }
   });
 
-  async function handle(line) {
-    let request;
+  function parse(line) {
+    if (line.trim() === "") return null;
     try {
-      request = JSON.parse(line);
+      const request = JSON.parse(line);
+      return Number.isInteger(request?.id) ? request : null;
     } catch {
-      return;
+      return null;
     }
-    if (!Number.isInteger(request?.id)) return;
+  }
 
+  async function handle(request) {
     try {
       send({ id: request.id, result: await answer({ identity, driver }, request) });
     } catch (error) {
@@ -94,8 +111,13 @@ export function serve({ input, output, identity, driver }) {
   }
 
   return new Promise((resolve) => {
-    lines.on("close", () => {
-      queue.then(() => driver.close?.()).finally(resolve);
+    lines.on("close", async () => {
+      await Promise.resolve(driver.close?.()).catch(() => {});
+      let timer;
+      const grace = new Promise((graceOver) => (timer = setTimeout(graceOver, closeGraceMs)));
+      await Promise.race([Promise.allSettled([queue, ...atOnce]), grace]);
+      clearTimeout(timer);
+      resolve();
     });
   });
 }

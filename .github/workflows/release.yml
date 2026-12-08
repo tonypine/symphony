@@ -11,7 +11,7 @@ name: release
 # the release's priv/runner/ carries the runner tarball for macOS hosts (scripts/build-runner.sh).
 # QA's UI adapters (adapters/) prove themselves in the gate (`ui adapters`, ui-adapters-ci.yml) and the
 # `adapter-images` job publishes each one's artifact, ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>
-# (`SymphonyElixir.BuildInfo.adapter_artifact/1`), for linux/amd64 and linux/arm64.
+# (`SymphonyElixir.BuildInfo.adapter_artifact/1`), for linux/amd64, linux/arm64 and darwin/arm64.
 #
 # Versioning (monotonic and machine-comparable):
 #   CFBundleVersion            = github.run_number            e.g. 42
@@ -81,9 +81,11 @@ jobs:
       installer: true
 
   # Every UI adapter's conformance against its fixture app (ui-adapters-ci.yml, all of them): no
-  # adapter image is published from a commit where one fails.
+  # adapter image is published from a commit where one fails. Part of the release gate: its jobs are
+  # named `release gate / ui adapters / …`, so a red one files the gate's fix ticket
+  # (`SymphonyElixir.ReleaseBuild.gate_failure?/1`) like the Mac checks.
   ui-adapters:
-    name: ui adapters
+    name: release gate / ui adapters
     uses: ./.github/workflows/ui-adapters-ci.yml
     permissions:
       contents: read
@@ -92,16 +94,19 @@ jobs:
 
   # Each UI adapter's artifact (scripts/build-adapter.sh): its folder at /adapter in an image of
   # nothing else, pushed as ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>, <tree> being
-  # adapters/<adapter>'s git tree, the artifact the released app's runs name. One build per tree: a
-  # tree already published is not built again. adapters/_template is no adapter.
-  adapter-images:
-    name: adapter images
+  # adapters/<adapter>'s git tree, the artifact the released app's runs name, for every host
+  # platform: linux/amd64 and linux/arm64 (Docker hosts) and darwin/arm64 (macOS hosts). One build per
+  # tree: a tree already published is not built again. adapters/_template is no adapter.
+  adapter-trees:
+    name: adapter trees
     needs: [gate, ui-adapters]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
-    timeout-minutes: 60
+      packages: read
+    timeout-minutes: 10
+    outputs:
+      adapters: ${{ steps.unpublished.outputs.adapters }}
 
     steps:
       - name: Checkout
@@ -115,30 +120,109 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
+      - name: List the adapters whose tree is not published
+        id: unpublished
+        run: |
+          adapters=""
+          for folder in adapters/*/; do
+            adapter="$(basename "$folder")"
+            case "$adapter" in _*) continue ;; esac
+            image="ghcr.io/tonypine/symphony-ui-adapter-$adapter:$(git rev-parse "HEAD:adapters/$adapter")"
+            if docker manifest inspect "$image" > /dev/null 2>&1; then
+              echo "$image is published already."
+            else
+              adapters="$adapters $adapter"
+            fi
+          done
+          echo "adapters=${adapters# }" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io
+
+  # The macOS artifacts build natively, on the self-hosted Apple silicon runner.
+  adapter-macos:
+    name: adapter artifacts (macOS)
+    needs: adapter-trees
+    if: ${{ needs.adapter-trees.outputs.adapters != '' }}
+    runs-on: [self-hosted, macOS, tahoe]
+    permissions:
+      contents: read
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build the darwin/arm64 artifacts
+        env:
+          ADAPTERS: ${{ needs.adapter-trees.outputs.adapters }}
+        run: |
+          mise install node@22
+          for adapter in $ADAPTERS; do
+            tarball="$(mise exec node@22 -- scripts/build-adapter.sh "$adapter" darwin-arm64 adapter-dist)"
+            mv "$tarball" "adapter-dist/$adapter-darwin-arm64.tar.gz"
+          done
+
+      - name: Keep the artifacts for the images
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: adapter-darwin-arm64
+          path: adapter-dist/*-darwin-arm64.tar.gz
+          retention-days: 1
+
+  adapter-images:
+    name: adapter images
+    needs: [adapter-trees, adapter-macos]
+    if: ${{ needs.adapter-trees.outputs.adapters != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Get the macOS artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: adapter-darwin-arm64
+          path: adapter-darwin
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
       # arm64 builds under QEMU on this x86_64 runner.
       - name: Prepare the builders
         run: |
           docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
           docker buildx create --name adapter-images --driver docker-container --use
 
+      # One image per adapter, one manifest per platform. The image has no RUN step, so BuildKit
+      # makes the darwin/arm64 manifest without a darwin builder.
       - name: Build and push each adapter's image
+        env:
+          ADAPTERS: ${{ needs.adapter-trees.outputs.adapters }}
         run: |
-          for folder in adapters/*/; do
-            adapter="$(basename "$folder")"
-            case "$adapter" in _*) continue ;; esac
-            tree="$(git rev-parse "HEAD:adapters/$adapter")"
-            image="ghcr.io/tonypine/symphony-ui-adapter-$adapter:$tree"
-            if docker manifest inspect "$image" > /dev/null 2>&1; then
-              echo "$image is published already."
-              continue
-            fi
+          for adapter in $ADAPTERS; do
+            image="ghcr.io/tonypine/symphony-ui-adapter-$adapter:$(git rev-parse "HEAD:adapters/$adapter")"
             context="$(mktemp -d)"
             for platform in linux-amd64 linux-arm64; do
               tarball="$(scripts/build-adapter.sh "$adapter" "$platform" "$context")"
-              mv "$tarball" "$context/adapter-${platform#linux-}.tar.gz"
+              mv "$tarball" "$context/adapter-$platform.tar.gz"
             done
-            printf '%s\n' 'FROM scratch' 'ARG TARGETARCH' 'ADD adapter-${TARGETARCH}.tar.gz /adapter/' > "$context/Dockerfile"
-            docker buildx build --platform linux/amd64,linux/arm64 --tag "$image" --push "$context"
+            mv "adapter-darwin/$adapter-darwin-arm64.tar.gz" "$context/adapter-darwin-arm64.tar.gz"
+            printf '%s\n' 'FROM scratch' 'ARG TARGETOS' 'ARG TARGETARCH' 'ADD adapter-${TARGETOS}-${TARGETARCH}.tar.gz /adapter/' > "$context/Dockerfile"
+            docker buildx build --platform linux/amd64,linux/arm64,darwin/arm64 --tag "$image" --push "$context"
           done
 
       - name: Log out of ghcr.io
@@ -222,7 +306,9 @@ jobs:
 
   release:
     name: release
-    needs: [gate, run-image, adapter-images]
+    needs: [gate, run-image, adapter-trees, adapter-images]
+    # No adapter to publish skips adapter-images; a failed one stops the release.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.run-image.result == 'success' && needs.adapter-trees.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.adapter-images.result) }}
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.

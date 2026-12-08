@@ -4,6 +4,10 @@
 // Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs) and the view's
 // generation, which every navigation of the page's main frame moves on. A handle of an earlier
 // generation is stale, never looked up again.
+//
+// A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
+// bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
+// (protocol.mjs), closes the browser under whatever call waits on it.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError } from "./errors.mjs";
@@ -14,12 +18,16 @@ const VIEWPORT = { width: 1280, height: 800 };
 // How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
+// How long the page has to answer one evaluate (the page model, finding an element).
+const EVALUATE_TIMEOUT_MS = ACTION_TIMEOUT_MS;
 const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta" };
 const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
 const API_REQUESTS = new Set(["fetch", "xhr"]);
 
-export function createDriver({ playwright, evidenceDirectory, launchOptions = {} }) {
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
   let browser = null;
+  // Moves on at every stop, so a start that a stop overtook closes what it launched.
+  let stops = 0;
   let context = null;
   let page = null;
   let target = null;
@@ -95,6 +103,22 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
   }
 
+  // An evaluate that the page answers in time, or a timeout naming the page as not responding.
+  async function answered(evaluation) {
+    let timer;
+    const limit = new Promise((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new AdapterError("timeout", `the page did not answer within ${evaluateTimeoutMs} ms: it is not responding`)),
+        evaluateTimeoutMs,
+      );
+    });
+    try {
+      return await Promise.race([evaluation, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function model(args) {
     return { attribute, ...args };
   }
@@ -102,7 +126,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // The page model of the whole page: page.evaluate hands a function only its argument, so the
   // model is sent as an expression that calls it with no element.
   function pageModel(args) {
-    return running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`);
+    return answered(running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`));
   }
 
   function toWire(described) {
@@ -122,17 +146,19 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function element(handle) {
     const live = running();
     const id = idOf(handle);
-    const found = await live.evaluateHandle((wanted) => {
-      const node = window.__symphonyElements?.elements.get(wanted);
-      return node?.isConnected ? node : null;
-    }, id);
+    const found = await answered(
+      live.evaluateHandle((wanted) => {
+        const node = window.__symphonyElements?.elements.get(wanted);
+        return node?.isConnected ? node : null;
+      }, id),
+    );
     const node = found.asElement();
     if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
     return node;
   }
 
   async function describe(node) {
-    return toWire(await node.evaluate(inPage, model({ mode: "describe" })));
+    return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
   }
 
   async function center(targetParams) {
@@ -160,14 +186,21 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   return {
     async start({ target: appTarget }) {
+      const stopsBefore = stops;
       await closeBrowser();
       target = appTarget;
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
-      browser = await launch();
+      const launched = await launch();
+      if (stops !== stopsBefore) {
+        await launched.close().catch(() => {});
+        throw new AdapterError("app_crashed", "the app was stopped while it started");
+      }
+      browser = launched;
       return openApp();
     },
 
     async stop() {
+      stops += 1;
       await closeBrowser();
       return { state: "stopped" };
     },
