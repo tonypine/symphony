@@ -42,10 +42,11 @@ ENV LANG=C.UTF-8 \
     ANDROID_HOME=/opt/android-sdk \
     PATH=/opt/mise/shims:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# ERTS's libraries (OpenSSL, ncurses, the C++ runtime), git and what mise unpacks runtimes with.
+# ERTS's libraries (OpenSSL, ncurses, the C++ runtime), git and what mise unpacks runtimes with;
+# libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git libssl3 libncurses6 libstdc++6 zlib1g xz-utils bzip2 unzip procps \
+      ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps \
  && rm -rf /var/lib/apt/lists/*
 
 # The libraries headless Chromium links against, for QA's web UI adapter (adapters/web-playwright),
