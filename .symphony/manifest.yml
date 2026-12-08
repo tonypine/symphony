@@ -1,17 +1,18 @@
-# Symphony's repo manifest, schema v5 (docs/design/repo-manifest/README.md). Coding runs run only the
+# Symphony's repo manifest, schema v6 (docs/design/repo-manifest/README.md). Coding runs run only the
 # commands named here; the step list is Symphony's. Started from the gold dry run
 # (docs/design/repo-manifest/dry-runs/gold/symphony/manifest.yml), then:
 # - Dialyzer is back in types as a slow check, as the coding runs ran it (Tony, 2026-11-24).
 # - The wider run is scripts/test-parts.sh on the shared engine files (Tony, 2026-12-01).
 # - exunit and swift tests gained a related command, so a change to sources alone still runs its tests.
-# - The QA driver tests left tests: they drive a window, so the Window tests step runs them as a
-#   desktop job from macos/Tests/window-tests.json, for the desktop app Symphony.app.
-# - The window tests are XCUITest (macos/UITests): prepare makes their Xcode project with XcodeGen,
-#   which the toolchain pins; the project is generated, never committed.
+# - v6: the QA app environment (v5's qa) is the Symphony server's app; Symphony.app's app needs it,
+#   and carries the OpenRouter stub and the API fixtures in its env.
+# - Symphony.app's end-to-end suite is XCUITest (macos/UITests, HomeDragTests): the End-to-end tests
+#   step runs it whole as a desktop job when a change touches macos/. prepare makes its Xcode project
+#   with XcodeGen, which the toolchain pins; the project is generated, never committed.
 # - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
 #   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
 # - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
-version: 5
+version: 6
 status: mapped
 facts_hash: 390a0f77947812fe
 
@@ -24,6 +25,18 @@ products:
     artifact: _build/prod/rel/symphony
     port: 4000
     source: "Makefile release; macos/README.md Status (http://127.0.0.1:4000)"
+    app:
+      host: macos
+      prepare:
+        - run: scripts/qa-server-build.sh
+          source: "WORKFLOW.md verification.dev_server.build_cmd"
+      start:
+        run: scripts/qa-server-start.sh
+        env:
+          SYMPHONY_VERIFICATION_PORT: "8090"
+        source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
+      foreground: true
+      ready: "http://127.0.0.1:8090/api/v1/state"
   - name: symphony CLI
     kind: cli
     path: .
@@ -37,6 +50,39 @@ products:
     build: make -C macos app
     artifact: macos/build/Symphony.app
     source: "macos/Makefile app"
+    app:
+      host: macos
+      needs: [Symphony server]
+      start:
+        run: bin/symphony openrouter-stub --port 4100
+        source: "lib/symphony_elixir/cli.ex openrouter-stub (symphony openrouter-stub [--port <port>])"
+      foreground: true
+      ready: "http://127.0.0.1:4100/api/v1/models"
+      env:
+        SYMPHONY_QA_OPENROUTER_URL: "http://127.0.0.1:4100/api"
+        SYMPHONY_BAR_QA_API_FIXTURES: "macos/Tests/Fixtures/director-app/_base"
+      builds:
+        - name: release pair
+          run: make -C macos release-pair
+          artifact: macos/build/release-pair
+          source: "macos/Makefile release-pair"
+        - name: update feed
+          run: make -C macos release-pair
+          artifact: macos/build/release-pair/feed
+          source: "test/support/macos_release/release_pair.py (<out>/feed/)"
+    ui:
+      adapter: macos-appium
+      target:
+        bundle_id: com.tonypine.symphony.bar
+    catalog:
+      kind: gallery
+      product: SymphonyGallery
+      launch_args: ["--open", "{component}", "--variation", "{state}"]
+    e2e:
+      tool: xcuitest
+      run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests
+      needs: [desktop]
+      source: "macos/UITests/project.yml (scheme SymphonyWindowTests; HomeDragTests)"
   - name: SymphonyGallery
     kind: frontend
     platform: macos
@@ -63,7 +109,7 @@ toolchain:
       source: ".github/workflows/backend-ci.yml lint Install dependencies"
   prepare:
     - run: xcodegen generate --spec macos/UITests/project.yml --quiet
-      source: "macos/UITests/project.yml (the window tests' Xcode project, macos/Tests/window-tests.json)"
+      source: "macos/UITests/project.yml (Symphony.app's end-to-end suite's Xcode project)"
   ignore:
     - "_build/**"
     - "deps/**"
@@ -270,19 +316,6 @@ toolchain:
       when: ["lib/symphony_elixir/orchestrator.ex", "lib/symphony_elixir/orchestrator/**", "lib/symphony_elixir/dispatch/**", "lib/symphony_elixir/run_store.ex", "lib/symphony_elixir/run_store/**", "lib/symphony_elixir/ticket_state.ex", "lib/symphony_elixir/pauses/**"]
       source: "AGENTS.md Tests and Validation (scripts/test-parts.sh: the orchestrator, dispatch/, the run store, the ticket record, pauses/)"
 
-qa:
-  host: macos
-  prepare:
-    - run: scripts/qa-server-build.sh
-      source: "WORKFLOW.md verification.dev_server.build_cmd"
-  start:
-    run: scripts/qa-server-start.sh
-    env:
-      SYMPHONY_VERIFICATION_PORT: "8090"
-    source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
-  foreground: true
-  ready: "http://127.0.0.1:8090/api/v1/state"
-
 actions:
   - name: record test weights
     run: scripts/test-parts.sh --record
@@ -375,6 +408,18 @@ ci:
     trigger: always
     boxes: [none]
     source: ".github/workflows/macos-ci.yml macos-ci"
+  - name: changes (ui-adapters-ci)
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/ui-adapters-ci.yml changes"
+  - name: "ui adapters (web: playwright)"
+    trigger: "paths: adapters/web-playwright/**, priv/ui_driver/**, test/ui_adapters/conformance/**, test/ui_adapters/fixtures/web/**, test/support/ui_adapter_conformance.exs, lib/mix/tasks/ui_adapters.conformance.ex, lib/symphony_elixir/ui_driver/**, .github/workflows/ui-adapters-ci.yml"
+    boxes: [tests]
+    source: ".github/workflows/ui-adapters-ci.yml web-playwright"
+  - name: ui-adapters-ci
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/ui-adapters-ci.yml ui-adapters-ci"
   - name: macos-dialog-check
     trigger: "paths: lib/symphony_elixir/agent_sandbox_config.ex, lib/symphony_elixir/claude_code/app_launch_hook.ex, priv/claude_hooks/**, test/support/appkit_probe/**, test/symphony_elixir/agent_sandbox_appkit_test.exs, test/test_helper.exs, .github/workflows/macos-dialog-check.yml"
     boxes: [unmapped]
@@ -411,9 +456,9 @@ ci:
     source: ".github/workflows/release.yml release"
 
 unmapped:
-  - what: "Window tests (macos/Tests/window-tests.json: the XCUITest classes QaScrollTests, QaKeyTests, QaDragTests, QaAppearanceTests and HomeDragTests in macos/UITests) and the QA driver they cover (priv/qa_driver)"
-    source: "macos/Tests/window-tests.json tests"
-    reason: "They drive a window on the desktop: the Window tests step runs them as a desktop job for the desktop app Symphony.app, never a per-run user's tests tier."
+  - what: "The QA driver's XCUITest classes (QaScrollTests, QaKeyTests, QaDragTests, QaAppearanceTests in macos/UITests) and the QA driver they cover (priv/qa_driver)"
+    source: "macos/UITests/project.yml (scheme SymphonyWindowTests)"
+    reason: "They test the QA driver, not Symphony.app, so the app's end-to-end suite leaves them out; the Mac CI build runs three of them until the QA driver retires."
   - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)
     source: ".github/workflows/backend-ci.yml build Load the previous release's symphony.yml"
     reason: Fetches the newest v* tag from origin and writes a git ref; needs the network and the remote, so it stays in CI.

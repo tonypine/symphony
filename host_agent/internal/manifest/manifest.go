@@ -89,9 +89,12 @@ type Machine struct {
 }
 
 // Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
-// runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by.
+// runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by; and what
+// its sandboxes offer a run beyond their kind (Capabilities: a runtime and its version, such as
+// node: "24", or a permission granted), which places the runs that require it.
 type Capacity struct {
-	HostKind   string `json:"host_kind"`
-	SlotsTotal int    `json:"slots_total"`
-	SlotsUsed  int    `json:"slots_used"`
+	HostKind     string            `json:"host_kind"`
+	SlotsTotal   int               `json:"slots_total"`
+	SlotsUsed    int               `json:"slots_used"`
+	Capabilities map[string]string `json:"capabilities,omitempty"`
 }

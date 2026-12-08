@@ -19,4 +19,17 @@ defmodule SymphonyElixir.RemoteRuns.RunnerReleaseTest do
     assert RunnerRelease.current_tree(tmp_dir) == nil
     assert RunnerRelease.current_tree(Path.join(tmp_dir, "missing")) == nil
   end
+
+  test "a folder's tree is its git tree in HEAD; a file, a missing folder or no checkout has none" do
+    {line, 0} = System.cmd("git", ["ls-tree", "-d", "HEAD", "lib"], stderr_to_stdout: true)
+
+    assert RunnerRelease.folder_tree("lib") == line |> String.split() |> Enum.at(2)
+    assert RunnerRelease.folder_tree("mix.exs") == nil
+    assert RunnerRelease.folder_tree("no/such/folder") == nil
+
+    tmp_dir = Path.join(System.tmp_dir!(), "symphony-folder-tree-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp_dir)
+    on_exit(fn -> File.rm_rf(tmp_dir) end)
+    assert RunnerRelease.folder_tree("lib", tmp_dir) == nil
+  end
 end

@@ -1,0 +1,6 @@
+# The UI adapters Symphony knows, one line each (SymphonyElixir.UiDriver.Registry). The key is the
+# adapter's name, <platform>-<tool>: its folder here, the manifest's ui.adapter, its image
+# ghcr.io/tonypine/symphony-ui-adapter-<adapter>. `platforms` are the platforms it drives,
+# `default_for` the platforms whose products get it when their manifest names no adapter, `runtime`
+# what runs it on a host and `entry` its program in the folder, which bin/adapter starts.
+web-playwright: {platforms: [web], default_for: [web], runtime: node, entry: bin/adapter.mjs}

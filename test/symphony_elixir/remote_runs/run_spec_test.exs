@@ -58,7 +58,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
     assert decoded["session"] == %{"resume_id" => nil}
     assert decoded["host_id"] == "host-1"
-    assert decoded["manifest"]["version"] == 5
+    assert decoded["manifest"]["version"] == 6
     assert decoded["api_url"] == "https://symphony.test/api/v1/runs/run-1"
     assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"}
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]
@@ -114,6 +114,14 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     macos = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :image, nil))
     assert macos.image == nil and macos.runner_tree == "tree-123"
+  end
+
+  test "a spec carries the UI adapters its QA tools drive, each with its tree and artifact in this build", %{manifest: manifest} do
+    spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :adapters, ["web-playwright"]))
+
+    assert spec.adapters == [%{name: "web-playwright", tree: BuildInfo.adapter_tree("web-playwright"), artifact: BuildInfo.adapter_artifact("web-playwright")}]
+    assert RunSpec.build(@ticket, :implementation, manifest, options()).adapters == []
+    assert %{"adapters" => [%{"name" => "web-playwright"}]} = spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
   end
 
   test "this engine speaks protocol 1 and accepts the one before it" do

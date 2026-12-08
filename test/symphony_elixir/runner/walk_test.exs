@@ -451,7 +451,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       run_api: context.names.client,
       answers: context.names.answers,
       steers: context.names.steers,
-      # No host agent serves one here: the Window tests step could not run.
+      # No host agent serves one here: a desktop end-to-end suite could not run.
       desktop_socket: Path.join(context.root, "desktop.sock")
     ]
   end

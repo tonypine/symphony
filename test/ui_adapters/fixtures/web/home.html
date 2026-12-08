@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture</title>
+    <style>
+      body { font: 14px/1.4 sans-serif; margin: 16px; }
+      #items { height: 200px; overflow: auto; margin: 8px 0; padding: 0; list-style: none; border: 1px solid #ccc; }
+      #items li { height: 20px; line-height: 20px; padding: 0 8px; }
+      #menu { position: absolute; border: 1px solid #999; background: #fff; padding: 4px 0; margin: 0; list-style: none; }
+      #menu li { padding: 2px 12px; }
+      #menu[hidden] { display: none; }
+      @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+    </style>
+  </head>
+  <body>
+    <!-- The core verbs: Save sets the status to Saved, Name takes typing, Items scrolls past the
+         view, Hang blocks the page's main thread for 8 seconds (well past the suite's 2 second bound, whatever the click itself takes to settle). -->
+    <button type="button" data-cy="save" id="save">Save</button>
+    <label for="name">Name</label>
+    <input id="name" data-cy="name" type="text" />
+    <p data-cy="status" id="status">Ready</p>
+    <ul data-cy="items" id="items" aria-label="Items"></ul>
+    <button type="button" data-cy="hang" id="hang">Hang</button>
+    <!-- Not the suite's: the adapter's own tests (adapters/web-playwright/test/stuck_page.test.mjs)
+         prove a page that never yields again still stops. -->
+    <button type="button" data-cy="forever" id="forever">Forever</button>
+
+    <!-- The pointer group: Save's context menu is one the page draws itself. -->
+    <ul id="menu" role="menu" hidden>
+      <li role="menuitem" data-cy="copy">Copy</li>
+    </ul>
+
+    <script>
+      const items = document.getElementById("items");
+      for (let index = 1; index <= 30; index++) {
+        const item = document.createElement("li");
+        item.textContent = `Item ${index}`;
+        item.dataset.cy = `item-${index}`;
+        item.draggable = true;
+        items.append(item);
+      }
+
+      document.getElementById("save").addEventListener("click", () => {
+        document.getElementById("status").textContent = "Saved";
+      });
+
+      document.getElementById("hang").addEventListener("click", () => {
+        setTimeout(() => {
+          const until = Date.now() + 8000;
+          while (Date.now() < until) {}
+        }, 0);
+      });
+
+      document.getElementById("forever").addEventListener("click", () => {
+        setTimeout(() => {
+          for (;;) {}
+        }, 0);
+      });
+
+      const menu = document.getElementById("menu");
+      document.getElementById("save").addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        menu.style.left = `${event.pageX}px`;
+        menu.style.top = `${event.pageY}px`;
+        menu.hidden = false;
+      });
+      document.addEventListener("click", () => (menu.hidden = true));
+
+      // The observe group: one request to the app's API and one console entry.
+      fetch("/api/items").then(() => console.log("fixture ready"));
+    </script>
+  </body>
+</html>

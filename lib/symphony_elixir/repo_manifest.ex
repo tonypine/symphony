@@ -1,19 +1,25 @@
 defmodule SymphonyElixir.RepoManifest do
   @moduledoc """
-  A repository's `.symphony/manifest.yml` (format v5): what Symphony runs a change
+  A repository's `.symphony/manifest.yml` (format v6): what Symphony runs a change
   to the repository with.
 
-  `read/2` takes the file from a git commit, `parse/1` takes YAML text. Both validate
-  against `priv/manifest.schema.json` and return the manifest or the list of problems.
-  The manifest carries commands only; the step list is Symphony's.
+  `read/2` takes the file from a git commit, `parse/1` takes YAML text and `from_document/1` a
+  decoded document. Each validates against `priv/manifest.schema.json` and returns the manifest
+  or the list of problems. A v5 manifest is still read: it is validated against the v5 schema
+  (`priv/manifest.v5.schema.json`), made a v6 one in memory (`SymphonyElixir.RepoManifest.Upgrade`,
+  with `read/2` reading the commit's `macos/Tests/window-tests.json` for it), then validated as
+  v6. The manifest's `raw` is always the v6 document. The manifest carries commands only; the step
+  list is Symphony's.
 
-  The v5 schema holds one `toolchain` object per repository; `toolchains` is a list so
+  The schema holds one `toolchain` object per repository; `toolchains` is a list so
   callers need not change when a repository gains more than one. A toolchain's `host`
-  is its default host class; a single check can narrow it with `hosts`.
+  is its default host class; a single check can narrow it with `hosts`. `products` are the
+  products it ships (`SymphonyElixir.RepoManifest.Product`), with their app environments,
+  UI adapters, catalogs and end-to-end suites.
   """
 
   alias SymphonyElixir.GitConfigCommands
-  alias SymphonyElixir.RepoManifest.Schema
+  alias SymphonyElixir.RepoManifest.{Product, Schema, Upgrade}
 
   @manifest_path ".symphony/manifest.yml"
 
@@ -59,30 +65,52 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   @enforce_keys [:version]
-  defstruct version: 5, toolchains: [], raw: %{}
+  defstruct version: 6, toolchains: [], products: [], raw: %{}
 
-  @type t :: %__MODULE__{version: 5, toolchains: [Toolchain.t()], raw: map}
+  @type t :: %__MODULE__{version: 6, toolchains: [Toolchain.t()], products: [Product.t()], raw: map}
 
   @toolchain_keys ~w(requires runtimes install prepare secrets network env ignore format lint types generated tests wider)
   # The fields' atoms, made here: `String.to_existing_atom/1` at parse time fails when nothing has
   # loaded `Toolchain` yet, as in a test run that reads a manifest first.
   @toolchain_fields Map.new(@toolchain_keys, &{&1, String.to_atom(&1)})
 
+  @doc """
+  The manifest of `commit` in the clone at `clone_path`. A v5 one is upgraded with the window tests
+  the same commit declares (`macos/Tests/window-tests.json`), read only for a v5 manifest.
+  """
   @spec read(Path.t(), String.t()) ::
           {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]} | {:git, String.t()}}
   def read(clone_path, commit) do
     with {:ok, _sha} <- git(clone_path, ["rev-parse", "--verify", "--quiet", "#{commit}^{commit}"]),
-         :ok <- manifest_presence(clone_path, commit),
-         {:ok, yaml} <- git(clone_path, ["show", "#{commit}:#{@manifest_path}"]) do
-      parse(yaml)
+         :ok <- presence(clone_path, commit, @manifest_path),
+         {:ok, yaml} <- git(clone_path, ["show", "#{commit}:#{@manifest_path}"]),
+         {:ok, document} <- decode(yaml) do
+      load(document, fn -> window_tests(clone_path, commit) end)
     end
   end
 
-  # The commit resolved, so a path missing there is a repository without a manifest.
-  defp manifest_presence(clone_path, commit) do
-    case git(clone_path, ["cat-file", "-e", "#{commit}:#{@manifest_path}"]) do
+  # The commit resolved, so a path missing there is a file the repository does not have.
+  defp presence(clone_path, commit, path) do
+    case git(clone_path, ["cat-file", "-e", "#{commit}:#{path}"]) do
       {:ok, _output} -> :ok
       {:error, {:git, _output}} -> {:error, :no_manifest}
+    end
+  end
+
+  # The commit resolved, so a window tests file it cannot show is one the commit does not have.
+  defp window_tests(clone_path, commit) do
+    path = Upgrade.window_tests_path()
+
+    case git(clone_path, ["show", "#{commit}:#{path}"]) do
+      {:ok, text} -> decode_window_tests(text, path)
+      {:error, {:git, _output}} -> {:ok, nil}
+    end
+  end
+
+  defp decode_window_tests(text, path) do
+    case Jason.decode(text) do
+      {:ok, window_tests} -> {:ok, window_tests}
+      {:error, _reason} -> {:error, {:invalid, ["#{path} is not JSON"]}}
     end
   end
 
@@ -97,17 +125,83 @@ defmodule SymphonyElixir.RepoManifest do
 
   @spec parse(String.t()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def parse(yaml) when is_binary(yaml) do
-    with {:ok, document} <- decode(yaml),
-         :ok <- validate(document) do
-      {:ok, build(document)}
+    with {:ok, document} <- decode(yaml), do: load(document, fn -> {:ok, nil} end)
+  end
+
+  @doc """
+  The manifest a decoded document holds (a run spec's `manifest`), validated as `parse/1` validates
+  YAML; a v5 one is upgraded with no window tests.
+  """
+  @spec from_document(map()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
+  def from_document(document) when is_map(document), do: load(document, fn -> {:ok, nil} end)
+
+  # A v5 document is checked as v5, upgraded with its window tests (read only then), and checked as
+  # v6; any other is checked as v6, which names a version it does not know.
+  defp load(%{"version" => 5} = document, window_tests) do
+    with :ok <- validate(document, 5),
+         {:ok, window_tests} <- window_tests.(),
+         {:ok, upgraded} <- Upgrade.v5_to_v6(document, window_tests) do
+      load(upgraded, window_tests)
     end
   end
 
-  @doc "The manifest a decoded document holds (a run spec's `manifest`), validated as `parse/1` validates YAML."
-  @spec from_document(map()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
-  def from_document(document) when is_map(document) do
-    with :ok <- validate(document), do: {:ok, build(document)}
+  defp load(document, _window_tests) do
+    with :ok <- test_id_attributes(document),
+         :ok <- validate(document, 6),
+         do: {:ok, build(document)}
   end
+
+  # The schema refuses a test id attribute off the web too, but through a failed if/then, which
+  # names no key: this names it first.
+  defp test_id_attributes(%{"products" => products}) when is_list(products) do
+    problems =
+      for {%{"ui" => %{"target" => %{"test_id_attribute" => _attribute}}} = product, index} <- Enum.with_index(products),
+          product["platform"] != "web" do
+        "#/products/#{index}/ui/target/test_id_attribute: only a web product names its test id attribute; " <>
+          "macOS reads accessibilityIdentifier and Android resource-id"
+      end
+
+    if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp test_id_attributes(_document), do: :ok
+
+  @doc """
+  The products whose app environment starts for `product_name`'s, in the order they start: each
+  product's `app.needs` before it, the product itself last. A product named by no product of the
+  manifest is left out; `needs` that come back round are refused, naming the products in the cycle.
+  """
+  @spec app_order(t, String.t()) :: {:ok, [Product.t()]} | {:error, {:cycle, [String.t()]}}
+  def app_order(%__MODULE__{products: products}, product_name) do
+    by_name = Map.new(products, &{&1.name, &1})
+
+    case visit(product_name, by_name, [], []) do
+      {:ok, order} -> {:ok, order |> Enum.reverse() |> Enum.map(&Map.fetch!(by_name, &1))}
+      {:cycle, _names} = cycle -> {:error, cycle}
+    end
+  end
+
+  # A depth-first walk: `path` holds the products being started, `order` those already placed.
+  defp visit(name, by_name, path, order) do
+    cond do
+      name in order -> {:ok, order}
+      name in path -> {:cycle, path |> Enum.reverse() |> Enum.drop_while(&(&1 != name)) |> Kernel.++([name])}
+      not Map.has_key?(by_name, name) -> {:ok, order}
+      true -> visit_needs(needs(by_name[name]), name, by_name, [name | path], order)
+    end
+  end
+
+  defp visit_needs([], name, _by_name, _path, order), do: {:ok, [name | order]}
+
+  defp visit_needs([need | rest], name, by_name, path, order) do
+    case visit(need, by_name, path, order) do
+      {:ok, order} -> visit_needs(rest, name, by_name, path, order)
+      cycle -> cycle
+    end
+  end
+
+  defp needs(%Product{app: %Product.App{needs: needs}}), do: needs
+  defp needs(%Product{}), do: []
 
   @doc """
   Every secret name a manifest document (a run spec's `manifest`) lists, in any `secrets` list at
@@ -144,8 +238,8 @@ defmodule SymphonyElixir.RepoManifest do
     end
   end
 
-  defp validate(document) do
-    case Schema.validate(document) do
+  defp validate(document, version) do
+    case Schema.validate(document, version) do
       :ok -> :ok
       {:error, problems} -> {:error, {:invalid, problems}}
     end
@@ -158,7 +252,8 @@ defmodule SymphonyElixir.RepoManifest do
         nil -> []
       end
 
-    %__MODULE__{version: version, toolchains: toolchains, raw: document}
+    products = Enum.map(document["products"] || [], &Product.from_document/1)
+    %__MODULE__{version: version, toolchains: toolchains, products: products, raw: document}
   end
 
   defp build_toolchain(raw) do

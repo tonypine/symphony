@@ -673,8 +673,8 @@ defmodule SymphonyElixir.QaDriver do
 
   @doc """
   Takes the QA VM for this pass: the lease on the QA host's desktop (`DevServerLease`, key
-  `{worker_host, :desktop}`), held by the driver until it stops, so a run's Window tests step
-  (`SymphonyElixir.PhaseSteps.WindowTests`) never drives windows there during the pass, and the pass
+  `{worker_host, :desktop}`), held by the driver until it stops, so a run's End-to-end tests
+  step (`SymphonyElixir.PhaseSteps.EndToEndTests`) never drives windows there during the pass, and the pass
   waits while one does. Then the QA host's own desktop lock (`Remote.hold_desktop/2`), which a
   coding run's desktop jobs on that host take too, also held until the driver stops:
   `{:error, {:qa_host_desktop_busy, reason}}` when it was not free in time. `:ok` at once without

@@ -294,12 +294,38 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       for job <- ["release gate / macos checks (scripts)", "release gate / macos checks (app)", "release gate / macos checks (tests)"],
           do: assert(ReleaseBuild.gate_failure?(gate.(job)))
 
+      # The UI adapters' conformance is part of the gate (release.yml's `ui-adapters` job).
+      assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / ui adapters (web: playwright)"))
+      assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / changes"))
+
       refute ReleaseBuild.gate_failure?(gate.("release"))
       refute ReleaseBuild.gate_failure?(%{failure: nil})
       refute ReleaseBuild.gate_failure?(nil)
 
       workflow = File.read!(Path.join(File.cwd!(), ".github/workflows/release.yml"))
       assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())}$/m
+      assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())} \/ ui adapters$/m
+    end
+
+    test "the release waits for every adapter job, skipped only when no adapter tree is left to publish" do
+      jobs = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]
+      release = jobs["release"]
+
+      assert Enum.all?(~w(gate run-image adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
+      assert "adapter-macos" in jobs["adapter-images"]["needs"]
+
+      for job <- ~w(adapter-macos adapter-images),
+          do: assert(jobs[job]["if"] =~ "needs.adapter-trees.outputs.adapters != ''")
+
+      condition = String.replace(release["if"], ~r/\s+/, " ")
+      # Nothing to publish: both adapter jobs skipped. Something to publish: both passed.
+      assert condition =~
+               "(needs.adapter-trees.outputs.adapters == '' && needs.adapter-macos.result == 'skipped' && needs.adapter-images.result == 'skipped')"
+
+      assert condition =~
+               "(needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')"
+
+      refute condition =~ "skipped\"]"
     end
 
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do

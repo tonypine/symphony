@@ -1,26 +1,29 @@
 defmodule SymphonyElixir.Runner.DesktopJobs do
   @moduledoc """
-  A remote run's Window tests on a macOS host (`SymphonyElixir.PhaseSteps.WindowTests`): the
-  sandbox cannot reach the desktop, so each test runs as a desktop job of the host agent, which runs
-  it as the desktop user `symphony-desktop` (and refuses while anyone else is at the desktop), under
-  the sandbox's profile, while it holds the host's desktop lock (the one a QA pass on that host
-  takes too).
+  A remote run's end-to-end suites that need the desktop, on a macOS host
+  (`SymphonyElixir.PhaseSteps.EndToEndTests`): the sandbox cannot reach the desktop, so each
+  product's suite (`products[].e2e` with `needs: [desktop]`) runs as a desktop job of the host agent,
+  which runs it as the desktop user `symphony-desktop` (and refuses while anyone else is at the
+  desktop), under the sandbox's profile, while it holds the host's desktop lock (the one a QA pass
+  on that host takes too).
 
-  The runner knows a step must run this way by its kind: the Window tests step
-  (`SymphonyElixir.Config.Schema.Phases.window_tests_command/0`), on a macOS host whose agent
-  serves the desktop socket beside the runner's control socket (`socket_path/1`). Nothing in the
-  repository's manifest marks it. The walk hands `run/4` to the step as its way to run the tests
-  (`SymphonyElixir.Runner.Walk`).
+  The runner knows a suite must run this way by its manifest's `needs`, in the End-to-end tests
+  step (`SymphonyElixir.Config.Schema.Phases.e2e_tests_command/0`), on a macOS host whose agent
+  serves the desktop socket beside the runner's control socket (`socket_path/1`). The walk hands
+  `run/5` to the step as its way to run them (`SymphonyElixir.Runner.Walk`).
 
-  Each selected test's `run` line is split into its words and sent to `POST /run/desktop` on the
-  socket as `{argv, cwd, timeout}`, with the workspace's `macos/` as `cwd` and what is left of the
-  step's time as `timeout`; the job's output and exit status are the test's. The host runs only
-  what a window test is, `xcodebuild test -project <a project in the sandbox's repo>` (the XCUITest
-  project the manifest's prepare makes with XcodeGen, `macos/UITests`): a test whose line it
-  refuses (422), or a socket that does not answer, could not run, and the step stops on its
-  question rather than pass. With no `SYMPHONY_QA_APP` the Director's window tests launch the
-  Symphony.app their scheme builds in `macos/build`.
+  Each suite's `run` line is split into its words and sent to `POST /run/desktop` on the socket as
+  `{argv, cwd, timeout}`, with the product's path in the workspace as `cwd` and what is left of the
+  step's time as `timeout`; the job's output and exit status are the suite's. The host runs only
+  what an XCUITest suite is, `xcodebuild test -project <a project in the sandbox's repo>` (for
+  Symphony.app the project the manifest's prepare makes with XcodeGen, `macos/UITests`): a suite
+  whose line it refuses (422), or a socket that does not answer, could not run, and the step stops
+  on its question rather than pass. With no `SYMPHONY_QA_APP` the Director's suite launches the
+  Symphony.app its scheme builds in `macos/build`.
   """
+
+  alias SymphonyElixir.PhaseSteps.EndToEndTests
+  alias SymphonyElixir.RepoManifest.Product
 
   @socket "desktop.sock"
   @output_limit 16_000
@@ -31,41 +34,42 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   def socket_path(control_path), do: Path.join(Path.dirname(control_path), @socket)
 
   @doc """
-  Runs `tests` (`t:SymphonyElixir.PhaseSteps.WindowTests.entry/0`) one after the other as desktop
-  jobs through `socket`, from the workspace's `macos/`, until `deadline` (monotonic milliseconds),
-  and answers each test with its exit status and what it printed, and every test's output
-  (`t:SymphonyElixir.PhaseSteps.WindowTests.ran/0`). `options`: `req_options` (more options for
+  Runs the end-to-end suites of `products` (`t:SymphonyElixir.RepoManifest.Product.t/0`, each with
+  an `e2e`) one after the other as desktop jobs through `socket`, each from its product's path in the
+  workspace, until `deadline` (monotonic milliseconds), and answers each product with its suite's
+  exit status and what it printed, and every suite's output
+  (`t:SymphonyElixir.PhaseSteps.EndToEndTests.ran/0`). `options`: `req_options` (more options for
   `Req`, for tests).
   """
-  @spec run(Path.t(), map(), [map()], integer(), keyword()) :: SymphonyElixir.PhaseSteps.WindowTests.ran()
-  def run(socket, context, tests, deadline, options \\ []) do
-    cwd = Path.join(context.workspace, "macos")
-    run_each(socket, cwd, tests, deadline, options, "Window tests as desktop jobs of this host, from macos/\n", [])
+  @spec run(Path.t(), map(), [Product.t()], integer(), keyword()) :: EndToEndTests.ran()
+  def run(socket, context, products, deadline, options \\ []) do
+    run_each(socket, context.workspace, products, deadline, options, "End-to-end suites as desktop jobs of this host\n", [])
   end
 
-  defp run_each(_socket, _cwd, [], _deadline, _options, output, results), do: {:ok, Enum.reverse(results), output}
+  defp run_each(_socket, _workspace, [], _deadline, _options, output, results), do: {:ok, Enum.reverse(results), output}
 
-  defp run_each(socket, cwd, [test | rest], deadline, options, output, results) do
+  defp run_each(socket, workspace, [product | rest], deadline, options, output, results) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 1_000)
-    output = output <> "\n== #{test.script} (in macos/: #{test.run})\n"
+    output = output <> "\n== #{product.name} (in #{product.path}/: #{product.e2e.run})\n"
+    job = %{argv: OptionParser.split(product.e2e.run), cwd: Path.join(workspace, product.path), timeout: div(remaining + 999, 1_000)}
 
-    case post(socket, %{argv: OptionParser.split(test.run), cwd: cwd, timeout: div(remaining + 999, 1_000)}, remaining + @slack_ms, options) do
+    case post(socket, job, remaining + @slack_ms, options) do
       {:ok, 200, %{"timed_out" => true} = result} ->
-        {:timeout, output <> printed(result) <> "(#{test.script} gave no result before the step's timeout)\n"}
+        {:timeout, output <> printed(result) <> "(#{product.name}'s suite gave no result before the step's timeout)\n"}
 
-      {:ok, 200, %{"status" => test_status} = result} when is_integer(test_status) ->
+      {:ok, 200, %{"status" => suite_status} = result} when is_integer(suite_status) ->
         printed = printed(result)
-        output = output <> printed <> status_line(test_status)
-        run_each(socket, cwd, rest, deadline, options, output, [{test, test_status, printed} | results])
+        output = output <> printed <> status_line(suite_status)
+        run_each(socket, workspace, rest, deadline, options, output, [{product, suite_status, printed} | results])
 
       {:ok, 422, body} ->
-        {:could_not_run, "the host does not run the #{test.title} as a desktop job: #{error(body)}", output}
+        {:could_not_run, "the host does not run the #{product.name} end-to-end suite as a desktop job: #{error(body)}", output}
 
       {:ok, code, body} ->
-        {:could_not_run, "the host's desktop jobs could not run the #{test.title} (HTTP #{code}): #{error(body)}", output}
+        {:could_not_run, "the host's desktop jobs could not run the #{product.name} end-to-end suite (HTTP #{code}): #{error(body)}", output}
 
       {:error, reason} ->
-        {:could_not_run, "the host's desktop jobs could not be reached to run the #{test.title}: #{reason}", output}
+        {:could_not_run, "the host's desktop jobs could not be reached to run the #{product.name} end-to-end suite: #{reason}", output}
     end
   end
 

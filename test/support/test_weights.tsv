@@ -313,7 +313,7 @@ test/symphony_elixir/phase_steps_test.exs	1.8
 test/symphony_elixir/phase_steps/failed_check_test.exs	0.2
 test/symphony_elixir/phase_steps/step_answer_test.exs	0.0
 test/symphony_elixir/phase_steps/transcript_test.exs	0.1
-test/symphony_elixir/phase_steps/window_tests_test.exs	3.5
+test/symphony_elixir/phase_steps/end_to_end_tests_test.exs	3.5
 test/symphony_elixir/plan_brief_test.exs	0.2
 test/symphony_elixir/plan_comments_test.exs	0.1
 test/symphony_elixir/plan_review_test.exs	0.1

@@ -4152,7 +4152,7 @@ _Symphony posts a new update when this list changes · list `b1712c40`_
 ### `phases`
 
 The list of steps a run of each kind follows: for an implementation run, writing the code, building
-it, checking it, testing it, running its window tests as desktop jobs and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
+it, checking it, testing it, running its end-to-end suites and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
 `implementation`, `rework`, `ci_fix`, `review_feedback`, `qa`, `code_review`, `landing`,
 `epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
 its default list; a `symphony.yml` with no `phases` key follows every default. `symphony workflow
@@ -4224,10 +4224,10 @@ phases:
           - {run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER", when: macos_changed}
         timeout_ms: 1800000
         on_fail: code
-      - id: window_tests
-        title: Window tests
+      - id: e2e_tests
+        title: End-to-end tests
         mode: machine
-        command: symphony:window_tests
+        command: symphony:e2e_tests
         timeout_ms: 7200000
         on_fail: code
       - id: plan_checks
@@ -4253,7 +4253,7 @@ phases:
         command: symphony:findings
         timeout_ms: 60000
         on_fail: code
-      # code, build, checks, tests, window_tests, plan_checks and handoff, as in the implementation list
+      # code, build, checks, tests, e2e_tests, plan_checks and handoff, as in the implementation list
   ci_fix:
     steps:
       - id: fix
@@ -4266,7 +4266,7 @@ phases:
         command: symphony:failed_check
         timeout_ms: 3600000
         on_fail: fix
-      # window_tests as in the implementation list, with on_fail: fix
+      # e2e_tests as in the implementation list, with on_fail: fix
       - id: handoff
         title: "Hand off: push the fix"
         mode: delegated
@@ -4329,33 +4329,30 @@ code. An entry with only a `fix` runs it here too, and each file it rewrote is a
 - {id: checks, title: Format and static checks, mode: machine, command: "symphony:static_checks", timeout_ms: 600000, on_fail: code}
 ```
 
-`symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
-runs the tests that drive an app's window, which no run can launch on Symphony's host, only as
-desktop jobs of a remote run on a macOS host: the host agent runs each `xcodebuild test` as the
-desktop user `symphony-desktop`, one at a time under the host's desktop lock
-([infrastructure](design/infrastructure.md)). A run on no such host cannot run them, and the step
-says so. Which tests exist and which paths each covers is declared in one place,
-`macos/Tests/window-tests.json`. The tests are XCUITest classes of one UI testing bundle in
-`macos/UITests`, whose Xcode project XcodeGen makes from `macos/UITests/project.yml` (the repository
-manifest's `prepare`; the project is never committed). Each test names its `script` (the class's
-source file), its `title` in plain words, the `run` line the Mac CI build runs from `macos/`
-(`xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
--only-testing:SymphonyWindowTests/<class>`), the `covers` globs (`**` spans folders) and, for a test
-that does not pass on main, why it is `off` there. The step runs every test that is on whose script
-or covered path the change touches (every one when the manifest itself changed), and is skipped,
-saying why, when no test covers the change. A change to the script or a covered path of a test that
-is `off` is never skipped: the step runs the tests that are on and then stops on a Question naming
-the test it could not run, so no run hands off with one unrun (a change to the manifest alone does
-not stop for the tests still `off`, so a change can turn one test on at a time). Every test ships
-`off` until it passes on main. Every test's output is the step's output. A failing test sends the
-run back to `code` with what each failing test printed, and the step's result on the ticket names
-each failed test in its reason and keeps that list. The step never passes by default: when it could
-not run (no macOS host's desktop, the host refused the job, a timeout, or a covering test that is
-`off`), it pauses on a Question in the Inbox naming its cause as it is (the host's desktop, or a test
-that is `off`, which recommends sending it to `code`, since running again stops again while the test
-stays `off`), so the run stops before Hand off and nothing is pushed; the answer runs it again, or
-sends the person's words to `code`, and starts the run by itself: no separate Unblock is needed,
-whatever option the person picks.
+`symphony:e2e_tests` is the End-to-end tests step's command, which Symphony runs itself: it runs
+the end-to-end suite of each product the change touches. Which suites exist is declared in one
+place, the repository manifest (`.symphony/manifest.yml`): each product may declare one suite,
+`products[].e2e`, with its `tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or
+`other`), the `run` line that runs it from the product's `path`, and what it `needs` (`desktop`,
+`emulator`). The step runs the whole suite of every product a changed file is under (every product
+with one when the manifest itself changed); which of the suite's tests run is the tool's business,
+never the step's. It is skipped, saying why, when the change touches no product with a suite. A
+suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
+UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
+-only-testing:SymphonyWindowTests/HomeDragTests` from `macos/`) runs only as a desktop job of a
+remote run on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
+`symphony-desktop`, one at a time under the host's desktop lock
+([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
+so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
+failing suite sends the run back to `code` with what each failing suite printed, and the step's
+result on the ticket names each failed suite in its reason and keeps that list. The step never
+passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
+that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
+before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
+`code`, and starts the run by itself: no separate Unblock is needed, whatever option the person
+picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
+manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
+frontend product.
 
 `symphony:failed_check` is the CI Fix run's failed-check step, which Symphony runs itself (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
@@ -4365,14 +4362,15 @@ sent for, never from the agent's reading of them. For a red test job it runs the
 failure annotations name (else its log), those still in the workspace, in one `mix test`; for a red
 coverage report, `mix cover.changed --file <lib file>` for each module it names below 100%; for any
 other red job, each failed step it knows how to run outside GitHub (the format, lint, build and
-audit jobs' steps, and the Mac checks' build, tests, gallery and script tests), and a failed step that
-drives an app's window as the Window tests step runs it, as a desktop job, never on Symphony's host. A
+audit jobs' steps, and the Mac checks' build, tests, gallery and script tests); a failed step that drives an app's window it
+does not run, and asks. A
 command that fails sends the run back to `fix` with the output; the run reaches Hand off only when
 the step passes. A check, or one step of one, that only CI can prove is not run: the step says "can
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared
 in Symphony (`Phases.ci_only_checks/0`), short, and shown in the Director's Settings › Phases with the
 CI fix list: `dialyzer` (its full run), `protected-paths-check` and `pr-description-check` (they read the
-pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), and the Mac checks' QA signing
+pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), the `ui-adapters-ci` gate (it sums up the UI
+adapters' conformance jobs), and the Mac checks' QA signing
 identity and update tests (they change the machine they run on). A check that only adds up the
 results of other jobs, as backend-ci's "Summarize gate results" does, is not run either: Symphony reads
 the workspace's workflow files (`.github/workflows`), and a job that `needs` other jobs and whose

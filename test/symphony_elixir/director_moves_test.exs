@@ -9,7 +9,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.Inbox.{FromRecord, Item}
   alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
-  alias SymphonyElixir.PhaseSteps.WindowTests
+  alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.PrWatch.Competitors
   alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TokenBudget}
@@ -893,11 +893,11 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert :ok = DirectorMoves.project_answer("repo-director", "pr", "q-none", "comment-1")
     end
 
-    test "any answer to the Window tests step's question ends its pause and writes no other, so the run resumes without an Unblock (TP-1569)",
+    test "any answer to the End-to-end tests step's question ends its pause and writes no other, so the run resumes without an Unblock (TP-1569)",
          %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       ticket = {:ticket, "repo-director", "pr"}
-      request = WindowTests.question(%{identifier: "MOT-40"}, :desktop, "the host refused the scroll test")
+      request = EndToEndTests.question(%{identifier: "MOT-40"}, "the host refused the App end-to-end suite")
 
       answers = [
         {"Send it back to the code", "Send it back to the code", :words},
@@ -906,7 +906,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       ]
 
       for {answer, option, resume} <- answers do
-        {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "window_tests", asked_in: "In Progress")
+        {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "e2e_tests", asked_in: "In Progress")
         assert Pauses.paused?(ticket)
         refute Questions.held_question?(question)
         assert Questions.held(ticket) == nil

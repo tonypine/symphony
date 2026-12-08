@@ -57,7 +57,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
     assert steps =~ "5. `build` Build · machine · times out after 15 min · on failure returns to `code`\n   - the manifest's `generated` checks"
     assert steps =~ "6. `tests_last_failures` Tests that failed last · machine · times out after 30 min · on failure returns to `code`\n   - the manifest's test runners, last_failures tier"
     assert steps =~ "9. `tests_wider` Wider tests · machine · times out after 60 min · on failure returns to `code`\n   - the manifest's test runners, wider tier"
-    assert steps =~ "10. `window_tests` Window tests · machine · times out after 120 min · on failure returns to `code`\n"
+    assert steps =~ "10. `e2e_tests` End-to-end tests · machine · times out after 120 min · on failure returns to `code`\n"
     assert steps =~ "11. `plan_checks` The plan's checks are proved · machine · times out after 1 min · on failure returns to `code`\n"
     assert steps =~ "12. `handoff` Hand off: push and open the pull request · delegated\n"
     assert prompt =~ "Symphony runtime context:"

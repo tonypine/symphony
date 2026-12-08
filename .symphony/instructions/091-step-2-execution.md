@@ -18,7 +18,7 @@ In this repository, a Director state fixture (a directory under `macos/Tests/Fix
 {% if run.step_runner %}5.  Leave the build and the full passes to the step list.
     - This run follows a step list: once you end the `code` step, Symphony runs the build and the checks itself, with your session closed. A step that fails brings the run back to `code` with its output: fix what it names and end the step again.
     - Do not run the build or the Swift build yourself, and never Dialyzer: write the code, commit it, record what you changed, and end the turn. How the format and static checks run is under `Checks`, and tests under `Tests`.
-    - A run never pushes a test it has not seen pass: a test that drives an app's window runs in the QA VM in the `window_tests` step (declare a new one in `macos/Tests/window-tests.json`), and when no step can run a test you wrote, stop and say so with the question tool instead of pushing it.
+    - A run never pushes a test it has not seen pass: an end-to-end test runs in the `e2e_tests` step, which runs the whole end-to-end suite of each product the change touches (the product's `e2e` in `.symphony/manifest.yml`: add a new test to that suite, never a suite of its own), and when no step can run a test you wrote, stop and say so with the question tool instead of pushing it.
     - Execute every ticket-provided `Validation`/`Test Plan`/`Testing` requirement that is not a check the step list runs (a preview to read, a fixture to render); treat unmet items as incomplete work.
     - You may make temporary local proof edits to validate assumptions; revert every one before you commit, and record them in a `note` with `ticket_record`.
 {% else %}5.  Run the validation required for the scope.

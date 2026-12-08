@@ -22,14 +22,14 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   - the modules a red coverage report names below 100% (its `Coverage` failure annotations):
     `mix cover.changed --file <lib file>` for each;
   - else each failed step the step knows how to run outside GitHub (`@step_commands`, the shell
-    line from the workspace's root), or, for a test that drives an app's window, the test of the
-    window tests manifest (`SymphonyElixir.PhaseSteps.WindowTests`) it is, run as the macOS host's
-    desktop jobs (`WindowTests.run_entries/4`), never on Symphony's host;
-  - anything else is a check the step has no way to run.
+    line from the workspace's root);
+  - anything else is a check the step has no way to run, a test that drives an app's window
+    included: those run in the End-to-end tests step (`SymphonyElixir.PhaseSteps.EndToEndTests`),
+    as their product's whole suite.
 
-  It runs the shell lines first, in the workspace through the step's runner, then the window
-  tests. A command that fails ends the step failed, back to the fix step, with the output. A step
-  with nothing failing and a check it has no way to run, or a window test it could not run, asks
+  It runs the shell lines in the workspace through the step's runner. A command that fails ends the
+  step failed, back to the fix step, with the output. A step with nothing failing and a check it
+  has no way to run asks
   (`{:ask, output, question}`): it pauses on a Question in the Director's Inbox, so the run stops
   before Hand off and nothing is pushed. Only the declared checks are left to CI without one.
 
@@ -41,7 +41,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.GitHub.CiLog
   alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.WindowTests
 
   @why_chars 600
 
@@ -79,13 +78,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     {"macos checks", "Build the gallery"} => "cd macos && make build-gallery && build/SymphonyGallery --check"
   }
 
-  # The failed steps that drive an app's window: the script of the window tests manifest each runs.
-  @window_steps %{
-    {"macos checks", "Test the QA appearance library"} => "macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift",
-    {"macos checks", "Test the QA driver's scrolling"} => "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
-    {"macos checks", "Test the QA driver's key shortcuts"} => "macos/UITests/SymphonyWindowTests/QaKeyTests.swift"
-  }
-
   @typedoc "One thing the step does for a failed check."
   @type item ::
           {:ci_only, String.t(), String.t()}
@@ -93,7 +85,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
           | {:tests, [String.t()]}
           | {:coverage, [String.t()]}
           | {:shell, String.t()}
-          | {:window, String.t()}
           | {:unknown, String.t()}
 
   @typedoc "A failed check: its `name` and any other fields, such as its `job_id`."
@@ -235,7 +226,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     cond do
       named != [] -> plan_tests(name, named, changes)
       coverage != [] -> [{:coverage, coverage}]
-      true -> plan_steps(name, List.wrap(job[:failed_steps]), changes)
+      true -> plan_steps(name, List.wrap(job[:failed_steps]))
     end
   end
 
@@ -250,35 +241,24 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   defp test_files(text), do: @test_file |> Regex.scan(text) |> List.flatten() |> Enum.uniq()
 
-  defp plan_steps(name, [], _changes), do: [{:unknown, "GitHub names no failed step of #{name}"}]
+  defp plan_steps(name, []), do: [{:unknown, "GitHub names no failed step of #{name}"}]
 
-  defp plan_steps(name, steps, changes) do
+  defp plan_steps(name, steps) do
     key = current(normalize(name))
-    declared = manifest_scripts(changes)
 
     Enum.map(steps, fn step ->
-      script = Map.get(@window_steps, {key, step})
-
       cond do
         entry = ci_only(name, step) -> {:ci_only, "#{name} › #{step}", entry.why}
         command = Map.get(@step_commands, {key, step}) -> {:shell, command}
-        script && script in declared -> {:window, script}
-        script -> {:unknown, "the window tests manifest declares no #{script}, which the step #{step} of #{name} runs"}
         true -> {:unknown, "Symphony has no way to run the step #{step} of #{name} outside GitHub"}
       end
     end)
   end
 
-  # A plain list: Dialyzer reads a MapSet built in one clause and empty in the other as a
-  # mismatch of its opaque type.
-  defp manifest_scripts(%{window_tests: {:ok, entries}}), do: Enum.map(entries, & &1.script)
-  defp manifest_scripts(_changes), do: []
-
   @doc """
   Runs the step for `context` (a step runner context with `changes`, `ci_failure` and `pr_url`)
   within `timeout_ms`, running shell lines through `shell` (see the moduledoc).
-  `context.failed_check_opts` overrides `:read` (`repo, target, opts -> CiLog.read/3`'s result)
-  and `:window_tests` (`WindowTests.run_entries/4`).
+  `context.failed_check_opts` overrides `:read` (`repo, target, opts -> CiLog.read/3`'s result).
   """
   @spec run(map(), pos_integer(), shell()) :: result()
   def run(context, timeout_ms, shell) do
@@ -294,13 +274,10 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     items = Enum.flat_map(planned, &elem(&1, 1))
     header = header(context, planned)
 
-    with {:done, output} <- run_shells(commands(items), shell, deadline, header),
-         {:done, output} <- run_windows(context, items, deadline, output) do
-      finish(context, checks, items, output)
-    else
+    case run_shells(commands(items), shell, deadline, header) do
+      {:done, output} -> finish(context, checks, items, output)
       {:failed, output} -> {:ok, {output, 1}}
       {:timeout, output} -> {:timeout, output}
-      {:ask, output, question} -> {:ask, output, question}
     end
   end
 
@@ -340,7 +317,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   defp item_text({:tests, files}), do: "its failed test files, #{Enum.join(files, ", ")}"
   defp item_text({:coverage, files}), do: "the modules below 100% coverage, in #{Enum.join(files, ", ")}"
   defp item_text({:shell, command}), do: "its failed step, `#{command}`"
-  defp item_text({:window, script}), do: "its failed window test, #{script}, as a desktop job"
   defp item_text({:unknown, why}), do: "no way to run it: #{why}"
 
   # One `mix test` of every failed test file, one `mix cover.changed` of every module below 100%,
@@ -371,28 +347,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
       {:ok, {text, status}} -> {:failed, output <> line_ended(text) <> "(exit status #{status})\n"}
       {:timeout, text} -> {:timeout, output <> line_ended(text)}
       {:error, reason} -> {:failed, output <> "(could not run: #{inspect(reason)})\n"}
-    end
-  end
-
-  # The window tests the failed steps are, as the workspace's manifest declares them, as desktop jobs:
-  # those off there end it could not run, naming them.
-  defp run_windows(context, items, deadline, output) do
-    case for({:window, script} <- items, uniq: true, do: script) do
-      [] ->
-        {:done, output}
-
-      scripts ->
-        {:ok, entries} = context.changes.window_tests
-        {off, on} = entries |> Enum.filter(&(&1.script in scripts)) |> Enum.split_with(&is_binary(&1.off))
-
-        run_entries = Keyword.get(Map.get(context, :failed_check_opts, []), :window_tests, &WindowTests.run_entries/4)
-
-        case run_entries.(context, on, off, remaining(deadline)) do
-          {:ok, {text, 0}} -> {:done, output <> line_ended(text)}
-          {:ok, {text, _status}} -> {:failed, output <> line_ended(text)}
-          {:timeout, text} -> {:timeout, output <> line_ended(text)}
-          {:ask, text, question} -> {:ask, output <> text, question}
-        end
     end
   end
 

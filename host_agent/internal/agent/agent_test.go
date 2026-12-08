@@ -419,3 +419,24 @@ func TestAHostWithoutASandboxDriverReportsNoSlots(t *testing.T) {
 		t.Fatalf("capacity %+v", last.Capacity)
 	}
 }
+
+// offeringSandboxes are sandboxes that offer a run more than their kind.
+type offeringSandboxes struct{ *sandboxes }
+
+func (offeringSandboxes) Capabilities() map[string]string { return map[string]string{"node": "24"} }
+
+// A host reports what its sandboxes offer, which places the runs that require it.
+func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
+	a, _ := setup(t, fake, &docker{})
+	a.HostKind = "linux"
+	a.Sandboxes = offeringSandboxes{&sandboxes{}}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	last := fake.reports[len(fake.reports)-1]
+	if last.Capacity == nil || last.Capacity.Capabilities["node"] != "24" {
+		t.Fatalf("capacity %+v", last.Capacity)
+	}
+}

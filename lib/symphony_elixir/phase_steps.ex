@@ -11,7 +11,7 @@ defmodule SymphonyElixir.PhaseSteps do
   `last_failures` tier with the context's `last_failures`). A finding or a failing test fails it.
   It is `skipped` when nothing of its box applies, and `skipped` as `empty: ...` when the manifest
   leaves its box empty, never passed; with no manifest at all it is `skipped` saying so. The
-  central list's own steps (`findings`, `plan_checks`, `window_tests`, `failed_check`) run the
+  central list's own steps (`findings`, `plan_checks`, `e2e_tests`, `failed_check`) run the
   commands of Symphony's own below.
 
   A machine step runs each of its commands (whose `when` is `always`), in order, in the ticket's workspace
@@ -33,8 +33,8 @@ defmodule SymphonyElixir.PhaseSteps do
     (`SymphonyElixir.Questions.ask/3`) carrying the output's last lines and the ways forward: go on
     past the step, run it again, or the person's own words. The Question pauses the ticket, and its
     answer is what lets it run again;
-  - a step of the central list with nothing of its box to run, as above, or a Window tests step
-    with no window test to run, is `skipped`, with the reason;
+  - a step of the central list with nothing of its box to run, as above, or an End-to-end tests
+    step with no suite to run, is `skipped`, with the reason;
   - a step whose last run of the same commands passed on the head the workspace holds now, with
     nothing uncommitted then and now (`changes/1`'s `head` and `clean`), is `skipped` naming that
     pass: a run restarted on the same head goes on past it. A pass records the head it ran on
@@ -42,9 +42,9 @@ defmodule SymphonyElixir.PhaseSteps do
     commands run it again, and a step of Symphony's own commands below always runs;
   - a step that ends `failed` says why on its `step.completed` (`reason`, `failure_reason/1`): the
     command that ended it, how it ended and the last line it printed. A command of Symphony's own
-    may say more: the Window tests step's `step.completed`, failed or paused, names the tests that
+    may say more: the End-to-end tests step's `step.completed`, failed, names the suites that
     failed in its `reason` and keeps them, with what each printed, in `failures`
-    (`SymphonyElixir.PhaseSteps.WindowTests.details/1`);
+    (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`);
   - a Question a step paused on is the step's, never one the Director's Unblock answers
     (`SymphonyElixir.Questions.held_question?/1`), even when an option shares a label with one: any
     answer ends its pause and resumes the step as `machine_resume/1` says.
@@ -55,8 +55,10 @@ defmodule SymphonyElixir.PhaseSteps do
   any code is written. A step that runs only that holds on to the run's slot. The failed-check
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
   runs again what failed on GitHub, read from the check's own result, running its shell lines
-  through the step's runner and its window tests as the host's desktop jobs; a run sent for no failed check skips
-  it. A walk may bring
+  through the step's runner; a run sent for no failed check skips it. The End-to-end tests command
+  (`Phases.e2e_tests_command/0`, `SymphonyElixir.PhaseSteps.EndToEndTests`) runs the end-to-end
+  suites of the products the change touches, those that need the desktop as the host's desktop
+  jobs and the others through the step's runner. A walk may bring
   commands of its own the same way (`builtins` in the context): the QA pass's
   (`Phases.qa_commands/0`, `SymphonyElixir.QaAgent.Steps`) run with the QA host the pass holds, one
   step at a time (`run_machine_step/3`).
@@ -93,7 +95,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
+  alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, Transcript}
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, Workspace}
   alias SymphonyElixir.StepList.Step, as: ListStep
 
@@ -112,19 +114,18 @@ defmodule SymphonyElixir.PhaseSteps do
   @run_again "Run it again"
   @answer_max_bytes 64 * 1024
   # The changed-files script's lines that are not a changed file.
-  @listing_statuses ["T", "W", "Y", "H", "C"]
+  @listing_statuses ["T", "Y", "H", "C"]
   @no_manifest "the run has no repository manifest (.symphony/manifest.yml) to take the step's commands from"
   # The steps of the central list that run a command of Symphony's own, by id.
   @own_commands %{
     "findings" => Phases.findings_command(),
     "plan_checks" => Phases.checks_command(),
-    "window_tests" => Phases.window_tests_command(),
+    "e2e_tests" => Phases.e2e_tests_command(),
     "failed_check" => Phases.failed_check_command()
   }
   @back_to_code "Send it back to the code"
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
-  # then `T\t<path>` for each test file the workspace tracks, and `W\t<manifest>` with the window
-  # tests' manifest on one line when the workspace has one (JSON holds no raw newline in a string),
+  # then `T\t<path>` for each test file the workspace tracks,
   # `Y\t<base64>` with each of its GitHub workflow files, which the failed-check step reads,
   # `H\t<sha>` with the head commit and `C\tclean` when nothing is uncommitted (`git status`).
   @changes_script """
@@ -132,7 +133,6 @@ defmodule SymphonyElixir.PhaseSteps do
   if [ -n "$base" ]; then git diff --name-status --no-renames "$base" 2>/dev/null; fi
   git ls-files --others --exclude-standard 2>/dev/null | sed 's/^/A\t/'
   git ls-files 'test/*_test.exs' 2>/dev/null | sed 's/^/T\t/'
-  if [ -f "$SYMPHONY_WINDOW_TESTS" ]; then printf 'W\t'; tr '\r\n\t' '   ' < "$SYMPHONY_WINDOW_TESTS"; printf '\n'; fi
   for f in .github/workflows/*.yml .github/workflows/*.yaml; do
     if [ -f "$f" ]; then printf 'Y\t'; base64 < "$f" | tr -d '\r\n'; printf '\n'; fi
   done
@@ -142,8 +142,7 @@ defmodule SymphonyElixir.PhaseSteps do
   """
 
   @typedoc """
-  The files a workspace changed against its base branch, and its tracked test files; with the window
-  tests its manifest declares (`window_tests`, `SymphonyElixir.PhaseSteps.WindowTests`) when it has one,
+  The files a workspace changed against its base branch, and its tracked test files; with
   its GitHub workflow files as YAML reads them (`workflows`) when it has any, its head commit
   (`head`) when git reads one and `clean: true` when nothing is uncommitted.
   """
@@ -153,7 +152,6 @@ defmodule SymphonyElixir.PhaseSteps do
           required(:tests) => [String.t()],
           optional(:head) => String.t(),
           optional(:clean) => boolean(),
-          optional(:window_tests) => WindowTests.manifest(),
           optional(:workflows) => [map()]
         }
 
@@ -193,7 +191,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:on_step) => (notice() -> term()),
           optional(:transcript_lines) => [Transcript.line()],
           optional(:builtins) => %{String.t() => (map() -> runner_result())},
-          optional(:window_tests) => (map(), pos_integer() -> WindowTests.run_result()),
+          optional(:e2e_tests) => (map(), pos_integer(), EndToEndTests.shell() -> EndToEndTests.run_result()),
           optional(:answer_dir) => Path.t() | nil,
           optional(:ci_failure) => map() | nil,
           optional(:pr_conflict) => map() | nil,
@@ -271,13 +269,12 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The changed files of `context`'s workspace: what changed against the merge-base with
   `origin/<base_branch>` (else `HEAD`), committed or not, and the files nobody tracks yet, with the
-  test files the workspace tracks, the window tests its manifest declares
-  (`WindowTests.manifest_path/0`) and its GitHub workflow files (`.github/workflows`), each as YAML
+  test files the workspace tracks and its GitHub workflow files (`.github/workflows`), each as YAML
   reads it; one YAML can't read is left out. A workspace git can't read changed nothing.
   """
   @spec changes(changes_context()) :: changes()
   def changes(context) do
-    env = %{"SYMPHONY_BASE_BRANCH" => Map.get(context, :base_branch) || "main", "SYMPHONY_WINDOW_TESTS" => WindowTests.manifest_path()}
+    env = %{"SYMPHONY_BASE_BRANCH" => Map.get(context, :base_branch) || "main"}
 
     case runner(context).(@changes_script, env, 60_000) do
       {:ok, {output, 0}} ->
@@ -295,19 +292,12 @@ defmodule SymphonyElixir.PhaseSteps do
     existing = for {status, path} <- lines, status not in ["D" | @listing_statuses], uniq: true, do: path
     changes = %{changed: changed, existing: existing, tests: for({"T", path} <- lines, do: path)}
 
-    changes |> put_window_tests(lines) |> put_workflows(lines) |> put_head(lines)
+    changes |> put_workflows(lines) |> put_head(lines)
   end
 
   defp put_head(changes, lines) do
     case for({"H", head} <- lines, do: head) do
       [head | _rest] -> Map.merge(changes, %{head: head, clean: {"C", "clean"} in lines})
-      [] -> changes
-    end
-  end
-
-  defp put_window_tests(changes, lines) do
-    case for({"W", manifest} <- lines, do: manifest) do
-      [manifest | _rest] -> Map.put(changes, :window_tests, WindowTests.parse(manifest))
       [] -> changes
     end
   end
@@ -517,7 +507,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp skip_reason(step, context) do
     cond do
       reason = manifest_skip_reason(step, context) -> reason
-      commands(step, context) == [Phases.window_tests_command()] -> WindowTests.skip_reason(context.changes)
+      commands(step, context) == [Phases.e2e_tests_command()] -> EndToEndTests.skip_reason(context)
       true -> nil
     end
   end
@@ -625,8 +615,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # step keeps (`@output_max_bytes`) still starts at the `$ ` line of the command that failed.
   defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> tail(@output_max_bytes - @kept_for_the_rest)
 
-  # A command of Symphony's own may say more of how it ended than its output (the Window tests
-  # step's failing tests, `WindowTests.details/1`): fields its `step.completed` carries.
+  # A command of Symphony's own may say more of how it ended than its output (the End-to-end tests
+  # step's failing suites, `EndToEndTests.details/1`): fields its `step.completed` carries.
   defp details({:ok, done, %{} = details}), do: {{:ok, done}, details}
   defp details(result), do: {result, %{}}
 
@@ -634,7 +624,7 @@ defmodule SymphonyElixir.PhaseSteps do
     cond do
       command == Phases.findings_command() -> read_findings(context)
       command == Phases.checks_command() -> read_checks(context)
-      command == Phases.window_tests_command() -> Map.get(context, :window_tests, &WindowTests.run/2).(context, timeout_ms)
+      command == Phases.e2e_tests_command() -> Map.get(context, :e2e_tests, &EndToEndTests.run/3).(context, timeout_ms, &runner(context).(&1, env, &2))
       command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2))
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
@@ -755,7 +745,7 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   # A failed step's `step.completed`: where it returns to and why, from its output, or as the command
-  # said it (`details`, which may carry more, such as the Window tests step's failing tests).
+  # said it (`details`, which may carry more, such as the End-to-end tests step's failing suites).
   defp failed_payload(timed, context, step, output, details) do
     timed |> Map.merge(failed_to(context, step)) |> Map.put(:reason, failure_reason(output)) |> Map.merge(details)
   end
@@ -1222,8 +1212,8 @@ defmodule SymphonyElixir.PhaseSteps do
   What the answer to a machine step's Question says to do. On a no-result Question (`question/3`):
   go on past the step (`:go_on`), run it again (`:again`), or, in the person's own words, hand them
   to the agent step it returns to on failure (`:words`). The failed-check step's Question
-  (`FailedCheck.question/3`) takes the same three. The Window tests step's "could not run"
-  Question (`WindowTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
+  (`FailedCheck.question/3`) takes the same three. The End-to-end tests step's "could not run"
+  Question (`EndToEndTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
   (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
   options, so the runner, which holds no Question, passes those alone.
   """

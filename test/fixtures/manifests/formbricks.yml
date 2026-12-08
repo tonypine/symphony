@@ -1,6 +1,11 @@
-# Draft manifest for Formbricks (upstream formbricks/formbricks at 03865b2), schema v5. Written by hand
+# Draft manifest for Formbricks (upstream formbricks/formbricks at 03865b2), schema v6. Written by hand
 # for the remote-runs acceptance; pending Tony's review before it goes into the fork.
-# - Linux only. Playwright end-to-end tests are left out (QA is skipped for Formbricks).
+# - Linux only. The web app's Playwright suite is its end-to-end suite (products[].e2e), run whole
+#   from the root config when a change touches apps/web; the app it drives runs as CI's e2e job runs
+#   it (products[].app): .env from the example, migrations, `pnpm start` with NODE_ENV=test, ready
+#   on /health, with the compose services.
+# - The markup names its test ids with data-testid (no testIdAttribute in playwright.config.ts), the
+#   default, so ui.target leaves test_id_attribute out.
 # - No secret: the unit tests mock the database, and `pnpm dev:setup` writes .env from .env.example
 #   with local defaults (DATABASE_URL on localhost, generated keys), which prisma generate reads.
 # - Prisma generate has no step of its own: @formbricks/database#build runs it, and every task that
@@ -8,7 +13,7 @@
 # - Package tests run per workspace with {module_dir}; the web app and the root scripts have runners
 #   of their own.
 # - Open: CODING_STANDARDS.md asks for `pnpm test` before a PR; left to CI, not a wider run.
-version: 5
+version: 6
 status: mapped
 facts_hash: a03211769a2e189f
 
@@ -20,6 +25,30 @@ products:
     build: apps/web/Dockerfile
     port: 3000
     source: "apps/web/Dockerfile"
+    app:
+      prepare:
+        - run: pnpm dev:setup
+          source: ".github/workflows/e2e.yml (pnpm dev:setup)"
+        - run: pnpm build --filter=@formbricks/web...
+          source: ".github/workflows/e2e.yml Build App"
+        - run: pnpm --filter=@formbricks/database db:migrate:ci
+          source: ".github/workflows/e2e.yml Apply Prisma Migrations"
+      start:
+        run: pnpm start --filter=@formbricks/web
+        env:
+          NODE_ENV: test
+        source: ".github/workflows/e2e.yml Run App"
+      foreground: true
+      ready: "http://localhost:3000/health"
+      services: [postgres, valkey, authzed/spicedb, mailhog, rustfs/rustfs]
+    ui:
+      adapter: web-playwright
+      target:
+        base_url: "http://localhost:3000"
+    e2e:
+      tool: playwright
+      run: pnpm -w run test:e2e
+      source: ".github/workflows/e2e.yml Run E2E Tests (pnpm test:e2e, playwright.config.ts testDir apps/web/playwright)"
   - name: "@formbricks/survey-ui"
     kind: library
     path: packages/survey-ui
@@ -263,7 +292,7 @@ ci:
     source: ".github/workflows/pr.yml coderabbit-config-validation"
   - name: "Run E2E Tests"
     trigger: "always"
-    boxes: [app, unmapped]
+    boxes: [e2e]
     source: ".github/workflows/pr.yml e2e-test"
   - name: "Validate AuthZed Schema"
     trigger: "always"
@@ -343,9 +372,6 @@ ci:
     source: ".github/workflows/translation-check.yml validate-translations"
 
 unmapped:
-  - what: Playwright end-to-end tests (apps/web/playwright, playwright test)
-    source: ".github/workflows/e2e.yml build"
-    reason: "Need the whole app and its services running; QA is skipped for Formbricks."
   - what: deployment checks (apps/deployment-check/checks/*.spec.ts, playwright test)
     source: "apps/deployment-check/package.json scripts.check"
     reason: Playwright checks of a deployed instance, not of a change.

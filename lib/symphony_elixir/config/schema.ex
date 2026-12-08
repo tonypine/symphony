@@ -2180,7 +2180,7 @@ defmodule SymphonyElixir.Config.Schema do
     @kinds RunKind.phase_kinds()
     @kind_names Map.new(@kinds, &{Atom.to_string(&1), &1})
     @findings_command "symphony:findings"
-    @window_tests_command "symphony:window_tests"
+    @e2e_tests_command "symphony:e2e_tests"
     @checks_command "symphony:checks"
     @failed_check_command "symphony:failed_check"
     # The checks the CI Fix run's failed-check step can't run outside GitHub (TP-1555): a check, or
@@ -2191,6 +2191,7 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "protected-paths-check", step: nil, why: "it reads the pull request's author and reviews on GitHub"},
       %{check: "pr-description-check", step: nil, why: "it reads the pull request's description on GitHub"},
       %{check: "macos-ci", step: nil, why: "it only sums up the Mac checks, which the step runs itself"},
+      %{check: "ui-adapters-ci", step: nil, why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"},
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
@@ -2646,11 +2647,11 @@ defmodule SymphonyElixir.Config.Schema do
     def findings_command, do: @findings_command
 
     @doc """
-    The machine step command Symphony runs itself for the Window tests step: it runs the window
-    tests the change selects in the QA VM (`SymphonyElixir.PhaseSteps.WindowTests`).
+    The machine step command Symphony runs itself for the End-to-end tests step: it runs the whole
+    end-to-end suite of each product the change touches (`SymphonyElixir.PhaseSteps.EndToEndTests`).
     """
-    @spec window_tests_command() :: String.t()
-    def window_tests_command, do: @window_tests_command
+    @spec e2e_tests_command() :: String.t()
+    def e2e_tests_command, do: @e2e_tests_command
 
     @doc """
     The machine step command Symphony runs itself for the step that guards the handoff of a ticket

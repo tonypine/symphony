@@ -10,8 +10,8 @@ defmodule SymphonyElixir.StepList do
   files (`fast_checks`: the `format` and `lint` entries whose `cost` is `fast`), then the end gate:
   the `types` box with the slow `format` and `lint` entries (`types`), the build
   (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
-  `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the window tests
-  of a repository whose manifest declares a desktop app (`window_tests`, `desktop_app?/1`), the
+  `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the end-to-end
+  suites of a repository whose manifest's products declare one (`e2e_tests`, `e2e_products/1`), the
   plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
   to `code` on failure. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
@@ -25,10 +25,10 @@ defmodule SymphonyElixir.StepList do
   """
 
   alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
-  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.StepList.Step
 
-  @desktop_platforms ~w(macos windows linux)
+  @manifest_path ".symphony/manifest.yml"
   @static_checks %{
     fast: [format: "fast", lint: "fast"],
     types: [types: nil, format: "slow", lint: "slow"],
@@ -53,23 +53,31 @@ defmodule SymphonyElixir.StepList do
 
   @doc """
   The steps a run of `kind` follows for a repository with `manifest`, in order (see the
-  moduledoc). The Window tests step is in the list only when the manifest declares a desktop app.
+  moduledoc). The End-to-end tests step is in the list only when a product of the manifest declares
+  an end-to-end suite.
   """
   @spec steps(RunKind.t(), RepoManifest.t()) :: [Step.t()]
   def steps(:implementation, %RepoManifest{} = manifest), do: [prepare() | coding_steps(manifest, "code")]
   def steps(kind, %RepoManifest{} = manifest) when kind in [:rework, :review_feedback], do: [findings() | coding_steps(manifest, "code")]
   def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
 
+  @doc "The products of `manifest` that declare an end-to-end suite (`e2e`), whose suites the End-to-end tests step runs."
+  @spec e2e_products(RepoManifest.t()) :: [Product.t()]
+  def e2e_products(%RepoManifest{products: products}), do: Enum.filter(products, &match?(%Product{e2e: %Product.E2e{}}, &1))
+
   @doc """
-  Whether `manifest` declares a desktop app: a `frontend` product on a desktop platform
-  (`macos`, `windows`, `linux`), whose windows the Window tests step drives.
+  The products whose whole end-to-end suite a change to `files` (relative to the workspace) runs:
+  those with a suite whose path a file is under (a product at `.` holds every file), and every one
+  with a suite when the manifest itself changed.
   """
-  @spec desktop_app?(RepoManifest.t()) :: boolean()
-  def desktop_app?(%RepoManifest{raw: raw}) do
-    raw
-    |> Map.get("products", [])
-    |> Enum.any?(&(is_map(&1) and &1["kind"] == "frontend" and &1["platform"] in @desktop_platforms))
+  @spec e2e_products(RepoManifest.t(), [String.t()]) :: [Product.t()]
+  def e2e_products(%RepoManifest{} = manifest, files) do
+    products = e2e_products(manifest)
+    if @manifest_path in files, do: products, else: Enum.filter(products, fn product -> Enum.any?(files, &under?(&1, product.path)) end)
   end
+
+  defp under?(_file, "."), do: true
+  defp under?(file, path), do: file == path or String.starts_with?(file, String.trim_trailing(path, "/") <> "/")
 
   @doc """
   The static checks of the manifest a step runs (`SymphonyElixir.StaticChecks`): each box with the
@@ -163,7 +171,7 @@ defmodule SymphonyElixir.StepList do
 
   defp coding_steps(manifest, agent_step) do
     [code_step(agent_step) | check_steps(agent_step)] ++
-      window_tests(manifest, agent_step) ++
+      e2e_tests(manifest, agent_step) ++
       [plan_checks(agent_step), handoff("Hand off: push and open the pull request")]
   end
 
@@ -171,7 +179,7 @@ defmodule SymphonyElixir.StepList do
     [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | check_steps("fix")] ++
       [
         %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
-        | window_tests(manifest, "fix")
+        | e2e_tests(manifest, "fix")
       ] ++ [handoff("Hand off: push the fix")]
   end
 
@@ -196,11 +204,11 @@ defmodule SymphonyElixir.StepList do
     |> Enum.map(&Map.put(&1, :on_fail, agent_step))
   end
 
-  # The wait for the QA VM, while a QA pass holds it, is part of the step's time.
-  defp window_tests(manifest, agent_step) do
-    if desktop_app?(manifest),
-      do: [%Step{id: "window_tests", title: "Window tests", mode: "machine", timeout_ms: 7_200_000, on_fail: agent_step}],
-      else: []
+  # A suite on the host's desktop waits for the desktop lock while a QA pass holds it, within the step's time.
+  defp e2e_tests(manifest, agent_step) do
+    if e2e_products(manifest) == [],
+      do: [],
+      else: [%Step{id: "e2e_tests", title: "End-to-end tests", mode: "machine", timeout_ms: 7_200_000, on_fail: agent_step}]
   end
 
   # The guard reads the ticket's events and runs no shell: a ticket with no plan passes it at once.

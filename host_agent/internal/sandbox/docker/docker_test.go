@@ -20,6 +20,9 @@ import (
 // fakeDocker is a `docker` on PATH that keeps every command line in $FAKE_DOCKER_STATE/argv and
 // holds containers and networks as JSON files there. `exec -d` keeps the values of the variables
 // it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
+// A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
+// started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
+// script), and the kill of its session is only recorded.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -42,11 +45,21 @@ case "$1" in
 create)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  [ -n "$name" ] || { echo adapter-box; exit 0; }
   echo created > "$state/container-$name"; exit 0 ;;
+cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start) echo running > "$state/container-$last"; exit 0 ;;
 rm) rm -f "$state/container-$last"; exit 0 ;;
 exec)
   case "$*" in
+  *" setsid "*)
+    # The adapter's script runs here in an environment like a container's, with a secret in it;
+    # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.
+    while [ "$1" != "setsid" ]; do shift; done
+    [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
+    exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+      sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
+  *" kill "*) exit 0 ;;
   *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
   *" -d "*)
     previous=""
@@ -108,6 +121,7 @@ func setup(t *testing.T) fixture {
 	driver := New(proxy)
 	driver.ControlRoot = control
 	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
+	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")
@@ -186,6 +200,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
 		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
 		"--mount type=bind,src=" + filepath.Join(f.driver.CacheRoot, "abc123") + ",dst=/cache/abc123 ",
+		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
 	} {

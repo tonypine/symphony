@@ -42,7 +42,7 @@ defmodule SymphonyElixir.RemoteRuns.LockfilesTest do
     assert "mix.lock" in Lockfiles.names()
   end
 
-  defp manifest(install), do: %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, install: install}]}
+  defp manifest(install), do: %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, install: install}]}
 
   defp sha256(content), do: :sha256 |> :crypto.hash(content) |> Base.encode16(case: :lower)
 

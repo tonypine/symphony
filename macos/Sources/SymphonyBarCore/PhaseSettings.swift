@@ -407,9 +407,9 @@ public struct PhaseSteps: Equatable {
 public enum PhaseDefaults {
     public static func steps(for kind: PhaseKind) -> [PhaseStep] { [] }
 
-    /// The machine step command Symphony runs itself for the Window tests step: the window tests the change selects, in
-    /// the QA VM (`Config.Schema.Phases.window_tests_command/0`).
-    public static let windowTestsCommand = "symphony:window_tests"
+    /// The machine step command Symphony runs itself for the End-to-end tests step: the end-to-end suite of each
+    /// product the change touches (`Config.Schema.Phases.e2e_tests_command/0`).
+    public static let e2eTestsCommand = "symphony:e2e_tests"
 
     /// The machine step command Symphony runs itself for the step that guards the handoff of a ticket with a plan: it
     /// fails while a check of the plan that a test or an attachment proves is open, and passes at once for a ticket with
@@ -427,6 +427,7 @@ public enum PhaseDefaults {
         CIOnlyCheck(check: "protected-paths-check", why: "it reads the pull request's author and reviews on GitHub"),
         CIOnlyCheck(check: "pr-description-check", why: "it reads the pull request's description on GitHub"),
         CIOnlyCheck(check: "macos-ci", why: "it only sums up the Mac checks, which the step runs itself"),
+        CIOnlyCheck(check: "ui-adapters-ci", why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"),
         CIOnlyCheck(check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"),
         CIOnlyCheck(
             check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"

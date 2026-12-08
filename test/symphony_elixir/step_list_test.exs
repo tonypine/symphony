@@ -21,11 +21,11 @@ defmodule SymphonyElixir.StepListTest do
 
   defp step!(steps, id), do: Enum.find(steps, &(&1.id == id)) || flunk("no step #{id}")
 
-  defp with_toolchain(fields), do: %RepoManifest{version: 5, toolchains: [struct!(Toolchain, Keyword.merge([host: :linux], fields))]}
+  defp with_toolchain(fields), do: %RepoManifest{version: 6, toolchains: [struct!(Toolchain, Keyword.merge([host: :linux], fields))]}
 
   test "an Implementation run of Symphony's manifest follows the central list, in order" do
     assert ids(StepList.steps(:implementation, symphony())) ==
-             ~w(prepare code fast_checks types build tests_last_failures tests_changed tests_related tests_wider window_tests plan_checks handoff)
+             ~w(prepare code fast_checks types build tests_last_failures tests_changed tests_related tests_wider e2e_tests plan_checks handoff)
   end
 
   test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check after the wider tests" do
@@ -62,19 +62,30 @@ defmodule SymphonyElixir.StepListTest do
     assert %Step{box: :tests, tier: :changed} = step!(steps, "tests_changed")
     assert %Step{box: :tests, tier: :related} = step!(steps, "tests_related")
     assert %Step{box: :wider, tier: :wider} = step!(steps, "tests_wider")
-    assert %Step{box: nil, tier: nil} = step!(steps, "window_tests")
+    assert %Step{box: nil, tier: nil, title: "End-to-end tests", timeout_ms: 7_200_000} = step!(steps, "e2e_tests")
     assert StepList.checks(step!(steps, "code")) == []
   end
 
-  test "Window tests are a step only for a manifest that declares a desktop app" do
-    assert "window_tests" in ids(StepList.steps(:implementation, symphony()))
-    assert StepList.desktop_app?(symphony())
+  test "End-to-end tests are a step only for a manifest with a product that declares a suite" do
+    assert "e2e_tests" in ids(StepList.steps(:implementation, symphony()))
+    assert [%{name: "Symphony.app", e2e: %{tool: "xcuitest", needs: [:desktop]}}] = StepList.e2e_products(symphony())
 
-    refute StepList.desktop_app?(formbricks())
+    without_suites = %{formbricks() | products: Enum.map(formbricks().products, &%{&1 | e2e: nil})}
+    assert StepList.e2e_products(without_suites) == []
 
     for kind <- StepList.kinds() do
-      refute "window_tests" in ids(StepList.steps(kind, formbricks())), "#{kind}"
+      assert "e2e_tests" in ids(StepList.steps(kind, formbricks())), "#{kind}"
+      refute "e2e_tests" in ids(StepList.steps(kind, without_suites)), "#{kind}"
     end
+  end
+
+  test "a change runs the suite of each product it touches, and every suite when the manifest changed" do
+    names = fn manifest, files -> manifest |> StepList.e2e_products(files) |> Enum.map(& &1.name) end
+
+    assert names.(symphony(), ["macos/Sources/SymphonyBar/AppDelegate.swift"]) == ["Symphony.app"]
+    assert names.(symphony(), ["lib/symphony_elixir/orchestrator.ex", "README.md"]) == []
+    assert names.(symphony(), [".symphony/manifest.yml"]) == ["Symphony.app"]
+    assert names.(formbricks(), ["apps/web/app/page.tsx"]) == ["@formbricks/web"]
   end
 
   test "a box the manifest leaves empty keeps its step, which is empty, never passed" do
@@ -89,7 +100,7 @@ defmodule SymphonyElixir.StepListTest do
     refute StepList.empty?(step!(steps, "code"), manifest)
     refute StepList.empty?(step!(steps, "plan_checks"), manifest)
 
-    no_toolchain = %RepoManifest{version: 5, toolchains: []}
+    no_toolchain = %RepoManifest{version: 6, toolchains: []}
     assert StepList.empty?(step!(steps, "fast_checks"), no_toolchain)
 
     assert StepList.empty_reason(step!(steps, "types"), manifest) == "the repository's manifest has no types or slow format or lint check"

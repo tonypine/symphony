@@ -1428,7 +1428,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       proofs = [%{number: 3, text: "Saved", proof: %{by: :test, test: "saves"}}]
 
       steps = [
-        machine("window_tests", "symphony:window_tests"),
+        machine("e2e_tests", "symphony:e2e_tests"),
         machine("pre_checks", "symphony:qa_pre_checks"),
         orchestrated("look", %{"answer" => %{"status" => "string"}}),
         machine("attach", "symphony:qa_attach"),
@@ -1437,7 +1437,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert {:ok, _result} = run(ctx, %{proofs: proofs}, [], steps)
       review_turn = List.last(turns())
-      assert review_turn.prompt =~ "- `window_tests` (window_tests): skipped"
+      assert review_turn.prompt =~ "- `e2e_tests` (e2e_tests): skipped"
       assert review_turn.prompt =~ "- `pre_checks` (pre_checks): passed"
 
       outputs = for %{payload: %{step_id: id}, artifacts: [artifact | _]} <- events("step.completed"), into: %{}, do: {id, artifact}

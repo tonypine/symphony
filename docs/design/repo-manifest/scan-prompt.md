@@ -74,7 +74,7 @@ send you findings: fix each, in the same session.
 3. **Services.** Every program the products need but the repository doesn't write, from compose
    files, CI `services`, test fixtures and deploy files: its `name` (from the schema's list),
    `version` and `port` as pinned, and `required_by`: each stage that needs it (`tests` with the
-   products whose tests connect to it, `qa` for the app running, `live` when deploy files show
+   products whose tests connect to it, `qa` for a product's app running, `live` when deploy files show
    it).
 4. **Toolchain: the workspace.** One toolchain for the whole repository.
    - `runtimes`, `install` (toolchain installs, the frozen lockfile install, generation the
@@ -118,13 +118,36 @@ send you findings: fix each, in the same session.
    - `before`: steps each run needs (migrate, seed), from CI or the test scripts. Services go
      under `services` with stage `tests`. `secrets`: values CI takes from its secrets.
    - `toolchain.wider` only when the repository says which changes call for a larger run.
-   - Tests that need the whole app running (Playwright, Cypress, Detox, emulator tests) go to
-     `unmapped` with "needs the app running: belongs to QA", and in `ci` as `box: app`.
+   - Tests that need the whole app running (Playwright, Cypress, XCUITest, Espresso, Maestro,
+     Detox) are never a test runner: they are the product's end-to-end suite (step 7), and in
+     `ci` as `box: e2e`. Others that need the app running and are no product's suite (contract
+     tests against a running server) go to `unmapped` with "needs the app running", and in `ci`
+     as `box: app`.
    - Resolve every `unclassified` entry: an `ignore` glob, a check or runner whose globs cover
      it, or `unmapped` with the reason.
-7. **QA.** `qa`: how the whole app comes up, from the repository's compose file or dev scripts:
-   `prepare` (env, migrations, seed), `start`, `foreground` when start doesn't return, `ready`,
-   and its `host` and `requires`. Leave it out when the repository gives no way to run the app.
+7. **Running and testing each product.** On the product it is about, each only when the
+   repository gives a way:
+   - `app`: how the product comes up, from the repository's compose file, dev scripts or its
+     end-to-end CI job: `prepare` (env, migrations, seed), `start`, `foreground` when start
+     doesn't return, `ready`, `services` it needs started, `needs` (other products whose app
+     must run first), its `host` and `requires`. `env` holds stand-ins and fixtures only, never a
+     secret's value; `secrets` names them.
+   - `ui`: how QA's tools drive it. `adapter` only when not the platform's default (web:
+     `web-playwright`, macOS: `macos-appium`, Android: `android-appium`); `target`: `base_url` for
+     web, `bundle_id` for macOS, `app_package` for Android. For a web product,
+     `target.test_id_attribute` is the attribute its markup gives test ids with: a
+     `testIdAttribute` set in a Playwright config wins; else the one of `data-testid`, `data-cy`,
+     `data-test`, `data-qa` the app's own markup uses most (Cypress projects use `data-cy`).
+     Leave it out when that is `data-testid`, the default. Never on macOS or Android, which read
+     `accessibilityIdentifier` and `resource-id`.
+   - `catalog`: where its components are seen one by one: a Storybook (`kind: storybook`), a
+     gallery app (`kind: gallery`, its `product`, `launch_args`) or a page (`kind: url`,
+     `url_template`).
+   - `e2e`: its one end-to-end suite, from its config and the CI job that runs it: `tool`
+     (`playwright`, `cypress`, `xcuitest`, `espresso`, `maestro`, else `other`), the `run` line
+     from the product's `path` that runs the whole suite, and `needs` (`desktop` for a suite that
+     drives a desktop app's windows, `emulator` for Android). One map: a product with two
+     suites names the one its pull requests are gated on, and the other goes to `unmapped`.
 8. **Actions.** Commands an agent runs on purpose, from the repository's scripts and docs:
    re-record screenshots, regenerate a client, create a migration. Each with one line on when
    to use it.
@@ -156,5 +179,5 @@ After the manifest, write `report.md` beside it, at most 40 lines:
 
 ## Schema
 
-The manifest, written in YAML, must validate against the JSON Schema in
+The manifest, written in YAML, is version 6 and must validate against the JSON Schema in
 `priv/manifest.schema.json` at the repository root.
