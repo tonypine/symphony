@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
-  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, RunnerLoss, RunToken}
 
   @repo_key "web"
   @issue_id "issue-1"
@@ -95,6 +95,25 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert RunnerLoss.after_host_report(host, host.last_report["runs"], later(3_600)) == :ok
     assert finished("run-1") == []
     assert %{run_id: "run-1"} = RunStore.get_run_spec("run-1")
+  end
+
+  test "a run.start the host's agent declines ends its run lost with the agent's reason; another host's run is left alone", %{host_id: host_id} do
+    run!("run-1", host_id)
+    other = host!()
+    run!("run-other", other)
+    {:ok, command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})
+    {:ok, other_command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-other"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host_id, command_id, "sandbox formbricks-SY-1: docker: pull access denied for run:abc")
+      assert {:ok, _command} = Control.decline(host_id, other_command_id, "not mine")
+    end)
+
+    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert error =~ ~r/^Host host-\d+ did not start run run-1: sandbox formbricks-SY-1: docker: pull access denied/
+    refute CommandStream.pending?(host_id, "run-1", "run.start")
+    assert finished("run-other") == []
+    assert %{run_id: "run-other"} = RunStore.get_run_spec("run-other")
   end
 
   test "a host that says nothing of its runs, a run of another host and a run whose dispatch is not recorded end nothing", %{host_id: host_id, host: host} do

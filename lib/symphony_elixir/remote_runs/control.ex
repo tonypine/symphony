@@ -30,6 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure.{CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
+  alias SymphonyElixir.RemoteRuns.RunnerLoss
 
   @typedoc "An answer as a run receives it."
   @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
@@ -135,8 +136,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc """
   Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
-  take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, and a
-  declined `vm.reconfigure` records the machine's settings change failed with it.
+  take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
+  declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/3`), and a declined
+  `vm.reconfigure` records the machine's settings change failed with it.
   """
   @spec decline(String.t(), integer(), String.t()) :: {:ok, CommandStream.command()} | {:error, :not_found}
   def decline(host_id, command_id, why) when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
@@ -165,6 +167,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
       nil -> :ok
     end
   end
+
+  defp record_declined(host_id, %{type: "run.start", run_id: run_id}, why), do: RunnerLoss.start_declined(host_id, run_id, why)
 
   defp record_declined(_host_id, command, why) do
     Logger.warning("The host declined command #{command.id} (#{command.type}): #{why}")

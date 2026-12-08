@@ -99,7 +99,7 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 	}
 	switch command.Type {
 	case commandRunStart:
-		return r.start(ctx, command)
+		return r.declineFailedStart(ctx, command.RunID, r.start(ctx, command))
 	case commandRunStop:
 		return r.onLatestRun(ctx, command, r.Sandboxes.Stop)
 	case commandRunRemove:
@@ -111,6 +111,18 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 	default:
 		return fmt.Errorf("unknown command type %q", command.Type)
 	}
+}
+
+// declineFailedStart declines a run.start the agent could not carry out, saying why (a spec it
+// cannot read, a secret it could not fetch, an image it could not pull, another runner still up in
+// the ticket's sandbox): Symphony ends the run with the reason rather than wait on it. One the
+// agent's own stop cut short (ctx ended) is refused, and comes again at its next start.
+func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	r.Log.Printf("run.start for run %s declined: %v", runID, err)
+	return commands.Decline(err.Error())
 }
 
 func (r *Runs) start(ctx context.Context, command commands.Command) error {
@@ -141,7 +153,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 			if err != nil {
 				return err
 			}
-			// Refused, it comes again at the agent's next start.
+			// Declined: Symphony ends the run, and the ticket's next run comes once this runner ended.
 			if state == sandbox.StateRunning {
 				return fmt.Errorf("run %s is still running in sandbox %s", latest, key)
 			}

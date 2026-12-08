@@ -5247,7 +5247,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`starting`: its sandbox being made, its image pulled), and the runs it started (each sandbox's
   latest) and whether each one's runner is gone: its sandbox runs no runner past a two-minute start
   grace. A run the host lists as starting is never lost, so a restart of Symphony during a slow
-  start neither ends it nor starts it twice. A run
+  start neither ends it nor starts it twice. A `run.start` the agent cannot carry out (a spec it
+  cannot read, a secret it could not fetch, an image it could not pull, another runner still up in
+  the ticket's sandbox) is declined with the reason, and its run ends `lost` with it; only a start
+  the agent's own stop cut short is left for its next start. A run
   with a live spec on that host whose runner is gone, or that the host does not list once its
   `run.start` is no longer waiting in the host's command stream and two minutes passed since its
   dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends

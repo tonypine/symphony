@@ -210,22 +210,37 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 	}
 	for name, c := range cases {
 		runs, driver, _, _ := newRuns(t, t.TempDir())
-		if err := runs.Handle(context.Background(), c); err == nil {
-			t.Errorf("%s: accepted", name)
+		if err := runs.Handle(context.Background(), c); !declined(err) {
+			t.Errorf("%s: not declined: %v", name, err)
 		}
 		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
 		}
 	}
 
+	// An image that cannot be pulled: declined, saying why, so Symphony ends the run.
 	runs, driver, _, _ := newRuns(t, t.TempDir())
-	driver.failWith = errors.New("docker: no space left")
-	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); err == nil || !strings.Contains(err.Error(), "no space left") {
+	driver.failWith = errors.New("docker: pull access denied for run:abc")
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); !declined(err) || !strings.Contains(err.Error(), "pull access denied") {
 		t.Fatalf("err %v", err)
 	}
 	if got := runs.Reported(context.Background(), time.Now()); len(got) != 0 {
-		t.Fatalf("a refused start is still reported: %v", got)
+		t.Fatalf("a declined start is still reported: %v", got)
 	}
+
+	// One the agent's own stop cut short is refused, not declined: it comes again at its next start.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	driver.failWith = context.Canceled
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err == nil || declined(err) {
+		t.Fatalf("cut short: %v", err)
+	}
+}
+
+func declined(err error) bool {
+	var declined *commands.Declined
+	return errors.As(err, &declined)
 }
 
 func TestARunWhoseStartIsBeingCarriedOutIsReportedStartingNeverGone(t *testing.T) {
@@ -533,11 +548,11 @@ func TestARunStartSentAgainStartsNoSecondRunner(t *testing.T) {
 		t.Fatalf("calls %v", driver.calls)
 	}
 
-	// A start whose runner did not start is tried again.
+	// A start whose runner did not start is declined; sent again, it is tried again.
 	runs, driver, _, _ = newRuns(t, t.TempDir())
 	driver.startFails = errors.New("docker: exec failed")
-	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err == nil {
-		t.Fatal("a failed start was accepted")
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); !declined(err) {
+		t.Fatalf("a failed start was not declined: %v", err)
 	}
 	driver.startFails = nil
 	driver.state = sandbox.StateIdle
@@ -551,13 +566,13 @@ func TestANewRunWaitsWhileAnotherRunnerOfItsTicketIsUp(t *testing.T) {
 	ctx := context.Background()
 	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
 	err := runs.Handle(ctx, start(t, "run-2", secondRunSpec))
-	if err == nil || !strings.Contains(err.Error(), "run run-1 is still running in sandbox formbricks-SY-1") {
+	if !declined(err) || !strings.Contains(err.Error(), "run run-1 is still running in sandbox formbricks-SY-1") {
 		t.Fatalf("err %v", err)
 	}
 	if driver.count("start ") != 1 {
 		t.Fatalf("calls %v", driver.calls)
 	}
-	// Refused, it is sent again at the agent's next start; by then the runner has ended.
+	// Declined, Symphony ends run-2; a start that comes once the runner has ended starts.
 	driver.state = sandbox.StateIdle
 	if err := runs.Handle(ctx, start(t, "run-2", secondRunSpec)); err != nil || driver.count("start ") != 2 {
 		t.Fatalf("run-2: %v %v", err, driver.calls)

@@ -22,6 +22,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
       after its state was lost, or after Symphony's restart lost a `run.start` the agent never
       took.
 
+  A `run.start` the host's agent declines (`start_declined/3`: a spec it cannot read, a secret it
+  could not fetch, an image it could not pull, another runner still up in the ticket's sandbox) ends
+  its run lost with the agent's reason, so its ticket goes on rather than wait on a start that never
+  comes.
+
   A host whose agent says nothing of its runs (an agent before the report carried them, or a host
   with no sandbox driver) ends none. A loss that could not be recorded is tried again at the host's
   next report, as the run's spec still lives.
@@ -46,6 +51,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
   # socket (RunnerStartGrace) is two minutes.
   @start_grace_seconds 120
+  # The longest reason a run.finished keeps (its `error`), with room to spare.
+  @reason_max 1_900
 
   @typedoc "A run a host reports, as `SymphonyElixir.Infrastructure.report_host/2` reads it."
   @type reported_run :: %{required(String.t()) => String.t() | boolean()}
@@ -65,6 +72,23 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
 
     :ok
+  end
+
+  @doc """
+  Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
+  (`SymphonyElixir.RemoteRuns.Control.decline/3`). A run that is not on that host, or ended
+  already, is left alone.
+  """
+  @spec start_declined(String.t(), String.t(), String.t()) :: :ok
+  def start_declined(host_id, run_id, why) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: ^host_id} ->
+        name = Enum.find_value(List.wrap(Infrastructure.list_hosts()), host_id, &(&1.id == host_id && host_name(&1)))
+        end_lost(run_id, host_id, String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max))
+
+      _other ->
+        :ok
+    end
   end
 
   @doc """
