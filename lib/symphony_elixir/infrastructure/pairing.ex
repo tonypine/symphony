@@ -22,6 +22,9 @@ defmodule SymphonyElixir.Infrastructure.Pairing do
 
   # No 0/O, 1/I/L: a person reads the code off one screen and types it on another.
   @alphabet ~c"ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+  # The largest multiple of the alphabet's size a byte reaches: a byte at or above it is drawn again,
+  # so each character is equally likely.
+  @fair_bytes div(256, length(@alphabet)) * length(@alphabet)
   @code_length 8
   @life_seconds 600
   @wrong_codes_allowed 5
@@ -34,19 +37,29 @@ defmodule SymphonyElixir.Infrastructure.Pairing do
 
   @doc """
   Mints a code for `owner_id` (Owned's account: the machine that redeems it is enrolled under it):
-  the code as a person reads it (`XXXX-XXXX`) and when it expires. `opts`: `now`, `server`.
+  the code as a person reads it (`XXXX-XXXX`) and when it expires. The code is drawn from
+  `:crypto.strong_rand_bytes/1`. `opts`: `now`, `server`, `random_bytes` (the byte source, for tests).
   """
   @spec mint(String.t(), keyword()) :: {:ok, %{code: String.t(), expires_at: String.t()}} | {:error, term()}
   def mint(owner_id, opts \\ []) when is_binary(owner_id) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     expires_at = DateTime.add(now, @life_seconds)
-    code = for _index <- 1..@code_length, into: "", do: <<Enum.random(@alphabet)>>
+    code = draw(Keyword.get(opts, :random_bytes, &:crypto.strong_rand_bytes/1), @code_length, "")
 
     with :ok <- owner(owner_id),
          {:ok, :ok, _events} <- Store.write(fn -> {:ok, :ok, [minted(owner_id, expires_at, now)]} end) do
       :ok = GenServer.call(server(opts), {:keep, hash(code), owner_id, expires_at})
       {:ok, %{code: shown(code), expires_at: DateTime.to_iso8601(expires_at)}}
     end
+  end
+
+  # Characters of the alphabet from the byte source, one per fair byte, as many bytes asked as
+  # characters missing, until the code is long enough.
+  defp draw(_random_bytes, 0, code), do: code
+
+  defp draw(random_bytes, missing, code) do
+    drawn = for <<byte <- random_bytes.(missing)>>, byte < @fair_bytes, into: "", do: <<Enum.at(@alphabet, rem(byte, length(@alphabet)))>>
+    draw(random_bytes, missing - byte_size(drawn), code <> drawn)
   end
 
   @doc """

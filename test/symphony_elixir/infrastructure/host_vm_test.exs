@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher}
 
   setup do
     :ok = RunStore.clear()
@@ -323,6 +323,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       refute Map.has_key?(reported.last_report["host_vm"], "secret")
       refute Map.has_key?(reported.last_report["host_vm"], "state")
 
+      # The VM's cores, memory and disk: whole numbers above zero only.
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"cpu_cores" => 4, "memory_gb" => "8", "disk_gb" => 0}))
+      assert %{"cpu_cores" => 4} = reported.last_report["host_vm"]
+      refute Map.has_key?(reported.last_report["host_vm"], "memory_gb")
+      refute Map.has_key?(reported.last_report["host_vm"], "disk_gb")
+
       {:ok, reported} = Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vm", "nonsense"))
       refute Map.has_key?(reported.last_report, "host_vm")
     end
@@ -415,7 +421,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert_receive {CommandStream, :command, %{type: "vm.reconfigure", host_id: ^host_id} = command}
       assert %{cpu_cores: 8, memory_gb: 16, disk_gb: 200} = command
       assert Infrastructure.host_status(get(host)) == "Applying settings"
-      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      # Sent, the VM is being stopped: still no new run on it until the machine says how it went.
+      assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
 
       # Sent once; the VM stopped for it is not recovered meanwhile, and no other change is taken.
       Infrastructure.after_run_finished(host.id)
@@ -430,6 +437,80 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {:ok, _} = Infrastructure.report_host(machine.id, settings_report(%{"type" => "vm.reconfigure", "ok" => true}))
       assert %{vm_settings: @bigger, vm_settings_change: nil} = get(machine)
       assert "infrastructure.host_vm_settings_applied" in event_types()
+    end
+
+    # A change sent at `seconds` ago, whose command and outcome were lost with a restart.
+    defp sent_change!(seconds) do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure", id: id}}
+      {:ok, _command} = CommandStream.ack(machine.id, id)
+      sent_at = DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.to_iso8601()
+      machine = set!(machine, %{vm_settings_change: Map.put(get(machine).vm_settings_change, "sent_at", sent_at)})
+      {machine, host}
+    end
+
+    defp figures_report(figures), do: Map.merge(machine_report(figures), %{"machine" => @facts})
+
+    test "after Symphony restarts mid-change, the VM's reported cores, memory and disk settle it" do
+      {machine, host} = sent_change!(60)
+
+      # The VM still has the old ones: the change goes on.
+      {:ok, _} = Infrastructure.report_host(machine.id, figures_report(@first))
+      assert %{"sent_at" => _sent} = get(machine).vm_settings_change
+      assert Infrastructure.host_status(get(host)) == "Applying settings"
+
+      {:ok, _} = Infrastructure.report_host(machine.id, figures_report(@bigger))
+      assert %{vm_settings: @bigger, vm_settings_change: nil} = get(machine)
+      assert "infrastructure.host_vm_settings_applied" in event_types()
+      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    end
+
+    test "the machine's stream reconnecting without the outcome gets the change again; a settled one is not sent" do
+      {machine, host} = sent_change!(60)
+      :ok = CommandStream.disconnect(machine.id)
+
+      {:ok, _commands} = Control.connect(machine.id, nil)
+      host_id = host.id
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure", host_id: ^host_id} = command}
+      assert %{cpu_cores: 8, memory_gb: 16, disk_gb: 200} = command
+
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(%{"type" => "vm.reconfigure", "ok" => true}))
+      {:ok, _commands} = Control.connect(machine.id, nil)
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+      assert :ok = HostVm.resend_settings("hst_none")
+    end
+
+    test "an agent that declines vm.reconfigure fails the change; the old settings stay" do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure", id: id}}
+
+      {:ok, _command} = Control.decline(machine.id, id, "This agent does not know vm.reconfigure.")
+      assert %{vm_settings: @first, vm_settings_change: %{"failed" => "This agent does not know vm.reconfigure."}} = get(machine)
+      assert Infrastructure.host_status(get(host)) == "Settings failed"
+
+      # Declined twice, or for a machine with no change, nothing more.
+      assert :ok = HostVm.settings_declined(machine.id, "again")
+      assert :ok = HostVm.settings_declined("hst_none", "again")
+      assert get(machine).vm_settings_change["failed"] == "This agent does not know vm.reconfigure."
+    end
+
+    test "a change the machine never says how it went fails at its deadline; recovery goes on" do
+      {machine, host} = sent_change!(901)
+
+      {:ok, _} = Infrastructure.report_host(machine.id, figures_report(@first))
+      assert %{vm_settings: @first, vm_settings_change: %{"failed" => "The machine never said how it went."}} = get(machine)
+      assert Infrastructure.host_status(get(host)) == "Settings failed"
+
+      silent = set!(host, %{last_reported_at: DateTime.utc_now() |> DateTime.add(-400) |> DateTime.to_iso8601()})
+      assert HostVm.decide(get(machine), silent, DateTime.utc_now()) == :restart
+    end
+
+    test "past its deadline, an unsettled change no longer refuses another" do
+      {machine, _host} = sent_change!(901)
+      other = %{@first | "disk_gb" => 200}
+      assert {:ok, %{vm_settings_change: %{"wanted" => ^other}}} = Infrastructure.change_host_vm_settings(machine.id, other, "mac_app")
     end
 
     test "a change with no run on the VM is sent at once" do

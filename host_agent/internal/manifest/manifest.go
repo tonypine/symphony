@@ -61,6 +61,11 @@ type HostVM struct {
 	GuestReachable bool           `json:"guest_reachable"`
 	Address        string         `json:"address,omitempty"`
 	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+	// The VM's cores, memory and disk now: Symphony settles a settings change from them when the
+	// command's outcome was lost.
+	CPUCores int `json:"cpu_cores,omitempty"`
+	MemoryGB int `json:"memory_gb,omitempty"`
+	DiskGB   int `json:"disk_gb,omitempty"`
 }
 
 // HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.

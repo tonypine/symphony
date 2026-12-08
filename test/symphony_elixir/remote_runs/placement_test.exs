@@ -116,6 +116,18 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
     {:ok, _machine} = Infrastructure.change_host_vm_settings(machine.id, %{cpu_cores: 8, memory_gb: 16, disk_gb: 200}, "mac_app")
     assert Placement.pick(@ticket, :linux) == {:ok, other}
+
+    # Its last run ended: vm.reconfigure is sent and stops the VM, so no run is placed on it until the
+    # machine says how it went.
+    :ok = RunStore.delete_run_spec("run-0")
+    :ok = Infrastructure.after_run_finished(host_vm.id)
+    assert %{vm_settings_change: %{"sent_at" => _sent}} = Enum.find(Infrastructure.list_hosts(), &(&1.id == machine.id))
+    assert Placement.pick(@ticket, :linux) == {:ok, other}
+
+    applied = %{"state" => "Running", "guest_reachable" => true, "last_command" => %{"type" => "vm.reconfigure", "ok" => true}}
+    facts = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+    {:ok, _machine} = Infrastructure.report_host(machine.id, %{status: "live", services: %{}, machine: facts, host_vm: applied})
+    assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
   end
 
   defp host!(name, host_kind, slots_total, slots_used) do

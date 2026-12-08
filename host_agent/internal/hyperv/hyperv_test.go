@@ -149,16 +149,23 @@ func TestEnsureAutoStart(t *testing.T) {
 }
 
 func TestInspect(t *testing.T) {
-	run := &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true}` + "\r\n"}}
+	answer := `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true,"cpu_cores":4,"memory_gb":8,"disk_gb":100}`
+	run := &fakeRunner{answers: map[string]string{"Get-VM": answer + "\r\n"}}
 	vm, _ := testVM(t, run)
 	state, err := vm.Inspect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true}) {
+	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
 		t.Fatalf("state = %+v", state)
 	}
-	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") {
+	if state.Settings() != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+		t.Fatalf("settings = %+v", state.Settings())
+	}
+	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") ||
+		!strings.Contains(run.scripts[0], "cpu_cores = $vm.ProcessorCount") ||
+		!strings.Contains(run.scripts[0], "memory_gb = [int]($vm.MemoryStartup / 1GB)") ||
+		!strings.Contains(run.scripts[0], "Get-VHD -Path '"+filepath.Join(vm.Dir, vm.Name+".vhdx")+"'") {
 		t.Fatalf("script = %s", run.scripts[0])
 	}
 

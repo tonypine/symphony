@@ -179,7 +179,11 @@ chosen. A change later, from the page (`PUT /agent/vm_settings`, `by` `machine_p
 VM settings… (`PUT /api/v1/control/infrastructure/hosts/:id/vm_settings`, `by` `mac_app`), goes through
 `Infrastructure.change_host_vm_settings/3` (a `person.action` `change_host_vm_settings`): it waits on the
 machine's row until the host VM holds no run, then goes as `vm.reconfigure`; the machine stops the VM, sets
-its cores, memory and disk, starts it, and its next report clears the change or records it failed.
+its cores, memory and disk, starts it, and its next report clears the change or records it failed. The VM
+drains until then, sent or not. A change whose outcome was lost (a restart of either side) settles from the
+VM's cores, memory and disk the machine reports (`host_vm`); the command is sent again whenever the machine's
+stream connects (an agent leaves a VM that has the settings running); a decline, or 15 minutes with no word
+after the send, records it failed ("The machine never said how it went."), so recovery and later changes go on.
 
 The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu's pinned cloud image with the
 cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,

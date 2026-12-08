@@ -56,7 +56,10 @@ func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 	if !f.exists {
 		return hyperv.State{}, nil
 	}
-	return hyperv.State{Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true}, nil
+	return hyperv.State{
+		Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true,
+		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB,
+	}, nil
 }
 func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Settings) error {
 	if err := f.call("create"); err != nil {
@@ -596,6 +599,21 @@ func TestReconfigureGivesTheVMItsSettings(t *testing.T) {
 	}
 	a.MachinePass(ctx)
 	if command := fake.reports[len(fake.reports)-1].HostVM.LastCommand; command == nil || command.Type != "vm.reconfigure" || !command.OK {
+		t.Fatalf("command = %+v", command)
+	}
+	// The report says the VM's figures, which settle the change when the outcome is lost.
+	if reported := fake.reports[len(fake.reports)-1].HostVM; reported.CPUCores != 6 || reported.MemoryGB != 12 || reported.DiskGB != 120 {
+		t.Fatalf("host_vm = %+v", reported)
+	}
+
+	// Sent again after a restart, to a VM that has the settings already: it is left running, and done.
+	_ = a.HandleVM(ctx, reconfigure)
+	a.machine.work.Wait()
+	if strings.Count(vm.seen(), "reconfigure") != 1 {
+		t.Fatalf("a VM with the settings is not stopped again: %s", vm.seen())
+	}
+	a.MachinePass(ctx)
+	if command := fake.reports[len(fake.reports)-1].HostVM.LastCommand; command == nil || !command.OK {
 		t.Fatalf("command = %+v", command)
 	}
 

@@ -58,6 +58,16 @@ type State struct {
 	State          string `json:"state"`
 	Heartbeat      string `json:"heartbeat"`
 	GuestReachable bool   `json:"guest_reachable"`
+	// The VM's cores, its startup memory and its disk's size, in GB: what it has now, which Symphony
+	// compares with the settings it sent.
+	CPUCores int `json:"cpu_cores"`
+	MemoryGB int `json:"memory_gb"`
+	DiskGB   int `json:"disk_gb"`
+}
+
+// Settings are the cores, memory and disk the VM has now.
+func (s State) Settings() Settings {
+	return Settings{CPUCores: s.CPUCores, MemoryGB: s.MemoryGB, DiskGB: s.DiskGB}
 }
 
 // Settings are what the machine gives the VM: its cores, its memory and its disk, in GB. Symphony
@@ -168,17 +178,19 @@ if ($LASTEXITCODE -ne 0) { throw "icacls could not lock down the host VM's folde
 	return nil
 }
 
-// Inspect is the VM's state as Hyper-V sees it, and whether the guest answers a ping: one JSON
-// document whether the VM exists or not.
+// Inspect is the VM's state as Hyper-V sees it, its cores, memory and disk, and whether the guest
+// answers a ping: one JSON document whether the VM exists or not.
 func (v *VM) Inspect(ctx context.Context) (State, error) {
 	output, err := v.Run.Run(ctx, fmt.Sprintf(`$vm = Get-VM -Name %s -ErrorAction SilentlyContinue
 if ($vm) {
   $reachable = [bool](Test-Connection -ComputerName %s -Count 1 -Quiet -ErrorAction SilentlyContinue)
-  @{exists = $true; state = "$($vm.State)"; heartbeat = "$($vm.Heartbeat)"; guest_reachable = $reachable} | ConvertTo-Json -Compress
+  $disk = Get-VHD -Path %s -ErrorAction SilentlyContinue
+  $diskGB = if ($disk) { [int]($disk.Size / 1GB) } else { 0 }
+  @{exists = $true; state = "$($vm.State)"; heartbeat = "$($vm.Heartbeat)"; guest_reachable = $reachable; cpu_cores = $vm.ProcessorCount; memory_gb = [int]($vm.MemoryStartup / 1GB); disk_gb = $diskGB} | ConvertTo-Json -Compress
 } else {
   '{"exists":false}'
 }`,
-		quote(v.Name), quote(GuestAddress)))
+		quote(v.Name), quote(GuestAddress), quote(filepath.Join(v.Dir, v.Name+".vhdx"))))
 	if err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %w", err)
 	}

@@ -341,9 +341,12 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		a.Log.Printf("host VM: %v", err)
 		hostVM.State = "Unknown"
 	case state.Exists:
-		hostVM = manifest.HostVM{State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: hyperv.GuestAddress}
+		hostVM = manifest.HostVM{
+			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: hyperv.GuestAddress,
+			CPUCores: state.CPUCores, MemoryGB: state.MemoryGB, DiskGB: state.DiskGB,
+		}
 	}
-	a.Board.SawVM(status.VM(state))
+	a.Board.SawVM(status.VM{Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
 
 	report := manifest.Report{
 		Status:         manifest.StatusLive,
@@ -507,7 +510,8 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 	if err != nil {
 		return err
 	}
-	if state.Exists {
+	// A VM that has the settings already (the command sent again after a restart) is left running.
+	if state.Exists && state.Settings() != hyperv.Settings(settings) {
 		if err := a.VM.Reconfigure(ctx, hyperv.Settings(settings)); err != nil {
 			return err
 		}

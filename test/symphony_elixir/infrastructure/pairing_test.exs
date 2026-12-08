@@ -26,6 +26,26 @@ defmodule SymphonyElixir.Infrastructure.PairingTest do
     refute inspect(Infrastructure.events()) =~ code
   end
 
+  test "a code is drawn from the strong byte source, an unfair byte drawn again", %{opts: opts} do
+    test = self()
+    # 248 and above would favour the alphabet's first characters: they are skipped, then asked again.
+    bytes = [<<0, 30, 31, 248, 255, 61, 62, 247>>, <<7, 1>>]
+    {:ok, source} = Agent.start_link(fn -> bytes end)
+
+    random_bytes = fn count ->
+      send(test, {:asked, count})
+      Agent.get_and_update(source, fn [next | rest] -> {binary_part(next, 0, count), rest} end)
+    end
+
+    assert {:ok, %{code: "A9A9-A9HB"}} = Pairing.mint("pac_owned", [random_bytes: random_bytes] ++ opts)
+    assert_received {:asked, 8}
+    assert_received {:asked, 2}
+
+    # Left to itself, it reads :crypto's strong source: codes do not repeat.
+    codes = for _mint <- 1..50, do: elem(Pairing.mint("pac_owned", opts), 1).code
+    assert length(Enum.uniq(codes)) == 50
+  end
+
   test "a code redeems once for a machine and its credential, typed in any case and without its dash", %{opts: opts} do
     {:ok, %{code: code}} = Pairing.mint("pac_owned", opts)
     typed = code |> String.downcase() |> String.replace("-", "")
