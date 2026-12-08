@@ -108,8 +108,7 @@ are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fi
 `FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
 build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac
 provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
-`/opt/symphony/wda-mac/<version>-all-children`, patched so XCTest's snapshots keep every child of an
-element, signed with the host's own certificate, Automation Mode without a
+`/opt/symphony/wda-mac/<version>` signed with the host's own certificate, Automation Mode without a
 password, the Accessibility and Screen Recording grants), on
 the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps). The adapter keeps its
 logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `stage.log` (where `start` got to),

@@ -13,9 +13,8 @@ import { basename, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
 // Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
-// (package.json), patched so XCTest's snapshots keep every child of an element: one build per
-// driver version and patch, never rebuilt.
-export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0-all-children";
+// (package.json): one build per driver version, never rebuilt.
+export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
 const STARTUP_TIMEOUT_MS = 90_000;
 const POLL_MS = 500;
 const PROVISION = "provision it with scripts/qa-vm/provision.sh";

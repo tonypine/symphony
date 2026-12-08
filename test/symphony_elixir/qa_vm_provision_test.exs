@@ -31,8 +31,8 @@ defmodule SymphonyElixir.QaVmProvisionTest do
     adapter = Path.expand("../../adapters/macos-appium", __DIR__)
     version = Jason.decode!(File.read!(Path.join(adapter, "package.json")))["dependencies"]["appium-mac2-driver"]
 
-    assert File.read!(@script) =~ "mac2_version=#{version}\nwda=/opt/symphony/wda-mac/$mac2_version-all-children\n"
-    assert File.read!(Path.join(adapter, "lib/host.mjs")) =~ ~s(WDA_ROOT = "/opt/symphony/wda-mac/#{version}-all-children")
+    assert File.read!(@script) =~ "mac2_version=#{version}\n"
+    assert File.read!(Path.join(adapter, "lib/host.mjs")) =~ ~s(WDA_ROOT = "/opt/symphony/wda-mac/#{version}")
     assert {_usage, 2} = System.cmd("sh", [@script, "--appium-mac2"], stderr_to_stdout: true)
   end
 

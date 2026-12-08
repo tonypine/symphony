@@ -172,9 +172,8 @@ jobs:
         run: |
           version=$(node -p 'require("./package.json").dependencies["appium-mac2-driver"]')
           provision="run scripts/qa-vm/provision.sh --appium-mac2 admin@<ci-macos> from the Symphony Mac"
-          wda="/opt/symphony/wda-mac/$version-all-children"
-          if ! ls "$wda"/Build/Products/*.xctestrun > /dev/null 2>&1; then
-            echo "::error::WebDriverAgentMac $version with every snapshot child is not built at $wda: $provision"
+          if ! ls "/opt/symphony/wda-mac/$version"/Build/Products/*.xctestrun > /dev/null 2>&1; then
+            echo "::error::WebDriverAgentMac $version is not built at /opt/symphony/wda-mac/$version: $provision"
             exit 1
           fi
           if ! automationmodetool 2>&1 | sh ../../scripts/qa-vm/provision.sh --automation-mode-free; then
