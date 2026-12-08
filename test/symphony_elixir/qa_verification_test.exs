@@ -12,6 +12,7 @@ defmodule SymphonyElixir.QaVerificationTest do
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaVerification
   alias SymphonyElixir.QaVerificationSupport.AppPolicy
+  alias SymphonyElixir.QaVerificationSupport.ChangedPathsPolicy
   alias SymphonyElixir.QaVerificationSupport.DevServerQaAgent
   alias SymphonyElixir.QaVerificationSupport.FailingTracker
   alias SymphonyElixir.QaVerificationSupport.FakeFixer
@@ -20,6 +21,7 @@ defmodule SymphonyElixir.QaVerificationTest do
   alias SymphonyElixir.QaVerificationSupport.NoPlaybookPolicy
   alias SymphonyElixir.QaVerificationSupport.NothingToVerifyPolicy
   alias SymphonyElixir.QaVerificationSupport.RunPolicy
+  alias SymphonyElixir.QaVerificationSupport.SeenQaAgent
   alias SymphonyElixir.QaVerificationSupport.SkipPolicy
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
@@ -1230,6 +1232,56 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert report =~ "**Verdict:** blocked → QA (blocked, retrying)"
       assert report =~ "- **blocked** Open the Mac app"
       refute report =~ "**unprovable**"
+    end
+
+    # A repo whose dev server is configured: the selection turns the `web` playbook on, with no
+    # label, and a change to the web app's paths picks it. The ticket's walkthrough picks `cli`
+    # unless the repo turns it off, as a web app with no command line does.
+    defp web_settings(playbooks \\ %{}) do
+      settings!(%{
+        "verification" => %{"enabled" => true, "dev_server" => %{"start_cmd" => "mix phx.server", "health_check_url" => "http://127.0.0.1:$SYMPHONY_VERIFICATION_PORT/health"}},
+        "auto_review" => %{"playbooks" => playbooks}
+      })
+    end
+
+    test "a web-only pass runs no agent session here: its one step is unprovable, as a step only a host proves" do
+      {workspace, head} = git_workspace!()
+      Process.put(:qa_changed_paths, ["lib/demo_web/live/page_live.ex"])
+
+      settings = web_settings(%{"cli" => %{"enabled" => false}})
+      opts = [settings: settings, qa_policy: ChangedPathsPolicy, qa_agent: SeenQaAgent]
+      capture_log(fn -> assert :ok = run(workspace, opts) end)
+
+      assert_received {:qa_agent_run, job, _settings}
+      assert [%{kind: "web"}] = job.playbooks
+      refute_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [%{outcome: "blocked", head_sha: ^head}] = verdicts()
+
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- **unprovable** The web app's steps"
+      assert report =~ "the `web` playbook runs on a host"
+    end
+
+    test "a web and cli pass runs the cli steps here and settles the web steps as a host's" do
+      {workspace, head} = git_workspace!()
+      Process.put(:qa_changed_paths, ["lib/demo_web/live/page_live.ex"])
+      web = step("Open the page in the browser", "unprovable", "the web playbook runs on a host")
+      passed = %{verdict: :pass, summary: "The CLI worked.", steps: [step("Run `symphony check`", "pass"), web], findings: []}
+
+      Process.put(:qa_agent_result, {:ok, %{result: passed, tokens: %{input: 1, output: 1}}})
+      capture_log(fn -> assert :ok = run(workspace, settings: web_settings(), qa_policy: ChangedPathsPolicy) end)
+
+      # The agent gets the whole job; it leaves the web playbook out itself (`QaAgent.run/3`).
+      assert_received {:qa_agent_run, job, _settings}
+      assert job.playbooks |> Enum.map(& &1.kind) |> Enum.sort() == ["cli", "web"]
+      here = QaAgent.here_only(job)
+      assert [%{kind: "cli"}] = here.playbooks
+      assert QaAgent.prompt(here, nil) =~ "The web app: the `web` playbook runs on a host"
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [%{outcome: "pass", head_sha: ^head}] = verdicts()
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- **unprovable** Open the page in the browser"
     end
 
     # A step Symphony marked itself before any session of a stepped pass (TP-1672) carries `needs`.

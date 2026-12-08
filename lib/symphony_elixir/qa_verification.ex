@@ -572,13 +572,15 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp run_here(issue, job, opts, settings, head, playbooks, checks) do
-    # The `web` playbook runs only on a host: this pass runs the others (`QaAgent.here_only/1`).
-    job = QaAgent.here_only(job)
-    playbooks = Enum.filter(playbooks, &(&1 in job.playbooks))
+    # The `web` playbook runs only on a host: the agent run leaves it out, or proves nothing when it
+    # is the only one (`QaAgent.run/3`), and the pass is settled and reported as that run went
+    # (`QaAgent.here_only/1`).
+    here = QaAgent.here_only(job)
+    playbooks = Enum.filter(playbooks, &(&1 in here.playbooks))
 
     case Keyword.get(opts, :qa_agent, QaAgent).run(job, settings, opts) do
       {:ok, %{result: result, tokens: tokens}} ->
-        outcome = result |> run_outcome(tokens, playbooks) |> Map.put(:checks, checks) |> settle_unprovable(job.unprovable)
+        outcome = result |> run_outcome(tokens, playbooks) |> Map.put(:checks, checks) |> settle_unprovable(here.unprovable)
         apply_outcome(issue, opts, settings, head, outcome)
 
       {:error, reason, tokens} ->

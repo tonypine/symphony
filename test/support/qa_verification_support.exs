@@ -75,12 +75,21 @@ defmodule SymphonyElixir.QaVerificationSupport do
   end
 
   # A `macos_app` pass whose project server, started on the QA host before the agent, fails its
-  # `build_cmd` (`SymphonyElixir.QaAgent`'s dev server on the QA host): the QA environment block the
-  # self-heal lane exists for, not a hand-made verdict.
+  # `build_cmd`: the error `SymphonyElixir.QaAgent` returns for its dev server on the QA host, the QA
+  # environment block the self-heal lane exists for.
   defmodule DevServerQaAgent do
     def run(job, settings, _opts) do
       send(self(), {:qa_agent_run, job, settings})
       {:error, {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "make: *** [server] Error 3"}, %{}}
+    end
+  end
+
+  # The real QA agent, seen: what `QaVerification` hands it, then what it does with that job. Only
+  # for jobs it settles without a session, such as one whose only playbook runs on a host.
+  defmodule SeenQaAgent do
+    def run(job, settings, opts) do
+      send(self(), {:qa_agent_run, job, settings})
+      SymphonyElixir.QaAgent.run(job, settings, opts)
     end
   end
 
@@ -121,6 +130,11 @@ defmodule SymphonyElixir.QaVerificationSupport do
   # A `macos_app` pass whose live-server choice `QaPolicy` already made: the playbook the test puts.
   defmodule LivePolicy do
     def decide(_issue, _settings, _opts), do: {:run, [Process.get(:qa_live_playbook)], "the change delivers or updates a user journey"}
+  end
+
+  # The real selection (`QaPolicy.decision/3`) over the changed paths the test puts.
+  defmodule ChangedPathsPolicy do
+    def decide(issue, settings, _opts), do: SymphonyElixir.QaPolicy.decision(issue, settings, Process.get(:qa_changed_paths))
   end
 
   defmodule FailingTracker do
