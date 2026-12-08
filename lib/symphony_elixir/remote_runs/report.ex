@@ -36,7 +36,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   report's `seq` as its idempotency key, so a crash between the event and the `seq` does not record
   it twice. A storage failure stops the batch where it is: what was applied stays, the `seq` is not
   advanced past a report that was not applied, and the answer is `{:error, {:unavailable, applied_through}}`
-  for the runner to resend. Symphony keeps since when it refuses a run's reports
+  for the runner to resend. Symphony keeps since when it refuses a run's reports (an `unavailable`
+  answer, or an apply that raised or exited, which the Run API answers `500`)
   (`SymphonyElixir.RemoteRuns.RefusedReports`) until it takes them again, so a run it keeps
   refusing is ended rather than held (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
 
@@ -104,10 +105,17 @@ defmodule SymphonyElixir.RemoteRuns.Report do
           | {:error, {:invalid, [problem()]}}
           | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    run_id |> in_run_lock(fn -> apply_in_lock(run_id, reports) end) |> note_refusal(run_id)
+    in_run_lock(run_id, fn -> run_id |> apply_in_lock(reports) |> note_refusal(run_id) end)
+  catch
+    # A batch whose apply raised or exited is answered 500, which the runner resends as it does a
+    # 503: Symphony refused it all the same.
+    kind, reason ->
+      :ok = RefusedReports.refused(run_id)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
-  # Symphony keeps which runs' reports it could not store, and since when (`RefusedReports`).
+  # Symphony keeps which runs' reports it could not store, and since when (`RefusedReports`), under
+  # the run's lock, so a late answer never outdates a newer one.
   defp note_refusal({:error, {:unavailable, _applied}} = refused, run_id) do
     :ok = RefusedReports.refused(run_id)
     refused

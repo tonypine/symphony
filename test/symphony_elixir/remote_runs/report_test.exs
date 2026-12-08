@@ -11,6 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
   setup do
     :ok = RunStore.clear()
+    :ok = RefusedReports.clear()
     File.rm_rf!(Paths.artifacts_dir())
 
     on_exit(fn ->
@@ -391,6 +392,19 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
       assert Report.apply("run-9", [report(1)]) == {:error, :unknown_run}
     end
+  end
+
+  test "a batch whose apply raises is refused all the same: Symphony keeps since when, and the raise goes on" do
+    spec = %{run_id: @run_id, host_id: "hst-1", kind: "implementation", ticket: %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"}}
+    :ok = RunStore.put_run_spec(@run_id, spec)
+    finished = report(1, "run.finished", %{"outcome" => "passed"})
+
+    # Freeing the run's host cannot read the hosts: the apply raises, and the Run API answers 500.
+    ticket_table_unreadable(:symphony_infrastructure_hosts, [:id, :record], [], fn ->
+      assert_raise CaseClauseError, fn -> Report.apply(@run_id, [finished]) end
+    end)
+
+    assert %{@run_id => %DateTime{}} = RefusedReports.all()
   end
 
   defp ticket_table_unreadable(table, attributes, extra, fun) do

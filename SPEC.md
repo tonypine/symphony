@@ -5261,8 +5261,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
   apply pulling images with no bound): while an apply runs the host is reported `applying` that
   manifest, else as its last pass left it, so only a host that cannot report is silent. A run whose
-  reports Symphony has refused for as long (it could not store them: the Run API's `503`, kept in
-  memory since the first refusal with none taken after it) ends `lost` at the same poll, so its
+  reports Symphony has refused for as long (it could not store them, the Run API's `503`, or their
+  apply raised, its `500`; kept in memory since the first refusal with none taken after it) ends `lost` at the same poll, so its
   ticket is not held by a run that cannot report its end. Silence counts
   from Symphony's own start at the latest, since a host cannot report while Symphony is down. A stop
   of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
