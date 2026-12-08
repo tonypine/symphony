@@ -52,7 +52,8 @@ defmodule SymphonyElixir.Runner.McpTest do
 
     try do
       names = socket |> request!(1, "tools/list") |> get_in(["result", "tools"]) |> Enum.map(& &1["name"]) |> Enum.sort()
-      expected = McpServer.tool_specs() |> Enum.map(& &1["name"]) |> Enum.filter(&(&1 in (McpServer.local_tool_names() ++ McpServer.forwarded_tool_names()))) |> Enum.sort()
+      expected = McpServer.tool_specs() |> Enum.map(& &1["name"]) |> Enum.filter(&(&1 in (McpServer.local_tool_names() ++ McpServer.forwarded_tool_names())))
+      expected = Enum.sort(["runtime_add" | expected])
 
       assert names == expected
       assert "run_checks" in names
@@ -92,7 +93,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       end)
 
     options = Mcp.session_options(@spec_map, "code", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions])
-    assert Enum.map(options[:runner_tools].specs, & &1["name"]) == UiTools.tool_names()
+    assert Enum.map(options[:runner_tools].specs, & &1["name"]) == ["runtime_add" | UiTools.tool_names()]
     {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
@@ -112,7 +113,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       McpServer.stop_session(session, server: context.server)
     end
 
-    refute Mcp.session_options(@spec_map, "code")[:runner_tools]
+    assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add"]
   end
 
   test "session options name the manifest the workspace tools read, the host's sandbox and the run" do

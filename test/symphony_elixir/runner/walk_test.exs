@@ -447,9 +447,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     monitor = Process.monitor(ui_sessions)
     assert_receive {:DOWN, ^monitor, :process, ^ui_sessions, _reason}
 
-    # Another kind of run has none.
+    # Another kind of run has only runtime_add.
     script = fn "code", _prompt, session, _turn_options ->
-      refute session.options[:runner_tools]
+      assert Enum.map(session.options[:runner_tools].specs, & &1["name"]) == ["runtime_add"]
       record_step(session, "code", %{outcome: "passed"})
     end
 
