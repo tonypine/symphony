@@ -1009,7 +1009,6 @@ defmodule SymphonyElixir.QaVerification do
   defp tool_cause?({:qa_host_tool_check_failed, _reason}), do: true
   defp tool_cause?({:qa_host_desktop_busy, _reason}), do: true
   defp tool_cause?({:qa_host_tunnel_failed, _reason}), do: true
-  defp tool_cause?({:qa_dev_server_failed, _cause}), do: true
   defp tool_cause?({:qa_dev_server_failed, _cause, _log}), do: true
   # What a QA run's host could not give the pass (`SymphonyElixir.RemoteRuns.HostFaults`).
   defp tool_cause?({:qa_host_app_failed, _product, _detail}), do: true

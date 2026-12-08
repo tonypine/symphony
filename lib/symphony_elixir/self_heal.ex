@@ -773,7 +773,6 @@ defmodule SymphonyElixir.SelfHeal do
 
   defp component_for({:ci_check_failed, check}) when is_binary(check), do: @ci_prefix <> check
   defp component_for({:ci_check_failed, check, _error}) when is_binary(check), do: @ci_prefix <> check
-  defp component_for({:qa_dev_server_failed, cause}), do: component_for(cause)
   defp component_for({:qa_dev_server_failed, cause, _log}), do: component_for(cause)
   defp component_for({:verification_failed, cause}), do: component_for(cause)
   defp component_for({:dev_server_exit, _status}), do: @dev_server

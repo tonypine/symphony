@@ -74,23 +74,13 @@ defmodule SymphonyElixir.QaVerificationSupport do
     end
   end
 
-  # Drives the real dev server, so a failing command injected through the settings is what blocks
-  # the run — the QA environment block the self-heal lane exists for, not a hand-made verdict.
+  # A `macos_app` pass whose project server, started on the QA host before the agent, fails its
+  # `build_cmd` (`SymphonyElixir.QaAgent`'s dev server on the QA host): the QA environment block the
+  # self-heal lane exists for, not a hand-made verdict.
   defmodule DevServerQaAgent do
     def run(job, settings, _opts) do
       send(self(), {:qa_agent_run, job, settings})
-
-      start_opts = [settings: settings, repo_key: job.repo_key]
-
-      case SymphonyElixir.Verification.start_qa_dev_server(job.issue, job.run_id, job.workspace_path, start_opts) do
-        {:ok, dev_server} ->
-          SymphonyElixir.Verification.stop_qa_dev_server(dev_server)
-
-          {:ok, %{result: %{verdict: :pass, summary: "The dev server started.", steps: [], findings: []}, tokens: %{}}}
-
-        {:error, reason} ->
-          {:error, {:qa_dev_server_failed, reason}, %{}}
-      end
+      {:error, {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "make: *** [server] Error 3"}, %{}}
     end
   end
 

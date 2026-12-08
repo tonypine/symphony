@@ -131,7 +131,7 @@ defmodule SymphonyElixir.SelfHealTest do
   describe "component/1" do
     test "maps each known cause to its component" do
       cases = [
-        {{:qa_dev_server_failed, {:verification_failed, {:dev_server_build_failed, 3}}}, "dev_server"},
+        {{:qa_dev_server_failed, {:dev_server_build_failed, 3}, "make: Error 3"}, "dev_server"},
         {{:qa_dev_server_failed, :health_timeout, "listening soon"}, "dev_server"},
         {{:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""}, "dev_server"},
         {{:qa_dev_server_failed, {:dev_server_unreachable, "ssh: refused"}, ""}, "qa_environment"},
