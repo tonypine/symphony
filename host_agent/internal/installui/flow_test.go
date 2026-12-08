@@ -11,13 +11,19 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
-// fakeAgent is the installed agent: none until installed, waiting for a code until paired.
+// servedBuild is the agent build Symphony serves in these tests.
+const servedBuild = "5f1c0d6b0e1e9e3a7d1f2c4b6a8e0d2c4f6a8b0c2e4d6f8a0b2c4e6d8f0a2b4c"
+
+// fakeAgent is the installed agent: none until installed, waiting for a code until paired. Its
+// build is the served one unless build says another ("" for an agent too old to name it); an
+// install puts the served one in place.
 type fakeAgent struct {
 	mu        sync.Mutex
 	installed bool
 	paired    bool
 	codes     []string
 	refuse    error
+	build     *string
 }
 
 func (a *fakeAgent) Snapshot(context.Context) (*status.Snapshot, error) {
@@ -26,7 +32,10 @@ func (a *fakeAgent) Snapshot(context.Context) (*status.Snapshot, error) {
 	if !a.installed {
 		return nil, errors.New("connection refused")
 	}
-	snapshot := &status.Snapshot{WaitingForPairing: !a.paired}
+	snapshot := &status.Snapshot{WaitingForPairing: !a.paired, AgentDigest: servedBuild}
+	if a.build != nil {
+		snapshot.AgentDigest = *a.build
+	}
 	if a.paired {
 		snapshot.Settings = &channel.VMSettings{Current: &chosen}
 		snapshot.VM = status.VM{Exists: true, State: "Running", GuestReachable: true}
@@ -54,8 +63,9 @@ func flowFor(agent *fakeAgent, installErr error) (*Flow, *int) {
 	installs := 0
 	var mu sync.Mutex
 	flow := &Flow{
-		Agent: agent,
-		Every: time.Millisecond,
+		Agent:        agent,
+		Every:        time.Millisecond,
+		ServedDigest: func(context.Context) (string, error) { return servedBuild, nil },
 		Install: func(_ context.Context, report func(Event)) error {
 			mu.Lock()
 			installs++
@@ -68,7 +78,7 @@ func flowFor(agent *fakeAgent, installErr error) (*Flow, *int) {
 				return fail
 			}
 			agent.mu.Lock()
-			agent.installed = true
+			agent.installed, agent.build = true, nil
 			agent.mu.Unlock()
 			return nil
 		},
@@ -101,7 +111,7 @@ func TestACodeTypedAtInstallIsSentOnceTheAgentWaitsForIt(t *testing.T) {
 	go flow.Run(ctx)
 
 	view := waitFor(t, flow, "the install is offered", func(v View) bool { return v.Action == ActionInstall })
-	if !view.CodeOpen || !view.CanClose {
+	if !view.CodeShown || !view.CodeOpen || !view.CanClose {
 		t.Fatalf("view %+v", view)
 	}
 	flow.Submit(ctx, "b9qt ak8c x")
@@ -191,7 +201,8 @@ func TestAWindowOpenedOnAJoinedMachineOnlyShowsTheAgentsProgress(t *testing.T) {
 	go flow.Run(ctx)
 	view := waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
 	cancel()
-	if view.Action != ActionNone || view.CodeOpen || !view.CanClose {
+	// A paired machine wants no code: the code row is not shown.
+	if view.Action != ActionNone || view.CodeOpen || view.CodeShown || !view.CanClose {
 		t.Fatalf("view %+v", view)
 	}
 	flow.Submit(ctx, "B9QT-AK8C")
@@ -309,4 +320,62 @@ type slowPair struct {
 func (s *slowPair) Pair(ctx context.Context, code string) error {
 	<-s.release
 	return s.fakeAgent.Pair(ctx, code)
+}
+
+// An agent whose build is not the one Symphony serves, or too old to name its build (no field the
+// window needs), is out of date: Update installs the served one, with the code still to send.
+func TestAnOutdatedAgentIsUpdated(t *testing.T) {
+	for name, build := range map[string]string{"another build": "0b1c", "too old to say": ""} {
+		t.Run(name, func(t *testing.T) {
+			agent := &fakeAgent{installed: true, build: &build}
+			flow, installs := flowFor(agent, nil)
+			release := make(chan struct{})
+			install := flow.Install
+			flow.Install = func(ctx context.Context, report func(Event)) error {
+				report(Event{Kind: EventDoing, Text: "Downloading the agent"})
+				<-release
+				return install(ctx, report)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go flow.Run(ctx)
+
+			view := waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate })
+			if view.Steps[0].State != Waiting || view.Steps[0].Detail != AgentOutOfDate || !view.CodeShown || !view.CodeOpen || len(agent.codes) != 0 {
+				t.Fatalf("view %+v", view)
+			}
+			flow.Submit(ctx, "B9QT-AK8C")
+			view = waitFor(t, flow, "updating", func(v View) bool { return v.Steps[0].Detail == AgentUpdating+": Downloading the agent" })
+			if view.Steps[0].State != Running || view.CanClose {
+				t.Fatalf("view %+v", view)
+			}
+			close(release)
+			view = waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
+			if *installs != 1 || len(agent.codes) != 1 || view.CodeShown {
+				t.Fatalf("installs %d, codes %v, view %+v", *installs, agent.codes, view)
+			}
+		})
+	}
+}
+
+// Until Symphony says which build it serves, an agent that names its build is taken as it is.
+func TestAnAgentIsTakenAsItIsUntilSymphonySaysWhichBuildItServes(t *testing.T) {
+	other := "0b1c"
+	agent := &fakeAgent{installed: true, paired: true, build: &other}
+	flow, _ := flowFor(agent, nil)
+	served := make(chan string, 1)
+	flow.ServedDigest = func(context.Context) (string, error) {
+		select {
+		case digest := <-served:
+			return digest, nil
+		default:
+			return "", errors.New("Symphony is unreachable")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go flow.Run(ctx)
+	waitFor(t, flow, "joined", func(v View) bool { return v.Joined })
+	served <- servedBuild
+	waitFor(t, flow, "the update is offered", func(v View) bool { return v.Action == ActionUpdate && !v.CodeShown })
 }

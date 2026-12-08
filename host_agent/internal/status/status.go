@@ -8,12 +8,16 @@ package status
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -63,7 +67,11 @@ type HostVM struct {
 
 // Snapshot is the board at one moment, as /status.json answers it.
 type Snapshot struct {
-	Version           string    `json:"version"`
+	Version string `json:"version"`
+	// AgentDigest is the SHA-256 (lowercase hex) of the agent's own program file: the installer
+	// compares it with the build Symphony serves, and replaces an agent that differs. Empty when the
+	// file cannot be read; an agent older than the field sends none.
+	AgentDigest       string    `json:"agent_digest,omitempty"`
 	SymphonyReachable bool      `json:"symphony_reachable"`
 	SymphonyError     string    `json:"symphony_error,omitempty"`
 	LastReportAt      time.Time `json:"last_report_at"`
@@ -201,11 +209,31 @@ func (b *Board) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ExecutableDigest is the SHA-256 of the running program's file, read once.
+var ExecutableDigest = sync.OnceValue(func() string {
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+})
+
 // Snapshot is the board now, a copy.
 func (b *Board) Snapshot() Snapshot {
+	digest := ExecutableDigest()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	snapshot := b.snapshot
+	snapshot.AgentDigest = digest
 	snapshot.Events = append([]Event{}, b.snapshot.Events...)
 	snapshot.Log = append([]string{}, b.snapshot.Log...)
 	if b.snapshot.HostVM != nil {

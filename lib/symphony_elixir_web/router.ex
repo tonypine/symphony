@@ -61,6 +61,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/enrol", AgentChannelController, :enrol, log: false)
     post("/pairing", AgentChannelController, :pairing, log: false)
     get("/binary/:arch", AgentChannelController, :binary, log: false)
+    get("/binary/:arch/sha256", AgentChannelController, :binary_sha256, log: false)
   end
 
   scope "/agent", SymphonyElixirWeb do

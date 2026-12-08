@@ -33,6 +33,13 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     assert AgentBinary.path("arm64") == {:error, :not_built}
   end
 
+  test "a binary's SHA-256 is its own, in lowercase hex", %{tmp_dir: tmp_dir} do
+    File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ agent")
+    assert AgentBinary.sha256("windows-amd64") == {:ok, Base.encode16(:crypto.hash(:sha256, "MZ agent"), case: :lower)}
+    assert AgentBinary.sha256("amd64") == {:error, :not_built}
+    assert AgentBinary.sha256("mips") == {:error, :unknown_arch}
+  end
+
   test "an architecture not served, or not built anywhere, has none" do
     assert AgentBinary.path("riscv64") == {:error, :unknown_arch}
     assert AgentBinary.path("darwin-amd64") == {:error, :unknown_arch}

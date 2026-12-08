@@ -312,6 +312,17 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "unknown_arch"}} = build_conn() |> get("/agent/binary/mips") |> json_response(404)
       assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64") |> json_response(404)
     end
+
+    test "its SHA-256 is served to anyone, for the installer to tell an outdated agent", %{tmp_dir: tmp_dir} do
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, url: "https://symphony.test/agent", binary_dir: tmp_dir)
+      File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ agent")
+
+      conn = build_conn() |> get("/agent/binary/windows-amd64/sha256")
+      assert response(conn, 200) == Base.encode16(:crypto.hash(:sha256, "MZ agent"), case: :lower)
+      assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64/sha256") |> json_response(404)
+    end
   end
 
   describe "the runner" do

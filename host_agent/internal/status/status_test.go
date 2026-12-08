@@ -2,6 +2,8 @@ package status
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -237,5 +240,22 @@ func TestTheBoardKeepsTheHostVMsStageAndError(t *testing.T) {
 	board.SawVMError("")
 	if snapshot := board.Snapshot(); snapshot.VMStage != nil || snapshot.VMError != "" {
 		t.Fatalf("%+v", snapshot)
+	}
+}
+
+// The status page names the agent's own build by its program file's SHA-256: the installer replaces
+// an agent whose build is not the one Symphony serves.
+func TestTheBoardNamesTheAgentsBuild(t *testing.T) {
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if got := NewBoard("0.4.0").Snapshot().AgentDigest; got != hex.EncodeToString(sum[:]) {
+		t.Fatalf("digest = %q", got)
 	}
 }

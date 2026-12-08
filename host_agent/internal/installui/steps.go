@@ -67,6 +67,10 @@ type Local struct {
 	AgentInstalled bool
 	// AgentSilent: the installed agent has not answered for a while.
 	AgentSilent bool
+	// AgentOutdated: the agent's build is not the one Symphony serves, or it is too old to say.
+	AgentOutdated bool
+	// Updating: the install runs over an agent that was out of date.
+	Updating bool
 }
 
 // Texts the steps show while they wait for the person.
@@ -79,6 +83,8 @@ const (
 const (
 	AgentStarting     = "Starting"
 	AgentNotAnswering = "Not answering. Restart Windows if it stays so."
+	AgentOutOfDate    = "Agent out of date"
+	AgentUpdating     = "Updating"
 )
 
 // Steps is every step of joining, from what the window did (local) and the agent's status page
@@ -99,8 +105,22 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	}
 
 	switch {
+	case local.Installing && local.Updating:
+		detail := AgentUpdating
+		if local.InstallDoing != "" {
+			detail += ": " + local.InstallDoing
+		}
+		set(StepAgent, Running, detail)
+		return steps
 	case local.Installing:
 		set(StepAgent, Running, local.InstallDoing)
+		return steps
+	case local.AgentOutdated && local.InstallError != "":
+		set(StepAgent, Failed, local.InstallError)
+		return steps
+	case local.AgentOutdated:
+		// What an out-of-date agent says of the rest is not read: it may lack what the steps need.
+		set(StepAgent, Waiting, AgentOutOfDate)
 		return steps
 	case agent == nil && local.InstallError != "":
 		set(StepAgent, Failed, local.InstallError)

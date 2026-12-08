@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,7 @@ func main() {
 			Agent:          installui.NewAgentPage(),
 			Install:        installui.ElevatedInstaller(self),
 			AgentInstalled: installui.AgentInstalled,
+			ServedDigest:   installui.ServedDigest(&http.Client{}, address),
 			AfterInstall:   startTray,
 			Every:          time.Second,
 		})

@@ -19,6 +19,24 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   @spec arches() :: [String.t()]
   def arches, do: ~w(amd64 arm64 darwin-arm64 windows-amd64)
 
+  @doc """
+  The SHA-256 of the binary for `arch` (lowercase hex), or why there is none: the Windows installer
+  compares it with the running agent's own (`agent_digest` on its status page) and installs this one
+  when they differ.
+  """
+  @spec sha256(String.t()) :: {:ok, String.t()} | {:error, :unknown_arch | :not_built}
+  def sha256(arch) do
+    with {:ok, path} <- path(arch) do
+      digest =
+        path
+        |> File.stream!(65_536)
+        |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+        |> :crypto.hash_final()
+
+      {:ok, Base.encode16(digest, case: :lower)}
+    end
+  end
+
   @installer "symphony-agent-installer-windows-amd64.exe"
   # Ends the installer Symphony serves: the agent channel's address, its length (4 bytes, big
   # endian) and this marker, which the installer reads from its own file.

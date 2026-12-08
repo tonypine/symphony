@@ -88,6 +88,7 @@ accept the other, the agent's tests decode the one and emit the other.
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
 | `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
+| `GET /agent/binary/:arch/sha256` | that binary's SHA-256 in lowercase hex, no credential: the Windows installer compares it with the running agent's (`AgentBinary.sha256/1`) | none |
 | `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, or `vm.reconfigure` with its `cpu_cores`, `memory_gb`, `disk_gb`, and its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
 | `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
 
@@ -182,7 +183,12 @@ Symphony" while none is), host VM image, VM created, VM booting, host agent repo
 joined" only once `host_vm_reported` is true, the VM runs and Symphony says nothing wrong of the host; it may
 be closed earlier (not while the install or the code's trade runs), and the agent goes on. A window opened
 while the service exists but does not answer (just after a restart) waits for it, keeping the agent's last
-answer, and never offers the install again. The uninstall (Add/Remove Programs) stops and deletes the
+answer, and never offers the install again. The window asks Symphony which agent build it serves
+(`GET /agent/binary/windows-amd64/sha256`) and compares it with the running agent's own (`agent_digest` on its
+status page, the SHA-256 of its program file): an agent of another build, or one too old to name its build, is
+shown "Agent out of date" and nothing more of it is read, and Update runs the same install (one UAC prompt),
+"Updating" on the agent's step. The server row shows Symphony's address without the channel's `/agent` path,
+and the code row is shown only while a code is wanted. The uninstall (Add/Remove Programs) stops and deletes the
 service, the tray icon and any window opened from the Start menu, and removes the agent's files, its
 shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
 host VM". It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.

@@ -13,6 +13,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?}
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
+      GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:arch  (darwin-arm64)              -> the runner release's tarball
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
@@ -149,6 +150,14 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
       {:error, reason} ->
         refuse(conn, 404, reason)
+    end
+  end
+
+  @spec binary_sha256(Conn.t(), map()) :: Conn.t()
+  def binary_sha256(conn, %{"arch" => arch}) do
+    case AgentBinary.sha256(arch) do
+      {:ok, digest} -> text(conn, digest)
+      {:error, reason} -> refuse(conn, 404, reason)
     end
   end
 

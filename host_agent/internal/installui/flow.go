@@ -24,10 +24,13 @@ type Installer func(ctx context.Context, report func(Event)) error
 // progress, read every Every. An installed agent that does not answer for a while (its service
 // starting, restarting) is waited for, its last answer kept. The window may close at any time but
 // during the install and a code's trade: the agent goes on, and a window opened later shows where
-// it is.
+// it is. An agent whose build is not the one Symphony serves (ServedDigest), or too old to name its
+// build, is out of date: the main button updates it, with the same install.
 type Flow struct {
 	Agent   Agent
 	Install Installer
+	// ServedDigest is the SHA-256 of the agent build Symphony serves; asked until it answers.
+	ServedDigest func(ctx context.Context) (string, error)
 	// AgentInstalled is whether the agent is installed (its service exists), answering or not; nil
 	// reads as not installed.
 	AgentInstalled func() bool
@@ -43,7 +46,9 @@ type Flow struct {
 	// agent is the agent's last answer; nil before one, or once the agent is not installed.
 	agent *status.Snapshot
 	// misses counts the reads in a row the installed agent did not answer.
-	misses      int
+	misses int
+	// served is ServedDigest's answer; empty until it answered.
+	served      string
 	code        string
 	codeProblem string
 	restart     bool
@@ -62,11 +67,15 @@ const (
 	ActionInstall Action = "Install"
 	ActionJoin    Action = "Join"
 	ActionRetry   Action = "Retry"
+	ActionUpdate  Action = "Update"
 )
 
 // View is what the window shows now.
 type View struct {
 	Steps []Step
+	// CodeShown: the code row is on screen, while a code is still wanted (before the agent is
+	// installed, or while it waits for one); never once the machine is paired.
+	CodeShown bool
 	// CodeOpen: the code field takes a code (before pairing, while nothing runs).
 	CodeOpen    bool
 	CodeProblem string
@@ -82,6 +91,7 @@ type View struct {
 // waits for one.
 func (f *Flow) Run(ctx context.Context) {
 	for {
+		f.askServed(ctx)
 		agent, err := f.Agent.Snapshot(ctx)
 		if err == nil && agent == nil {
 			err = errors.New("the agent answered nothing")
@@ -99,7 +109,8 @@ func (f *Flow) Run(ctx context.Context) {
 			f.misses++
 		}
 		f.local.AgentSilent = f.misses >= silentAfter
-		pair := err == nil && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
+		f.local.AgentOutdated = f.outdated()
+		pair := err == nil && !f.local.AgentOutdated && agent.WaitingForPairing && f.code != "" && !f.local.Pairing && f.local.PairError == "" && !f.local.Installing
 		if pair {
 			f.local.Pairing = true
 		}
@@ -115,6 +126,32 @@ func (f *Flow) Run(ctx context.Context) {
 		case <-time.After(f.Every):
 		}
 	}
+}
+
+// askServed asks Symphony which agent build it serves, until it has said.
+func (f *Flow) askServed(ctx context.Context) {
+	f.mu.Lock()
+	known := f.served != ""
+	f.mu.Unlock()
+	if known || f.ServedDigest == nil {
+		return
+	}
+	served, err := f.ServedDigest(ctx)
+	if err != nil {
+		return
+	}
+	f.mu.Lock()
+	f.served = served
+	f.mu.Unlock()
+}
+
+// outdated is whether the agent's last answer shows a build other than the one Symphony serves, or
+// none (an agent older than the field). The caller holds f.mu.
+func (f *Flow) outdated() bool {
+	if f.agent == nil {
+		return false
+	}
+	return f.agent.AgentDigest == "" || (f.served != "" && f.agent.AgentDigest != f.served)
 }
 
 // Submit is the main button with the code field's text: the code is checked, then the agent is
@@ -138,9 +175,9 @@ func (f *Flow) Submit(ctx context.Context, text string) {
 		f.code, f.codeProblem = code, ""
 	}
 	f.local.PairError = ""
-	install := f.agent == nil
+	install := f.agent == nil || f.local.AgentOutdated
 	if install {
-		f.local = Local{Installing: true}
+		f.local = Local{Installing: true, Updating: f.agent != nil}
 	} else if f.agent.WaitingForPairing {
 		f.local.Pairing = true
 	}
@@ -184,7 +221,8 @@ func (f *Flow) install(ctx context.Context) {
 	if agent != nil {
 		f.agent, f.misses = agent, 0
 	}
-	pair := agent != nil && agent.WaitingForPairing && f.code != ""
+	f.local.AgentOutdated = f.outdated()
+	pair := !f.local.AgentOutdated && agent != nil && agent.WaitingForPairing && f.code != ""
 	if pair {
 		f.local.Pairing = true
 	}
@@ -222,6 +260,7 @@ func (f *Flow) view() View {
 	// Closing during a code's trade would leave the person not knowing whether it was used.
 	view := View{Steps: Steps(f.local, f.agent), CodeProblem: f.codeProblem, RestartNeeded: f.restart, CanClose: !f.local.Installing && !f.local.Pairing}
 	view.Joined = Joined(view.Steps)
+	view.CodeShown = f.checked && ((f.agent == nil && !f.local.AgentInstalled) || (f.agent != nil && f.agent.WaitingForPairing))
 	switch {
 	case !f.checked || f.local.Installing || f.local.Pairing:
 	case f.agent == nil && f.local.InstallError != "":
@@ -230,6 +269,8 @@ func (f *Flow) view() View {
 		view.Action, view.CodeOpen = ActionInstall, true
 	case f.agent == nil || f.local.AgentSilent:
 		// Installed and not answering: its service is starting; nothing to do but wait.
+	case f.local.AgentOutdated:
+		view.Action, view.CodeOpen = ActionUpdate, f.agent.WaitingForPairing
 	case f.agent.WaitingForPairing && f.local.PairError != "":
 		view.Action, view.CodeOpen = ActionRetry, true
 	case f.agent.WaitingForPairing:
