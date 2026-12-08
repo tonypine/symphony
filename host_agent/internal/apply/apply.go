@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/console"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
@@ -22,6 +23,7 @@ type Runner func(ctx context.Context, dir string, args ...string) ([]byte, error
 func Docker(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "docker", args...)
 	command.Dir = dir
+	console.HideWindow(command)
 	return command.CombinedOutput()
 }
 

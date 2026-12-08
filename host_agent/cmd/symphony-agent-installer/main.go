@@ -11,12 +11,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/console"
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 )
 
@@ -42,9 +44,7 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "elevated" {
 		return install(address)
 	}
-	// Run again as administrator, and wait for it.
-	elevate := fmt.Sprintf("$p = Start-Process -FilePath '%s' -ArgumentList 'elevated' -Verb RunAs -Wait -PassThru; exit $p.ExitCode", singleQuoted(self))
-	if err := powershell("-Command", elevate); err != nil {
+	if err := elevationCommand(self).Run(); err != nil {
 		return fmt.Errorf("the installer did not finish: %w", err)
 	}
 	// As the person, not as administrator: the tray icon and the setup page.
@@ -53,16 +53,28 @@ func run() error {
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", installer.SetupURL).Run()
 }
 
+// elevationCommand runs the installer at self again as administrator and waits for it: the
+// PowerShell that asks for it opens no window, and what it writes goes to the installer's own
+// console through a pipe.
+func elevationCommand(self string) *exec.Cmd {
+	elevate := fmt.Sprintf("$p = Start-Process -FilePath '%s' -ArgumentList 'elevated' -Verb RunAs -Wait -PassThru; exit $p.ExitCode", singleQuoted(self))
+	command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", elevate)
+	// A writer that is not a file has exec copy the output through a pipe: a program with no
+	// console of its own could not write to the installer's.
+	command.Stdout, command.Stderr = struct{ io.Writer }{os.Stdout}, struct{ io.Writer }{os.Stderr}
+	console.HideWindow(command)
+	return command
+}
+
+// install runs the install script in the elevated installer's own console, the window that shows
+// the install's steps and, when one fails, waits for Enter: the one window the install opens, so
+// its PowerShell shares it rather than opening another.
 func install(address string) error {
 	script, err := installer.Script(address)
 	if err != nil {
 		return err
 	}
-	return powershell("-ExecutionPolicy", "Bypass", "-EncodedCommand", installer.EncodedCommand(script))
-}
-
-func powershell(arguments ...string) error {
-	command := exec.Command("powershell.exe", append([]string{"-NoProfile"}, arguments...)...)
+	command := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", installer.EncodedCommand(script))
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return command.Run()
 }

@@ -196,7 +196,9 @@ Symphony, one made by hand), is replaced: once the settings are chosen the agent
 recreates the VM with the fresh cloud-init, as a `vm.recreate` would. The cloud-init seed carries the
 host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
 is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
-PowerShell script block that stops at its first failure. Inside the VM the host agent enrols the
+PowerShell script block that stops at its first failure, run with no window on the person's screen
+(`CREATE_NO_WINDOW`, `-WindowStyle Hidden`), as is the installer's request for administrator rights; the
+install itself shows its steps in the elevated installer's one console. Inside the VM the host agent enrols the
 VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
 (Hyper-V's state, its heartbeat, whether the guest answers); the machine takes no run (no `capacity`).
 

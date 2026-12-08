@@ -518,7 +518,7 @@ func TestPowerShellRunsTheScriptFromItsStandardInput(t *testing.T) {
 	}
 	// The script is one script block read whole from standard input, never `-Command -`, which
 	// would run it line by line.
-	if output != "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "+wholeScript+"\nGet-VM" {
+	if output != "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "+wholeScript+"\nGet-VM" {
 		t.Fatalf("output = %q", output)
 	}
 	for _, want := range []string{"$ErrorActionPreference = 'Stop'", "[scriptblock]::Create([Console]::In.ReadToEnd())", "exit 1"} {

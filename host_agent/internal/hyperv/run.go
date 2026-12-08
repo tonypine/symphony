@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/console"
 )
 
 // PowerShell runs scripts with Windows PowerShell (Path, `powershell.exe` by default), the script
-// on its standard input, never on its command line.
+// on its standard input, never on its command line, with no window on the person's screen.
 type PowerShell struct {
 	Path string
 }
@@ -24,9 +26,10 @@ type PowerShell struct {
 // `return` would end only its own line.
 const wholeScript = `$ErrorActionPreference = 'Stop'; try { & ([scriptblock]::Create([Console]::In.ReadToEnd())) } catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`
 
-// arguments is PowerShell's command line for a script: no profile, no prompt, wholeScript.
+// arguments is PowerShell's command line for a script: no profile, no prompt, no window,
+// wholeScript.
 func arguments() []string {
-	return []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wholeScript}
+	return []string{"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", wholeScript}
 }
 
 // Run runs script and answers its output; a script that fails answers its output's last lines.
@@ -37,6 +40,7 @@ func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
 	}
 	command := exec.CommandContext(ctx, path, arguments()...)
 	command.Stdin = strings.NewReader(script)
+	console.HideWindow(command)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return string(output), fmt.Errorf("%w: %s", err, tail(string(output), 2000))
