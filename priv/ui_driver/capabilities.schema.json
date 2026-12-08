@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/capabilities/1",
   "title": "UI adapter capabilities",
-  "description": "What one UI adapter can do: adapters/<adapter>/capabilities.json, also sent in hello's result. Every tool with a method, and every variant, is declared: supported, limited (with the limit) or unsupported (with the reason), so no gap is found by trying. A core tool must be supported. ui_wait_for, ui_measure, ui_put_state and ui_keep_file are built by Symphony and never declared. requires names the host capabilities the adapter needs (a tool with its version, or true): an OS permission grant is one, named <what>-grant, so placement checks it and its absence is an environment_fault naming it, never a hang.",
+  "description": "What one UI adapter can do: adapters/<adapter>/capabilities.json, also sent in hello's result. Every tool with a method, and every variant, is declared: supported, limited (with the limit) or unsupported (with the reason), so no gap is found by trying. A supported tool slower than the protocol expects declares its max_ms and why (limit), a gap too. A core tool must be supported. ui_wait_for, ui_measure, ui_put_state and ui_keep_file are built by Symphony and never declared. requires names the host capabilities the adapter needs (a tool with its version, or true): an OS permission grant is one, named <what>-grant, so placement checks it and its absence is an environment_fault naming it, never a hang.",
   "type": "object",
   "required": ["adapter", "protocol", "tools", "requires"],
   "additionalProperties": false,
@@ -78,7 +78,12 @@
           "type": "object",
           "required": ["status"],
           "additionalProperties": false,
-          "properties": { "status": { "const": "supported" } }
+          "properties": {
+            "status": { "const": "supported" },
+            "max_ms": { "type": "integer", "minimum": 1, "description": "The longest one call of the tool may take on the adapter's slowest fixture view, when the platform's own query costs more than a sixth of a call's bound; the conformance cases hold the adapter to it. Given with limit, which says why." },
+            "limit": { "type": "string", "minLength": 1 }
+          },
+          "dependencies": { "max_ms": ["limit"], "limit": ["max_ms"] }
         },
         {
           "type": "object",

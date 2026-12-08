@@ -112,21 +112,24 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc """
   A broad find is bounded: every text in the crowd matches, and the find describes the first
   `Protocol.find_limit/0` of them, says `more`, and answers within a sixth of a call's bound, so
-  `ui_wait_for` polls a broad locator many times before its deadline. The time is the one find
-  call alone, printed for the run's log; the adapter's stage log has its calls (macOS).
+  `ui_wait_for` polls a broad locator many times before its deadline; an adapter that declares
+  `ui_find` slow (its `max_ms`, a gap) is held to that instead. The time is the one find call
+  alone, printed for the run's log; the adapter's stage log has its calls (macOS).
   """
   def find_limit(context) do
+    bound_ms = Capabilities.max_ms(context.capabilities, "ui_find") || @find_bound_ms
+
     in_crowd_app(context, fn session ->
       crowd = settle_value!(fn -> found_one(session, %{"test_id" => "crowd"}) end, "the fixture shows no crowd")
       started = System.monotonic_time(:millisecond)
-      result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, @call_timeout_ms)
+      result = Session.call(session, "find", %{"role" => "text", "within" => crowd.handle}, max(@call_timeout_ms, bound_ms + @find_bound_ms))
       elapsed = System.monotonic_time(:millisecond) - started
-      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms (bound #{@find_bound_ms} ms)")
+      IO.puts("find_limit: a find of the crowd's lines answered in #{elapsed} ms (bound #{bound_ms} ms)")
       assert match?({:ok, %{"elements" => _elements}}, result), "a find of the crowd's lines failed: #{inspect(result)}"
       {:ok, %{"elements" => elements} = found} = result
       assert length(elements) == Protocol.find_limit(), "a find of the crowd's lines described #{length(elements)} of them"
       assert found["more"] == true, "a find of the crowd's lines did not say more matched"
-      assert elapsed < @find_bound_ms, "a find of the crowd's lines took #{elapsed} ms"
+      assert elapsed < bound_ms, "a find of the crowd's lines took #{elapsed} ms"
     end)
   end
 

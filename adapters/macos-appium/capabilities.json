@@ -7,7 +7,7 @@
     "ui_app_status": { "status": "supported" },
     "ui_open": { "status": "supported" },
     "ui_look": { "status": "supported" },
-    "ui_find": { "status": "supported" },
+    "ui_find": { "status": "supported", "max_ms": 300000, "limit": "WebDriverAgentMac snapshots the whole app for every attribute read (about 1.7 s each on a view of about 3,600 elements) and has no batch read but the page source; a find describes up to 20 elements in about 7 reads each, one read at a time" },
     "ui_click": { "status": "supported" },
     "ui_type": { "status": "supported" },
     "ui_key": { "status": "supported" },

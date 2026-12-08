@@ -42,6 +42,22 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
            ]
   end
 
+  test "a supported tool declared slow keeps its bound, listed among the gaps" do
+    slow = FakeAdapter.capabilities(%{"ui_find" => %{"status" => "supported", "max_ms" => 300_000, "limit" => "one snapshot per read"}})
+    {:ok, capabilities} = Capabilities.load(write(slow))
+
+    assert Capabilities.status(capabilities, "ui_find") == :supported
+    assert Capabilities.max_ms(capabilities, "ui_find") == 300_000
+    assert Capabilities.max_ms(capabilities, "ui_look") == nil
+    assert Capabilities.gaps(capabilities) == [%{tool: "ui_find", status: :limited, reason: "answers within 300000 ms: one snapshot per read"}]
+  end
+
+  test "a bound without its reason, or a reason without its bound, is invalid" do
+    for declaration <- [%{"status" => "supported", "max_ms" => 1}, %{"status" => "supported", "limit" => "slow"}] do
+      assert {:error, {:invalid, _problems}} = Capabilities.load(write(FakeAdapter.capabilities(%{"ui_find" => declaration})))
+    end
+  end
+
   test "names the host capabilities the adapter needs, grants among them" do
     {:ok, capabilities} = Capabilities.load(write(macos_capabilities()))
     assert Capabilities.requires(capabilities) == %{"xcode" => "16", "accessibility-grant" => true}

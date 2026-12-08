@@ -75,6 +75,11 @@ Declare every tool and variant: `supported`, `limited` with the `limit`, or `uns
 `reason`. The core tools must be `supported`. A tool declared `unsupported` answers `gap` with its
 reason. Declare only what the conformance suite proves; never guess.
 
+A supported tool whose native query is slower than the protocol expects (a broad `ui_find` must
+answer within a sixth of a call's bound) declares `max_ms`, the longest one call takes on the
+fixture's slowest view, and `limit`, why: `{"status": "supported", "max_ms": 300000, "limit": "..."}`.
+It is listed among the gaps, and the conformance suite holds the adapter to that bound instead.
+
 `requires` lists what the host must have to run the adapter, each with a version or `true`
 (`{"node": "22"}`). Placement skips a host that lacks one. Host tools such as Xcode or the Android
 SDK belong here, never inside the adapter.

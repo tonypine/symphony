@@ -5,7 +5,10 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
 
   Every tool with a protocol method, and every variant (`ui_look.crop`, ...), is declared
   `supported`, `limited` (with the limit) or `unsupported` (with the reason), so a gap is known
-  before it is tried. A core tool that is not `supported` makes the file invalid. `ui_wait_for`,
+  before it is tried. A core tool that is not `supported` makes the file invalid. A supported tool
+  whose platform query is slower than the protocol expects declares `max_ms`, the longest one call
+  takes, and why (`limit`): it is listed among the gaps, and the conformance cases hold the
+  adapter to it. `ui_wait_for`,
   `ui_measure`, `ui_put_state` and `ui_keep_file` are built by Symphony from `find`/`read` frames
   and file reads and writes, so they are always supported and never declared.
 
@@ -23,7 +26,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   @runner_tools ~w(ui_wait_for ui_measure ui_put_state ui_keep_file)
 
   @enforce_keys [:adapter, :protocol]
-  defstruct [:adapter, :protocol, tools: %{}, requires: %{}]
+  defstruct [:adapter, :protocol, tools: %{}, bounds: %{}, requires: %{}]
 
   @type status :: :supported | {:limited, String.t()} | {:unsupported, String.t()}
   @type gap :: %{tool: String.t(), status: :limited | :unsupported, reason: String.t()}
@@ -31,6 +34,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
           adapter: String.t(),
           protocol: pos_integer(),
           tools: %{String.t() => status()},
+          bounds: %{String.t() => %{max_ms: pos_integer(), limit: String.t()}},
           requires: %{String.t() => String.t() | true}
         }
 
@@ -52,8 +56,19 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
     with :ok <- validate(document),
          tools = Map.new(document["tools"], fn {tool, declaration} -> {tool, status_of(declaration)} end),
          :ok <- core_supported(tools) do
-      {:ok, %__MODULE__{adapter: document["adapter"], protocol: document["protocol"], tools: tools, requires: document["requires"]}}
+      {:ok,
+       %__MODULE__{
+         adapter: document["adapter"],
+         protocol: document["protocol"],
+         tools: tools,
+         bounds: bounds_of(document["tools"]),
+         requires: document["requires"]
+       }}
     end
+  end
+
+  defp bounds_of(declarations) do
+    for {tool, %{"max_ms" => max_ms, "limit" => limit}} <- declarations, into: %{}, do: {tool, %{max_ms: max_ms, limit: limit}}
   end
 
   defp status_of(%{"status" => "supported"}), do: :supported
@@ -77,11 +92,20 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
     end
   end
 
-  @doc "The tools this adapter declares limited or unsupported, sorted by tool."
+  @doc """
+  The tools this adapter declares limited or unsupported, and the supported tools it declares
+  slow (`max_ms`, listed as limited), sorted by tool.
+  """
   @spec gaps(t()) :: [gap()]
-  def gaps(%__MODULE__{tools: tools}) do
-    for {tool, {status, reason}} <- Enum.sort(tools), do: %{tool: tool, status: status, reason: reason}
+  def gaps(%__MODULE__{tools: tools, bounds: bounds}) do
+    declared = for {tool, {status, reason}} <- tools, do: %{tool: tool, status: status, reason: reason}
+    slow = for {tool, %{max_ms: max_ms, limit: limit}} <- bounds, do: %{tool: tool, status: :limited, reason: "answers within #{max_ms} ms: #{limit}"}
+    Enum.sort_by(declared ++ slow, & &1.tool)
   end
+
+  @doc "The longest one call of a tool takes, when the adapter declares it slow; else nil."
+  @spec max_ms(t(), String.t()) :: pos_integer() | nil
+  def max_ms(%__MODULE__{bounds: bounds}, tool), do: get_in(bounds, [tool, :max_ms])
 
   @doc "The host capabilities the adapter needs, each with a version or `true`."
   @spec requires(t()) :: %{String.t() => String.t() | true}
