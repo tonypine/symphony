@@ -265,9 +265,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     capture_log(fn -> assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :ended end)
     assert length(finished("run-1")) == 1
 
-    # Dispatcher's stop asks: Symphony started a moment ago, so the host could not have reported yet.
+    # Dispatcher's stop asks too: a host that reported within the window hears the stop, so the run waits for it.
     run!("run-2", host_id)
-    silent_since!(host_id, DateTime.add(now, -1, :hour))
+    silent_since!(host_id, DateTime.add(DateTime.utc_now(), -1, :minute))
     assert Dispatcher.stop("run-2") == :ok
     assert finished("run-2") == []
     assert CommandStream.pending?(host_id, "run-2", "run.stop")
