@@ -663,6 +663,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       host = owned_host!()
       assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.save_environment("r", "staging", %{host_id: "hst_none"})
       assert {:error, {:unknown_host, nil}} = Infrastructure.save_environment("r", "staging", %{})
+      {:ok, %{host: machine}} = Infrastructure.enrol_machine("pac_owned", %{name: "windows-pc"})
+      assert {:error, {:machine_not_environment_host, _id} = refused} = Infrastructure.save_environment("r", "staging", %{host_id: machine.id})
+      assert Infrastructure.refusal_message(refused) =~ "choose one of its host VMs"
       assert {:error, {:unknown_services, ["mongo"]}} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: %{"mongo" => %{}, site: %{}}})
       assert {:error, :invalid_services} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: ["site"]})
 

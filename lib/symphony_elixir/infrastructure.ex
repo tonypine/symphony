@@ -80,6 +80,7 @@ defmodule SymphonyElixir.Infrastructure do
     unknown_provider: "Symphony knows no such provider.",
     unknown_owner: "Symphony knows no such account or host.",
     unknown_host: "Symphony knows no such host.",
+    machine_not_environment_host: "A machine runs host VMs, not environments: choose one of its host VMs.",
     unknown_driver: "Symphony has no driver for that provider.",
     unknown_domain_provider_account: "Symphony knows no such domain account.",
     invalid_kind: "An account is a host account or a domain account.",
@@ -807,7 +808,8 @@ defmodule SymphonyElixir.Infrastructure do
   environment the first time, and answers the revision. `attrs` holds its `host_id`, its `services`
   (from the catalogue: #{Enum.join(@catalogue, ", ")}; a service that is absent is off), its
   `domain` (with its `domain_provider_account_id`), its `rollout`, who saved it (`saved_by`) and,
-  optionally, the environment's `status`. The revision is the environment's current one; nothing is
+  optionally, the environment's `status`. Its host is a host, not a machine (`kind: "machine"`, whose
+  agent runs its host VM and fetches no manifest). The revision is the environment's current one; nothing is
   applied.
   """
   @spec save_environment(String.t(), String.t(), map()) :: {:ok, record()} | error()
@@ -816,7 +818,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     fn ->
       with :ok <- repository_key(repository_id),
-           :ok <- known(Host, attr(attrs, :host_id), :unknown_host),
+           :ok <- environment_host(attr(attrs, :host_id)),
            :ok <- catalogue(attr(attrs, :services) || %{}),
            :ok <- domain_account(attr(attrs, :domain)) do
         save_revision(repository_id, name, attrs, now)
@@ -1821,6 +1823,13 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp domain_account(_domain), do: {:error, :invalid_domain}
+
+  # A machine (an owned Windows PC, this Mac) runs its host VMs, not environments: its agent fetches no manifest.
+  defp environment_host(host_id) do
+    with :ok <- known(Host, host_id, :unknown_host) do
+      if Store.get(Host, host_id).kind == "machine", do: {:error, {:machine_not_environment_host, host_id}}, else: :ok
+    end
+  end
 
   defp known(entity, id, reason) do
     if is_binary(id) and Store.get(entity, id), do: :ok, else: {:error, {reason, id}}
