@@ -351,9 +351,14 @@ defmodule SymphonyElixir.UiAdapterConformance do
     check("ui_context_menu", Capabilities.status(context.capabilities, "ui_context_menu"), result, context)
     close_menu(session)
     [item | _others] = result["items"]
-    gone = Session.call(session, "read", %{"handle" => item["handle"]}, @call_timeout_ms)
-    assert match?({:error, %{code: :stale}}, gone), "a menu item read after its menu closed was not stale: #{inspect(gone)}"
+    # A menu closes on its own time after Escape.
+    settle!(
+      fn -> match?({:error, %{code: :stale}}, Session.call(session, "read", %{"handle" => item["handle"]}, @call_timeout_ms)) end,
+      "a menu item read after its menu closed was never stale"
+    )
   end
+
+  defp exercise_supported(session, context, "ui_upload"), do: tool_works(session, context, "ui_upload")
 
   defp exercise_supported(session, context, "ui_scroll.edge") do
     conform(session, context, "ui_scroll.edge")
@@ -706,7 +711,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(session, _context, "ui_hover"), do: {"hover", %{"target" => save_target(session), "hold_ms" => 100}}
   defp request(session, _context, "ui_context_menu"), do: {"context_menu", %{"target" => save_target(session)}}
-  defp request(_session, _context, "ui_resize"), do: {"resize", %{"width" => 800, "height" => 600}}
+  # Pixels: at a backing scale of 2 a Mac window gets 500 by 450 points, above the fixture's fitting
+  # size; at 1 it still fits a 1080 pixel screen.
+  defp request(_session, _context, "ui_resize"), do: {"resize", %{"width" => 1000, "height" => 900}}
   defp request(_session, _context, "ui_appearance"), do: {"appearance", %{"mode" => "dark"}}
   defp request(_session, _context, "ui_device"), do: {"device", %{"rotation" => "portrait"}}
   defp request(_session, context, "ui_install"), do: {"install", %{"build" => Map.get(context.fixture, "build", "main")}}
@@ -740,7 +747,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     {Enum.find(Protocol.methods(), &(Protocol.tool(&1) == tool)), %{}}
   end
 
-  defp check("ui_resize", :supported, result, _context), do: assert(result == %{"width" => 800, "height" => 600})
+  defp check("ui_resize", :supported, result, _context), do: assert(result == %{"width" => 1000, "height" => 900})
 
   defp check("ui_scroll.edge", _status, result, _context) do
     assert result["at_edge"] == true, "the scroll to the bottom never reached it: #{inspect(result)}"
