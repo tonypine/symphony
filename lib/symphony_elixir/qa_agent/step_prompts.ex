@@ -13,7 +13,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
   The `macos_app` prompts are built at compile time by `SymphonyElixir.QaAgent.PromptTerms`: their
   step statuses come from `SymphonyElixir.QaAgent.Steps.statuses/0` and the QA tools they list from
-  `SymphonyElixir.QaDriver.tools/0`, and none writes a window size: the QA target and each step's
+  `SymphonyElixir.QaAgent.PromptTerms.mac_tools/0`, and none writes a window size: the QA target and each step's
   setting are stated by the text Symphony adds around them (`SymphonyElixir.QaAgent.prompt_parts/3`
   and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the driver does not serve, a
   status outside the list or a size by hand does not compile.

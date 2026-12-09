@@ -92,14 +92,6 @@ exemptions:
       - repositories[].acceptance_gate.max_turns
       - repositories[].acceptance_gate.timeout_ms
 
-  # auto_review.android
-  - reason: The Android emulator QA passes use. No control in the app yet.
-    keys:
-      - auto_review.android.avd
-      - auto_review.android.boot_timeout_ms
-      - auto_review.android.idle_timeout_ms
-      - auto_review.android.sdk_root
-
   # auto_review
   - reason: When Auto Review QA passes run, and their agent and limits. No control in the app yet.
     keys:
@@ -112,7 +104,6 @@ exemptions:
       - auto_review.skip_globs
       - auto_review.state
       - auto_review.timeout_ms
-      - auto_review.worker_host
 
   # repositories[].workflow_source
   - reason: Reads a repository's workflow from its working tree instead of the fetched ref, for developing Symphony itself. No control in the app yet.

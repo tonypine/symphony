@@ -4,14 +4,25 @@ defmodule SymphonyElixir.QaModeContract do
   implementation, rework and QA runs get when its workflow enables the `macos_app` playbook, so a
   QA-mode change is written against the driver's real paths (TP-1346).
 
-  The names come from the driver itself (`SymphonyElixir.QaDriver.app_contract/0`,
-  `SymphonyElixir.Verification.env_var/0`) and the playbook's own `dev_server_port` and
-  `launch_env`, so the text cannot drift from the code.
+  The names come from `app_contract/0`, `SymphonyElixir.Verification.env_var/0` and the playbook's
+  own `dev_server_port` and `launch_env`, so the text cannot drift from the code.
   """
 
   alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.PromptTerms
-  alias SymphonyElixir.{QaDriver, Verification}
+  alias SymphonyElixir.Verification
+
+  @typedoc "What QA mode gives the app it starts, by the names it uses."
+  @type app_contract :: %{
+          qa_root_env: String.t(),
+          api_fixtures_env: String.t(),
+          appearance_env: String.t(),
+          appearances: [String.t()],
+          api_requests_log: String.t(),
+          api_reads_log: String.t(),
+          elements_folder: String.t(),
+          cursor_folder: String.t()
+        }
 
   @heading "QA mode, what Symphony's driver gives the app:"
   # The markers the macOS lines keep, each filled from the driver's contract field it names.
@@ -25,6 +36,27 @@ defmodule SymphonyElixir.QaModeContract do
     "appearance_env" => :appearance_env
   }
   @contract_markers ["appearances" | Map.keys(@contract_fields)]
+
+  @doc """
+  The QA-mode contract kept with the app: the variable naming the QA root (where the app logs its
+  moves to `api_requests_log` and its reads to `api_reads_log`), the one naming the read-only copy
+  of the `api_fixtures` directory, the appearance variable with its values, the folder under the
+  QA root the app writes its element report into (`elements_folder`, `<pid>.json` in it), and the
+  one it writes its cursor report into (`cursor_folder`).
+  """
+  @spec app_contract() :: app_contract()
+  def app_contract do
+    %{
+      qa_root_env: "SYMPHONY_BAR_QA_ROOT",
+      api_fixtures_env: "SYMPHONY_BAR_QA_API_FIXTURES",
+      appearance_env: "SYMPHONY_BAR_QA_APPEARANCE",
+      appearances: ~w(light dark),
+      api_requests_log: "api-requests.jsonl",
+      api_reads_log: "api-reads.jsonl",
+      elements_folder: "elements",
+      cursor_folder: "cursor"
+    }
+  end
 
   @doc """
   The section for the enabled `playbooks` (`SymphonyElixir.QaAgent.Selection.playbooks/2`), or
@@ -53,7 +85,7 @@ defmodule SymphonyElixir.QaModeContract do
                )
 
   defp macos_lines(playbook) do
-    contract = QaDriver.app_contract()
+    contract = app_contract()
 
     fill = fn line ->
       Enum.reduce(

@@ -752,7 +752,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
     end
   end
 
-  # The twins of the Mac's failed QA pre-build (`QaVerification.build_failed/4`): on a host the
+  # On a host the
   # change's own code builds in the run's sandbox (a `prepare` step or an `app.builds` entry), and a
   # build that exits non-zero is a `build` fault the runner reports, which goes to Rework.
   describe "a change that does not build on the host" do

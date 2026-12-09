@@ -27,8 +27,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
-  credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here, and so does a QA pass that does not go to a host
-  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`).
+  credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
   """
 
   alias SymphonyElixir.ClaudeCode.Release

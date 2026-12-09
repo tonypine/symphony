@@ -131,21 +131,12 @@ defmodule SymphonyElixir.SelfHealTest do
   describe "component/1" do
     test "maps each known cause to its component" do
       cases = [
-        {{:qa_dev_server_failed, {:dev_server_build_failed, 3}, "make: Error 3"}, "dev_server"},
-        {{:qa_dev_server_failed, :health_timeout, "listening soon"}, "dev_server"},
-        {{:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""}, "dev_server"},
-        {{:qa_dev_server_failed, {:dev_server_unreachable, "ssh: refused"}, ""}, "qa_environment"},
         {{:verification_failed, {:dev_server_exit, 1}}, "dev_server"},
         {{:dev_server_not_on_socket, "s"}, "dev_server"},
         {{:dev_server_not_configured}, "dev_server"},
         {:health_timeout, "dev_server"},
         {{:remote_worker_unsupported, "worker-1"}, "worker_host"},
-        {{:qa_host_missing_tool, ["go"]}, "worker_host"},
-        {{:qa_worker, "qa_worker_unsafe"}, "worker_host"},
-        {{:qa_host_tool_check_failed, "exit status 255"}, "worker_host"},
-        {{:qa_host_desktop_busy, "Desktop busy for 30 min"}, "worker_host"},
         {"no QA playbook applies to this change", "qa_playbook"},
-        {"QA cannot run on the remote worker \"worker-1\"", "worker_host"},
         {"something else entirely", "qa_environment"},
         {:unknown_atom, "qa_environment"}
       ]
@@ -241,12 +232,6 @@ defmodule SymphonyElixir.SelfHealTest do
   describe "signature/1" do
     test "normalizes the outcome's cause" do
       assert SelfHeal.signature(%{cause: {:dev_server_exit, 3}}) == "{:dev_server_exit, 3}"
-      # A QA-host dev server's log is not part of the failure.
-      assert SelfHeal.signature(%{cause: {:qa_dev_server_failed, :health_timeout, "one log"}}) == "{:qa_dev_server_failed, :health_timeout}"
-      # Nor is the pid that holds a busy port, which changes from run to run.
-      assert SelfHeal.signature(%{cause: {:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""}}) ==
-               "{:qa_dev_server_failed, {:dev_server_port_busy, 8090}}"
-
       assert SelfHeal.signature(%{cause: "  a   spaced\n reason "}) == "a spaced reason"
       assert SelfHeal.signature(%{cause: nil, reason: nil}) == ""
       assert SelfHeal.signature(:not_a_map) == ""
@@ -355,15 +340,14 @@ defmodule SymphonyElixir.SelfHealTest do
       assert log =~ "the port is already in use (eaddrinuse)"
     end
 
-    test "files a QA host's missing tool in Symphony's repo, where its provisioning script lives" do
-      cause = {:qa_host_missing_tool, ["go"]}
+    test "files a review on a remote worker in Symphony's repo, which runs it there" do
+      cause = {:remote_worker_unsupported, "worker-1"}
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome(cause, %{reason: SymphonyElixir.QaAgent.blocked_reason(cause)})))
 
       assert %{scope: @symphony_repo_key, component: "worker_host", title: "Self-heal: repair the worker_host block", description: description} =
                Process.get(:fixer_create)
 
-      assert description =~ "qa_host_missing_tool: go"
-      assert description =~ "scripts/qa-vm/provision.sh"
+      assert description =~ "QA does not run on remote workers yet (worker-1)"
     end
 
     test "a CI check that keeps failing files a fix ticket in the repo whose CI fails, naming the pull request" do
@@ -463,7 +447,7 @@ defmodule SymphonyElixir.SelfHealTest do
 
     test "a block a person must clear pauses the ticket on the broken component, once" do
       ticket = {:ticket, @repo_key, @issue_id}
-      outcome = outcome({:qa_worker, "qa_worker_unreachable"}, %{needs_person: true})
+      outcome = outcome({:remote_worker_unsupported, "worker-1"}, %{needs_person: true})
 
       assert :held = SelfHeal.heal(issue(), heal_opts(outcome))
       assert :held = SelfHeal.heal(issue(), heal_opts(outcome))

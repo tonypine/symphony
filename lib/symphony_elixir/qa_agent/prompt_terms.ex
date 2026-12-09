@@ -2,7 +2,7 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @moduledoc """
   Builds Symphony's macOS QA prompt texts from their sources and from the one definition of each
   term they state (TP-1686): the step statuses (`SymphonyElixir.QaAgent.Steps.statuses/0`), the QA
-  tools (`SymphonyElixir.QaDriver.tools/0`, beside the ones Symphony serves itself) and the window
+  tools (`mac_tools/0`, beside the ones Symphony serves itself) and the window
   sizes (the QA target in the playbook's settings, and each step's own setting).
 
   A source writes a term as a marker, filled when it is built:
@@ -34,7 +34,14 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   """
 
   alias SymphonyElixir.QaAgent.{Steps, Verdict}
-  alias SymphonyElixir.QaDriver
+
+  # The `qa_*` tools of Symphony's retired Mac QA driver. QA runs on a host through the runner's
+  # `ui_*` tools now; the `macos_app` playbook and the texts around it still name these until they
+  # are rewritten for the host, and a name outside this list still fails the build.
+  @mac_tools ~w(qa_build qa_launch_app qa_quit_app qa_screenshot qa_ax_tree qa_ax_press qa_ax_set_value qa_ax_select qa_click qa_key) ++
+               ~w(qa_hover qa_context_menu qa_scroll qa_resize_window qa_check_app qa_put_file qa_put_checkout qa_api_requests qa_open_status_menu) ++
+               ~w(qa_sample qa_build_release_pair qa_relaunched_app qa_update_feed qa_gallery qa_gallery_open) ++
+               ~w(qa_drag qa_crop qa_measure qa_wait_check qa_elements qa_scroll_to qa_measure_elements)
 
   # The codes the QA tools and Symphony answer with, which the prompts name for what a session does
   # when it sees one.
@@ -64,13 +71,17 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @spec terms(keyword()) :: terms()
   def terms(overrides \\ []) do
     %{
-      tools: Keyword.get_lazy(overrides, :tools, &QaDriver.tools/0),
+      tools: Keyword.get(overrides, :tools, @mac_tools),
       statuses: Keyword.get_lazy(overrides, :statuses, &Steps.statuses/0),
       symphony_tools: Keyword.get_lazy(overrides, :symphony_tools, fn -> [Verdict.tool_name()] end),
       codes: Keyword.get(overrides, :codes, @codes)
     }
     |> Map.merge(Map.new(Keyword.take(overrides, [:tool_prefix])))
   end
+
+  @doc "The `qa_*` tools the `macos_app` prompts may name: the retired Mac QA driver's."
+  @spec mac_tools() :: [String.t()]
+  def mac_tools, do: @mac_tools
 
   @doc "The codes the QA tools and Symphony answer with, which a prompt may name."
   @spec codes() :: [String.t()]

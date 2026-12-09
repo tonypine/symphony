@@ -130,16 +130,17 @@ defmodule SymphonyElixir.MixProject do
           Mix.Tasks.Symphony.Stop,
           SymphonyElixir.Init,
           SymphonyElixir.AgentTools.Linear,
-          SymphonyElixir.AgentTools.Linear.CommentRegistry,
-          SymphonyElixir.QaDriver.Host
+          SymphonyElixir.AgentTools.Linear.CommentRegistry
         ]
       ],
       test_ignore_filters: [
         "test/support/agent_runner_progress_support.exs",
         "test/support/fake_adapter.exs",
+        "test/support/png_fixture.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",
         "test/support/snapshot_support.exs",
+        "test/support/store_pass_services.exs",
         "test/support/test_support.exs",
         "test/support/ui_adapter_conformance.exs",
         "test/support/ui_adapter_window_checks.exs",

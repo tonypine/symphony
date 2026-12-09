@@ -808,7 +808,7 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Paused", skip_cause(skip), "Starts when that clears.", skip[:since])
   end
 
-  defp skipped(gate, skip, _ctx) when gate in [:instructions_hold, :update_hold, :qa_build] do
+  defp skipped(gate, skip, _ctx) when gate in [:instructions_hold, :update_hold] do
     base("waiting_for_build", "Waiting for a build", skip_cause(skip), "It starts when the build is ready.", skip[:since])
   end
 

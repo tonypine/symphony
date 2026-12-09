@@ -35,7 +35,6 @@ defmodule SymphonyElixir.Orchestrator do
     PrReviewPoller,
     PrRun,
     PrWatch,
-    QaBuildHold,
     Quality,
     QualityGate,
     Questions,
@@ -84,7 +83,6 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
-  alias SymphonyElixir.QaDriver.DevServerLease
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
@@ -902,30 +900,6 @@ defmodule SymphonyElixir.Orchestrator do
   # step, or on a step paused on a Question, its session ended and it holds no slot, so a cycle runs
   # at once for the slot it freed; once the step list reaches an agent turn again (or the Question is
   # answered), the run waits for a slot (`grant_step_turns/1`).
-  # A stepped QA pass between two of its steps (`SymphonyElixir.QaAgent.Steps`, TP-1590): it counts
-  # as no active run while it is there, so an update waiting for its moment may take it; it begins
-  # its next step at once unless an update holds dispatch, and then once the update's pause lifts.
-  # It keeps its slot.
-  defp handle_info_message({:run_step, issue_id, {:qa_boundary, pid, step}}, %{running: running} = state) when is_binary(issue_id) do
-    case Map.get(running, issue_id) do
-      nil ->
-        send(pid, {:run_step_turn, issue_id})
-        {:noreply, state}
-
-      running_entry ->
-        step = Map.merge(step, %{qa: true, waiting: :slot, waiter: pid, started_at: state.clock.()})
-
-        state =
-          state
-          |> put_running_entry(issue_id, Map.put(running_entry, :step, step))
-          |> check_update_window()
-          |> grant_qa_step(issue_id, state.running[issue_id])
-
-        notify_dashboard()
-        {:noreply, state}
-    end
-  end
-
   defp handle_info_message({:run_step, issue_id, notice}, %{running: running} = state) when is_binary(issue_id) do
     case Map.get(running, issue_id) do
       nil ->
@@ -4294,7 +4268,6 @@ defmodule SymphonyElixir.Orchestrator do
     previous_skipped = state.dispatch_skipped || %{}
 
     state = state |> refresh_slot_parents(issues) |> ask_spent_budgets(issues)
-    :ok = resolve_qa_builds(issues, state)
     ordered = order_for_dispatch(issues)
     head = queue_head(ordered, state, active_states, terminal_states)
 
@@ -4357,35 +4330,6 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp stalled_skip?(skip, issue), do: is_nil(skip) or (is_nil(skip.rule) and skip.reason == watch_gate_reason(issue))
-
-  # Before the pass reads its gates, each QA ticket that is not running is brought in line with the
-  # build of its head (`SymphonyElixir.QaBuildHold`): held while the app is built, sent to Rework
-  # when the build failed, free otherwise. The gate then only reads the hold (`hold_reason/3`). A
-  # ticket that left QA while it was held loses the hold here. A build is asked for only for a ticket
-  # that holds a slot: no machine step runs for a ticket without one. A QA ticket without one waits
-  # for it on the watcher's decision (`catch_up/3`), and its build is asked for on the pass after.
-  defp resolve_qa_builds(issues, %State{} = state) do
-    for %Issue{id: issue_id} = issue when is_binary(issue_id) <- issues,
-        repo_key = hold_repo_key(issue),
-        is_binary(repo_key) do
-      cond do
-        not qa_issue?(issue) -> QaBuildHold.release(repo_key, issue_id, issue.identifier)
-        issue_claimed_or_running?(state, issue_id) -> :ok
-        not holds_slot?(state, issue_id) -> :ok
-        true -> QaBuildHold.resolve(repo_key, issue, qa_head(issue_id, repo_key))
-      end
-    end
-
-    :ok
-  end
-
-  # The head the PR watcher recorded for the ticket's PR, or nil when it has read none.
-  defp qa_head(issue_id, repo_key) do
-    case PrWatch.watch(issue_id, repo_key: repo_key) do
-      %{head_sha: head} when is_binary(head) -> head
-      _none -> nil
-    end
-  end
 
   # The order a dispatch pass walks its candidates in, and the dispatch order read
   # (`put_dispatch_order/2`) with it: the stored queue order alone (`SymphonyElixir.Dispatch.Queue`),
@@ -4544,7 +4488,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp dispatch_order_outcome(%Issue{} = issue, %State{} = pass, pause, {active_states, terminal_states, head}) do
     cond do
       Map.has_key?(pass.running, issue.id) ->
-        {%{outcome: :running, reason: running_reason(issue.id), slot: @slot_label}, pass}
+        {%{outcome: :running, reason: "already running", slot: @slot_label}, pass}
 
       gate = dispatch_gate_closed(issue, pass, active_states, terminal_states) ->
         {reason, rule, _gate} = gate
@@ -4929,7 +4873,6 @@ defmodule SymphonyElixir.Orchestrator do
       gate = blocker_gate(issue, state, terminal_states) -> gate
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
-      reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
       hold = host_hold(repo_key, issue, terminal_states, state.base_commits, state.symphony_url) -> hold
       true -> nil
     end
@@ -4952,8 +4895,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A paused ticket waits for its pause to lift (`SymphonyElixir.Pauses`): stopped, held back by its
   # blockers, waiting on a fix ticket, a person or a question. A wait for an app update alone is
-  # `UpdateHold`'s, read with what its fix's release build is at (`update_hold_reason/3`); a wait
-  # for the app's build for QA is `QaBuildHold`'s (`qa_build_hold_reason/2`).
+  # `UpdateHold`'s, read with what its fix's release build is at (`update_hold_reason/3`).
   defp paused?(repo_key, %Issue{id: issue_id}) do
     {:ticket, repo_key, issue_id} |> pause_reasons() |> Enum.any?(&(&1.kind != :build))
   end
@@ -5000,17 +4942,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A QA ticket held while the app for its head is built (`SymphonyElixir.QaBuildHold`). The hold
-  # counts in the QA phase only: one left on a ticket that moved on holds nothing.
-  defp qa_build_hold_reason(repo_key, %Issue{id: issue_id} = issue) do
-    with true <- qa_issue?(issue),
-         [_ | _] = reasons <- QaBuildHold.reasons(repo_key, issue_id) do
-      reasons |> QaBuildHold.lines() |> Enum.join("; ")
-    else
-      _not_held -> nil
-    end
-  end
-
   defp reviewer_off_reason(%Issue{} = issue) do
     if code_review_reviewer_disabled?(issue), do: "the reviewer is turned off for its repo"
   end
@@ -5025,7 +4956,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp taken_reason(%Issue{id: issue_id}, %State{} = state) do
     cond do
-      Map.has_key?(state.running, issue_id) -> open_gate(running_reason(issue_id), :running)
+      Map.has_key?(state.running, issue_id) -> open_gate("already running", :running)
       provider = held_provider(state, issue_id) -> closed_gate(Pauses.provider_skip_reason(provider), :provider_pause)
       MapSet.member?(state.claimed, issue_id) -> open_gate("claimed by a retry or a Linear update in flight", :claimed)
       true -> nil
@@ -5038,14 +4969,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp priority_gate_reason(%Issue{} = issue, %State{} = state) do
     if not priority_allowed?(issue, state), do: priority_reason(issue)
-  end
-
-  # A QA pass waiting for another pass's dev server port on the QA host says so (TP-1125).
-  defp running_reason(issue_id) do
-    case DevServerLease.waiting(issue_id) do
-      nil -> "already running"
-      wait -> DevServerLease.reason(wait)
-    end
   end
 
   defp not_candidate_gate(%Issue{assigned_to_worker: false}, _active_states, _terminal_states), do: {"not assigned to this Symphony's worker", :not_assigned, nil}
@@ -5513,30 +5436,9 @@ defmodule SymphonyElixir.Orchestrator do
     |> Enum.reduce(state, fn
       {issue_id, %{step: %{waiting: :answer}} = entry}, acc -> await_step_answer(acc, issue_id, entry, paused?)
       {_issue_id, %{step: %{waiting: :ended}}}, acc -> acc
-      {issue_id, %{step: %{qa: true}} = entry}, acc -> grant_qa_step(acc, issue_id, entry)
       {issue_id, entry}, acc -> grant_step_turn(acc, issue_id, entry, paused?)
     end)
   end
-
-  # A QA pass at a step boundary waits only while an update holds dispatch (the update's `:build`
-  # reason, its pause or the hold of `SymphonyElixir.UpdateWindow`); a person's own Pause does not
-  # stop a pass between its steps. Its next step's start is its time as an active run, so the age
-  # rule judges the step in flight and not the whole pass.
-  defp grant_qa_step(state, issue_id, entry) do
-    entry = Map.get(state.running, issue_id, entry)
-
-    if update_holding?() do
-      record_update_wait(state, issue_id, entry)
-      put_running_entry(state, issue_id, put_in(entry, [:step, :waiting], :pause))
-    else
-      now = state.clock.()
-      send(entry.step.waiter, {:run_step_turn, issue_id})
-      step = entry.step |> Map.delete(:waiter) |> Map.merge(%{waiting: nil, started_at: now})
-      put_running_entry(state, issue_id, Map.merge(entry, %{step: step, last_event_at: now}))
-    end
-  end
-
-  defp update_holding?, do: Enum.any?(Pauses.dispatch_reasons(symphony_pause()), &match?(%{kind: :build}, &1))
 
   defp await_step_answer(state, issue_id, %{step: step} = entry, paused?) do
     case Questions.find({:ticket, running_entry_repo_key(entry) || state.repo_key, issue_id}, step.question_id) do
@@ -5828,7 +5730,6 @@ defmodule SymphonyElixir.Orchestrator do
       issue_held?(issue, terminal_states) -> "issue_held?"
       code_review_reviewer_disabled?(issue) -> "flow_gated?: the reviewer is turned off"
       reason = watch_gate_reason(issue) -> "flow_gated?: #{reason}"
-      reason = qa_build_hold_reason(hold_repo_key(issue), issue) -> "flow_gated?: #{reason}"
       true -> "unmoved_since?"
     end
   end
@@ -8264,9 +8165,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp on_host?(%{host_run: %{}}), do: true
   defp on_host?(_entry), do: false
-
-  # A QA pass is judged by its step in flight, not by the whole pass.
-  defp active_since(%{step: %{qa: true, started_at: %DateTime{} = started_at}}, _now), do: started_at
 
   defp active_since(entry, now) do
     case Map.get(entry, :started_at) do
@@ -12139,9 +12037,7 @@ defmodule SymphonyElixir.Orchestrator do
   # (`SymphonyElixir.PrWatch.dispatch_reason/2`). Without it, the continuation of a reviewer run
   # that approved reads the ticket again, now in QA, and starts QA on a red head.
   defp flow_gated?(%Issue{} = issue) do
-    build_held? = qa_build_hold_reason(hold_repo_key(issue), issue) != nil
-
-    if code_review_reviewer_disabled?(issue) or watch_gate_reason(issue) != nil or build_held? do
+    if code_review_reviewer_disabled?(issue) or watch_gate_reason(issue) != nil do
       Logger.debug("Skipping dispatch; the review flow holds #{issue_context(issue)} back on its PR")
       true
     else

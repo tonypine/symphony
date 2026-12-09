@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.UiDriver.ProtocolTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.QaDriver
+  alias SymphonyElixir.QaAgent.PromptTerms
   alias SymphonyElixir.UiDriver.{Capabilities, Element, Protocol}
 
   @priv Path.expand("../../../priv", __DIR__)
@@ -155,7 +155,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
     test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping, retired: retired} do
       browser_tools = @playwright_mcp_tools -- Map.keys(retired)
-      old_tools = QaDriver.tools() ++ @android_driver_tools ++ browser_tools
+      old_tools = PromptTerms.mac_tools() ++ @android_driver_tools ++ browser_tools
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
 
       for old <- old_tools do

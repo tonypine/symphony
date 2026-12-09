@@ -773,21 +773,13 @@ defmodule SymphonyElixir.SelfHeal do
 
   defp component_for({:ci_check_failed, check}) when is_binary(check), do: @ci_prefix <> check
   defp component_for({:ci_check_failed, check, _error}) when is_binary(check), do: @ci_prefix <> check
-  defp component_for({:qa_dev_server_failed, cause, _log}), do: component_for(cause)
   defp component_for({:verification_failed, cause}), do: component_for(cause)
   defp component_for({:dev_server_exit, _status}), do: @dev_server
   defp component_for({:dev_server_build_failed, _status}), do: @dev_server
-  defp component_for({:dev_server_port_busy, _port, _pid, _ticket}), do: @dev_server
   defp component_for({:dev_server_not_on_socket, _socket}), do: @dev_server
   defp component_for({:dev_server_not_configured}), do: @dev_server
   defp component_for(:health_timeout), do: @dev_server
   defp component_for({:remote_worker_unsupported, _host}), do: @worker_host
-  # Symphony refused the QA host or could not reach it (`qa_worker_unsafe`, `qa_worker_unreachable`).
-  defp component_for({:qa_worker, _code}), do: @worker_host
-  # The QA host lacks a tool the playbook needs: Symphony's provisioning script installs it.
-  defp component_for({:qa_host_missing_tool, _names}), do: @worker_host
-  defp component_for({:qa_host_tool_check_failed, _reason}), do: @worker_host
-  defp component_for({:qa_host_desktop_busy, _reason}), do: @worker_host
   # What a QA run's host could not give the pass (`SymphonyElixir.RemoteRuns.HostFaults`): the
   # project's app is its own to fix; the adapter, the services and the host are Symphony's.
   defp component_for({:qa_host_app_failed, _product, _detail}), do: @dev_server
@@ -798,13 +790,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 
-  defp binary_component(reason) do
-    cond do
-      String.contains?(reason, "no QA playbook") -> @playbook
-      String.contains?(reason, "remote worker") -> @worker_host
-      true -> @default_component
-    end
-  end
+  defp binary_component(reason), do: if(String.contains?(reason, "no QA playbook"), do: @playbook, else: @default_component)
 
   # The steps the run could not take and the ticket it named as covering the gap: the parts of a
   # blocked verdict that stay the same when the run words its reason differently. `nil` when the
@@ -830,12 +816,6 @@ defmodule SymphonyElixir.SelfHeal do
   defp signature_for(cause) when is_binary(cause), do: normalize(cause)
   # A failed CI check is its name and the first line of its error, as the PR watcher's streak reads it.
   defp signature_for({:ci_check_failed, check, error}) when is_binary(check) and is_binary(error), do: normalize("#{check}: #{error}")
-  # A QA-host dev server's log changes from run to run; the failure is its cause. A busy port is the
-  # port: the pid holding it changes too.
-  defp signature_for({:qa_dev_server_failed, {:dev_server_port_busy, port, _pid, _ticket}, _log}),
-    do: signature_for({:qa_dev_server_failed, {:dev_server_port_busy, port}})
-
-  defp signature_for({:qa_dev_server_failed, cause, _log}), do: signature_for({:qa_dev_server_failed, cause})
   # A host app's failure is its words up to the log they end with (`Api: build `make` exited with
   # status 2: <log>`), which changes from run to run.
   defp signature_for({:qa_host_app_failed, _product, detail}) when is_binary(detail),

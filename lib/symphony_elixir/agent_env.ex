@@ -84,14 +84,6 @@ defmodule SymphonyElixir.AgentEnv do
   def runtime_marker_value, do: @agent_runtime_env_value
 
   @doc """
-  Folders Symphony itself may create in an agent's workspace. Git ignores
-  them, and the QA worktree's clean check skips what is in them (see
-  `SymphonyElixir.QaDriver`).
-  """
-  @spec owned_dirs() :: [String.t()]
-  def owned_dirs, do: [@gradle_daemon_dir]
-
-  @doc """
   The env that keeps an agent's Gradle builds on daemons of its own.
 
   Gradle daemons detach, outlive the build and are shared through the

@@ -182,6 +182,41 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "the states that get runs are Symphony's own flow, the same for every install"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.worker_host",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "QA runs on Symphony's hosts, so there is no QA machine to name"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.android",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "Android QA runs on a host's emulator, which the repo manifest's product names"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.android_app.apk_path",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "Android QA runs on a host, where the repo manifest's product names the app"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.android_app.apk_paths",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "Android QA runs on a host, where the repo manifest's product names the app"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.android_app.application_ids",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "Android QA runs on a host, where the repo manifest's product names the app"
     })
   ]
 

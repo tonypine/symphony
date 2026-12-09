@@ -2,22 +2,24 @@ defmodule SymphonyElixir.QaVerificationSupport do
   @moduledoc """
   What the QA verification tests share: the stand-ins a pass is given (QA agents, policies, a
   fixer, trackers), the ticket `issue-qa-verification` and its settings, and `run/3`, which runs
-  that ticket through `SymphonyElixir.QaVerification.run/3` with them.
+  that ticket's QA pass through `SymphonyElixir.QaVerification.run_on_host/2` with them and applies
+  the end its QA agent stand-in gives as a host's runner reports it (`QaPass.apply_end/4`).
   """
 
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.Handoff
+  alias SymphonyElixir.{Handoff, HostDispatchDouble, Pauses, QaVerification, UsageLimit}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.Pauses
-  alias SymphonyElixir.QaVerification
+  alias SymphonyElixir.QaAgent.Verdict
+  alias SymphonyElixir.RemoteRuns.{QaPass, SteppedQa}
 
   @repo_key "repo-qa-verification"
   @issue_id "issue-qa-verification"
   @symphony_repo_key "repo-symphony"
   @base_head "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+  @profile %{kind: :qa, harness: "claude", model: "claude-test", effort: nil}
 
   @execution %{"harnesses" => %{"claude" => %{"command" => "claude", "small_model" => %{"anthropic" => "small-test"}}}}
   @runs %{"default" => %{"harness" => "claude", "provider" => "anthropic", "model" => "claude-test"}}
@@ -30,66 +32,6 @@ defmodule SymphonyElixir.QaVerificationSupport do
 
     defp pass_result do
       {:ok, %{result: %{verdict: :pass, summary: "Every journey worked.", steps: [], findings: []}, tokens: %{input: 10, output: 5}}}
-    end
-  end
-
-  # A QA agent session that does what `:walkthrough_session` says, as an agent would: writes its
-  # evidence under the worktree, uploads files with `linear_attach_file`, starts a Claude session
-  # whose transcript Claude keeps, and records its verdict with `qa_verdict`.
-  defmodule WalkthroughSession do
-    alias SymphonyElixir.Codex.DynamicTool
-
-    def start_session(worktree, _opts), do: {:ok, %{worktree: worktree}}
-    def stop_session(_session), do: :ok
-
-    def run_turn(%{worktree: worktree}, _prompt, issue, opts) do
-      %{files: files, uploads: uploads, verdict: verdict} = Process.get(:walkthrough_session)
-      tool_opts = Keyword.take(opts, [:tool_scope, :qa_verdict_sink])
-
-      for {name, bytes} <- files do
-        File.mkdir_p!(Path.dirname(Path.join(worktree, name)))
-        File.write!(Path.join(worktree, name), bytes)
-      end
-
-      for name <- uploads do
-        upload_client = fn _url, _opts -> {:ok, %{status: 200}} end
-        attach_opts = [issue: issue, workspace: worktree, linear_client: &linear/3, upload_client: upload_client]
-        %{"success" => true} = DynamicTool.execute("linear_attach_file", %{"local_path" => name}, tool_opts ++ attach_opts)
-      end
-
-      Keyword.fetch!(opts, :on_message).({:session_started, "walkthrough-session"})
-      %{"success" => true} = DynamicTool.execute("qa_verdict", verdict, tool_opts)
-      {:ok, %{result: ""}}
-    end
-
-    defp linear(query, variables, _opts) do
-      if query =~ "SymphonyAgentFileUpload" do
-        send(self(), {:walkthrough_upload, variables.filename})
-        upload = %{"uploadUrl" => "https://upload.test", "assetUrl" => "https://assets.linear.test/#{variables.filename}", "headers" => []}
-        {:ok, %{"data" => %{"fileUpload" => %{"success" => true, "uploadFile" => upload}}}}
-      else
-        attachment = %{"id" => "attachment-1", "url" => "https://uploads.linear.app/qa/" <> Path.basename(variables.url)}
-        {:ok, %{"data" => %{"attachmentCreate" => %{"success" => true, "attachment" => attachment}}}}
-      end
-    end
-  end
-
-  # A `macos_app` pass whose project server, started on the QA host before the agent, fails its
-  # `build_cmd`: the error `SymphonyElixir.QaAgent` returns for its dev server on the QA host, the QA
-  # environment block the self-heal lane exists for.
-  defmodule DevServerQaAgent do
-    def run(job, settings, _opts) do
-      send(self(), {:qa_agent_run, job, settings})
-      {:error, {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "make: *** [server] Error 3"}, %{}}
-    end
-  end
-
-  # The real QA agent, seen: what `QaVerification` hands it, then what it does with that job. Only
-  # for jobs it settles without a session, such as one whose only playbook runs on a host.
-  defmodule SeenQaAgent do
-    def run(job, settings, opts) do
-      send(self(), {:qa_agent_run, job, settings})
-      SymphonyElixir.QaAgent.run(job, settings, opts)
     end
   end
 
@@ -185,20 +127,73 @@ defmodule SymphonyElixir.QaVerificationSupport do
     )
   end
 
+  @doc """
+  One QA pass of the ticket in `state`, with Symphony's clone at the pull request's head in
+  `workspace`: the guards (`QaVerification.run_on_host/2`), and when they dispatch it, the end the
+  QA agent stand-in (`opts[:qa_agent]`, `FakeQaAgent` by default) gives, reported as a host's runner
+  reports it and applied as `FinishedRun` applies it. The stand-in gets the pass's job (its issue,
+  head, pull request, playbooks and what it cannot prove, with the prompt as `host_prompt`).
+  `opts[:issue]` changes the ticket's fields; with `stepped: true` the pass is one the runner walked
+  in steps, whose end carries the result as `SteppedQa.result/1` reports it (the shape a verdict
+  with step `needs`, a `design` judgment or the `inconclusive` verdict comes back in).
+  Answers what the run's task ends with.
+  """
   def run(workspace, opts, state \\ "QA") do
-    QaVerification.run(
-      issue(state),
-      workspace,
-      opts ++
-        [
-          settings: settings!(),
-          repo_key: @repo_key,
-          qa_policy: RunPolicy,
-          qa_agent: FakeQaAgent,
-          fixer: FakeFixer,
-          symphony_repo_key: @symphony_repo_key
-        ]
-    )
+    {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: workspace)
+    HostDispatchDouble.install()
+    HostDispatchDouble.qa_head_at({:ok, %{clone: workspace, head: String.trim(head)}})
+    {attrs, opts} = Keyword.pop(opts, :issue, %{})
+    {stepped?, opts} = Keyword.pop(opts, :stepped, false)
+    issue = issue(state, attrs)
+    {agent, opts} = Keyword.pop(opts, :qa_agent, FakeQaAgent)
+    settings = Keyword.get(opts, :settings, settings!())
+    shared = [settings: settings, fixer: Keyword.get(opts, :fixer, FakeFixer), symphony_repo_key: @symphony_repo_key]
+    guard_opts = opts ++ shared ++ [repo_key: @repo_key, qa_policy: RunPolicy, run_profile: @profile, qa_steps: []]
+    dictionary = for {key, value} <- Process.get(), not String.starts_with?(to_string(key), "$"), do: {key, value}
+
+    %Task{ref: ref} =
+      task =
+      Task.async(fn ->
+        Enum.each(dictionary, fn {key, value} -> Process.put(key, value) end)
+        QaVerification.run_on_host(issue, guard_opts)
+      end)
+
+    receive do
+      {:host_dispatched, run_id, ticket, :qa, dispatched} ->
+        qa = if stepped?, do: Map.put(dispatched[:qa], :stepped, %{"pass" => "walked"}), else: dispatched[:qa]
+        job = %{issue: issue, sha: qa.head, pr_url: qa.pr_url, playbooks: qa.playbooks, unprovable: qa.unprovable, host_prompt: dispatched[:host_prompt]}
+        spec = %{kind: "qa", ticket: ticket, qa: qa, agent: %{model: @profile.model}}
+        QaPass.apply_end(run_id, spec, run_end(agent.run(job, settings, []), stepped?), [fetch_issue: fn _id -> {:ok, issue} end] ++ guard_opts)
+        Task.await(task)
+
+      {^ref, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+    after
+      10_000 -> flunk("the QA run neither dispatched nor ended")
+    end
+  end
+
+  # What a host's runner reports for the stand-in's answer: the verdict its agent recorded (string
+  # keys, as the tool took it), the usage limit it stopped on, or an end without a verdict. A pass
+  # walked in steps reports its result as the runner does.
+  defp run_end({:ok, %{result: verdict} = answer}, true) do
+    stepped = SteppedQa.result({:ok, Map.put_new(answer, :tokens, %{})})
+    qa = %{"stepped" => stepped |> Jason.encode!() |> Jason.decode!(), "gaps" => [], "app_started" => true}
+    %{"outcome" => if(verdict[:verdict] == :pass, do: "passed", else: "failed"), "qa" => qa}
+  end
+
+  defp run_end({:ok, %{result: verdict}}, false) do
+    recorded = verdict |> Jason.encode!() |> Jason.decode!() |> Map.take(Verdict.tool_arguments())
+    qa = %{"verdict" => recorded, "gaps" => [], "app_started" => true}
+    %{"outcome" => if(verdict[:verdict] == :pass, do: "passed", else: "failed"), "qa" => qa}
+  end
+
+  defp run_end({:error, reason, _tokens}, _stepped?) do
+    case SymphonyElixir.QaAgent.usage_limit(reason) do
+      nil -> %{"outcome" => "failed", "error" => inspect(reason), "qa" => %{"verdict" => nil, "app_started" => false}}
+      info -> %{"outcome" => "failed", "usage_limit" => info |> UsageLimit.to_report() |> Jason.encode!() |> Jason.decode!()}
+    end
   end
 
   # The hub's setup (TP-1279): its server is configured for the Mac app's pass on the QA host and

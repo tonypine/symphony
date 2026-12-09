@@ -199,7 +199,7 @@ defmodule SymphonyElixir.QaAgent.Report do
     }
   end
 
-  # A step names a picture the run recorded as it took it (`SymphonyElixir.AgentTools.QaPictures`)
+  # A step names a picture the run recorded as it took it
   # by its path: it links to that picture's artifact, which the step does not carry again.
   defp link_entry(entry, links) do
     name = Path.basename(entry)

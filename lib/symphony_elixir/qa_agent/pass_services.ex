@@ -5,10 +5,9 @@ defmodule SymphonyElixir.QaAgent.PassServices do
   Gallery pictures on the ticket's history, the text Symphony adds around each step's prompt, the
   plan's design checks, and the pages the app opens on.
 
-  On the Mac (`SymphonyElixir.QaAgent.PassServices.Local`) these are Symphony's own stores and
-  the Mac app's pages; in a host's sandbox (`SymphonyElixir.QaAgent.PassServices.Remote`) a file
-  beside the workspace, the runner's reports, what dispatch computed for the pass and the product's
-  launch settings. `Steps` takes the module as `opts[:qa_pass_services]`.
+  In a host's sandbox (`SymphonyElixir.QaAgent.PassServices.Remote`) these are a file beside the
+  workspace, the runner's reports, what dispatch computed for the pass and the product's launch
+  settings. `Steps` takes the module as `opts[:qa_pass_services]`.
 
   Each callback is given the pass's step context (`SymphonyElixir.PhaseSteps`' context, with
   `repo_key`, `issue_id`, `run_id`, `workspace` and whatever `opts[:qa_step_context]` added).

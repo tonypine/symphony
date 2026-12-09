@@ -84,10 +84,6 @@ if config_env() == :test do
     # The report scheduler (`SymphonyElixir.Reports.Scheduler`) would start report runs over the
     # events each suite writes; its own test starts it.
     report_scheduler: false,
-    # The QA pre-build (`SymphonyElixir.QaBuild`) would build on a QA host for the tickets a test
-    # moves into Code Review or QA; off here, nothing asks it and no ticket is held for it. Its own
-    # tests start it with fakes.
-    qa_build: false,
     # Symphony's build of a runner it does not hold (`SymphonyElixir.Infrastructure.RunnerBuild`)
     # would run the real `scripts/build-runner.sh` from the checkout the tests run in; off here, the
     # dispatch gate reads the runner as one this build carries none of. Its own tests start it with

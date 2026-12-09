@@ -480,7 +480,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @proved_by_kinds @check_proofs ++ ~w(sub_tickets)
   # Where a `qa` check is walked and the state it is walked on (`SymphonyElixir.Conductor.Answer`
   # checks the paths are repo-relative and the window within the playbook limits). Its `page` is
-  # where the walk starts, as data (`SymphonyElixir.QaDriver.Pages.start/1`); a plan written before
+  # where the walk starts, as data (`SymphonyElixir.QaPages.start/1`); a plan written before
   # that holds free text, which still reads.
   @check_start {:map, [view: {:optional, {:string, 40}}, ticket: {:optional, {:string, 40}}]}
   @check_setting {:map,

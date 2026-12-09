@@ -1577,7 +1577,7 @@ Fields:
     description.
   - `symphony_host`: on the Symphony host, for agent runs (before the first turn) and the `web`
     playbook's QA passes, while `enabled` is true.
-  - `every_qa_pass`: on the QA host (`auto_review.worker_host`), beside the app, for every
+  - `every_qa_pass`: on the QA host, beside the app, for every
     `macos_app` QA pass. It needs only `dev_server.start_cmd`, not `enabled`.
   - `live_qa_pass`: on the QA host, beside the app, only for a `macos_app` QA pass the ticket's
     plan marks live (a QA check QA walks whose setting is the live server; a `qa:live` or
@@ -2433,37 +2433,12 @@ Fields:
   `verification.dev_server` with `runs: live_qa_pass`, its `dev_server: true` becomes
   `runs: every_qa_pass`). The built-in `web` kind is off unless `verification.enabled` is true,
   `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
-  `symphony_host`. The built-in `android_app` kind also takes `build`, `apk_paths` (list of the
-  APKs it writes, relative to the repo root; `apk_path`, one string, is a one-item list, and both
-  may be set), and `application_ids` (list of strings), and is off unless `build`, at least one APK
-  path and a non-empty `application_ids` are set. Its pass runs on a host, never on the Symphony
-  host. Any kind takes `requires`
+  `symphony_host`. The built-in `android_app` kind also takes `build`, and is off unless it is
+  set. Its pass runs on a host, never on the Symphony host. Any kind takes `requires`
   (list of executable names, default `[]`), the tools its pass needs on the QA host; Symphony
   checks the `macos_app` kind's. A repository's
   `WORKFLOW.md` MAY set `auto_review.playbooks` too; for that repository's QA passes each kind is
   merged over this map key by key, the repository's value winning.
-- `worker_host` (string, optional; required for the `macos_app` playbook): an SSH host
-  (`user@host` or `host:port`, the form `workers.ssh_hosts` uses), a QA VM, where the `macos_app`
-  playbook's `qa_*` tools run. Without it a `macos_app` pass builds and launches nothing: every
-  `qa_*` tool fails with `qa_worker_missing`, which names the QA VM setup, and tells the agent to
-  answer `blocked`. It does not need to be, and should not be, listed in `workers.ssh_hosts`. When
-  `verification.dev_server.runs` is `every_qa_pass`, or `live_qa_pass` on a live pass, the pass runs `verification.dev_server` there before the
-  agent starts: from its own copy of the PR head in the pass's run directory, `build_cmd` then
-  `start_cmd` as the QA user, unsandboxed, with `SYMPHONY_VERIFICATION_PORT` set to
-  `dev_server_port`, `HOME` a fresh folder and `TMPDIR` in the run directory, in a process group of
-  its own. The QA host polls `health_check_url` until it answers 200 or `health_timeout_ms`
-  passes, and an answer counts only while `start_cmd` still runs; a failed build, an exit
-  or a timeout makes the pass `blocked` with reason `qa_dev_server_failed: …` and the log's last
-  20 lines, component `dev_server`. A port something listens on before `start_cmd` makes it
-  `blocked` with `qa_dev_server_port_busy: <port> held by pid <n> (<ticket>)`. The QA prompt
-  names its URL. When the pass ends the group gets `stop_signal`, then is killed after
-  `stop_timeout_ms`, before the run directory is removed. One pass at a time runs a server on a
-  `worker_host` and `dev_server_port`: a pass takes that pair's lease before it starts its server,
-  a second pass waits for it in turn (listed in `dispatch_skipped` as `waiting for the QA host's
-  dev server port: …`), and the lease passes on once the holder's server stopped.
-- `android` (object, optional): the retired host-side Android driver's settings (`avd`,
-  `sdk_root`, `boot_timeout_ms`, `idle_timeout_ms`). They are still parsed and validated, and read
-  by nothing: Android QA runs on a host's emulator, through the `ui_*` tools.
 
 Deprecated keys. These load during the deprecation window, each with one warning per loaded
 config naming what replaced it, and have no effect: `enabled`, `state`, `max_concurrent`,
@@ -3189,11 +3164,6 @@ not require recognizing or validating extension fields unless that extension is 
 - `auto_review.skip_globs`: list of strings, default `[]`
 - `auto_review.playbooks`: map, default `{}` (built-in kinds `cli`, `macos_app`, `android_app`,
   `web`); a repository's `WORKFLOW.md` may override it per kind
-- `auto_review.android.avd`: string, optional
-- `auto_review.android.sdk_root`: string, default `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then
-  `~/Library/Android/sdk`
-- `auto_review.android.boot_timeout_ms`: integer, default `180000`
-- `auto_review.android.idle_timeout_ms`: integer, default `600000`
 - Deprecated, loaded with one warning per key and per config, no effect: `auto_review.enabled`,
   `auto_review.state`, `auto_review.max_concurrent`, `auto_review.max_fix_attempts`,
   `auto_review.run_on`, `auto_review.acceptance_gate.runtime` / `.command` / `.model` / `.effort` /
@@ -6978,11 +6948,6 @@ Minimum endpoints:
     waiting state the startup check didn't find and turned off until a restart (a `warning`);
     and tickets the drain report still finds in a retired state (one `warning` per state naming
     them, `open` `drain_report`).
-    It also checks where `macos_app` QA runs: a repo
-    whose playbooks include `macos_app` while `auto_review.worker_host` is unset, and a
-    `worker_host` whose `IOPlatformUUID` (read over SSH) is this host's (each an `error` with an
-    `open` `symphony_yml` fix whose `url` is the QA VM docs). The `worker_host` is read only when a
-    repo runs `macos_app`; one that can't be read leaves that check in `not_checked`.
   - `github_updates` is instant GitHub updates (webhooks): `mode`
     (`off`, `setting_up`, `on`, `degraded`, `needs_setup`), the relay, the secret's presence (never
     its value), each step (`relay`, `gh_ready`, `secret`, `port`, `repo:<key>`, `test:<key>`) with

@@ -26,7 +26,6 @@ defmodule SymphonyElixir.RunEnd do
     PrReviewPoller,
     PrWatch,
     PrWatch.HeadSync,
-    QaBuild,
     Questions,
     RuleActions,
     RunStore,
@@ -674,14 +673,6 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  # The head a ticket enters Code Review with is built for QA at once (`SymphonyElixir.QaBuild`), so
-  # the build runs beside the review, when its QA pass selects the app: the builder reads that from
-  # the head with the ticket's issue. Every handoff reads the run's head first.
-  defp request_qa_build(%Issue{id: issue_id, identifier: identifier} = issue, %{progress: %{head: head}} = run_context) do
-    ticket = %{identifier: identifier, issue_id: issue_id, new_head: true, issue: issue}
-    QaBuild.request(run_repo_key(issue, run_context.opts), head, ticket)
-  end
-
   # A groomed ticket is not handed off while a check of its plan that a test or an attachment
   # proves is open (`SymphonyElixir.TicketJourney.unproved/1`): a push is not gated by the step the
   # run is on, so the step list's `symphony:checks` guard alone would not hold it.
@@ -735,7 +726,7 @@ defmodule SymphonyElixir.RunEnd do
             run_context.opts
           )
 
-          request_qa_build(issue, run_context)
+          :ok
 
         error ->
           error

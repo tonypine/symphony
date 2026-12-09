@@ -39,8 +39,7 @@ defmodule SymphonyElixir.Setup do
     Checks.Labels,
     Checks.DeprecatedLabels,
     Checks.Statuses,
-    Checks.StatusUse,
-    Checks.QaHost
+    Checks.StatusUse
   ]
 
   @type not_checked :: %{id: String.t(), title: String.t(), reason: String.t()}

@@ -7,7 +7,6 @@ defmodule SymphonyElixir.AgentRunner do
 
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
   alias SymphonyElixir.Harnesses.{EventStream, Launcher}
-  alias SymphonyElixir.QaAgent.Steps, as: QaSteps
 
   alias SymphonyElixir.{
     AgentLabels,
@@ -45,7 +44,6 @@ defmodule SymphonyElixir.AgentRunner do
     QaVerification,
     Questions,
     RemoteRuns.HostRun,
-    RemoteRuns.QaPass,
     RunClaim,
     RunEnd,
     RunKind,
@@ -191,23 +189,20 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   # A coding run goes to a host's sandbox (`SymphonyElixir.RunKind.coding_kinds/0`), a ticket's and a
-  # pull request's (`prompt_mode: :pr`, whose sandbox is its own), and so does a QA pass whose
-  # repository's products have an app environment (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`);
-  # every other kind runs here, in its workspace on this Mac.
+  # pull request's (`prompt_mode: :pr`, whose sandbox is its own), and so does every QA pass; every
+  # other kind runs here, in its workspace on this Mac.
   defp run_where_its_kind_runs(issue, codex_update_recipient, opts, worker_host) do
     profile = Keyword.get_lazy(opts, :run_profile, fn -> run_profile(issue, Keyword.fetch!(opts, :settings), opts) end)
     opts = Keyword.put(opts, :run_profile, profile)
 
     cond do
       profile.kind in RunKind.coding_kinds() -> run_on_host(issue, codex_update_recipient, opts)
-      qa_on_host?(issue, opts) -> run_qa_on_host(issue, codex_update_recipient, opts)
+      QaVerification.qa_run?(issue, Keyword.fetch!(opts, :settings)) -> run_qa_on_host(issue, codex_update_recipient, opts)
       true -> run_on_worker_host(issue, codex_update_recipient, opts, worker_host)
     end
   end
 
-  defp qa_on_host?(issue, opts), do: QaVerification.qa_run?(issue, Keyword.fetch!(opts, :settings)) and QaPass.on_host?(issue, opts)
-
-  # A QA pass that goes to a host claims its ticket as a run here does, then runs its guards on
+  # A QA pass claims its ticket as a run here does, then runs its guards on
   # Symphony's clone at the pull request's head (`QaVerification.run_on_host/2`), which send the
   # pass on and wait for its end: no workspace, hook or dev server is built on this Mac.
   defp run_qa_on_host(issue, codex_update_recipient, opts) do
@@ -702,25 +697,17 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   # A `Code Review` ticket is reviewed rather than executed
-  # (`SymphonyElixir.CodeReview`), its `QA` ticket verified rather than executed
-  # (`SymphonyElixir.QaVerification`), and its epic parent reviewed once its sub-tickets are
-  # terminal (`SymphonyElixir.EpicReview`). Anything else is an ordinary run.
+  # (`SymphonyElixir.CodeReview`), and its epic parent reviewed once its sub-tickets are terminal
+  # (`SymphonyElixir.EpicReview`); its `QA` ticket never runs here (`run_qa_on_host/3`). Anything
+  # else is an ordinary run.
   defp run_issue(workspace, issue, codex_update_recipient, opts, worker_host) do
     walkthrough_opts =
       opts
       |> Keyword.put(:worker_host, worker_host)
       |> Keyword.put(:on_message, codex_message_handler(codex_update_recipient, issue))
-      |> Keyword.put(:qa_boundary, QaSteps.boundary(codex_update_recipient, issue.id))
       |> Keyword.put(:host_run_recipient, codex_update_recipient)
 
     case Keyword.get(opts, :code_review, CodeReview).run(issue, workspace, walkthrough_opts) do
-      :skip -> run_non_review_issue(workspace, issue, codex_update_recipient, opts, walkthrough_opts, worker_host)
-      result -> result
-    end
-  end
-
-  defp run_non_review_issue(workspace, issue, codex_update_recipient, opts, walkthrough_opts, worker_host) do
-    case Keyword.get(opts, :qa_verification, QaVerification).run(issue, workspace, walkthrough_opts) do
       :skip -> run_epic_or_parent_run(workspace, issue, codex_update_recipient, opts, walkthrough_opts, worker_host)
       result -> result
     end

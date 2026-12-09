@@ -1563,7 +1563,7 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | only docs, tests or `skip_globs` paths changed | skipped |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
 | web paths changed, `verification.enabled` on and `verification.dev_server` configured with `runs: symphony_host` | `web` playbook runs |
-| Android paths changed, `android_app` configured and `auto_review.android.avd` set | `android_app` playbook runs |
+| Android paths changed and `android_app` configured | `android_app` playbook runs |
 | a playbook's trigger paths changed | that playbook runs |
 | nothing else | skipped (internal changes rely on tests and Code Review) |
 
@@ -1960,33 +1960,6 @@ The built-in lists stay in force, and a configured list adds to them; only
 and `escalate.size_counts` are set in the global block only; Settings → Code Review in the macOS app
 sets both. See
 [`docs/acceptance_gate.md`](acceptance_gate.md) for the rules' syntax.
-
-#### Android settings
-
-`auto_review.android` holds the host-side settings for Android QA. They are host settings, so they
-live only in `symphony.yml`; the build command and APK path go in a repository's playbook.
-
-```yaml
-auto_review:
-  android:
-    avd: Pixel_3a_API_34          # the emulator to boot; required for Android QA
-    sdk_root: ~/Library/Android/sdk
-    boot_timeout_ms: 180000
-    idle_timeout_ms: 600000
-```
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `avd` | none | Name of the Android Virtual Device to boot (letters, digits, `.`, `_`, `-`). |
-| `sdk_root` | `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then `~/Library/Android/sdk` | Android SDK directory; `~` is expanded. |
-| `boot_timeout_ms` | `180000` (3 minutes) | How long the emulator may take to boot. |
-| `idle_timeout_ms` | `600000` (10 minutes) | How long an idle emulator stays up. |
-
-A non-string `avd` or `sdk_root`, or a timeout that is not a positive integer, fails `symphony
-check`.
-
-See [Android app QA](#android-app-qa) for the playbook, the emulator Symphony runs and the
-one-time host setup.
 
 #### Web app QA
 
@@ -2649,7 +2622,7 @@ dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-deci
 The built-in `android_app` playbook tests an Android app on an emulator: the QA agent builds the
 APK in its own sandbox, Symphony installs it on an emulator it runs on the host, and the agent
 uses the app through the screen's UI tree, the way a user would. It is off until a repository
-names the build, the APK and the app's IDs, and `symphony.yml` names the emulator:
+names the build:
 
 ```md
 ---
@@ -2658,41 +2631,14 @@ auto_review:
   playbooks:
     android_app:
       build: ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew :app:assembleDebug
-      apk_path: app/build/outputs/apk/debug/app-debug.apk   # relative to the repo root
-      application_ids: ["com.example.app"]
       # paths: ["app/src/main/**"]   # optional, default below
 ---
 ```
 
-A repository that ships more than one app, say the product and a design-system catalog, lists
-every APK in `apk_paths` and every app in `application_ids`, and builds them all in one `build`:
-
-```yaml
-auto_review:
-  playbooks:
-    android_app:
-      build: ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew --no-daemon :app:assembleDebug :app-catalog:assembleDebug
-      apk_paths:
-        - app/build/outputs/apk/debug/app-debug.apk
-        - app-catalog/build/outputs/apk/debug/app-catalog-debug.apk
-      application_ids: ["com.example.app", "com.example.app.catalog"]
-```
-
-`apk_path` is a one-item `apk_paths`; a playbook may set both, and `apk_path` comes first.
-
-```yaml
-# symphony.yml
-auto_review:
-  android:
-    avd: Pixel_3a_API_34_extension_level_7_arm64-v8a   # the name `emulator -list-avds` prints
-```
-
-The playbook is on only when `build`, `apk_path` or a non-empty `apk_paths`, a non-empty `application_ids` and
-`auto_review.android.avd` are all set (the [Android settings](#android-settings) hold the rest of
-the host side). It then triggers on `**/*.kt`, `**/*.java`, `**/AndroidManifest.xml`,
+The playbook is on only when `build` is set. It then triggers on `**/*.kt`, `**/*.java`, `**/AndroidManifest.xml`,
 `**/src/main/res/**`, `**/*.gradle.kts` and `**/*.gradle`, and a `qa:android_app` label forces
 it. A change only under `**/src/test/**` or `**/src/androidTest/**` counts as tests and is
-skipped. The QA prompt gives the agent the build command, every APK path and the application IDs.
+skipped. The QA prompt gives the agent the build command.
 
 `build` runs in the QA agent's sandbox with the agent's scrubbed environment, so name what it
 needs in the command itself: `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) and, when the JDK is not the
@@ -3078,7 +3024,7 @@ verification:
 | `runs` | The server runs |
 | --- | --- |
 | `symphony_host` (default) | on the Symphony host, for agent runs (before the first turn) and the `web` playbook's QA passes, while `enabled` is true |
-| `every_qa_pass` | on the QA host (the QA VM, `auto_review.worker_host`), beside the app, for every `macos_app` QA pass. It needs only `dev_server.start_cmd`, not `enabled` |
+| `every_qa_pass` | on the QA host, beside the app, for every `macos_app` QA pass. It needs only `dev_server.start_cmd`, not `enabled` |
 | `live_qa_pass` | on the QA host, beside the app, only for a `macos_app` QA pass the ticket's plan marks live (see [Two environments](#two-environments-fixtures-and-a-live-server)). The server gets a fresh control token per pass as `SYMPHONY_QA_CONTROL_TOKEN`, and the app gets `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN` |
 
 With `every_qa_pass` or `live_qa_pass` the server never starts on the Symphony host, even with

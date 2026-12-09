@@ -119,7 +119,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
     PrDecision,
     ProtectedPathsGate,
     PrReviewPoller,
-    QaBuild,
     Questions,
     RunStore,
     Situation,
@@ -1040,7 +1039,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
       report_ci_result(watch, previous)
       announce_dispatch(watch, previous, entry, state)
       announce_situation(watch, previous, entry)
-      request_qa_build(watch, previous, entry, state)
       watch
     end
   end
@@ -1110,28 +1108,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp quieter?(%{silent: %{ticks: ticks}}, %{silent: %{ticks: ticks}}), do: false
   defp quieter?(%{silent: %{}}, _previous), do: true
   defp quieter?(_watch, _previous), do: false
-
-  # A new head of a ticket in Code Review or QA (branch upkeep, a person's push), and the head a
-  # ticket comes back to one of them with (a CI Fix return), is built for QA at once
-  # (`SymphonyElixir.QaBuild`), so its build runs beside the review and CI, when its QA pass selects
-  # the app: the builder reads that from the head with the ticket's issue. Asking again for a head
-  # already asked for changes nothing. A ticket without a slot asks for none: the orchestrator asks
-  # for its build once it holds one (`QaBuildHold`).
-  defp request_qa_build(%{head_sha: head}, previous, %{phase: phase, slot: true, issue: %{identifier: identifier} = issue}, state)
-       when is_binary(head) and is_binary(identifier) and phase in [:code_review, :qa] do
-    new_head? = carried(previous, :head_sha, nil) != head
-
-    if new_head? or not built_phase?(previous) do
-      Keyword.get(state.opts, :qa_build, QaBuild).request(state.repo_key, head, %{identifier: identifier, issue_id: issue.id, new_head: new_head?, issue: issue})
-    end
-
-    :ok
-  end
-
-  defp request_qa_build(_watch, _previous, _entry, _state), do: :ok
-
-  # Reached only with the record of an earlier read, which holds the phase it was read in.
-  defp built_phase?(%{facts: %{phase: phase}}), do: phase in [:code_review, :qa]
 
   # A ticket's situation reads the PR, its CI and the phase they were read in: a read that changed any
   # of them is a reason to compute it.

@@ -1,8 +1,9 @@
-defmodule SymphonyElixir.QaDriver.Pages do
+defmodule SymphonyElixir.QaPages do
   @moduledoc """
-  The pages of Symphony.app's window `qa_launch_app` opens the app on (`page`), and the ticket
-  page it opens on (`ticket`): the app reads them from `SYMPHONY_BAR_QA_OPEN_VIEW` and
-  `SYMPHONY_BAR_QA_OPEN_TICKET` at launch (`macos/Sources/SymphonyBarCore/QAMode.swift`).
+  The pages of Symphony.app's window a QA walk opens the app on (`page`), and the ticket page it
+  opens on (`ticket`): the app reads them from `SYMPHONY_BAR_QA_OPEN_VIEW` and
+  `SYMPHONY_BAR_QA_OPEN_TICKET` at launch (`macos/Sources/SymphonyBarCore/QAMode.swift`), which
+  the product's `page` and `ticket` launch settings set (`ui_start_app`).
 
   The list mirrors the app's `SymphonyView` (name and title, in sidebar order); a test reads the
   Swift enum, so the two cannot drift apart. A page is named by its name (`overview`) or its title

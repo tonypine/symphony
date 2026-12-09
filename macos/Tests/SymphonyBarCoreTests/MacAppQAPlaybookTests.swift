@@ -5,7 +5,6 @@ final class MacAppQAPlaybookTests: XCTestCase {
     private let config = """
         # Symphony operator config.
         auto_review:
-          worker_host: qa@qa-vm.local
           playbooks:
             macos_app:
               build: make -C macos app
@@ -93,7 +92,6 @@ final class MacAppQAPlaybookTests: XCTestCase {
         XCTAssertEqual(updated, """
             # Symphony operator config.
             auto_review:
-              worker_host: qa@qa-vm.local
               playbooks:
                 macos_app:
                   build: make -C macos app

@@ -6,6 +6,8 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
   @backup "symphony.yml.before-v1"
   @active_states_note "v0.0.1.1223 removed `issues.states.active` from your settings: the states that get runs are Symphony's own flow, the same for every install"
+  @qa_machine_note "v0.0.1.1223 removed `auto_review.worker_host` from your settings: QA runs on Symphony's hosts, so there is no QA machine to name"
+  @android_note "v0.0.1.1223 removed `auto_review.android` from your settings: Android QA runs on a host's emulator, which the repo manifest's product names"
 
   setup do
     root = Path.join(System.tmp_dir!(), "symphony-migration-#{System.unique_integer([:positive])}")
@@ -295,16 +297,21 @@ defmodule SymphonyElixir.Config.MigrationTest do
   describe "a previous release's live file" do
     @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
 
-    test "loads once its coding phases and its active states are removed, keeping phases.qa and the terminal states" do
+    test "loads once its coding phases, active states and old QA machine settings are removed, keeping phases.qa and the terminal states" do
       text = File.read!(@live)
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 4
+      assert length(notes) == 6
       assert @active_states_note in notes
+      assert @qa_machine_note in notes
+      assert @android_note in notes
       assert {:ok, %{} = document} = YamlElixir.read_from_string(migrated)
       assert Map.keys(document["phases"]) == ["qa"]
       assert Map.keys(document["issues"]["states"]) == ["terminal"]
+      refute Map.has_key?(document["auto_review"], "worker_host")
+      refute Map.has_key?(document["auto_review"], "android")
+      assert Map.has_key?(document["auto_review"]["playbooks"], "macos_app")
       assert {:ok, _config} = SystemSchema.parse(document)
     end
   end
@@ -643,6 +650,57 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
       document = YamlElixir.read_from_file!(path)
       assert document["issues"]["states"] == %{"terminal" => ["Done", "Canceled"]}
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "a previous release's file naming the old QA machine and Android emulator loses them, with a note, and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      auto_review:
+        enabled: true
+        worker_host: qa@qa-vm.local
+        android:
+          avd: Pixel_3a_API_34
+          sdk_root: ~/Library/Android/sdk
+        playbooks:
+          android_app:
+            build: ./gradlew :app:assembleDebug
+            apk_path: app/build/outputs/apk/debug/app-debug.apk
+            apk_paths: [app/build/outputs/apk/debug/app-debug.apk]
+            application_ids: [com.example.app]
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:error, {:invalid_symphony_config, message}} = path |> YamlElixir.read_from_file!() |> SystemSchema.parse()
+      assert message =~ "auto_review"
+
+      assert {:ok, notes, backup} = Migration.migrate_file(path)
+      assert [@qa_machine_note, @android_note | playbook_notes] = notes
+
+      assert playbook_notes ==
+               for(
+                 key <- ~w(apk_path apk_paths application_ids),
+                 do:
+                   "v0.0.1.1223 removed `auto_review.playbooks.android_app.#{key}` from your settings: " <>
+                     "Android QA runs on a host, where the repo manifest's product names the app"
+               )
+
+      assert File.read!(backup) =~ "worker_host: qa@qa-vm.local"
+
+      document = YamlElixir.read_from_file!(path)
+      assert document["auto_review"] == %{"enabled" => true, "playbooks" => %{"android_app" => %{"build" => "./gradlew :app:assembleDebug"}}}
       assert {:ok, _config} = SystemSchema.parse(document)
       assert Migration.migrate_file(path) == {:ok, [], nil}
     end

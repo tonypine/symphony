@@ -5,13 +5,11 @@
 #   after_create: |
 #     ./scripts/setup
 hooks: {}
-# Auto Review's QA playbooks this repo turns on; symphony.yml's `auto_review.android.avd` names the emulator.
+# Auto Review's QA playbooks this repo turns on.
 auto_review:
   playbooks:
     android_app:
       build: 'ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew :app:assembleDebug'
-      apk_path: app/build/outputs/apk/debug/app-debug.apk
-      application_ids: ['com.acme.notes']
 # The body's last line expands to Symphony's playbook. It leaves out this partial, which the
 # body's Step 1 relies on.
 playbook:

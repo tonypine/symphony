@@ -78,25 +78,20 @@ final class WorkflowTemplateTests: XCTestCase {
             checks: ["./gradlew lintDebug"],
             lockfile: "gradle/libs.versions.toml",
             androidApp: WorkflowStack.AndroidApp(
-                build: #"ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew :app:assembleDebug"#,
-                apkPath: "app/build/outputs/apk/debug/app-debug.apk",
-                applicationIds: ["com.acme.notes"]
+                build: #"ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew :app:assembleDebug"#
             )
         ))
         XCTAssertEqual(stack.summary, "Kotlin · Gradle (Android) · tests: ./gradlew testDebugUnitTest · Android QA")
         try assertMatchesFixture(WorkflowTemplate.render(stack, gitHub: "acme/notes-android", baseBranch: "develop"), "android")
     }
 
-    func testAnAndroidAppWithoutAnApplicationIdLeavesItToFillIn() {
+    func testAnAndroidAppBuildsWithPlainGradleWithoutAWrapper() {
         let repo = files(["build.gradle": "", "app/build.gradle": "apply plugin: 'com.android.application'"], names: ["app"])
 
         let stack = WorkflowTemplate.detect(repo)
 
         XCTAssertEqual(stack.language, "Java")
-        XCTAssertEqual(stack.androidApp?.applicationIds, [])
         XCTAssertEqual(stack.androidApp?.build, #"ANDROID_HOME="$HOME/Library/Android/sdk" gradle :app:assembleDebug"#)
-        XCTAssertTrue(WorkflowTemplate.render(stack, gitHub: "acme/app", baseBranch: "main")
-            .contains("      application_ids: []  # the app's applicationId, such as com.example.app\n"))
     }
 
     func testAGradleLibraryIsNoAndroidApp() {
