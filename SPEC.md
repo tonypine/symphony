@@ -2750,8 +2750,9 @@ Dynamic reload behavior:
   last known good workflow when reload fails. A workflow read from disk with a playbook line
   (Section 5.5) also reloads when one of its instruction files is added, removed or changed.
 - For `workflow_source: ref`, the workflow is re-read from the remote base branch at startup,
-  on every dispatch after the pre-dispatch fetch, so a change pushed to the base branch applies to
-  the next dispatch without restart. A missing or invalid workflow on the ref is logged and the
+  on every dispatch after the pre-dispatch fetch, and when a push to the base branch (or a pull
+  request merged into it) is delivered by the GitHub webhook, after fetching the base, so a change
+  pushed to the base branch applies to the next dispatch without restart or poll. A missing or invalid workflow on the ref is logged and the
   last known good workflow is kept. Until the ref has been read once, the local file is read
   with a warning, and readers switch to the ref without restart once it resolves.
 - `symphony.yml` is re-read through the config layer during runtime operations such as dispatch,

@@ -395,6 +395,10 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 		if output, err := run("/bin/sh", "-c", "cat "+filepath.Join(home, "mine")+" && echo x > "+filepath.Join(home, "written")); err != nil || output != "mine\n" {
 			t.Fatalf("%s: the home's file: %q %v", kind, output, err)
 		}
+		// The root certificates the runner's variables name are readable (caBundleEnv).
+		if output, err := run("/bin/cat", caBundle); err != nil || !strings.Contains(output, "BEGIN CERTIFICATE") {
+			t.Fatalf("%s: the CA bundle: %v", kind, err)
+		}
 		if output, err := run("/bin/cat", filepath.Join(beside, "sentinel")); err == nil || strings.Contains(output, "not yours") {
 			t.Fatalf("%s: the file beside the home was read: %q", kind, output)
 		}
@@ -463,7 +467,9 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("a value on a command line: %q", line)
 		}
 	}
-	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp"} {
+	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp",
+		// The roots by file: the profile does not reach securityd.
+		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Fatalf("no %s in\n%s", want, env)
 		}

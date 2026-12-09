@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   started in the background goes with it, so a later start never finds the old one on its port.
 
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
-  `TMPDIR`, `LANG`, `LC_*`, and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
+  `TMPDIR`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
+  a macOS sandbox cannot read the system's roots any other way), and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
   lowercase forms: in the sandbox the only way out is the host agent's proxy, and they hold no
   credential; one whose URL carries userinfo is dropped), the product's `app.env`, the step's own `env`, and the secrets named
   in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
@@ -33,7 +34,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.Prepare
 
-  @kept_variables ~w(PATH HOME TMPDIR LANG HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
+  @kept_variables ~w(PATH HOME TMPDIR LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
   @ready_timeout_ms 120_000
   @command_timeout_ms 600_000
   @ready_poll_ms 500

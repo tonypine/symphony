@@ -2754,7 +2754,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                sync.(:protected)
 
       assert message =~ "changes write-protected files itself: .agents/skills/push/SKILL.md"
-      assert message =~ "linear_create_subissue"
+      assert message =~ "linear_request_human_action, an option whose `unlocks` names them"
 
       assert {false, %{"error" => %{"code" => "git_merge_failed", "status" => 2, "output" => "local changes would be overwritten", "message" => message}}} =
                sync.(:refused)

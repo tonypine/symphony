@@ -20,6 +20,10 @@ defmodule SymphonyElixir.AgentEnv do
   agent's `HEX_HOME` then points at a cache folder its sandbox may write (see
   `SymphonyElixir.AgentCaches`).
 
+  `SSL_CERT_FILE` and `HEX_CACERTS_PATH` pass through too: a remote run's macOS sandbox cannot
+  reach securityd, so OTP's `:public_key.cacerts_get/0` finds no root certificate there, and the
+  host agent names the system's bundle in them for Mix, Hex and OpenSSL's tools.
+
   The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and their lowercase forms) pass
   through too. In a remote run's sandbox the only way out is the host agent's CONNECT proxy
   (`SymphonyElixir.Runner.EgressProxy`), so without them `mise install` and the agent's CLI
@@ -51,6 +55,7 @@ defmodule SymphonyElixir.AgentEnv do
     SHELL
     TZ
     SSL_CERT_FILE
+    HEX_CACERTS_PATH
     MIX_HOME
     MIX_ARCHIVES
     HEX_HOME
