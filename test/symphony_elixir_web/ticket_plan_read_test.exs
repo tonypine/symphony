@@ -98,7 +98,8 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
                head: "abc1234",
                run_id: "run-1"
              },
-             waived: nil
+             waived: nil,
+             reopened: nil
            }
 
     assert %{id: "c2", kind: "qa", state: "open", needs: "A groomed ticket", action: "Fold it", expect: "One line", proved_by: nil, waived: nil} = second

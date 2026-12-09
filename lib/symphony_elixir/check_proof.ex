@@ -1,0 +1,177 @@
+defmodule SymphonyElixir.CheckProof do
+  @moduledoc """
+  Whether a recorded proof of a plan's check (`SymphonyElixir.TicketChecks`) still holds: a check
+  proved `by: test` or `by: attached` is a claim of the run that recorded it, and it counts only
+  while what it rests on is something Symphony itself saw.
+
+  `claims/2` reads what each such proof rests on (`rests_on`), from the ticket's whole ledger:
+
+    * `%{test: file}`: the test file a `by: test` proof names, the path its `test` opens with
+      (`test/x_test.exs: the test`, `test/x_test.exs:12`);
+    * `%{file: path}`: the repository file a `by: attached` proof names as its `evidence`;
+    * `%{unproved: reason}`: a proof that rests on nothing Symphony can look at, a `test` that
+      names no file (`test_not_found`) or an attachment that names neither an event of the ticket
+      nor a file (`nothing_attached`).
+
+  A `by: attached` proof whose `evidence` is an event of the ticket rests on what Symphony keeps, so
+  it is no claim and always holds.
+
+  `unproved/3` judges the claims against the test runs Symphony saw and the checkout, and gives the
+  ones that do not hold, each with why (`unproved`: a `reason` of `reasons/0` and a `text`):
+
+    * a test file counts when the newest run that was given it passed with no test skipped. The
+      runs are Symphony's own: a test step of the step list (`step.completed` of a machine step,
+      with its `test_files` and `tests_skipped`) and a call of the `run_tests` tool (`tests.ran`,
+      with its `files`, `failed_files` and `skipped`). A run that failed the file is `failed`; one
+      that skipped or excluded a test is `skipped`, since no test framework's reader names the
+      skipped tests, so a skip in the run cannot be told from the test the proof names; a file no
+      run was given is `never_ran`, with the reason of the step list's changed-tests step when the
+      repository's manifest leaves it empty;
+    * a repository file counts while the checkout holds it (`file?`), else `attachment_removed`.
+
+  Nothing is read from what an agent wrote in prose: the events and the checkout are the only
+  sources.
+  """
+
+  alias SymphonyElixir.TicketChecks
+
+  @reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached)
+  @claimed_by ["test", "attached"]
+  @test_file ~r{^\s*((?:[\w.@+-]+/)*[\w.@+-]+\.\w+)(?::\d+)*(?::?\s|$)}u
+  @changed_tests_step "tests_changed"
+
+  @typedoc "A proved check with what its proof rests on (`rests_on`)."
+  @type claim :: map()
+
+  @doc "The reasons a proof does not hold, as a `check.reopened` records them."
+  @spec reasons() :: [String.t()]
+  def reasons, do: @reasons
+
+  @doc """
+  The checks of `checks` (`SymphonyElixir.TicketChecks.list/1`) proved by a test or by an
+  attachment that names no event of the ticket (`events`, the whole ledger), each with what its
+  proof rests on (see the moduledoc).
+  """
+  @spec claims([TicketChecks.check()], [map()]) :: [claim()]
+  def claims(checks, events) when is_list(checks) and is_list(events) do
+    ids = MapSet.new(events, & &1.id)
+
+    for %{state: :proved, proved_by: %{by: by} = proof} = check <- checks,
+        by in @claimed_by,
+        rests_on = rests_on(by, proof, ids),
+        do: Map.put(check, :rests_on, rests_on)
+  end
+
+  defp rests_on("test", proof, _ids) do
+    case test_file(proof.test) do
+      nil -> %{unproved: "test_not_found"}
+      file -> %{test: file}
+    end
+  end
+
+  defp rests_on("attached", proof, ids) do
+    evidence = proof.evidence |> to_string() |> String.trim()
+
+    cond do
+      evidence == "" -> %{unproved: "nothing_attached"}
+      MapSet.member?(ids, evidence) -> nil
+      repository_path?(evidence) -> %{file: evidence}
+      true -> %{unproved: "nothing_attached"}
+    end
+  end
+
+  defp repository_path?(path), do: Path.type(path) == :relative and ".." not in Path.split(path) and not String.contains?(path, ["\n", "\0"])
+
+  @doc "The test file a proof's `test` names: the path it opens with, without a `:line`; nil when it opens with none."
+  @spec test_file(String.t() | nil) :: String.t() | nil
+  def test_file(test) when is_binary(test) do
+    case Regex.run(@test_file, test, capture: :all_but_first) do
+      [file] -> String.trim_leading(file, "./")
+      nil -> nil
+    end
+  end
+
+  def test_file(_test), do: nil
+
+  @doc """
+  The claims of `claims` that do not hold, each with why (`unproved`: `reason` and `text`), judged
+  against the ticket's `events` (oldest first) and the checkout: `file?` says whether it holds a
+  path. See the moduledoc.
+  """
+  @spec unproved([claim()], [map()], (String.t() -> boolean())) :: [claim()]
+  def unproved(claims, events, file?) when is_list(claims) and is_list(events) and is_function(file?, 1) do
+    runs = Enum.flat_map(events, &test_run/1)
+    empty = empty_reason(events)
+
+    for %{rests_on: rests_on} = claim <- claims,
+        {reason, text} <- List.wrap(fault(rests_on, claim, runs, empty, file?)),
+        do: Map.put(claim, :unproved, %{reason: reason, text: text})
+  end
+
+  defp fault(%{unproved: "test_not_found"}, claim, _runs, _empty, _file?),
+    do: {"test_not_found", "test not found: the proof names no test file (#{quoted(claim.proved_by.test)}). Name it as `<test file>: <test name>`."}
+
+  defp fault(%{unproved: "nothing_attached"}, _claim, _runs, _empty, _file?),
+    do: {"nothing_attached", "nothing is attached: the proof names neither an `evidence` event of this ticket nor a file of the repository."}
+
+  defp fault(%{file: path}, _claim, _runs, _empty, file?) do
+    if file?.(path), do: nil, else: {"attachment_removed", "the attached file `#{path}` is not on the branch any more."}
+  end
+
+  defp fault(%{test: file}, _claim, runs, empty, _file?) do
+    case runs |> Enum.filter(&(file in &1.files)) |> List.last() do
+      nil -> {"never_ran", never_ran(file, empty)}
+      %{failed: failed} = run when failed != [] -> if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, run))
+      run -> skipped(file, run)
+    end
+  end
+
+  defp skipped(_file, %{skipped: 0}), do: nil
+
+  defp skipped(file, run),
+    do:
+      {"skipped",
+       "skipped: #{run.by} that ran `#{file}` skipped #{run.skipped} test(s), and a skipped test proves nothing. " <>
+         "Give the tests what they need, or run `#{file}` alone with `run_tests` when the skipped tests are another file's."}
+
+  defp never_ran(file, nil), do: "never ran: no test step of Symphony and no `run_tests` call ran `#{file}`. Run it with `run_tests`."
+  defp never_ran(file, reason), do: "never ran: #{reason}, so Symphony ran no test of `#{file}`."
+
+  # A test run Symphony saw: the files it was given, the ones that failed and how many tests it
+  # skipped. A machine step's is only Symphony's to record; `tests.ran` is the `run_tests` tool's.
+  defp test_run(%{type: "tests.ran", payload: payload}) do
+    case field(payload, :files) do
+      [_ | _] = files -> [run("the `run_tests` call", files, payload, :skipped)]
+      _none -> []
+    end
+  end
+
+  defp test_run(%{type: "step.completed", payload: payload}) do
+    case {field(payload, :mode), field(payload, :test_files)} do
+      {"machine", [_ | _] = files} -> [run("the step `#{field(payload, :step_id)}`", files, payload, :tests_skipped)]
+      _other -> []
+    end
+  end
+
+  defp test_run(_event), do: []
+
+  defp run(by, files, payload, skipped),
+    do: %{by: by, files: files, failed: field(payload, :failed_files) || [], skipped: field(payload, skipped) || 0}
+
+  # Why the step list's changed-tests step ran nothing, when its newest end says the manifest
+  # leaves it empty.
+  defp empty_reason(events) do
+    events
+    |> Enum.filter(&(&1.type == "step.completed" and field(&1.payload, :mode) == "machine" and field(&1.payload, :step_id) == @changed_tests_step))
+    |> List.last()
+    |> case do
+      %{payload: payload} -> if field(payload, :outcome) == "empty", do: field(payload, :reason)
+      nil -> nil
+    end
+  end
+
+  defp quoted(text), do: "`" <> (text |> to_string() |> String.slice(0, 120)) <> "`"
+
+  # A payload validated on write has atom keys; a stored or reported one may have kept strings.
+  defp field(payload, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
+end

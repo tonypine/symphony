@@ -467,6 +467,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), text(payload, :test), text(payload, :details)]}
   end
 
+  defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
   defp summary("check.waived", payload, _event), do: {"Check waived", [text(payload, :check_id), text(payload, :reason)]}
 
   defp summary("conductor.intervention", payload, _event) do

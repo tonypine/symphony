@@ -32,11 +32,15 @@ defmodule SymphonyElixir.ChecksHold do
   `run`, once per run, head and set of checks, and answers what follows: `:ask` when the ticket's
   two newest coding runs were both refused and no plan version or waiver came in between, so the
   person decides (`question/3`); else `:retry`, and the run goes on to prove them.
+  A check of `checks` whose proof Symphony found not to hold (`unproved`,
+  `SymphonyElixir.CheckProof.unproved/3`) is recorded as open again first
+  (`SymphonyElixir.TicketChecks.reopen/4`), so the ticket's record says what the refusal found.
   """
   @spec refused(String.t() | nil, String.t(), [TicketChecks.check()], run()) :: :retry | :ask
   def refused(repo_key, issue_id, checks, run) when is_binary(issue_id) do
     run_id = Map.get(run, :run_id)
     ids = Enum.map_join(checks, ",", & &1.id)
+    for %{unproved: fault} = check <- checks, do: TicketChecks.reopen(repo_key, issue_id, check.id, fault)
     note = %{text: String.slice(TicketJourney.unproved_message(checks), 0, 4_000)}
     _ = TicketEvents.record(repo_key, issue_id, "note", note, run_id: run_id, idempotency: "#{@key}#{run_id}:#{Map.get(run, :head)}:#{ids}")
     if looping?(Facts.events(issue_id)), do: :ask, else: :retry

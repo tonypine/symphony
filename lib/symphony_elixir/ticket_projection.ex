@@ -27,7 +27,7 @@ defmodule SymphonyElixir.TicketProjection do
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.TicketEvents.Event
 
-  @types ["ask.recorded", "plan.written", "check.proved", "check.waived"]
+  @types ["ask.recorded", "plan.written", "check.proved", "check.waived", "check.reopened"]
 
   @doc "The types of the events the projection is rendered from."
   @spec event_types() :: [String.t()]

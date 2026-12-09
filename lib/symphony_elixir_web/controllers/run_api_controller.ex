@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /run-api/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
                                          -> {"question_id", "answer"}
       POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
-      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer"}
+      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims"}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
@@ -32,7 +32,8 @@ defmodule SymphonyElixirWeb.RunApiController do
   The open checks are read now from the ticket's ledger, as the plan's checks step reads them on the
   Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
   (`SymphonyElixir.ChecksHold.refusal_answer/3`, `retry` or `ask`): the spec's copy is as old as
-  the dispatch. `404` for a run Symphony has no spec of.
+  the dispatch. `proof_claims` are the proved checks whose proof the step judges before the handoff
+  (`SymphonyElixir.TicketJourney.proof_claims/1`). `404` for a run Symphony has no spec of.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -94,7 +95,9 @@ defmodule SymphonyElixirWeb.RunApiController do
         events = with {:error, _reason} <- RunStore.list_ticket_events(ticket.issue_id, []), do: []
         checks = LocalSink.unproved_checks(%{issue_id: ticket.issue_id})
         answer = ChecksHold.refusal_answer(events, run_id, to_string(spec.kind))
-        json(conn, %{unproved_checks: TicketContext.encode_checks(checks), refused_checks_answer: answer})
+        claims = TicketContext.encode_checks(LocalSink.proof_claims(%{issue_id: ticket.issue_id}))
+        open = TicketContext.encode_checks(checks)
+        json(conn, %{unproved_checks: open, refused_checks_answer: answer, proof_claims: claims})
 
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")

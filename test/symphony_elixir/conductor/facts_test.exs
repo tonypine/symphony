@@ -592,6 +592,12 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert open == [%{id: "c2", kind: "qa", statement: "The login works.", proof: "qa"}]
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(ctx.repo, ctx.issue_id, %{check_id: "c2", by: "qa"})
       refute Map.has_key?(Facts.build(ctx.record, "before_merge", token_cap: nil), :open_checks)
+
+      # A check whose proof Symphony found not to hold is open again, with why.
+      fault = %{reason: "skipped", text: "skipped: its run skipped 2 test(s)."}
+      {:ok, _reopened} = SymphonyElixir.TicketChecks.reopen(ctx.repo, ctx.issue_id, "c1", fault)
+      assert [%{id: "c1", state: "open", reopened: ^fault} = reopened | _rest] = Facts.build(ctx.record, "after_coding", token_cap: nil).checks
+      refute Map.has_key?(reopened, :proved_by)
     end
 
     test "a ticket with no plan holds none of it", ctx do

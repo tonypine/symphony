@@ -167,6 +167,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
     capture_log(fn ->
       assert RemoteSink.unproved_checks(context) == checks
+      assert RemoteSink.proof_claims(context) == []
       assert RemoteSink.refuse_checks(context, checks) == :ask
     end)
 
@@ -182,7 +183,18 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     context = Map.put(context, :run_api, client)
 
     assert [%{id: "c2", statement: "It ships."}] = RemoteSink.unproved_checks(context)
+    assert RemoteSink.proof_claims(context) == []
     assert RemoteSink.refuse_checks(context, []) == :ask
+
+    # The proofs the checks step judges ride along, and a refusal names the attached files the checkout lost.
+    claim = %{"id" => "c3", "kind" => "evidence", "statement" => "The file is there.", "proof" => "attached", "state" => "proved", "rests_on" => %{"file" => "docs/it.md"}}
+    claiming = start_client(buffer, fn _conn -> {200, Map.put(answers, "proof_claims", [claim])} end)
+    context = Map.put(context, :run_api, claiming)
+
+    assert [%{id: "c3", state: :proved, rests_on: %{file: "docs/it.md"}} = claimed] = RemoteSink.proof_claims(context)
+    lost = Map.put(claimed, :unproved, %{reason: "attachment_removed", text: "gone"})
+    assert RemoteSink.refuse_checks(context, [%{id: "c2"}, lost]) == :ask
+    assert %{"type" => "checks.refused", "payload" => %{"check_ids" => ["c2", "c3"], "missing_files" => ["docs/it.md"]}} = List.last(ReportBuffer.unacked(buffer))
 
     odd = start_client(buffer, fn _conn -> {500, %{}} end)
     log = capture_log(fn -> assert RemoteSink.unproved_checks(%{context | run_api: odd}) == [] end)

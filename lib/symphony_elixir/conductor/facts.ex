@@ -73,7 +73,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   On a groomed ticket the other junctions' `ticket` is read through `SymphonyElixir.TicketJourney`
   (`problem` is what was asked, `acceptance` the plan's outcome checks, `walkthrough` its QA
   checks, `proved_steps` the checks a test proved), and the document also holds `checks` (each
-  check of the plan with where it stands, how a proved one was proved, and the reason of a waived one), `check_notes` (the
+  check of the plan with where it stands, how a proved one was proved, the reason of a waived one, and for an open one whose proof Symphony found not to hold, why, as `reopened`), `check_notes` (the
   newest notes the runs wrote, which is where a run says a check cannot be proved) and `waive`
   (the rule for waiving one). Every other junction's document also holds `earlier_tries`
   (`turn_tries/1`), and, on a ticket with sub-tickets, its `sub_tickets` as the tree's, since every
@@ -393,7 +393,9 @@ defmodule SymphonyElixir.Conductor.Facts do
         walked_on: Map.get(check, :walked_on),
         state: Atom.to_string(check.state),
         proved_by: proved_by(check.proved_by),
-        waived: check.waived && check.waived.reason
+        waived: check.waived && check.waived.reason,
+        # Why Symphony found the proof of an open check not to hold (`SymphonyElixir.CheckProof`).
+        reopened: check.reopened && drop_nil(%{reason: check.reopened.reason, text: cut(check.reopened.text, @text_max)})
       })
     end
   end

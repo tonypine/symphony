@@ -67,6 +67,9 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   def unproved_checks(context), do: TicketJourney.unproved(context.issue_id)
 
   @impl true
+  def proof_claims(context), do: TicketJourney.proof_claims(context.issue_id)
+
+  @impl true
   def refuse_checks(context, checks), do: ChecksHold.refused(context.repo_key, context.issue_id, checks, %{run_id: Map.get(context, :run_id)})
 
   @impl true
