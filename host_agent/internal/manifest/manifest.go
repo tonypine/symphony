@@ -64,11 +64,34 @@ type Report struct {
 // Run is a run the host holds: its id, whether its run.start is still being carried out
 // (Starting: its sandbox being made, its image pulled, its runner started), and whether its runner
 // is gone (its sandbox runs no runner past the start's grace, so the run cannot report again). A
-// starting run's runner is never gone.
+// starting run's runner is never gone. A run whose start began on this agent says its setup steps
+// (SetupSteps), until a report carried them once its start ended.
 type Run struct {
-	RunID      string `json:"run_id"`
-	Starting   bool   `json:"starting"`
-	RunnerGone bool   `json:"runner_gone"`
+	RunID      string      `json:"run_id"`
+	Starting   bool        `json:"starting"`
+	RunnerGone bool        `json:"runner_gone"`
+	SetupSteps []SetupStep `json:"setup_steps,omitempty"`
+}
+
+// The states of a setup step.
+const (
+	StepRunning = "running"
+	StepDone    = "done"
+	StepCached  = "cached"
+	StepFailed  = "failed"
+)
+
+// SetupStep is one setup step of a run's start (sandbox.SetupSteps): its name, its state, when it
+// started and ended (RFC 3339), why it failed, and while it runs, how far it got in bytes when it
+// can tell (an image pull).
+type SetupStep struct {
+	Step       string `json:"step"`
+	State      string `json:"state"`
+	StartedAt  string `json:"started_at"`
+	EndedAt    string `json:"ended_at,omitempty"`
+	Error      string `json:"error,omitempty"`
+	BytesDone  int64  `json:"bytes_done,omitempty"`
+	BytesTotal int64  `json:"bytes_total,omitempty"`
 }
 
 // HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
