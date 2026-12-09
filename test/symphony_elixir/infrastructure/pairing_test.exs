@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.PairingTest do
 
   setup do
     server = start_supervised!({Pairing, name: :"pairing_#{System.unique_integer([:positive])}"})
-    %{opts: [server: server, now: @now]}
+    %{opts: [server: server, now: @now], server: server}
   end
 
   defp later(seconds), do: DateTime.add(@now, seconds)
@@ -85,6 +85,17 @@ defmodule SymphonyElixir.Infrastructure.PairingTest do
     {:ok, %{code: code}} = Pairing.mint("pac_owned", Keyword.put(opts, :now, later(650)))
     assert Pairing.redeem("AAAA-AAAA", @facts, "100.64.0.9", Keyword.put(opts, :now, later(700))) == {:error, :unknown}
     assert {:ok, _paired} = Pairing.redeem(code, @facts, "100.64.0.9", Keyword.put(opts, :now, later(701)))
+  end
+
+  test "a refusal and wrong codes are forgotten once their window passed, so no address is kept for ever", %{opts: opts, server: server} do
+    for _attempt <- 1..5, do: Pairing.redeem("AAAA-AAAA", @facts, "100.64.0.9", opts)
+    Pairing.redeem("AAAA-AAAA", @facts, "100.64.0.11", opts)
+    assert %{refused_until: %{"100.64.0.9" => _until}, wrong: %{"100.64.0.11" => _attempts}} = :sys.get_state(server)
+
+    Pairing.redeem("AAAA-AAAA", @facts, "100.64.0.12", Keyword.put(opts, :now, later(601)))
+    assert %{refused_until: refused, wrong: wrong} = :sys.get_state(server)
+    assert refused == %{}
+    assert Map.keys(wrong) == ["100.64.0.12"]
   end
 
   test "a code is minted only for a known account", %{opts: opts} do

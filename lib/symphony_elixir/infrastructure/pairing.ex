@@ -129,15 +129,22 @@ defmodule SymphonyElixir.Infrastructure.Pairing do
   end
 
   # An expired code is kept, spent, for its life again so its redeem reads "expired"; then forgotten.
-  # Wrong attempts older than the window are forgotten.
+  # Wrong attempts older than the window are forgotten, and so are refusals that ended.
   defp forget_expired(state, now) do
     codes =
       for {hash, code} <- state.codes, DateTime.diff(now, code.expires_at) < @life_seconds, into: %{} do
         {hash, if(expired?(code.expires_at, now), do: %{code | used?: true}, else: code)}
       end
 
-    wrong = for {address, attempts} <- state.wrong, recent = Enum.filter(attempts, &(DateTime.diff(now, &1) < @refusal_seconds)), recent != [], into: %{}, do: {address, recent}
-    %{state | codes: codes, wrong: wrong}
+    wrong =
+      for {address, attempts} <- state.wrong,
+          recent = Enum.filter(attempts, &(DateTime.diff(now, &1) < @refusal_seconds)),
+          recent != [],
+          into: %{},
+          do: {address, recent}
+
+    refused_until = Map.filter(state.refused_until, fn {_address, until} -> DateTime.compare(now, until) == :lt end)
+    %{state | codes: codes, wrong: wrong, refused_until: refused_until}
   end
 
   defp refused?(state, address, now) do

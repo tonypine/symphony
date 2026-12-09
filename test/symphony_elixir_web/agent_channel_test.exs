@@ -346,6 +346,18 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "too_many_attempts"}} = from_address("100.64.1.3") |> post_json_on("/agent/pairing", %{pairing | code: "AAAA-AAAA"}) |> json_response(429)
     end
 
+    test "behind Tailscale Serve, wrong codes count against the machine that sent them, not every caller of the loopback", %{} do
+      {:ok, %{code: code}} = Infrastructure.mint_pairing_code("pac_owned")
+      pairing = %{code: "AAAA-AAAA", name: "guess-pc", cpu_cores: 8, memory_gb: 16, disk_free_gb: 200}
+      served = fn tailnet_address -> "127.0.0.1" |> from_address() |> put_req_header("x-forwarded-for", "10.0.0.9, " <> tailnet_address) end
+
+      for _attempt <- 1..5, do: served.("100.64.2.1") |> post_json_on("/agent/pairing", pairing) |> json_response(401)
+      assert %{"error" => %{"code" => "too_many_attempts"}} = served.("100.64.2.1") |> post_json_on("/agent/pairing", pairing) |> json_response(429)
+
+      ipv6_served = "::1" |> from_address() |> put_req_header("x-forwarded-for", "100.64.2.2")
+      assert %{"agent_credential" => _credential} = ipv6_served |> post_json_on("/agent/pairing", %{pairing | code: code}) |> json_response(200)
+    end
+
     test "changes its host VM's settings from its page, through the one write path", %{machine_id: machine_id, credential: credential} do
       put_settings = fn body ->
         build_conn()

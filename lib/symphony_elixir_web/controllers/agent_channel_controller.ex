@@ -32,7 +32,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
   (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
-  ones refuse the address for 10 minutes), reports its host VM's state, and reads back what Symphony
+  ones refuse the address for 10 minutes; behind Tailscale Serve, the caller's tailnet address), reports its host VM's state, and reads back what Symphony
   knows of the VM (`host_vm`: its host, status, last report and slots used) and of its settings
   (`vm_settings`: current, wanted, failed, limits, suggested); it asks for the cloud-init user-data of
   its VM's disk when it creates or recreates it (a Mac's, `platform` `macos`, gets the provisioning
@@ -75,9 +75,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec pairing(Conn.t(), map()) :: Conn.t()
   def pairing(conn, %{"code" => code} = params) when is_binary(code) do
-    address = conn.remote_ip |> :inet.ntoa() |> to_string()
-
-    case Infrastructure.pair_machine(code, Map.take(params, @machine_facts), address) do
+    case Infrastructure.pair_machine(code, Map.take(params, @machine_facts), caller_address(conn)) do
       {:ok, %{credential: credential, machine_id: machine_id}} ->
         vm_settings = Infrastructure.host_vm_settings(machine_id)
         json(conn, %{host_id: machine_id, agent_credential: credential, vm_settings: vm_settings})
@@ -94,6 +92,22 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   end
 
   def pairing(conn, _params), do: refuse(conn, 422, :missing_code)
+
+  # The machine's own address. Tailscale Serve proxies every caller from this Mac's loopback and
+  # appends the caller's tailnet address to `X-Forwarded-For`: its last entry is the one Serve wrote.
+  # A caller that reaches Symphony directly is its own address, whatever header it sends.
+  defp caller_address(%{remote_ip: remote_ip} = conn) do
+    forwarded = conn |> get_req_header("x-forwarded-for") |> Enum.flat_map(&String.split(&1, ",")) |> Enum.map(&String.trim/1)
+
+    case {loopback?(remote_ip), List.last(forwarded)} do
+      {true, address} when address not in [nil, ""] -> address
+      _direct -> remote_ip |> :inet.ntoa() |> to_string()
+    end
+  end
+
+  defp loopback?({127, _b, _c, _d}), do: true
+  defp loopback?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
+  defp loopback?(_address), do: false
 
   @spec vm_settings(Conn.t(), map()) :: Conn.t()
   def vm_settings(%{assigns: %{host: %{kind: "machine"} = machine}} = conn, params) do
