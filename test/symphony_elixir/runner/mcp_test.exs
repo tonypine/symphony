@@ -208,7 +208,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert ReportBuffer.remembered(context.buffer) == []
   end
 
-  test "the question tool is asked as the run's question at the agent's step, and answers its id", context do
+  test "the question tool is asked as the run's question at the agent's step, its options' unlocks included, and answers its id", context do
     forwarding = start_client(context, fn "POST", "/run-api/run-1/questions", _body -> {200, %{"question_id" => "q-1", "answer" => nil}} end)
 
     arguments = %{
@@ -238,7 +238,10 @@ defmodule SymphonyElixir.Runner.McpTest do
              "question" => "Which name?",
              "if_unanswered" => "Waits",
              "recommendation_reason" => "Shorter",
-             "options" => [%{"label" => "A", "effect" => "Uses A", "recommended" => true}, %{"label" => "B", "effect" => "Uses B"}]
+             "options" => [
+               %{"label" => "A", "effect" => "Uses A", "recommended" => true, "unlocks" => ["WORKFLOW.md"]},
+               %{"label" => "B", "effect" => "Uses B"}
+             ]
            }
   end
 

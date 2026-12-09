@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.Conductor.Facts
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunToken}
@@ -413,14 +413,44 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
+         %{token: token, repo_key: repo_key} do
+      [run_both, replace] = question_body()["options"]
+      options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
+
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+
+      assert [%{options: [%{unlocks: [".github/workflows/ci.yml"]}, %{unlocks: []}], why: why}] = Questions.open({:ticket, repo_key, @issue_id})
+      assert why =~ "“Run both for a week” lets this ticket change a CI workflow or GitHub setting"
+
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      unprotected = [Map.put(run_both, "unlocks", ["lib/parser.ex"]), replace]
+      refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
+      assert message =~ "not protected: lib/parser.ex"
+    end
+
     test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do
       refused = post_json("/questions", question_body(%{"why" => ""}), token)
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "why"
 
+      # With no why at all, an unlocking option's sentence does not stand in for one.
+      [run_both, replace] = question_body()["options"]
+      unlocking = [Map.put(run_both, "unlocks", ["WORKFLOW.md"]), replace]
+      no_why = question_body(%{"options" => unlocking}) |> Map.delete("why")
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = post_json("/questions", no_why, token) |> json_response(422)
+      assert message =~ "why"
+
       bad_tradeoff = [%{"label" => "A", "effect" => "B", "tradeoffs" => ["risky"]}, %{"label" => "C", "effect" => "D", "recommended" => "yes"}]
 
-      for broken <- [%{"step_id" => ""}, %{"step_id" => 7}, %{"options" => "two"}, %{"options" => ["a", "b"]}, %{"options" => bad_tradeoff}, %{"title" => 3}] do
+      bad_unlocks = [%{"label" => "A", "effect" => "B", "unlocks" => "WORKFLOW.md"}, %{"label" => "C", "effect" => "D", "unlocks" => [7]}]
+
+      broken_bodies = [%{"step_id" => ""}, %{"step_id" => 7}, %{"options" => "two"}, %{"options" => ["a", "b"]}, %{"options" => bad_tradeoff}]
+
+      for broken <- broken_bodies ++ [%{"options" => bad_unlocks}, %{"title" => 3}] do
         assert %{"error" => %{"code" => "invalid_question"}} = post_json("/questions", question_body(broken), token) |> json_response(422)
       end
 

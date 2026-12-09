@@ -15,9 +15,12 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   The body is the decision request (`SymphonyElixir.DecisionRequest.check/1`) with the step it is
   asked at: `step_id`, `title`, `question`, `why`, `if_unanswered`, `recommendation_reason` and
   `options` (2 or more, each with a `label`, an `effect`, `recommended` on exactly one, and at most
-  three `tradeoffs` of a `kind` and a `text`). The sandbox runs untrusted code, so the shape is
-  checked before anything reads it, and only these fields are read: an option cannot unlock a
-  protected path.
+  three `tradeoffs` of a `kind` and a `text`, and the agent-protected paths it `unlocks`). The
+  sandbox runs untrusted code, so the shape is checked before anything reads it, and only these
+  fields are read. An option's `unlocks` is what it is on the Mac (`SymphonyElixir.PathUnlock`): it
+  may name only protected paths, the Why names what each such option lets the ticket change in plain
+  words (`SymphonyElixir.PathUnlock.describe_unlocks/1`), and the Director's pick grants them to the
+  ticket, so the run's next push of them (`SymphonyElixir.RemoteRuns.GitEndpoint`) is accepted.
 
   Once the Director answers a question a remote run asked at a step, `send_answer/1` (called by
   `SymphonyElixir.Questions.answer/4`) sends the answer down the command stream of the run's host
@@ -27,12 +30,12 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   require Logger
 
-  alias SymphonyElixir.{Questions, RunStore}
+  alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore}
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
   @step_id_max 200
   @request_fields ~w(title question why if_unanswered recommendation_reason)
-  @option_fields ~w(label effect recommended tradeoffs)
+  @option_fields ~w(label effect recommended tradeoffs unlocks)
   @tradeoff_fields ~w(kind text)
   @asker_name "The run"
 
@@ -116,7 +119,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
       String.trim(step_id) == "" or String.length(step_id) > @step_id_max -> invalid("`step_id` must name the step the question is asked at.")
       not Enum.all?(@request_fields, &text_or_absent?(Map.get(body, &1))) -> invalid("`#{Enum.join(@request_fields, "`, `")}` must be text.")
       not Enum.all?(options, &option?/1) -> invalid("Each of `options` must be an object with a text `label` and `effect`.")
-      true -> {:ok, String.trim(step_id), body |> take(@request_fields) |> Map.put(:options, Enum.map(options, &option/1))}
+      unprotected_unlocks(options) != [] -> invalid(unprotected_message(unprotected_unlocks(options)))
+      true -> {:ok, String.trim(step_id), body |> take(@request_fields) |> Map.put(:options, Enum.map(options, &option/1)) |> describe_unlocks()}
     end
   end
 
@@ -127,7 +131,10 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp option?(%{"label" => label, "effect" => effect} = option) when is_binary(label) and is_binary(effect) do
     recommended = Map.get(option, "recommended")
     tradeoffs = Map.get(option, "tradeoffs")
-    (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1)))
+    unlocks = Map.get(option, "unlocks")
+
+    (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1))) and
+      (is_nil(unlocks) or (is_list(unlocks) and Enum.all?(unlocks, &is_binary/1)))
   end
 
   defp option?(_option), do: false
@@ -136,11 +143,23 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp tradeoff?(_tradeoff), do: false
 
   defp option(option) do
-    case take(option, @option_fields) do
-      %{tradeoffs: tradeoffs} = fields -> %{fields | tradeoffs: Enum.map(tradeoffs, &take(&1, @tradeoff_fields))}
-      fields -> fields
-    end
+    option
+    |> take(@option_fields)
+    |> Map.update(:tradeoffs, nil, &Enum.map(&1, fn tradeoff -> take(tradeoff, @tradeoff_fields) end))
+    |> Map.reject(fn {_field, value} -> is_nil(value) end)
+    |> Map.update(:unlocks, [], &PathUnlock.protected/1)
   end
+
+  defp unprotected_unlocks(options), do: options |> Enum.flat_map(&List.wrap(&1["unlocks"])) |> PathUnlock.unprotected() |> Enum.uniq()
+
+  defp unprotected_message(paths) do
+    "`unlocks` names paths that are not protected: #{Enum.join(paths, ", ")}. It may only name the protected paths: " <>
+      "#{Enum.join(AgentSandboxConfig.workspace_protected_paths(), ", ")}, or one path inside #{Enum.join(AgentSandboxConfig.file_grant_folders(), ", ")}."
+  end
+
+  # A request with no why is refused by the writing standard: the unlocks' sentences must not fill it.
+  defp describe_unlocks(%{why: why} = request) when is_binary(why), do: PathUnlock.describe_unlocks(request)
+  defp describe_unlocks(request), do: request
 
   defp text_or_absent?(value), do: is_nil(value) or is_binary(value)
 
