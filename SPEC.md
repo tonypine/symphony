@@ -7588,6 +7588,15 @@ Minimum endpoints:
     left paused with nothing running and nothing asked. When nobody reads the words (the Conductor
     or its `message` junction off, a ticket not groomed), they keep the ticket held ("You answered
     in your own words: …").
+  - The answer to a question a run of the ticket asked (its agent's request, or a step of a run on
+    a host; not the Conductor's own question, nor one whose decision moves the ticket), an option
+    picked or the person's own words, goes to the ticket's Conductor the same way when its messages
+    are the Conductor's: the answer is recorded as the person's message naming the question, and
+    the ticket waits on that turn before the run goes on, so the turn carries out what the answer
+    promises that only it can (a waiver of a check, the plan written again, a steer). A run on a
+    host is sent the answer only once the turn ended. The answer is final: whatever the turn did,
+    failed at or could not start for, the wait ends, the run goes on with the answer, and the
+    question is never asked again.
   - A missing `issue_identifier`, `reason` or `picks`, or a `decide` with neither `question_id` nor
     `request_comment_id`, answers `422`, an
     unknown ticket `404`, and a

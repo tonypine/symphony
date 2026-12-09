@@ -2893,7 +2893,10 @@ conductor:
   answer in their own words (no option picked) to the question a ticket is held on (a dispatch
   loop's, a park's, a spent budget's, a block report's) is such a message, naming
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
-  question, or replies and has the question asked again. With
+  question, or replies and has the question asked again. The answer to a question a run asked
+  (an option picked, or words) is such a message too: the ticket waits on the turn, which carries
+  out what the answer promises (a waiver, the plan written again, a steer) before the run goes on
+  with it, and the question is never asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an
   own-words answer to a held question keeps the ticket held. The Conductor has the same powers at
   every junction: its answer's `move`, `route`, `hold`, `waive`, `prove`, `plan`, sub-ticket

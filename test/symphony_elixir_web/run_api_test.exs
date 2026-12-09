@@ -5,11 +5,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.Conductor.Facts
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.Conductor.{Facts, Message}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Control, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -389,6 +389,33 @@ defmodule SymphonyElixirWeb.RunApiTest do
       # The same question at another step is a new one.
       assert %{"question_id" => other_id, "answer" => nil} = post_json("/questions", question_body(%{"step_id" => "review"}), token) |> json_response(200)
       assert other_id != question_id
+    end
+
+    test "an answer the ticket's Conductor is reading is held from the run until that turn ended (MA-9)", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+      assert RunQuestions.send_answer(answered) == :held
+      refute_receive {CommandStream, :command, _command}
+
+      # The runner asking again, and its host's stream connecting again, get nothing yet.
+      assert %{"question_id" => ^question_id, "answer" => nil} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert Questions.open(ticket) == []
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+
+      # The turn ended: the answer goes down, once.
+      {:ok, _pause} = Pauses.clear_reasons(ticket, &Message.reading_reason?/1, by: %{kind: :symphony, name: "Symphony"})
+      assert RunQuestions.release(ticket) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", run_id: "run-1", question_id: ^question_id, answer: %{option: 2}}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+      assert RunQuestions.held?(%{}) == false
     end
 
     test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
