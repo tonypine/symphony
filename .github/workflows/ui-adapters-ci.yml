@@ -1,7 +1,7 @@
 name: ui-adapters-ci
 
 # The UI adapters' conformance (adapters/README.md). `ui-adapters-ci` is a required check, so the
-# workflow runs on every pull request; the `changes` job reads what the pull request changed and
+# workflow runs on every pull request (and by hand on a branch); the `changes` job reads what the pull request changed and
 # turns on the job of each adapter those paths feed: the adapter's folder, the UI driver protocol
 # (priv/ui_driver/) and the conformance suite (test/ui_adapters/conformance/, its fixture app and
 # test/support/ui_adapter_conformance.exs and ui_adapter_window_checks.exs). A pull request that changes none of them runs no adapter
@@ -14,6 +14,13 @@ name: ui-adapters-ci
 on:
   pull_request:
   workflow_call:
+    inputs:
+      all:
+        description: Run every adapter's job, whatever changed.
+        type: boolean
+        default: true
+  # By hand, on a branch with no pull request yet: every adapter's job.
+  workflow_dispatch:
     inputs:
       all:
         description: Run every adapter's job, whatever changed.
