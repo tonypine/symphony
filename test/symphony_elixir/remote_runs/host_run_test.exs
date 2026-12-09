@@ -3,7 +3,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   # to a host with the first-turn prompt and the ticket's plan, then waited on until Symphony read its end.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, Messages, Questions, TicketPlan}
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, Messages, Questions, TicketPlan}
   alias SymphonyElixir.RemoteRuns.HostRun
 
   @issue %Issue{id: "issue-host", identifier: "TP-900", title: "Add the export button", description: "Export the table as CSV", state: "In Progress", repo_key: "default"}
@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert_receive {:host_dispatched, "run-host-usage", _ticket, _kind, _opts}
       assert_receive {:host_run, "issue-host", %{run_id: "run-host-usage"}}
 
-      usage = %{input_tokens: 30, uncached_input_tokens: 10, cached_input_tokens: 20, cache_creation_input_tokens: 0, output_tokens: 5, usage_series: 7}
+      usage = %{input_tokens: 30, uncached_input_tokens: 10, cached_input_tokens: 20, output_tokens: 5, usage_series: 7}
       :ok = HostRun.notify_usage("run-host-usage", :token_count, usage)
       assert_receive {:codex_worker_update, "issue-host", %{event: :token_count, usage_series: 7} = update}
       assert %{uncached_input_tokens: 10, output_tokens: 5} = update.usage
@@ -158,7 +158,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         {{:ended, "failed", "step tests failed"}, {:error, {:host_run_ended, "failed", "step tests failed"}}},
         {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}},
         # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
-        {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}}
+        {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}},
+        {{:held, {:usage_limited, %{}}}, {:error, {:usage_limited, %{}}}},
+        {{:pass, %{verdict: "pass"}}, {:ok, %{verdict: "pass"}}}
       ]
 
       for {{run_end, result}, index} <- Enum.with_index(ends) do
@@ -167,6 +169,38 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         :ok = HostRun.notify_end(run_id, run_end)
         assert Task.await(task) == result
       end
+    end
+
+    test "a run lost because its host's agent declined its start holds the ticket while the host still refuses runs" do
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "refusing-vm", agent_version: "0.1.4"})
+      :ok = Infrastructure.refuse_run_starts(host.id, "run-1", "2026-12-08T09:30:00Z", "no cache")
+      HostDispatchDouble.place_on(host.id)
+
+      {task, _dispatched} = start_run("run-host-refused")
+      :ok = HostRun.notify_end("run-host-refused", {:start_refused, "declined"})
+
+      assert {:error, {:host_held, {:start_refused, "refusing-vm", "no cache"}}} = Task.await(task)
+    end
+
+    test "is awaited while its task waits and not once the run ended" do
+      {task, _dispatched} = start_run("run-host-awaited")
+      assert HostRun.awaited?("run-host-awaited")
+
+      :ok = HostRun.notify_end("run-host-awaited", :decided)
+      assert Task.await(task) == :ok
+      # The registry drops the entry once the task's process is gone.
+      assert Enum.any?(1..50, fn _ -> not HostRun.awaited?("run-host-awaited") or (Process.sleep(10) && false) end)
+    end
+
+    test "renders the prompt with the settings of a run's own profile" do
+      profile = struct!(Config.Runs.Run, kind: :implementation, harness: "claude", command: "claude", provider: "anthropic", model: "m")
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-profile", run_profile: profile)) end)
+      assert_receive {:host_dispatched, "run-host-profile", _ticket, _kind, opts}
+      assert is_binary(opts[:prompt])
+
+      :ok = HostRun.notify_end("run-host-profile", :decided)
+      assert Task.await(task) == :ok
     end
 
     test "reads a run.finished that did not pass as what its waiting task is told" do

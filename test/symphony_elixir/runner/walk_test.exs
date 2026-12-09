@@ -100,7 +100,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
           turn_options[:on_message].(%{event: :notification, message: "thinking"})
           # The harness streams tuples; the walk reports each count the agent's usage reads as.
           turn_options[:on_message].({:session_started, "session-1"})
-          turn_options[:on_message].({:token_usage, %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}})
+          counted = %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}
+          turn_options[:on_message].({:token_usage, counted})
           turn_options[:on_message].({:turn_completed, %{input_tokens: 9, output_tokens: 2, usage_series: 5}})
           %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
           record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
