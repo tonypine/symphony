@@ -604,6 +604,33 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp tree_nodes(node), do: [node | Enum.flat_map(Map.get(node, "children", []), &tree_nodes/1)]
 
+  @doc """
+  Pixels only: an element's frame is where it shows in the adapter's own screenshot. It lies
+  within the look's picture; cut out of it (look's crop, where supported), it gives a picture of
+  the frame's own size; and a click at its centre, a point in the same pixels, reaches it.
+  """
+  def pixels(context) do
+    with_app(context, fn session ->
+      save = find!(session, %{"test_id" => "save"})
+      {x, y, width, height} = save.frame
+      look = call!(session, "look", %{"depth" => 1})
+
+      assert x >= 0 and y >= 0 and x + width <= look["width"] and y + height <= look["height"],
+             "Save's frame #{inspect(save.frame)} is not within the #{look["width"]}x#{look["height"]} picture"
+
+      if supported?(context, "ui_look.crop") do
+        cut = call!(session, "look", %{"depth" => 1, "crop" => %{"x" => x, "y" => y, "width" => width, "height" => height}})
+
+        assert abs(cut["width"] - width) <= 2 and abs(cut["height"] - height) <= 2,
+               "Save's frame cut out of the picture is #{cut["width"]}x#{cut["height"]}, not its #{width}x#{height}"
+      end
+
+      status = find!(session, %{"test_id" => "status"})
+      call!(session, "click", %{"target" => %{"point" => %{"x" => x + width / 2, "y" => y + height / 2}}})
+      settle!(fn -> read!(session, status).text == "Saved" end, "a click at the centre of Save's frame did not reach Save")
+    end)
+  end
+
   @doc "A handle from before a view change is `stale`, never quietly found again."
   def stale_handle(context) do
     with_app(context, fn session ->

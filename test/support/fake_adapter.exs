@@ -171,6 +171,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   @marked_with "data-cy"
   @hang_ms 2_500
+  # Save's frame, apart from the others' (all at the origin), so a point on it clicks it.
+  @save_frame %{"x" => 40, "y" => 100, "width" => 80, "height" => 24}
   @requests [
     %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
     %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201, "body" => %{"name" => "Draft"}}
@@ -568,7 +570,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp subtree(_params, state), do: {:ok, Map.put(element(state, "window", "window", "Fixture"), "children", elements(state))}
 
   defp target_key(%{"handle" => handle}, state), do: handle_key(handle, state)
-  defp target_key(%{"point" => _point}, _state), do: {:ok, nil}
+  # A point on Save's frame is Save; any other point, no element of the fixture's.
+  defp target_key(%{"point" => %{"x" => x, "y" => y}}, _state) do
+    %{"x" => left, "y" => top, "width" => width, "height" => height} = @save_frame
+    if x >= left and x <= left + width and y >= top and y <= top + height, do: {:ok, "save"}, else: {:ok, nil}
+  end
 
   defp handle_key(handle, state) do
     case String.split(handle, ":", parts: 2) do
@@ -597,7 +603,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       end
 
     [
-      element(state, "save", "button", "Save"),
+      element(state, "save", "button", "Save", frame: @save_frame),
       element(state, "name", "textbox", textbox_name(state), value: state.name_value),
       element(state, "status", "text", nil, text: state.status_text),
       state |> element("items", "list", "Items") |> Map.put("children", items),
@@ -647,7 +653,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "text" => Keyword.get(opts, :text),
       "value" => Keyword.get(opts, :value),
       "states" => states,
-      "frame" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 20},
+      "frame" => Keyword.get(opts, :frame, %{"x" => 0, "y" => 0, "width" => 100, "height" => 20}),
       "handle" => handle(state, key)
     }
   end

@@ -312,6 +312,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   return {
+    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the page's CSS pixels in
+    // the screenshot's pixels with.
+    pixelsPerCssPixel: () => answered(running().evaluate(() => window.devicePixelRatio)),
+
     async start({ target: appTarget }) {
       const stopsBefore = stops;
       await closeBrowser();

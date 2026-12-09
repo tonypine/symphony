@@ -1153,10 +1153,10 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
   @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
-  @target %{"type" => "object", "description" => "{handle} or {point: {x, y}} in screen points.", "properties" => %{"handle" => @handle, "point" => @point}}
+  @target %{"type" => "object", "description" => "{handle} or {point: {x, y}} in pixels of ui_look's picture.", "properties" => %{"handle" => @handle, "point" => @point}}
   @frame %{
     "type" => "object",
-    "description" => "A region in screen points.",
+    "description" => "A region in pixels of ui_look's picture.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
@@ -1241,7 +1241,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y points, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target by x and y pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until the element `reveal` names is shown.",
         %{

@@ -30,6 +30,7 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
     test("tool #{tool}", %{context: context}, do: Cases.tool_case(context, unquote(tool)))
   end
 
+  test("pixels: an element's frame is where it shows in the screenshot", %{context: context}, do: Cases.pixels(context))
   test("error semantics: a stale handle after a view change", %{context: context}, do: Cases.stale_handle(context))
   test("error semantics: a bounded timeout", %{context: context}, do: Cases.bounded_timeout(context))
   test("error semantics: every declared gap answers gap", %{context: context}, do: Cases.declared_gaps(context))

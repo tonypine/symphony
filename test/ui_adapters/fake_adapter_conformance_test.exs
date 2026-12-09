@@ -139,6 +139,7 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
   test "the fixture app passes the error semantics" do
     context = context()
     Cases.stale_handle(context)
+    Cases.pixels(context)
     Cases.declared_gaps(context)
     Cases.bounded_timeout(context)
   end

@@ -292,9 +292,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
-  // Screenshot pixels per screen point: frames are in points, the picture is in pixels.
+  // Screenshot pixels per screen point: the driver works in points, the picture is in pixels. The
+  // screen keeps its scale, so one screenshot's width tells it for the adapter's life.
   async function pixelsPerPoint(pictureWidth) {
-    screenScale ??= await host.screenWidthPoints().then((points) => (points ? pictureWidth / points : 1));
+    if (screenScale) return screenScale;
+    const width = pictureWidth ?? pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64")).width;
+    screenScale = await host.screenWidthPoints().then((points) => (points ? width / points : 1));
     return screenScale;
   }
 
@@ -553,6 +556,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   return {
+    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the driver's points in
+    // the screenshot's pixels with.
+    pixelsPerPoint: () => pixelsPerPoint(),
+
     async start({ target: appTarget }) {
       if (!appTarget.bundle_id) throw new AdapterError("invalid_params", "a macOS target names its app's bundle_id");
       host.checkScreenCapture(await host.grants());

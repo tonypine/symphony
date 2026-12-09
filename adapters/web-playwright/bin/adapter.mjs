@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDriver } from "../lib/driver.mjs";
-import { serve } from "../lib/protocol.mjs";
+import { inPixels, serve } from "../lib/protocol.mjs";
 
 const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -22,10 +22,13 @@ if (!evidenceDirectory) {
   process.exit(2);
 }
 
+const cssDriver = createDriver({ playwright, evidenceDirectory });
+
 await serve({
   input: process.stdin,
   output: process.stdout,
   identity: { adapter: capabilities.adapter, version: `${ownVersion} (playwright ${playwrightVersion})`, capabilities },
-  driver: createDriver({ playwright, evidenceDirectory }),
+  // The driver works in the page's CSS pixels; the protocol speaks the screenshot's pixels.
+  driver: inPixels(cssDriver, cssDriver.pixelsPerCssPixel),
 });
 process.exit(0);

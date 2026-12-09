@@ -7,6 +7,7 @@
   "oldest_protocol": 2,
   "handshake": "hello",
   "call_budget_ms": 20000,
+  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height) is in pixels of the adapter's own screenshot: a frame cut out of a look's picture shows its element, whatever unit the platform works in (Mac points times the backing scale, CSS pixels times devicePixelRatio, Android's pixels as they are). catalog_draw's width alone is the catalog's layout width.",
   "call_budget": "Symphony bounds every call at 30 s. A call that loops (an edge scroll, a reveal, a wait for what an action opens) starts no native call once call_budget_ms have passed since it started, and answers what it reached: an edge scroll at_edge false, a reveal timeout. No call sleeps a fixed time between its rounds: each round waits on what it reads.",
   "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "methods": {
@@ -71,7 +72,7 @@
     "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
     "frame": {
       "type": "object",
-      "description": "In screen points.",
+      "description": "In pixels of the adapter's own screenshot (units).",
       "required": ["x", "y", "width", "height"],
       "additionalProperties": false,
       "properties": {
@@ -110,7 +111,7 @@
     },
     "elements": { "type": "array", "items": { "$ref": "#/definitions/element" } },
     "target": {
-      "description": "A handle, or a point in screen points.",
+      "description": "A handle, or a point in pixels of the adapter's own screenshot.",
       "oneOf": [
         { "type": "object", "required": ["handle"], "additionalProperties": false, "properties": { "handle": { "$ref": "#/definitions/handle" } } },
         { "type": "object", "required": ["point"], "additionalProperties": false, "properties": { "point": { "$ref": "#/definitions/point" } } }
@@ -356,7 +357,7 @@
     "scroll_result": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the scroll did, when the adapter can tell: how far the content moved (points, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (pixels, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
       "properties": {
         "moved": { "$ref": "#/definitions/point" },
         "at_edge": { "type": "boolean" },
@@ -486,7 +487,7 @@
       "properties": {
         "component": { "type": "string", "minLength": 1 },
         "state": { "type": "string", "minLength": 1 },
-        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in points; left out, the catalog's own." },
+        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in the catalog's layout units (points), not pixels: it is the layout the design names; left out, the catalog's own." },
         "appearance": { "enum": ["light", "dark"] }
       }
     },

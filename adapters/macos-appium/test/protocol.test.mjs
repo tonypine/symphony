@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, serve } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, inPixels, serve } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "macos-appium", version: "1.0.0", capabilities };
@@ -100,4 +100,35 @@ test("the three adapters carry the same protocol module", () => {
     readFileSync(new URL(`../../${adapter}/lib/protocol.mjs`, import.meta.url), "utf8"),
   );
   assert.equal(new Set(copies).size, 1);
+});
+
+test("inPixels puts a driver's own unit in the screenshot's pixels, both ways, asking the scale only for a call that carries a coordinate", async () => {
+  const calls = [];
+  let asked = 0;
+  const driver = {
+    find: async (params) => (calls.push(["find", params]), { elements: [{ role: "button", frame: { x: 10, y: 20, width: 30, height: 40 }, states: [], handle: "1.0", children: [{ frame: { x: 1, y: 2, width: 3, height: 4 } }] }] }),
+    click: async (params) => (calls.push(["click", params]), {}),
+    scroll: async (params) => (calls.push(["scroll", params]), { moved: { x: 0, y: 50 }, scroll_area: { x: 0, y: 0, width: 100, height: 60 } }),
+    resize: async (params) => (calls.push(["resize", params]), { width: 400, height: 300 }),
+    look: async (params) => (calls.push(["look", params]), { picture: "p.png", width: 800, height: 600, tree: { frame: { x: 0, y: 0, width: 400, height: 300 } } }),
+    status: async () => ({ state: "running" }),
+    close: () => "closed",
+  };
+  const pixels = inPixels(driver, async () => (asked++, 2));
+
+  assert.deepEqual(await pixels.status({}), { state: "running" });
+  assert.equal(asked, 0, "a call with no coordinate asks no scale");
+  const [found] = (await pixels.find({ test_id: "save" })).elements;
+  assert.deepEqual(found.frame, { x: 20, y: 40, width: 60, height: 80 });
+  assert.deepEqual(found.children[0].frame, { x: 2, y: 4, width: 6, height: 8 });
+  await pixels.click({ target: { point: { x: 100, y: 60 } } });
+  assert.deepEqual(calls.at(-1), ["click", { target: { point: { x: 50, y: 30 } } }]);
+  assert.deepEqual(await pixels.scroll({ target: { handle: "1.0" }, y: 100 }), { moved: { x: 0, y: 100 }, scroll_area: { x: 0, y: 0, width: 200, height: 120 } });
+  assert.deepEqual(calls.at(-1), ["scroll", { target: { handle: "1.0" }, y: 50 }]);
+  assert.deepEqual(await pixels.resize({ width: 801, height: 600 }), { width: 800, height: 600 });
+  assert.deepEqual(calls.at(-1), ["resize", { width: 401, height: 300 }]);
+  const look = await pixels.look({ crop: { x: 10, y: 10, width: 100, height: 50 } });
+  assert.deepEqual(calls.at(-1), ["look", { crop: { x: 5, y: 5, width: 50, height: 25 } }]);
+  assert.deepEqual([look.width, look.height, look.tree.frame.width], [800, 600, 800], "the picture's own size is pixels already");
+  assert.equal(pixels.close(), "closed", "what is not a method of the protocol is the driver's own");
 });

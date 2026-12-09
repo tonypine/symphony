@@ -39,8 +39,11 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   @call_timeout_ms 30_000
   @settle_ms 5_000
   @drag_steps 30
-  # Three wheel lines, at 8 to 40 points a line.
-  @three_lines_points 24..120
+  # Three wheel lines, at 8 to 40 points a line, in pixels at a backing scale of 1 or 2.
+  @three_lines_pixels 24..240
+  # The drag pad's width in the app's points (DragPad.swift): its frame on the wire, in pixels, over
+  # it is the screen's backing scale, which the pad's label (points) is read with.
+  @drag_pad_points 440
   @mapping Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
 
   @doc "The window tests and their cases, as `priv/ui_driver/window_test_mapping.json` maps them."
@@ -106,16 +109,16 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     {_x, before, _width, _height} = shown!(session, "List row 5").frame
     scrolled = call!(session, "scroll", %{"target" => %{"point" => point}, "y" => 120})
     {_x, after_delta, _width, _height} = text_element!(session, "List row 5").frame
-    assert (before - after_delta) in 90..150, "List row 5 moved #{before - after_delta} points for a 120 point scroll"
+    assert (before - after_delta) in 90..150, "List row 5 moved #{before - after_delta} pixels for a 120 pixel scroll"
     assert %{"moved" => %{"y" => moved}} = scrolled, "the delta scroll did not answer how far the List moved: #{inspect(scrolled)}"
-    assert moved >= 90 and moved <= 150, "the delta scroll answered it moved #{moved} points for 120"
+    assert moved >= 90 and moved <= 150, "the delta scroll answered it moved #{moved} pixels for 120"
 
     # As the old line delta test: the answer says the List moved, down, by about three lines
     # (a wheel line is a few points to a few tens); which rows still show is not asked.
     lines = call!(session, "scroll", %{"target" => %{"point" => point}, "lines" => 3})
     assert %{"moved" => %{"y" => line_moved}} = lines, "the line scroll did not answer how far the List moved: #{inspect(lines)}"
-    assert line_moved > 0, "a 3 line scroll down answered it moved #{line_moved} points"
-    assert line_moved in @three_lines_points, "a 3 line scroll moved #{line_moved} points, not about three lines"
+    assert line_moved > 0, "a 3 line scroll down answered it moved #{line_moved} pixels"
+    assert line_moved in @three_lines_pixels, "a 3 line scroll moved #{line_moved} pixels, not about three lines"
   end
 
   ## Key and click
@@ -194,7 +197,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     %{"x" => x, "y" => y} = centre(pad)
     dragged = call!(session, "drag", %{"from" => %{"handle" => pad.handle}, "to" => %{"point" => %{"x" => x + 150, "y" => y + 60}}, "hold_ms" => 150, "steps" => @drag_steps})
     assert_hid!(dragged)
-    wait_drag!(session, 150, 60)
+    wait_drag!(session, pad, 150, 60)
   end
 
   defp check("drag: from a point to an element, ending at the element's centre", session) do
@@ -202,7 +205,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     %{"x" => x, "y" => y} = centre(pad)
     dragged = call!(session, "drag", %{"from" => %{"point" => %{"x" => x - 120, "y" => y - 50}}, "to" => %{"handle" => pad.handle}, "hold_ms" => 150, "steps" => @drag_steps})
     assert_hid!(dragged)
-    wait_drag!(session, 120, 50)
+    wait_drag!(session, pad, 120, 50)
   end
 
   defp check("drag: to a point off the app, refused, sending nothing", session) do
@@ -351,7 +354,12 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     find_one!(session, %{"name" => "Drag pad"})
   end
 
-  defp wait_drag!(session, dx, dy) do
+  # A drag of dx and dy pixels, as the pad's label reads it in points.
+  defp wait_drag!(session, pad, dx, dy) do
+    {_x, _y, width, _height} = pad.frame
+    scale = width / @drag_pad_points
+    {dx, dy} = {round(dx / scale), round(dy / scale)}
+
     settle!(
       fn -> Enum.any?(texts(session), &one_drag?(text_of(&1), dx, dy)) end,
       "the pad did not get one drag of dx #{dx} dy #{dy}: #{inspect(Enum.map(texts(session), &text_of/1))}"
