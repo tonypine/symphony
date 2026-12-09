@@ -504,21 +504,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp clone(repo_key, opts) do
     case RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])) do
       {:ok, clone} ->
-        if Keyword.get(opts, :fetch_base, false), do: fetch_base(clone, Config.base_branch(repo_key))
+        if Keyword.get(opts, :fetch_base, false), do: RepoClone.fetch_base(clone, Config.base_branch(repo_key))
         {:ok, clone}
 
       {:error, missing} ->
         {:held, missing}
     end
-  end
-
-  # A run starts from its base branch as origin has it now, as a run on this Mac does: its dispatch
-  # fetches the branch into the clone's remote-tracking ref first. A fetch that fails leaves the
-  # base as the clone last fetched it.
-  defp fetch_base(clone, base_branch) do
-    refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
-    _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
-    :ok
   end
 
   defp given_base_commit(opts, clone, base_branch) do

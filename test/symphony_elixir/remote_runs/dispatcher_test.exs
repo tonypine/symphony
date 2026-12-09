@@ -9,7 +9,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
+  alias SymphonyElixir.PrWatch.Ingest
+  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, Placement, RunSpec, RunToken}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
 
   @issue_id "issue-1"
@@ -876,6 +877,76 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
   end
 
+  describe "a push to the base branch (BasePush)" do
+    @tag manifest: nil
+    test "fetches the clone, and a ticket held for its manifest goes at once", %{root: root, clone: clone} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+      issue = %Issue{issue() | repo_key: "web"}
+      {held, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, [%{name: "web"}], 0, fn -> [] end)
+      refute Orchestrator.should_dispatch_issue_for_test(issue, Map.merge(%Orchestrator.State{}, Map.take(held, [:base_commits, :symphony_url])))
+
+      # The manifest lands on origin's main; Symphony's clone has not fetched it.
+      pushed = push_manifest!(root)
+      assert HostHold.reason(issue(), "web", @host_kinds) == {"its repository has no .symphony/manifest.yml", :no_manifest}
+
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}
+      assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1})) == ["web"]
+      assert_receive {:refresh, "web"}, 5_000
+      assert git_output!(clone, ["rev-parse", "refs/remotes/origin/main"]) == pushed
+
+      # The cycle it asks for reads the new base, whose manifest lets the ticket go.
+      {moved, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, [%{name: "web"}], 0, fn -> [] end)
+      assert moved.base_commits == %{"web" => pushed}
+      assert Orchestrator.should_dispatch_issue_for_test(issue, Map.merge(%Orchestrator.State{}, Map.take(moved, [:base_commits, :symphony_url])))
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+    end
+
+    @tag manifest: nil
+    test "a push to another branch, or of a repository no configuration names, fetches nothing", %{root: root, clone: clone, base_commit: base_commit} do
+      _pushed = push_manifest!(root)
+      test_pid = self()
+      refresh = [refresh: &send(test_pid, {:refresh, &1})]
+
+      assert BasePush.delivered(%{repo_url: "https://github.com/acme/web", ref: "feature", head_sha: nil}, refresh) == []
+      assert BasePush.delivered(%{repo_url: "https://github.com/acme/other", ref: "main", head_sha: nil}, refresh) == []
+      assert BasePush.delivered(%{repo_url: "not a url", ref: "main", head_sha: nil}, refresh) == []
+      assert BasePush.delivered(nil, refresh) == []
+      unreadable = [repos: {:error, :unreadable}] ++ refresh
+      assert BasePush.delivered(%{repo_url: "https://github.com/acme/web", ref: "main", head_sha: nil}, unreadable) == []
+      refute_received {:refresh, _repo_key}
+      assert git_output!(clone, ["rev-parse", "refs/remotes/origin/main"]) == base_commit
+    end
+
+    @tag manifest: nil
+    test "a repository whose clone is not on this Mac is left to the poll that makes it", %{root: root, clone: clone} do
+      _pushed = push_manifest!(root)
+      File.rm_rf!(clone)
+      test_pid = self()
+      {:ok, supervisor} = Task.Supervisor.start_link()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: nil}
+
+      assert BasePush.delivered(push, supervisor: supervisor, refresh: &send(test_pid, {:refresh, &1})) == ["web"]
+      eventually(fn -> Task.Supervisor.children(supervisor) == [] end)
+      refute_received {:refresh, _repo_key}
+      refute File.exists?(clone)
+    end
+
+    @tag manifest: nil
+    test "the webhook's push delivery fetches the base whether or not a PR watcher runs", %{root: root, clone: clone} do
+      pushed = push_manifest!(root)
+      test_pid = self()
+      opts = [watchers: [], refresh: &send(test_pid, {:refresh, &1})]
+
+      assert Ingest.deliver({:push, %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}}, "https://github.com/acme/web", opts) == :ok
+      assert_receive {:refresh, "web"}, 5_000
+      assert git_output!(clone, ["rev-parse", "refs/remotes/origin/main"]) == pushed
+
+      assert Ingest.deliver({:push, %{repo_url: "https://github.com/acme/web", ref: "feature", head_sha: nil}}, "https://github.com/acme/web", opts) == :unavailable
+    end
+  end
+
   # An Android product with an app environment, which a QA pass drives on an emulator, beside an iOS
   # product (no default adapter) and a backend (no platform) with app environments of their own.
   @android_app {:yaml,
@@ -1102,6 +1173,22 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   defp sha256(contents), do: :sha256 |> :crypto.hash(contents) |> Base.encode16(case: :lower)
+
+  # The repository's manifest committed on origin's main: the commit it is on.
+  defp push_manifest!(root) do
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(Path.join(seed, ".symphony"))
+    File.cp!(Path.join(@manifests, "cal_com.yml"), Path.join(seed, ".symphony/manifest.yml"))
+    git!(seed, ["add", "."])
+    git!(seed, ["commit", "-q", "-m", "manifest"])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
+  end
+
+  defp git_output!(dir, args) do
+    {output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env)
+    String.trim(output)
+  end
 
   defp git!(dir, args) do
     {_output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
