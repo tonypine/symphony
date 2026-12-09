@@ -38,7 +38,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
 
   alias Plug.Conn
   alias SymphonyElixir.{Marks, Orchestrator, RunStore, TicketEvents, TicketState}
-  alias SymphonyElixir.TicketEvents.Types
+  alias SymphonyElixir.TicketEvents.{RunEnds, Types}
   alias SymphonyElixirWeb.{Endpoint, Presenter}
 
   # The events a run's header is read from.
@@ -137,21 +137,28 @@ defmodule SymphonyElixirWeb.TicketEventsController do
     %{timeline: Presenter.ticket_timeline_json(record.repo_key, record.issue_id, events, history, opts)}
   end
 
-  # The run ids the orchestrator holds, by its snapshot, and when that snapshot was taken: the
-  # published one's own time, else the time before asking for a fresh one. `:unknown` when it can't
-  # be read.
+  # The run ids the orchestrator holds, by its snapshot, with the runs on hosts Symphony keeps a
+  # spec for (they live until they finish, waiting on an answer or across a restart too), and when
+  # that snapshot was taken: the published one's own time, else the time before asking for a fresh
+  # one. `:unknown` when either can't be read.
   defp held_run_ids(conn) do
     orchestrator = setting(conn, :orchestrator) || Orchestrator
 
-    case Orchestrator.snapshot_cache_entry(orchestrator) do
-      {:ok, %{snapshot: snapshot, system_ms: system_ms}} ->
-        held_run_ids(snapshot, DateTime.from_unix!(system_ms, :millisecond))
+    held =
+      case Orchestrator.snapshot_cache_entry(orchestrator) do
+        {:ok, %{snapshot: snapshot, system_ms: system_ms}} ->
+          held_run_ids(snapshot, DateTime.from_unix!(system_ms, :millisecond))
 
-      :missing ->
-        taken_at = DateTime.utc_now()
-        held_run_ids(Orchestrator.snapshot(orchestrator, setting(conn, :snapshot_timeout_ms) || 15_000), taken_at)
-    end
+        :missing ->
+          taken_at = DateTime.utc_now()
+          held_run_ids(Orchestrator.snapshot(orchestrator, setting(conn, :snapshot_timeout_ms) || 15_000), taken_at)
+      end
+
+    with_live_specs(held, RunEnds.live_run_ids(setting(conn, :run_specs) || (&RunStore.list_run_specs/0)))
   end
+
+  defp with_live_specs({run_ids, taken_at}, {:ok, live}), do: {MapSet.union(run_ids, live), taken_at}
+  defp with_live_specs(_held, _live), do: :unknown
 
   defp held_run_ids(%{running: running}, taken_at) when is_list(running),
     do: {for(%{run_id: run_id} when is_binary(run_id) <- running, into: MapSet.new(), do: run_id), taken_at}

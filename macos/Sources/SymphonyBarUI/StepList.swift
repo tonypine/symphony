@@ -116,6 +116,8 @@ public struct StepList: View {
     let conductorMessages: [RunConductorMessage]
     @ObservedObject var transcripts: StepTranscripts
     @State private var folds: FoldState
+    /// The rows of steps that ran nothing a person unfolded.
+    @State private var openSkips: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `unfolded` pins which steps are open (a render's fixed state); nil opens each step that opens by default,
@@ -130,15 +132,30 @@ public struct StepList: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             conductorNotes(after: nil)
-            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                StepRow(step: step, transcripts: transcripts, unfolded: folds.isUnfolded(step)) {
-                    withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { folds.toggle(step) }
+            ForEach(StepListItem.items(steps)) { item in
+                switch item {
+                case let .step(step):
+                    stepRow(step)
+                case let .ranNothing(skipped):
+                    RanNothingRow(steps: skipped, unfolded: openSkips.contains(item.id)) {
+                        withAnimation(.motion(.standard, reduceMotion: reduceMotion)) {
+                            if openSkips.contains(item.id) { openSkips.remove(item.id) } else { openSkips.insert(item.id) }
+                        }
+                    } content: {
+                        ForEach(skipped) { step in stepRow(step) }
+                    }
                 }
-                conductorNotes(after: index)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.accessibilityLabel)
+    }
+
+    @ViewBuilder private func stepRow(_ step: RunStep) -> some View {
+        StepRow(step: step, transcripts: transcripts, unfolded: folds.isUnfolded(step)) {
+            withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { folds.toggle(step) }
+        }
+        conductorNotes(after: steps.firstIndex { $0.id == step.id })
     }
 
     /// The Conductor's messages that come after step `index` (nil: before the first).
@@ -229,6 +246,36 @@ private struct StepRow: View {
     }
 }
 
+/// Steps in a row that ran nothing, the repository's manifest naming no check for them, as one quiet warning row in the
+/// step row's columns: "7 checks skipped: the manifest has no checks", Skipped. Unfolded, it shows each step.
+private struct RanNothingRow<Content: View>: View {
+    let steps: [RunStep]
+    let unfolded: Bool
+    let toggle: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CollapsibleHead(expanded: unfolded, style: .line, accessibilityLabel: row.title, toggle: toggle) {
+                StepHeaderLabel(step: row, symbol: Self.symbol)
+            }
+            if unfolded {
+                VStack(alignment: .leading, spacing: 0) { content() }
+                    .padding(.leading, DesignTokens.Space.s4)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// The row as a step: its title, Skipped, no reason and no time.
+    private var row: RunStep {
+        RunStep(id: "ran-nothing", stepID: "ran-nothing", title: StepListItem.ranNothingTitle(steps.count), state: .skipped)
+    }
+
+    /// A warning: the manifest leaves these steps nothing to run.
+    static var symbol: String { "exclamationmark.triangle" }
+}
+
 /// A step's row as the run group draws it, with no fold: its mark, name and reason, state and duration. A Conductor
 /// message draws the steps of a run with it, where the lines of a step are not the point.
 struct StepSummaryRow: View {
@@ -246,12 +293,14 @@ struct StepSummaryRow: View {
 /// duration in right-aligned columns, so the steps of a run line up.
 private struct StepHeaderLabel: View {
     let step: RunStep
+    /// The mark's glyph in place of the state's own.
+    var symbol: String?
     /// Room kept before the state column for what the row draws over it ("Show all events").
     var reserved: CGFloat = 0
 
     var body: some View {
         HStack(alignment: .center, spacing: DesignTokens.Space.s2) {
-            StepMark(step: step)
+            StepMark(step: step, symbol: symbol)
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
                 Text(step.title)
                     .font(DesignTokens.TypeStyle.body.font.weight(step.isLive ? .semibold : .medium))
@@ -354,12 +403,13 @@ private struct CheckResultRow: View {
 /// A step's mark (`.sl-mark`): its state's glyph in a 20 pt circle of its tint, or the live dot while it works.
 private struct StepMark: View {
     let step: RunStep
+    var symbol: String?
 
     static let size: CGFloat = TimelineMark.stepSize
 
     var body: some View {
         TimelineMark(
-            symbol: step.state.markSymbol,
+            symbol: symbol ?? step.state.markSymbol,
             tint: step.state.status.tint,
             fill: step.state.status.badgeFill,
             kind: .step,

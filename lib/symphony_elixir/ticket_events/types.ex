@@ -682,7 +682,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, branch: :string, head: :string, error: {:string, 2_000}],
-      optional: @signal,
+      optional: [reason: {:string, 2_000}] ++ @signal,
       idempotency: :writer
     },
     "run.ended" => %{

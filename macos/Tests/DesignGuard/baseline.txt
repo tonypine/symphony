@@ -127,7 +127,7 @@ SymphonyBarUI/ReposPageView.swift button 1
 SymphonyBarUI/ReposPageView.swift disabled 2
 SymphonyBarUI/ReposPageView.swift field 1
 SymphonyBarUI/RunGroup.swift color 4
-SymphonyBarUI/RunGroup.swift number 2
+SymphonyBarUI/RunGroup.swift number 1
 SymphonyBarUI/SessionReaderView.swift font 6
 SymphonyBarUI/SessionReaderView.swift color 11
 SymphonyBarUI/SessionReaderView.swift number 2

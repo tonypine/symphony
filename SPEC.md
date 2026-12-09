@@ -7320,13 +7320,15 @@ Minimum endpoints:
     placed where its first event on the page falls. Its header is read from the ticket's whole
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that
-    only while the orchestrator holds a run with its id (or the run started after the snapshot
-    read was taken); a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
+    only while the orchestrator holds a run with its id or Symphony keeps a spec for it as a run on a
+    host (waiting on an answer or across a restart, it has no task; when the specs can't be read, no
+    run reads `ended` without its end), or the run started after the snapshot read was taken; a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
     with the `ended_at` of its own last activity (the later of its last step and the last agent event
     its row in the run list kept; a run with neither ends at the ticket's next `run.started` that is
     not a Conductor turn, else at its start: a Conductor turn never gives another run's end) and the
     exit `ended; no end was recorded`. Each boot, before its first tick, writes that `run.ended` for
-    every run left without one (a run Symphony held when it quit, say to install an update), once,
+    every run left without one (a run Symphony held when it quit, say to install an update) but a run
+    on a host Symphony still keeps a spec for, which goes on and writes its own end, once,
     at that same time, with the `tokens` its row in the run list last kept for it (left out when it
     kept none) and `counted: false`, so the ticket's budget and token totals count the run while it
     counts toward no loop limit. `verdict` is the

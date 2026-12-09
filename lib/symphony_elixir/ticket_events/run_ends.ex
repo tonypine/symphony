@@ -15,6 +15,11 @@ defmodule SymphonyElixir.TicketEvents.RunEnds do
   with no row keeps no tokens, never a made-up count. The event is idempotent by run id, so a run is
   closed once.
 
+  A run on a host outlives the boot: Symphony keeps its spec (`RunStore.list_run_specs/0`) until it
+  finishes, and its runner reconnects and goes on. Such a run is not closed, since it has no end
+  yet, and closing it would leave it "ended" on the timeline while it works, with its real end
+  never written (`run.ended` is idempotent). When the specs can't be read, the boot closes none.
+
   The events feed reads `open/2` and `end_payload/3` the same way for a run the orchestrator does
   not hold (`SymphonyElixirWeb.Presenter.ticket_timeline_json/5`), so the feed and the boot's close
   give a run the same end.
@@ -144,29 +149,45 @@ defmodule SymphonyElixir.TicketEvents.RunEnds do
   doc says, at the end `open/2` gives it and with the tokens its row kept. Returns how many it
   closed. A store that can't be read closes none. `opts[:read]` reads the store's events
   (`RunStore.list_all_ticket_events/1`, the default); `opts[:runs]` reads a ticket's rows in the
-  run list (`RunStore.list_issue_runs/2`, the default), only for a ticket with a run to close.
+  run list (`RunStore.list_issue_runs/2`, the default), only for a ticket with a run to close;
+  `opts[:specs]` reads the specs of the runs on hosts (`RunStore.list_run_specs/0`, the default),
+  whose runs it leaves open.
   """
   @spec close_unended(keyword()) :: non_neg_integer()
   def close_unended(opts \\ []) do
     read = Keyword.get(opts, :read, &RunStore.list_all_ticket_events/1)
     runs = Keyword.get(opts, :runs, &RunStore.list_issue_runs/2)
+    specs = Keyword.get(opts, :specs, &RunStore.list_run_specs/0)
 
-    case read.(types: @activity_types) do
-      events when is_list(events) ->
-        closed =
-          events
-          |> Enum.filter(&is_binary(&1.issue_id))
-          |> Enum.group_by(& &1.issue_id)
-          |> Enum.flat_map(fn {issue_id, ticket_events} ->
-            close_ticket(issue_id, Enum.sort_by(ticket_events, &sort_key/1), runs)
-          end)
+    with {:ok, live} <- live_run_ids(specs),
+         events when is_list(events) <- read.(types: @activity_types) do
+      closed =
+        events
+        |> Enum.filter(&is_binary(&1.issue_id))
+        |> Enum.reject(&MapSet.member?(live, &1.payload[:run_id]))
+        |> Enum.group_by(& &1.issue_id)
+        |> Enum.flat_map(fn {issue_id, ticket_events} ->
+          close_ticket(issue_id, Enum.sort_by(ticket_events, &sort_key/1), runs)
+        end)
 
-        if closed != [], do: Logger.warning("Closed #{length(closed)} run(s) that ended without a recorded end")
-        length(closed)
-
+      if closed != [], do: Logger.warning("Closed #{length(closed)} run(s) that ended without a recorded end")
+      length(closed)
+    else
       {:error, reason} ->
         Logger.warning("Failed to read the runs that ended without a recorded end: #{inspect(reason)}")
         0
+    end
+  end
+
+  @doc """
+  The ids of the runs on hosts that live (`RunStore.list_run_specs/0`, or `read`): runs with no end
+  yet, which neither the boot nor the feed may close.
+  """
+  @spec live_run_ids((-> [map()] | {:error, term()})) :: {:ok, MapSet.t(String.t())} | {:error, term()}
+  def live_run_ids(read \\ &RunStore.list_run_specs/0) do
+    case read.() do
+      specs when is_list(specs) -> {:ok, MapSet.new(for %{run_id: run_id} when is_binary(run_id) <- specs, do: run_id)}
+      {:error, reason} -> {:error, reason}
     end
   end
 

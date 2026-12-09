@@ -676,18 +676,17 @@ public struct ConversationProvedChecks: View {
     public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
-        FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
+        // One line: the test in the body font, cut short at its end, and the checks it proves after it, whole.
+        HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(DesignTokens.Status.done.tint)
             Text(test)
-                .font(DesignTokens.TypeStyle.mono.font)
+                .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                 .lineLimit(1)
-                .truncationMode(.middle)
-            Text(Self.covers)
-                .font(DesignTokens.TypeStyle.secondary.font)
-                .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                .truncationMode(.tail)
+                .help(test)
             ForEach(checkIDs, id: \.self) { check in
                 ConversationFactChip(status: .done, symbol: DesignTokens.Status.done.symbol, title: check)
             }

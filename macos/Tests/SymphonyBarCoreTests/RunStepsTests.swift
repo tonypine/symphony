@@ -94,7 +94,7 @@ final class RunStepsTests: XCTestCase {
         // The model by its name, its effort apart (TP-1487); the line under the head says the model, time and tokens.
         XCTAssertEqual(run.model, "Claude Opus 5.5")
         XCTAssertEqual(run.effort, "high")
-        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 22 min · 1.8M tokens")
+        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 1.8M tokens")
         XCTAssertFalse(run.opensByDefault)
         XCTAssertEqual(run.steps.map(\.title), ["Write the code", "Build", "Checks", "Tests"])
         XCTAssertEqual(run.steps.map(\.state), [.done, .done, .skipped, .failed])
@@ -247,7 +247,7 @@ final class RunStepsTests: XCTestCase {
         XCTAssertEqual(passed.state, .passed)
         XCTAssertEqual(passed.durationSeconds, 180)
         XCTAssertEqual(passed.model, "M")
-        XCTAssertEqual(passed.meta, "M · 3 min · Pushed and handed off")
+        XCTAssertEqual(passed.meta, "M · Pushed and handed off")
         XCTAssertEqual(passed.whereText, "ended after qa")
         XCTAssertNil(passed.steps[0].reason)
 
