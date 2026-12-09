@@ -252,6 +252,27 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     end
   end
 
+  test "a run.stop that cannot be queued is logged, and the silence check still ends the host's other runs", %{host_id: host_id} do
+    run!("run-1", host_id)
+    run!("run-2", host_id)
+    now = DateTime.utc_now()
+    silent_since!(host_id, DateTime.add(now, -11, :minute))
+
+    log =
+      capture_log(fn ->
+        assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour), command_stream: :no_command_stream) == :ok
+      end)
+
+    assert [%{payload: %{outcome: "lost"}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost"}}] = finished("run-2")
+    assert log =~ "Lost run run-1 on host #{host_id} was not sent run.stop"
+    assert log =~ "Lost run run-2 on host #{host_id} was not sent run.stop"
+
+    # Ended, the runs are not checked again: the next poll queues no second stop.
+    capture_log(fn -> assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour)) == :ok end)
+    refute CommandStream.pending?(host_id, "run-1", "run.stop")
+  end
+
   test "a stop a silent host cannot hear ends its run stopped; a host that reports hears it", %{host_id: host_id} do
     run!("run-1", host_id)
     now = DateTime.utc_now()

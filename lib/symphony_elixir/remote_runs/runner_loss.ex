@@ -106,7 +106,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
       %{host_id: ^host_id} ->
         name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
         reason = String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max)
-        end_lost(run_id, host_id, reason, start_refused: match?({:permanent, _agent_started_at}, permanence))
+        start_refused = match?({:permanent, _agent_started_at}, permanence)
+        _ended_or_not = end_lost(run_id, host_id, reason, start_refused: start_refused)
+        :ok
 
       _other ->
         :ok
@@ -116,14 +118,15 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @doc """
   Ends lost every run on a host silent longer than `@silent_run_seconds` at `now`, and every run
   whose reports Symphony has refused for as long (see the moduledoc). Options: `since`, the
-  earliest time silence counts from (Symphony's start by default).
+  earliest time silence counts from (Symphony's start by default); `command_stream`, the server
+  each ended run's `run.stop` is queued on (`SymphonyElixir.Infrastructure.CommandStream`).
   """
   @spec after_silence(DateTime.t(), keyword()) :: :ok
   def after_silence(%DateTime{} = now, opts \\ []) do
     case RunStore.list_run_specs() do
       specs when is_list(specs) ->
         specs = for %{host_id: host_id, run_id: run_id} <- specs, is_binary(run_id), do: {run_id, host_id}
-        end_unheard_runs(specs, Keyword.get_lazy(opts, :since, &started_at/0), now)
+        end_unheard_runs(specs, Keyword.get_lazy(opts, :since, &started_at/0), now, Keyword.get(opts, :command_stream, CommandStream))
 
       # Symphony cannot tell which runs live: the next poll checks.
       {:error, reason} ->
@@ -131,15 +134,16 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
   end
 
-  defp end_unheard_runs(specs, since, now) do
+  defp end_unheard_runs(specs, since, now, command_stream) do
     hosts = Map.new(hosts(), &{&1.id, &1})
 
     for {run_id, host_id} <- specs,
         %{} = host <- [hosts[host_id]],
         seconds = silent_seconds(host, since, now),
         seconds > @silent_run_seconds do
-      end_lost(run_id, host_id, "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach.")
-      stop_when_heard(host_id, run_id)
+      reason = "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach."
+      # A run not ended is checked again at the next poll: one stop is sent, once it ends.
+      if end_lost(run_id, host_id, reason) == :ended, do: stop_when_heard(host_id, run_id, command_stream)
     end
 
     after_refusals(Map.new(specs), now)
@@ -311,18 +315,25 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   # A runner out of reach may still live (a network partition), holding its ticket's sandbox: the
   # host's agent hears the stop before the ticket's next run.start, which would be declined while it
-  # does, as its stream sends commands in order.
-  defp stop_when_heard(host_id, run_id) do
-    {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+  # does, as its stream sends commands in order. A stop not queued is logged, never raised, so the
+  # poll's silence check goes on to its other runs and hosts.
+  defp stop_when_heard(host_id, run_id, command_stream) do
+    {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)
     :ok
+  catch
+    :exit, reason -> Logger.warning("Lost run #{run_id} on host #{host_id} was not sent run.stop: #{inspect(reason)}")
   end
 
   defp end_lost(run_id, host_id, reason, opts \\ []) do
     Logger.warning("Run #{run_id} on host #{host_id} is lost: #{reason}")
 
     case Report.lost(run_id, reason, opts) do
-      {:ok, _applied} -> :ok
-      {:error, error} -> Logger.warning("Lost run #{run_id} on host #{host_id} was not ended as lost; the host's next report tries again: #{inspect(error)}")
+      {:ok, _applied} ->
+        :ended
+
+      {:error, error} ->
+        Logger.warning("Lost run #{run_id} on host #{host_id} was not ended as lost; the host's next report tries again: #{inspect(error)}")
+        :not_ended
     end
   end
 
