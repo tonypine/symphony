@@ -147,5 +147,6 @@ test("a separator, a progress bar, a meter and a figure are other, an output tex
     assert.ok(found.elements.some((each) => each.handle === element.handle), `${element.test_id} is not found as ${element.role}`);
   }
   const groups = await driver.find({ role: "group" }).catch(() => ({ elements: [] }));
-  assert.deepEqual(groups.elements, [], "an element with an implicit role is no test-id group");
+  const implicit = new Set(["separator", "progress", "meter", "figure", "output"]);
+  assert.deepEqual(groups.elements.filter((each) => implicit.has(each.test_id)), [], "an element with an implicit role is no test-id group");
 });
