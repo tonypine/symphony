@@ -1720,7 +1720,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "protected_paths_changed",
         "message" =>
           "Refused: this branch changes write-protected files itself: #{Enum.join(files, ", ")}. An agent must not change its own " <>
-            "instructions or workflow files on its own. Drop those changes from the branch, or, when the ticket needs them, ask the person with " <>
+            "instructions or workflow files without a person's leave. Drop those changes from the branch, or, when the ticket needs them, ask the person with " <>
             "linear_request_human_action, an option whose `unlocks` names them: their pick lets this branch change them.",
         "files" => files
       }
