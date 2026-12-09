@@ -42,6 +42,9 @@ type State struct {
 	CPUCores int `json:"cpu_cores"`
 	MemoryGB int `json:"memory_gb"`
 	DiskGB   int `json:"disk_gb"`
+	// ImageDiskGB is the least disk a VM made now has, in GB: the image's on a Mac (tart clones it
+	// and only grows a disk); 0 where the driver sets no floor (Hyper-V resizes its copy).
+	ImageDiskGB int `json:"image_disk_gb"`
 	// Owner is the enrolment the VM was made for: zero for a VM that names none (one made before
 	// owners were written, or by hand).
 	Owner Owner `json:"-"`

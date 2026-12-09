@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettingsTest do
 
   alias SymphonyElixir.Infrastructure.HostVmSettings
 
-  @machine %{cpu_cores: 16, memory_gb: 32, disk_free_gb: 400, disk_gb: 100}
+  @machine %{cpu_cores: 16, memory_gb: 32, disk_free_gb: 400, disk_gb: 100, least_disk_gb: nil}
 
   defp settings(cores, memory, disk), do: %HostVmSettings{cpu_cores: cores, memory_gb: memory, disk_gb: disk}
 
@@ -62,12 +62,31 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettingsTest do
 
   test "a machine's facts come from its report and its VM's settings" do
     report = %{"vcpu" => 16, "ram_gb" => 31.8, "disk_free_gb" => 400}
-    assert HostVmSettings.facts(%{last_report: report}) == %{cpu_cores: 16, memory_gb: 31, disk_free_gb: 400, disk_gb: nil}
+    assert HostVmSettings.facts(%{last_report: report}) == %{cpu_cores: 16, memory_gb: 31, disk_free_gb: 400, disk_gb: nil, least_disk_gb: nil}
 
     machine = %{last_report: %{"vcpu" => 16, "ram_gb" => 32, "disk_gb" => 500, "disk_used_gb" => 100}, vm_settings: %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}}
-    assert HostVmSettings.facts(machine) == %{cpu_cores: 16, memory_gb: 32, disk_free_gb: 400, disk_gb: 100}
+    assert HostVmSettings.facts(machine) == %{cpu_cores: 16, memory_gb: 32, disk_free_gb: 400, disk_gb: 100, least_disk_gb: nil}
 
     assert HostVmSettings.facts(%{last_report: %{"vcpu" => 16, "ram_gb" => 32}}) == nil
     assert HostVmSettings.facts(%{last_report: nil}) == nil
+  end
+
+  # tart clones a Mac's VM from its image and only grows a disk: the disk never goes below the
+  # image's, nor below the disk the VM reports, so a Reconfigure never asks for a smaller one.
+  test "a Mac's VM disk starts from its image's and the disk the VM has" do
+    report = %{"vcpu" => 12, "ram_gb" => 36, "disk_free_gb" => 400, "host_vm" => %{"image_disk_gb" => 120, "state" => "Missing"}}
+    facts = HostVmSettings.facts(%{last_report: report})
+    assert facts.least_disk_gb == 120
+    assert %{disk_gb: 120..380//1} = HostVmSettings.limits(facts)
+    assert HostVmSettings.suggest(facts).disk_gb == 120
+    assert HostVmSettings.validate(settings(2, 4, 100), nil, facts) == {:error, ["Disk (GB) must be from 120 to 380."]}
+
+    # Made from the image with settings of 100 GB, the VM has 120: the settings cannot ask for less.
+    made = %{last_report: %{report | "host_vm" => %{"image_disk_gb" => 120, "disk_gb" => 130}}, vm_settings: %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}}
+    facts = HostVmSettings.facts(made)
+    assert facts.least_disk_gb == 130
+    assert HostVmSettings.validate(settings(4, 8, 120), settings(4, 8, 100), facts) == {:error, ["Disk (GB) must be from 130 to 480."]}
+    assert HostVmSettings.validate(settings(4, 8, 130), settings(4, 8, 100), facts) == :ok
+    assert HostVmSettings.facts(%{last_report: Map.put(report, "host_vm", %{"state" => "Missing"})}).least_disk_gb == nil
   end
 end

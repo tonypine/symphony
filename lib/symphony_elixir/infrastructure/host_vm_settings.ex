@@ -8,10 +8,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettings do
   The limits keep the machine usable: 2 cores, 4 GB of memory and 20 GB of disk stay free for it.
   The VM takes at least 1 core and 4 GB. Its disk only grows (Hyper-V's `Resize-VHD` would cut a
   file system short): from the disk it has, up to that disk plus the machine's free space less 20 GB.
-  A VM not made yet starts from 40 GB.
+  A VM not made yet starts from 40 GB. On a Mac the disk never goes below the image's (tart clones
+  the image and only grows its disk), nor below the disk the VM reports it has: a Reconfigure never
+  asks tart to shrink one.
 
   The machine's facts (`t:facts/0`) are what its agent reports: its cores, its memory, its free disk,
-  and the size of the VM's disk now (nil before the VM is made).
+  the size of the VM's disk now (nil before the VM is made), and the least disk a VM has
+  (`least_disk_gb`: the larger of the image's and the VM's reported disk; nil where none is known).
   """
 
   @enforce_keys [:cpu_cores, :memory_gb, :disk_gb]
@@ -20,7 +23,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettings do
   @type t :: %__MODULE__{cpu_cores: pos_integer(), memory_gb: pos_integer(), disk_gb: pos_integer()}
 
   @typedoc "What the machine has: cores, memory in GB, free disk in GB, and its VM's disk now (nil before the VM is made)."
-  @type facts :: %{cpu_cores: integer(), memory_gb: integer(), disk_free_gb: integer(), disk_gb: integer() | nil}
+  @type facts :: %{
+          required(:cpu_cores) => integer(),
+          required(:memory_gb) => integer(),
+          required(:disk_free_gb) => integer(),
+          required(:disk_gb) => integer() | nil,
+          optional(:least_disk_gb) => integer() | nil
+        }
 
   @typedoc "The values each setting may take."
   @type limits :: %{cpu_cores: Range.t(), memory_gb: Range.t(), disk_gb: Range.t()}
@@ -67,13 +76,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettings do
   @doc """
   The values each setting may take on a machine with `facts`: cores from 1 to all but 2, memory from
   4 GB to all but 4, the disk from the VM's disk now (#{@least_new_disk_gb} GB for a VM not made
-  yet) to that disk plus the free space less 20 GB. A machine too small for one gives an empty range
+  yet, and never below `least_disk_gb`) to that disk plus the free space less 20 GB. A machine too small for one gives an empty range
   (`first > last`).
   """
   @spec limits(facts()) :: limits()
   def limits(%{cpu_cores: cores, memory_gb: memory, disk_free_gb: free} = facts) do
     current_disk = Map.get(facts, :disk_gb)
-    smallest_disk = current_disk || @least_new_disk_gb
+    smallest_disk = max(current_disk || @least_new_disk_gb, Map.get(facts, :least_disk_gb) || 0)
     largest_disk = (current_disk || 0) + free - @kept_disk_gb
 
     %{
@@ -131,11 +140,28 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettings do
          free when is_number(free) <- free_disk(report) do
       current = read(Map.get(machine, :vm_settings))
       disk_gb = current && current.disk_gb
-      %{cpu_cores: trunc(cores), memory_gb: trunc(memory), disk_free_gb: trunc(free), disk_gb: disk_gb}
+
+      %{
+        cpu_cores: trunc(cores),
+        memory_gb: trunc(memory),
+        disk_free_gb: trunc(free),
+        disk_gb: disk_gb,
+        least_disk_gb: least_disk(report["host_vm"])
+      }
     else
       _unknown -> nil
     end
   end
+
+  # The least disk the VM has, from the machine's report: its image's (a Mac's) and the disk it has now.
+  defp least_disk(%{} = host_vm) do
+    case Enum.filter([host_vm["image_disk_gb"], host_vm["disk_gb"]], &is_integer/1) do
+      [] -> nil
+      disks -> Enum.max(disks)
+    end
+  end
+
+  defp least_disk(_none), do: nil
 
   defp free_disk(%{"disk_free_gb" => free}) when is_number(free), do: free
   defp free_disk(%{"disk_gb" => total, "disk_used_gb" => used}) when is_number(total) and is_number(used), do: total - used

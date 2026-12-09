@@ -414,6 +414,9 @@ func (a *Agent) MachinePass(ctx context.Context) {
 			CPUCores: state.CPUCores, MemoryGB: state.MemoryGB, DiskGB: state.DiskGB,
 		}
 	}
+	if err == nil {
+		hostVM.ImageDiskGB = state.ImageDiskGB
+	}
 	a.Board.SawVM(status.VM{Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
 
 	report := manifest.Report{

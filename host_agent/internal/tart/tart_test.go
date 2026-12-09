@@ -133,6 +133,18 @@ func TestInspect(t *testing.T) {
 		t.Fatalf("commands %s", run.seen())
 	}
 
+	// The image tart holds is the least disk a VM has, made or not.
+	run.answers[listImages] = `[{"Name":"` + Image + `","Disk":120}]`
+	if state, _ := vm.Inspect(context.Background()); state.ImageDiskGB != 120 {
+		t.Fatalf("state = %+v", state)
+	}
+	run.answers[listLocal] = noVM
+	if state, _ := vm.Inspect(context.Background()); state.Exists || state.ImageDiskGB != 120 {
+		t.Fatalf("state = %+v", state)
+	}
+	run.answers[listLocal] = oneVM
+	delete(run.answers, listImages)
+
 	// A guest that does not answer its ping, or has no address yet.
 	run.fail = map[string]int{"ping": -1}
 	if state, _ := vm.Inspect(context.Background()); state.GuestReachable || state.Address != "192.168.64.7" {

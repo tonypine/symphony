@@ -156,24 +156,37 @@ func (v *VM) EnsureAutoStart(ctx context.Context) error {
 
 // FetchImage pulls the image once: an image tart holds already is kept.
 func (v *VM) FetchImage(ctx context.Context) error {
-	output, err := v.Run.Run(ctx, "", v.Tart, "list", "--source", "oci", "--format", "json")
-	if err != nil {
-		return fmt.Errorf("the host VM's image: %w", err)
-	}
-	var images []struct{ Name string }
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &images); err != nil {
-		return fmt.Errorf("the host VM's image: %q: %w", output, err)
-	}
-	for _, image := range images {
-		if image.Name == v.Image {
-			return nil
-		}
+	held, _, err := v.heldImage(ctx)
+	if err != nil || held {
+		return err
 	}
 	v.stage(hostvm.StageImage, 0, 0)
 	if _, err := v.Run.Run(ctx, "", v.Tart, "pull", v.Image); err != nil {
 		return fmt.Errorf("the host VM's image: %w", err)
 	}
 	return nil
+}
+
+// heldImage says whether tart holds the image and its disk's size in GB: a VM cloned from it has
+// at least that disk, since tart only grows one.
+func (v *VM) heldImage(ctx context.Context) (held bool, diskGB int, err error) {
+	output, err := v.Run.Run(ctx, "", v.Tart, "list", "--source", "oci", "--format", "json")
+	if err != nil {
+		return false, 0, fmt.Errorf("the host VM's image: %w", err)
+	}
+	var images []struct {
+		Name string
+		Disk int
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &images); err != nil {
+		return false, 0, fmt.Errorf("the host VM's image: %q: %w", output, err)
+	}
+	for _, image := range images {
+		if image.Name == v.Image {
+			return true, image.Disk, nil
+		}
+	}
+	return false, 0, nil
 }
 
 // listed is a VM as `tart list` names it.
@@ -194,9 +207,11 @@ type described struct {
 // Running, Off and Saved), its cores, memory and disk, its owner, and when it runs the address the
 // NAT gave it and whether the guest answers a ping there.
 func (v *VM) Inspect(ctx context.Context) (hostvm.State, error) {
+	// The image's disk is the least a new or recreated VM has; unknown (0) until the image is held.
+	_, imageDisk, _ := v.heldImage(ctx)
 	exists, err := v.exists(ctx)
 	if err != nil || !exists {
-		return hostvm.State{}, err
+		return hostvm.State{ImageDiskGB: imageDisk}, err
 	}
 	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
 	if err != nil {
@@ -209,7 +224,7 @@ func (v *VM) Inspect(ctx context.Context) (hostvm.State, error) {
 	state := hostvm.State{
 		Exists: true, State: stateWord(found.State),
 		CPUCores: found.CPU, MemoryGB: found.Memory / 1024, DiskGB: found.Disk,
-		Owner: v.readOwner(),
+		Owner: v.readOwner(), ImageDiskGB: imageDisk,
 	}
 	if state.State == "Running" {
 		state.Address = v.address(ctx)

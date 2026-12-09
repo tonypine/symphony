@@ -363,6 +363,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       refute Map.has_key?(reported.last_report["host_vm"], "memory_gb")
       refute Map.has_key?(reported.last_report["host_vm"], "disk_gb")
 
+      # A Mac's image's disk, the least its VM has: a whole number too.
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"image_disk_gb" => 120}))
+      assert %{"image_disk_gb" => 120} = reported.last_report["host_vm"]
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"image_disk_gb" => "120"}))
+      refute Map.has_key?(reported.last_report["host_vm"], "image_disk_gb")
+
       {:ok, reported} = Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vm", "nonsense"))
       refute Map.has_key?(reported.last_report, "host_vm")
     end

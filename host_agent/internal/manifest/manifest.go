@@ -86,6 +86,9 @@ type HostVM struct {
 	CPUCores int `json:"cpu_cores,omitempty"`
 	MemoryGB int `json:"memory_gb,omitempty"`
 	DiskGB   int `json:"disk_gb,omitempty"`
+	// ImageDiskGB is the least disk a VM made now would have (a Mac's image's): Symphony keeps the
+	// disk setting from going below it. Omitted where there is no floor.
+	ImageDiskGB int `json:"image_disk_gb,omitempty"`
 }
 
 // HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.

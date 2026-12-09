@@ -34,6 +34,8 @@ type fakeVM struct {
 	platform string
 	// address is the guest's address the VM reports.
 	address string
+	// imageDisk is the least disk a VM made now has, which the driver reports.
+	imageDisk int
 }
 
 func (f *fakeVM) call(name string) error {
@@ -62,11 +64,11 @@ func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.exists {
-		return hyperv.State{}, nil
+		return hyperv.State{ImageDiskGB: f.imageDisk}, nil
 	}
 	return hyperv.State{
 		Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: f.address,
-		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner,
+		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner, ImageDiskGB: f.imageDisk,
 	}, nil
 }
 func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
@@ -961,5 +963,21 @@ func TestTheReportCarriesTheAddressTheDriverSays(t *testing.T) {
 	a.MachinePass(context.Background())
 	if got := fake.reports[len(fake.reports)-1].HostVM.Address; got != "192.168.64.7" {
 		t.Fatalf("address %q", got)
+	}
+}
+
+// A Mac's image sets the least disk its VM has: the report carries it whether the VM is made or
+// not, so Symphony never offers a smaller disk.
+func TestTheReportCarriesTheImagesDisk(t *testing.T) {
+	for _, vm := range []*fakeVM{{imageDisk: 120}, {exists: true, owner: madeForThisMachine, state: "Running", imageDisk: 120}} {
+		fake := &symphony{}
+		a := machineAgent(t, fake, vm)
+		if err := a.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		a.MachinePass(context.Background())
+		if got := fake.reports[len(fake.reports)-1].HostVM.ImageDiskGB; got != 120 {
+			t.Fatalf("image disk %d (VM exists %v)", got, vm.exists)
+		}
 	}
 }

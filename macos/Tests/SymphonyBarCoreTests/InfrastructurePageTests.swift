@@ -129,8 +129,8 @@ final class InfrastructurePageTests: XCTestCase {
         let hosts = #"{"hosts":[{"id":"m","name":"tony-mac","provider_account_id":"pac_owned","kind":"machine","created_by":"symphony","#
             + #""enrolled_at":"2026-12-03T06:00:00Z","last_reported_at":"2026-12-03T06:14:50Z","#
             + #""last_report":{"vcpu":12,"ram_gb":36,"host_vm":{"state":"Running","guest_reachable":true,"address":"192.168.64.7"}},"#
-            + #""vm_settings":{"cpu_cores":4,"memory_gb":8,"disk_gb":100},"#
-            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":10},"memory_gb":{"min":4,"max":32},"disk_gb":{"min":100,"max":400}}},"#
+            + #""vm_settings":{"cpu_cores":4,"memory_gb":8,"disk_gb":120},"#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":10},"memory_gb":{"min":4,"max":32},"disk_gb":{"min":120,"max":400}}},"#
             + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","created_by":"symphony","#
             + #""enrolled_at":"2026-12-03T06:05:00Z","last_reported_at":"2026-12-03T06:14:00Z","last_report":{"vcpu":4,"ram_gb":8}}]}"#
         let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
@@ -141,8 +141,11 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertFalse(machine.hostVM)
         XCTAssertEqual(machine.trail, "enrolled 15 min ago · VM running · 10 s ago")
         XCTAssertEqual(machine.dot, .done)
-        XCTAssertEqual(machine.vmSettings, "VM 4 cores · 8 GB · 100 GB")
+        XCTAssertEqual(machine.vmSettings, "VM 4 cores · 8 GB · 120 GB")
         XCTAssertTrue(machine.vmSettingsEditable)
+        // The disk control starts from the image's disk, the least Symphony allows: tart only grows one.
+        let host = try XCTUnwrap(page.hosts.hosts.first { $0.id == "m" })
+        XCTAssertEqual(host.vmSettingsLimits?.diskGB, 120...400)
         XCTAssertTrue(owned.hosts[1].hostVM)
         XCTAssertFalse(owned.hosts[1].vmSettingsEditable)
     }
