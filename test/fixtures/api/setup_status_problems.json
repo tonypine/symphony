@@ -85,15 +85,15 @@
     },
     {
       "category": "statuses",
-      "consequence": "Symphony never picks up tickets from \"In Progres\": no state in team TP has that name. Check the spelling in Settings.",
+      "consequence": "Symphony doesn't count \"Canceld\" as finished: no state in team TP has that name. Check the spelling in Settings.",
       "details": [
         {
           "label": "Key",
-          "value": "issues.states.active"
+          "value": "issues.states.terminal"
         },
         {
           "label": "Value",
-          "value": "In Progres"
+          "value": "Canceld"
         },
         {
           "label": "Team",
@@ -101,7 +101,7 @@
         },
         {
           "label": "Closest state",
-          "value": "In Progress"
+          "value": "Canceled"
         }
       ],
       "fix": {
@@ -109,13 +109,13 @@
         "target": "settings",
         "url": null
       },
-      "id": "statuses:unknown:TP:issues.states.active:In Progres",
+      "id": "statuses:unknown:TP:issues.states.terminal:Canceld",
       "repos": [
         "default"
       ],
       "severity": "error",
       "tickets": [],
-      "title": "issues.states.active names \"In Progres\", which team TP has no state for"
+      "title": "issues.states.terminal names \"Canceld\", which team TP has no state for"
     }
   ]
 }

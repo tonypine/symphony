@@ -7,19 +7,23 @@ defmodule SymphonyElixir.StateMachine do
   are gone with the `In Review` and `Human Review` states; a config that still sets the key loads
   with a deprecation warning (`SymphonyElixir.Config.SystemSchema`).
 
-  `active_states/1` is the configured active states plus the phase states (`code_review`, `qa`,
-  `epic_review`, `ci_fix`), never a retired state (`SymphonyElixir.TransitionGuard.retired_states/0`,
-  `Plan Review` among them), even when the active states name it: no run starts there.
+  `active_states/1` is the flow's own active states (`flow_active_states/0`), the waiting state and
+  the phase states (`code_review`, `qa`, `epic_review`, `ci_fix`), never a retired state
+  (`SymphonyElixir.TransitionGuard.retired_states/0`, `Plan Review` among them): no run starts there.
+  Which states get runs is the flow's, so no setting lists them.
   """
 
   alias SymphonyElixir.TransitionGuard
 
+  # The states the flow works a ticket in besides its phases: a new ticket, the claimed one, the work
+  # a review sends back and the landing.
+  @flow_active_states ["Todo", "In Progress", "Rework", "Merging"]
+
   # The phase states dispatch picks work up from.
   @phase_fields [:code_review_state, :qa_state, :epic_review_state, :ci_fix_state]
 
-  # The machine's phases in board order: a fixed name or the tracker field that names it. A
-  # configured state the order doesn't place goes after CI Fix when it is active and last when it
-  # is closed, in the order the config lists it.
+  # The machine's phases in board order: a fixed name or the tracker field that names it. A closed
+  # state the order doesn't place goes last, in the order the config lists it.
   @board [
     "Backlog",
     "Todo",
@@ -35,15 +39,21 @@ defmodule SymphonyElixir.StateMachine do
     "Canceled",
     "Cancelled"
   ]
-  @open_rank Enum.find_index(@board, &(&1 == :ci_fix_state)) + 0.5
   @closed_rank length(@board)
 
   @typedoc "A phase of the machine: its name as the workflow names it and whether entering it dispatches a run."
   @type phase :: %{name: String.t(), dispatches: boolean()}
 
   @doc """
-  The states dispatch picks work up from for `settings`: the configured active states plus the
-  phase states, never a retired state.
+  The states the flow works a ticket in besides its phases and the waiting state: `Todo`,
+  `In Progress`, `Rework` and `Merging`. Fixed by Symphony, the same for every install.
+  """
+  @spec flow_active_states() :: [String.t()]
+  def flow_active_states, do: @flow_active_states
+
+  @doc """
+  The states dispatch picks work up from for `settings`: the flow's active states, the waiting
+  state and the phase states, never a retired state.
   """
   @spec active_states(map() | nil) :: [String.t()]
   def active_states(settings) do
@@ -51,15 +61,19 @@ defmodule SymphonyElixir.StateMachine do
   end
 
   @doc """
-  The states dispatch picks work up from for bare tracker settings: the tracker's active states
-  plus its phase states, never a retired state.
+  The states dispatch picks work up from for bare tracker settings: the flow's active states, the
+  tracker's waiting state and its phase states, never a retired state.
   """
   @spec tracker_active_states(map()) :: [String.t()]
   def tracker_active_states(tracker) when is_map(tracker), do: tracker_active_states(tracker, tracker)
 
   defp tracker_active_states(tracker, phase_source) do
-    base = List.wrap(field(tracker, :active_states) || field(tracker, "active_states"))
-    (base ++ phase_states(phase_source)) |> Enum.uniq() |> Enum.reject(&TransitionGuard.retired_state?/1)
+    waiting = field(tracker, :waiting_on_sub_issues_state) || field(tracker, "waiting_on_sub_issues_state")
+
+    (@flow_active_states ++ [waiting] ++ phase_states(phase_source))
+    |> Enum.filter(&present_string?/1)
+    |> Enum.uniq_by(&normalize/1)
+    |> Enum.reject(&TransitionGuard.retired_state?/1)
   end
 
   defp normalize(state), do: state |> to_string() |> String.trim() |> String.downcase()
@@ -82,8 +96,8 @@ defmodule SymphonyElixir.StateMachine do
   end
 
   @doc """
-  Every phase of the machine for `settings`, once each and in board order: `Backlog`, the active
-  states, the phase states (Code Review, QA, Epic Review, CI Fix), the waiting state
+  Every phase of the machine for `settings`, once each and in board order: `Backlog`, the flow's
+  active states, the phase states (Code Review, QA, Epic Review, CI Fix), the waiting state
   and the closed states, each by the name the workflow gives it. `dispatches` is true for a phase
   dispatch picks work up from (`active_states/1`), except the waiting state, where a plan parent
   waits on its sub-tickets and no run starts (`SymphonyElixir.SubIssueWait.held?/3`).
@@ -96,21 +110,18 @@ defmodule SymphonyElixir.StateMachine do
     closed = tracker |> field(:terminal_states) |> List.wrap()
     named = [waiting | phase_states(settings)]
 
-    (["Backlog" | List.wrap(field(tracker, :active_states))] ++ named ++ closed)
+    (["Backlog" | @flow_active_states] ++ named ++ closed)
     |> Enum.filter(&present_string?/1)
     |> Enum.uniq_by(&normalize/1)
     |> Enum.with_index()
-    |> Enum.sort_by(fn {name, index} -> {board_rank(name, settings, closed), index} end)
+    |> Enum.sort_by(fn {name, index} -> {board_rank(name, settings), index} end)
     |> Enum.map(fn {name, _index} ->
       %{name: name, dispatches: MapSet.member?(active, normalize(name)) and not same?(name, waiting)}
     end)
   end
 
-  defp board_rank(name, settings, closed) do
-    case Enum.find_index(@board, &same?(name, board_name(&1, settings))) do
-      nil -> if Enum.any?(closed, &same?(name, &1)), do: @closed_rank, else: @open_rank
-      rank -> rank
-    end
+  defp board_rank(name, settings) do
+    Enum.find_index(@board, &same?(name, board_name(&1, settings))) || @closed_rank
   end
 
   defp board_name(field_name, settings) when is_atom(field_name), do: phase_state(settings, field_name)

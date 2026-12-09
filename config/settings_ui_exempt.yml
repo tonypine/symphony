@@ -135,7 +135,6 @@ exemptions:
       - issues.memory.issues_file
       - issues.poll_interval_ms
       - issues.provider
-      - issues.states.active
       - issues.states.human_review
       - issues.states.terminal
       - issues.states.waiting_on_sub_issues

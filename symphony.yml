@@ -14,7 +14,6 @@ issues:
       # team: ENG
       # labels: [codex]
   states:
-    active: [Todo, In Progress, Merging, Rework]
     terminal: [Closed, Cancelled, Canceled, Duplicate, Done, "Won't Do"]
 
 # Only these Linear priorities start new work; empty (the default) lets every priority start.

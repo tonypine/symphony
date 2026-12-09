@@ -11,8 +11,6 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
       (`SymphonyElixir.RetiredStates.drain_report/0`) still finds in a retired state, one problem
       per state naming them, with the move that frees each. Nothing moves them by itself: the fix
       opens the drain report.
-    * A machine state in active (S5, warning): a phase state Symphony runs by itself (Code Review,
-      QA, Epic Review, CI Fix) listed in `issues.states.active`. The fix removes it from the list.
   """
 
   @behaviour SymphonyElixir.Setup.Check
@@ -20,22 +18,13 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
   alias SymphonyElixir.{RetiredStates, SubIssueWait}
   alias SymphonyElixir.Setup.Problem
 
-  @active_key "issues.states.active"
   @waiting_key "issues.states.waiting_on_sub_issues"
-
-  # The phase states that can be listed as active.
-  @phase_fields [
-    {:code_review_state, "issues.states.code_review"},
-    {:qa_state, "issues.states.qa"},
-    {:epic_review_state, "issues.states.epic_review"},
-    {:ci_fix_state, "issues.states.ci_fix"}
-  ]
 
   @impl true
   def id, do: "status_use"
 
   @impl true
-  def title, do: "States Symphony turned off, tickets left in retired states, and phase states listed as active"
+  def title, do: "States Symphony turned off and tickets left in retired states"
 
   @impl true
   def needs_linear?, do: false
@@ -43,7 +32,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
   @impl true
   def run(%{system: nil}), do: retired()
 
-  def run(%{system: system}), do: waiting_off(system.tracker) ++ retired() ++ active_phases(system.tracker)
+  def run(%{system: system}), do: waiting_off(system.tracker) ++ retired()
 
   # S2: the waiting state the startup check turned off.
   defp waiting_off(tracker) do
@@ -99,32 +88,9 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
 
   defp name(straggler), do: straggler.identifier || straggler.id
 
-  # S5: a phase state listed among the active states.
-  defp active_phases(tracker) do
-    for {field, key} <- @phase_fields,
-        phase = Map.get(tracker, field),
-        is_binary(phase),
-        listed <- List.wrap(tracker.active_states),
-        normalize(listed) == normalize(phase) do
-      Problem.new(
-        id: "#{id()}:active_phase:#{phase}",
-        severity: :warning,
-        category: :statuses,
-        title: ~s(#{@active_key} lists the "#{phase}" phase),
-        consequence:
-          ~s(Symphony already picks tickets up in "#{phase}" as a phase of its own, so the entry adds nothing; if the phase is ) <>
-            "ever turned off, tickets there would be worked as ordinary work. Remove it from the list.",
-        details: [Key: @active_key, Value: listed, "Phase set by": key],
-        fix: Problem.config_edit(@active_key, :remove, listed)
-      )
-    end
-  end
-
   defp in_teams([]), do: ""
   defp in_teams(teams), do: " in team #{Enum.join(teams, ", ")}"
 
   defp join([]), do: nil
   defp join(values), do: Enum.join(values, ", ")
-
-  defp normalize(value), do: value |> to_string() |> String.trim() |> String.downcase()
 end

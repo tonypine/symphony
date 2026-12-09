@@ -42,7 +42,7 @@ defmodule SymphonyElixir.RetiredStateMachineConfigTest do
   end
 
   test "a config without the retired keys loads without their warnings" do
-    {_system, log} = parse(%{"states" => %{"active" => ["Todo", "In Progress"]}}, %{"manual_review" => "on"})
+    {_system, log} = parse(%{"states" => %{"terminal" => ["Done"]}}, %{"manual_review" => "on"})
 
     refute log =~ "state_machine"
     refute log =~ "human_review"

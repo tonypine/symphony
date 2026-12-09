@@ -22,7 +22,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         hook_before_remove: "printf ran > #{hook_marker}"
       )
@@ -80,7 +79,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     issue_identifier = "MT-556"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"]
     )
 
@@ -137,7 +135,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     pull_request_url = "https://github.com/example/repo/pull/557"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled"]
     )
 
@@ -191,7 +188,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     issue_id = "issue-stopped-run-ended"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled"]
     )
 
@@ -311,7 +307,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         hook_before_remove: "printf '%s|%s' \"$SYMPHONY_REMOVE_REASON\" \"$SYMPHONY_ISSUE_STATE\" > #{hook_marker}"
       )
@@ -379,7 +374,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "Merging"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -459,7 +453,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "Merging"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -516,7 +509,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         poll_interval_ms: 30_000
       )
@@ -718,7 +710,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 1,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -768,7 +759,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 2,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -828,7 +818,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 1,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -876,7 +865,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "sticky retry dispatch revalidation ignores mutable route fields but not terminal state or assignment" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -904,7 +892,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       write_workflow_file!(Workflow.workflow_file_path(),
         max_concurrent_agents: 2,
         quality_gate: %{enabled: false},
-        tracker_active_states: ["Todo", "In Progress"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -1006,7 +993,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     workflow = Workflow.workflow_file_path()
 
     write_workflow_file!(workflow,
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
       pr_review_mode: "polling",
       ci: %{enabled: true},
@@ -1067,7 +1053,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       workflow = Workflow.workflow_file_path()
 
       write_workflow_file!(workflow,
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
         pr_review_mode: "polling",
         ci: %{enabled: true},
@@ -1184,7 +1169,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       Workflow.workflow_file_path(),
       [
         quality_gate: %{enabled: false},
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
         pr_review_mode: "polling",
         ci: %{enabled: true},
@@ -1273,7 +1257,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
   test "retry for a Merging issue with a completed PR re-dispatches it instead of moving it back to review" do
     write_workflow_file!(Workflow.workflow_file_path(),
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1350,7 +1333,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a landing run that ends on pending checks is held in Merging instead of continued" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1401,7 +1383,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is dispatched once the CI poller sees its head go green" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1429,7 +1410,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is dispatched once every check its base branch requires passed" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1450,7 +1430,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue whose wait has no head SHA stays held while no head is ready to land" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1466,7 +1445,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue with a red head goes through the CI-failure path, not a landing dispatch" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1491,7 +1469,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is re-dispatched once after the CI wait timeout" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
       ci: %{merging_wait_timeout_ms: 60_000}
     )

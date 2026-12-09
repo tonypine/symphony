@@ -4,7 +4,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.Config.{Schema, SystemSchema}
-  alias SymphonyElixir.StateProvisioning
+  alias SymphonyElixir.{StateMachine, StateProvisioning}
 
   @machine_states [
     {"issues.states.code_review", "Code Review"},
@@ -70,7 +70,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
       end
     end
 
-    test "turns waiting_on_sub_issues_state off with null, adding nothing to active_states" do
+    test "turns waiting_on_sub_issues_state off with null, adding nothing to the active states" do
       repositories = [%{"key" => "default", "workflow" => "WORKFLOW.md"}]
 
       assert {:ok, system_config} =
@@ -84,7 +84,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
       tracker = SystemSchema.to_config_map(system_config)["tracker"]
       assert {:ok, %Schema{tracker: parsed}} = Schema.parse(%{"tracker" => tracker})
       assert parsed.waiting_on_sub_issues_state == nil
-      assert parsed.active_states == ["Todo", "In Progress"]
+      refute "Waiting on sub-tickets" in StateMachine.tracker_active_states(parsed)
     end
 
     test "rejects two phases sharing one name" do

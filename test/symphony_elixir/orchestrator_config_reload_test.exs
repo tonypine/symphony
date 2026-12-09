@@ -52,13 +52,13 @@ defmodule SymphonyElixir.OrchestratorConfigReloadTest do
     refute_receive {:tick, _token}, 50
   end
 
-  test "dispatch settings change with a priority, an active state, the slot limits or a repo's settings" do
+  test "dispatch settings change with a priority, a terminal state, the slot limits or a repo's settings" do
     write_config!(max_concurrent_agents: 1)
     before = Settings.read()
 
     for overrides <- [
           [max_concurrent_agents: 1, tickets: %{priorities: ["urgent"]}],
-          [max_concurrent_agents: 1, tracker_active_states: ["Todo", "In Progress", "Rework"]],
+          [max_concurrent_agents: 1, tracker_terminal_states: ["Done"]],
           [max_concurrent_agents: 2]
         ] do
       write_config!(overrides)

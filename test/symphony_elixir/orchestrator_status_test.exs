@@ -691,7 +691,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "orchestrator keeps transcript available when running issue becomes watched" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -811,7 +810,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "orchestrator serves a tracked ticket's connected tickets, keeping what its run read once it is watched" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -3607,7 +3605,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "active state set includes the phase states, but never Plan Review" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       repos: [
         [key: "default", workflow: Workflow.workflow_file_path(), team: "Test"]
       ]
@@ -3943,7 +3940,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     }
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4160,7 +4156,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     pull_request_url = "https://github.com/example/repo/pull/789"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4302,7 +4297,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     started_at = DateTime.add(ended_at, -120, :second)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4377,7 +4371,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     run_id = "run-terminal-restart"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4498,7 +4491,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     run_id = "run-shipped-rollover"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 

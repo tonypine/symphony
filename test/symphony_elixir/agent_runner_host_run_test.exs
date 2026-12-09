@@ -12,8 +12,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
   setup do
     test_root = Path.join(System.tmp_dir!(), "symphony-agent-runner-host-#{System.unique_integer([:positive])}")
     workspace_root = Path.join(test_root, "workspaces")
-    active = ["Todo", "In Progress", "Rework", "CI Fix", "Merging"]
-    write_workflow_file!(Workflow.workflow_file_path(), workspace_root: workspace_root, tracker_active_states: active)
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_root: workspace_root)
     HostDispatchDouble.install()
     on_exit(fn -> File.rm_rf(test_root) end)
     %{workspace_root: workspace_root}

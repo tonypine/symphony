@@ -96,7 +96,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "issues.linear.scope" => ~w(project_slug team labels),
     # `human_review` is retired: it still loads, with a deprecation warning, and is dropped
     # (`drop_retired_key/4`).
-    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
+    "issues.states" => ~w(terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
     "tickets" => ~w(priorities),
     "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
     "repositories[].route" => ~w(team projects labels assignee),
@@ -288,7 +288,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "review_agent.enabled" => "code_review.enabled",
     "server.host" => "dashboard.host",
     "server.port" => "dashboard.port",
-    "tracker.active_states" => "issues.states.active",
     "tracker.api_key" => "issues.linear.api_key",
     "tracker.assignee" => "issues.linear.assignee",
     "tracker.endpoint" => "issues.linear.endpoint",
@@ -877,7 +876,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put("team", Map.get(scope, "team"))
         |> maybe_put("labels", Map.get(scope, "labels"))
         |> maybe_put("memory_issues_file", memory_issues_file(Map.get(memory, "issues_file")))
-        |> maybe_put("active_states", Map.get(states, "active"))
         |> maybe_put("terminal_states", Map.get(states, "terminal"))
         |> maybe_put_configured("waiting_on_sub_issues_state", Map.get(states, "waiting_on_sub_issues"), Map.has_key?(states, "waiting_on_sub_issues"))
         |> maybe_put_configured("code_review_state", Map.get(states, "code_review"), Map.has_key?(states, "code_review"))

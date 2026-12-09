@@ -110,7 +110,6 @@ defmodule SymphonyElixir.Config.Schema do
       field(:labels, {:array, :string}, default: [])
       field(:assignee, :string)
       field(:memory_issues_file, :string)
-      field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
       field(:waiting_on_sub_issues_state, :string, default: "Waiting on sub-tickets")
       field(:code_review_state, :string, default: "Code Review")
@@ -132,7 +131,6 @@ defmodule SymphonyElixir.Config.Schema do
       :labels,
       :assignee,
       :memory_issues_file,
-      :active_states,
       :terminal_states,
       :waiting_on_sub_issues_state
     ]
@@ -147,7 +145,6 @@ defmodule SymphonyElixir.Config.Schema do
       |> normalize_optional_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_optional_string(:waiting_on_sub_issues_state)
-      |> put_waiting_on_sub_issues_state_active()
       |> normalize_machine_states()
       |> validate_machine_states_distinct()
     end
@@ -172,21 +169,6 @@ defmodule SymphonyElixir.Config.Schema do
         end
       end)
       |> elem(1)
-    end
-
-    # Breakdown parents wait in this state and are dispatched from it for close-out, so it is active.
-    defp put_waiting_on_sub_issues_state_active(changeset) do
-      active_states = get_field(changeset, :active_states) || []
-
-      case get_field(changeset, :waiting_on_sub_issues_state) do
-        state when is_binary(state) ->
-          if Enum.any?(active_states, &(is_binary(&1) and String.downcase(String.trim(&1)) == String.downcase(state))),
-            do: changeset,
-            else: put_change(changeset, :active_states, active_states ++ [state])
-
-        nil ->
-          changeset
-      end
     end
 
     defp normalize_optional_string(changeset, field) do

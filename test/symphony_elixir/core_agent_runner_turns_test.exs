@@ -263,7 +263,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       File.chmod!(codex_binary, 0o755)
 
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
         workspace_root: workspace_root,
         agent_command: "#{codex_binary} app-server",
         max_turns: 2

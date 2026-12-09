@@ -10,7 +10,6 @@ defmodule SymphonyElixir.OrchestratorTest do
     File.mkdir_p!(test_root)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(test_root, "workspaces"),
       max_concurrent_agents: 1,

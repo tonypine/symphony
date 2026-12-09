@@ -80,7 +80,7 @@ that repository.
 Relative repository workflow paths resolve from the directory containing `symphony.yml`.
 
 Symphony reloads both files when they change. An edit that changes what dispatch reads (a slot
-limit, `tickets.priorities`, the active states) runs a dispatch cycle at once, so
+limit, `tickets.priorities`, the terminal states) runs a dispatch cycle at once, so
 a ticket it frees starts within seconds instead of at the next poll. An edit it rejects (an unknown or removed key, an
 invalid value, YAML that doesn't parse) does not stop it: it keeps running the last settings that
 loaded, logs the reason, and lists the rejected file under `problems` in `GET /api/v1/setup`
@@ -251,7 +251,6 @@ issues:
       team: ENG
       labels: [backend]
   states:
-    active: [Todo, In Progress]
     terminal: [Closed, Cancelled, Canceled, Duplicate, Done]
     waiting_on_sub_issues: Waiting on sub-tickets
     code_review: Code Review
@@ -282,12 +281,14 @@ issues:
   Moves made before that poll starts share it; a move made after it started, within two seconds of
   the first, is polled once more two seconds after the first.
 - `linear.scope`: default Linear scope. Repo routes can narrow or replace this per repo.
-- `states.active`: issue states eligible for dispatch.
+- The active states, where a ticket gets runs, are not a setting: they are Symphony's flow, the same
+  for every install: `Todo`, `In Progress`, `Rework`, `Merging`, the waiting state and the phase
+  states. A `states.active` a previous release's file still sets is removed from it at start, with
+  a note in the file and the file as it was kept beside it.
 - `states.terminal`: states that stop active runs and allow cleanup.
 - `states.waiting_on_sub_issues`: the state a plan ticket (label `plan`, or `breakdown`, its older
   name) waits in while its sub-tickets are
-  worked, default `Waiting on sub-tickets`; `null` turns it off. It counts as active without being
-  listed in `states.active`, but an issue in it is dispatched only for the epic review, once it is
+  worked, default `Waiting on sub-tickets`; `null` turns it off. It is an active state, but an issue in it is dispatched only for the epic review, once it is
   a plan ticket whose sub-tickets are all terminal, or that has none left (each re-parented to
   another epic or deleted): Symphony moves it to `states.epic_review` and runs the review there. Any other ticket whose PR merges with a
   sub-ticket still open outside `Backlog` moves here instead of `Done`; Symphony moves it to `Done`
@@ -433,7 +434,7 @@ repositories:
   `max_turns` and `timeout_ms` do nothing.
 - `state_machine`: retired. Every repo runs the one ticket state machine of
   [`docs/design/state-machine.md`](design/state-machine.md); a config that still sets the key loads
-  with a deprecation warning and the key is dropped. Dispatch picks up `states.active` and the
+  with a deprecation warning and the key is dropped. Dispatch picks up the active states (`Todo`, `In Progress`, `Rework`, `Merging`) and the
   phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`). Work is
   reviewed in the `Code Review` state, so the reviewer must be on: with `code_review.enabled`
   off, `Code Review` tickets are parked (a `code_review_reviewer_disabled` signal is recorded)

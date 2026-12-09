@@ -130,7 +130,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
 
     assert variables == %{
              filter: %{
-               "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+               "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
                "project" => %{"slugId" => %{"eq" => "project"}},
                "team" => %{"key" => %{"eq" => "Test"}},
                "assignee" => %{"id" => %{"in" => ["user-1"]}}
@@ -204,7 +204,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "team" => %{"key" => %{"eq" => "ACME"}}
            }
 
@@ -227,7 +227,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "team" => %{"id" => %{"eq" => team_id}}
            }
   end
@@ -246,7 +246,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "team" => %{"id" => %{"eq" => team_id}}
            }
   end
@@ -259,7 +259,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "team" => %{"key" => %{"eq" => team}}
            }
   end
@@ -277,7 +277,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
       variables = capture_candidate_variables!()
 
       assert variables.filter == %{
-               "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+               "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
                "team" => %{"key" => %{"eq" => "Test"}},
                "labels" => %{"some" => %{"name" => %{"in" => labels}}}
              }
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "team" => %{"key" => %{"eq" => "ACME"}},
              "labels" => %{"some" => %{"name" => %{"in" => ["backend"]}}}
            }
@@ -334,7 +334,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     variables = capture_candidate_variables!()
 
     assert variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "project" => %{"slugId" => %{"eq" => "project"}},
              "team" => %{"key" => %{"eq" => "ACME"}},
              "labels" => %{"some" => %{"name" => %{"in" => ["backend"]}}},
@@ -378,7 +378,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
     assert_receive {:candidate_query, ^query, api_variables}
 
     assert web_variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "project" => %{
                "or" => [
                  %{"name" => %{"in" => ["Project Alpha"]}},
@@ -391,7 +391,7 @@ defmodule SymphonyElixir.LinearClientCandidatesTest do
            }
 
     assert api_variables.filter == %{
-             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
+             "state" => %{"name" => %{"in" => ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]}},
              "project" => %{
                "or" => [
                  %{"name" => %{"in" => ["Project Beta"]}},

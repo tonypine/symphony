@@ -1425,10 +1425,14 @@ Fields:
     with OR semantics.
 - `linear.assignee` (string)
   - OPTIONAL Linear user ID, user match value, or `me` to resolve the current API viewer.
-- `states.active` (list of strings)
-  - Default: `Todo`, `In Progress`
 - `states.terminal` (list of strings)
   - Default: `Closed`, `Cancelled`, `Canceled`, `Duplicate`, `Done`
+
+The active states, where a ticket gets runs, are not a setting: they are Symphony's flow, the same
+for every install. They are `Todo`, `In Progress`, `Rework` and `Merging`, the waiting state
+(`states.waiting_on_sub_issues`) and the phase states (`states.code_review`, `states.qa`,
+`states.epic_review`, `states.ci_fix`). A `states.active` a previous release's config still sets is
+removed from the file at load, with a note.
 
 For Linear, at least one of `linear.scope.project_slug`, `linear.scope.team`, non-empty
 `linear.scope.labels`, or repo-level route selectors is REQUIRED for dispatch.
@@ -1663,10 +1667,10 @@ grant on a folder reached under several names, such as the shared skills in `.ag
 their `.claude/skills` and `.codex/skills` links, covers it under every name), and
 the issue is asked about it once it reaches `Merging`, where it waits until such a decision covers
 it. When another check fails beside it, the head is red and the CI-fix run's prompt names
-`protected-paths-check` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
+`protected-paths-check` as not the agent's to fix. A red head on an issue parked for a person, outside the active states
 with `needs-human` or another `escalate.labels` label, gets the
 same: no re-run, CI-fix run, escalation or state move, and no fix attempt used. So does a red head on
-an issue in none of `tracker.active_states`, the review states and `Merging`
+an issue in none of the active states
 (`Backlog`, say), which waits for a person to promote it, label or not. The normal flow
 resumes once a person moves the issue on or removes the label, or the head turns green.
 
@@ -3015,10 +3019,12 @@ not require recognizing or validating extension fields unless that extension is 
   and the Inbox reads it instead of Linear
 - `issues.linear.assignee`: optional string or `$VAR`, canonical env `LINEAR_ASSIGNEE`;
   `"me"` resolves the current Linear viewer
-- `issues.states.active`: list of strings, default `["Todo", "In Progress"]`
+- `issues.states.active`: removed; the active states are Symphony's flow (`Todo`, `In Progress`,
+  `Rework`, `Merging`, the waiting state and the phase states). A config that still sets it is
+  migrated at load, and the key is dropped
 - `issues.states.terminal`: list of strings, default `["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]`
-- `issues.states.waiting_on_sub_issues`: string or null, default `Waiting on sub-tickets`; added to
-  the active states when set
+- `issues.states.waiting_on_sub_issues`: string or null, default `Waiting on sub-tickets`; an active
+  state when set
 - `issues.states.human_review`: retired with the `Human Review` state; a config that still sets it
   MUST load with a deprecation warning, and the key is dropped
 - `issues.states.plan_review`: retired with the `Plan Review` state; a config that still sets it
@@ -6975,13 +6981,12 @@ Minimum endpoints:
     names, one turned off with `null` not wanted; an `error` saying where tickets stop, with a
     `create_state` fix of its type, placed just after the machine state of that type before it, or
     first of its type);
-    one of the wrong type (an `error`, `open` `linear`); a name in `issues.states.active`, or in
-    an `issues.states.terminal` that differs from the default list, that no state of the team has
+    one of the wrong type (an `error`, `open` `linear`); a name in an `issues.states.terminal`
+    that differs from the default list that no state of the team has
     (an `error` naming the key and the value, `open` `settings`). And, without reading Linear: the
     waiting state the startup check didn't find and turned off until a restart (a `warning`);
-    tickets the drain report still finds in a retired state (one `warning` per state naming them,
-    `open` `drain_report`); and a phase state Symphony runs by itself listed in
-    `issues.states.active` (a `warning` with a `config_edit` `remove` of it).
+    and tickets the drain report still finds in a retired state (one `warning` per state naming
+    them, `open` `drain_report`).
     It also checks where `macos_app` QA runs: a repo
     whose playbooks include `macos_app` while `auto_review.worker_host` is unset, and a
     `worker_host` whose `IOPlatformUUID` (read over SSH) is this host's (each an `error` with an

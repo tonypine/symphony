@@ -43,8 +43,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
           workspace_root: Path.join(ctx.test_root, "workspaces"),
           agent_kind: "claude",
           agent_command: ctx.fake_claude,
-          max_turns: 1,
-          tracker_active_states: ["Todo", "In Progress", "Rework", "Merging"]
+          max_turns: 1
         ],
         overrides
       )
@@ -758,8 +757,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     File.chmod!(fake_claude, 0o755)
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{resume_margin_seconds: 0},
-      tracker_active_states: ["Todo", "In Progress", "Merging"]
+      agent_usage_limit: %{resume_margin_seconds: 0}
     )
 
     issue = issue("issue-usage-walk", "MT-WALK", %{state: "Merging"})
@@ -829,8 +827,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
     # `auto_pause` is about usage limits: an unreachable API is held either way.
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{auto_pause: false},
-      tracker_active_states: ["Todo", "In Progress", "Merging"]
+      agent_usage_limit: %{auto_pause: false}
     )
 
     issue = issue("issue-outage", "MT-OUTAGE", %{state: "Merging"})
@@ -921,8 +918,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     File.chmod!(fake_claude, 0o755)
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{auto_pause: false, sign_in_ask_after_seconds: 60},
-      tracker_active_states: ["Todo", "In Progress", "Merging"]
+      agent_usage_limit: %{auto_pause: false, sign_in_ask_after_seconds: 60}
     )
 
     issue = issue("issue-sign-in", "MT-SIGN-IN", %{state: "Merging"})
@@ -1683,8 +1679,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       File.chmod!(fake_claude, 0o755)
 
       write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-        agent_usage_limit: %{resume_margin_seconds: 0},
-        tracker_active_states: ["Todo", "In Progress", "Merging"]
+        agent_usage_limit: %{resume_margin_seconds: 0}
       )
     end
 
@@ -1768,7 +1763,6 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
           write_usage_workflow!(%{ctx | fake_claude: Path.join(ctx.test_root, "fake-claude-refusing")},
             agent_usage_limit: %{resume_margin_seconds: 0},
-            tracker_active_states: ["Todo", "In Progress", "Merging"],
             execution_providers: %{anthropic: %{reserve: 0.95}}
           )
 

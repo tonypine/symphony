@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
   alias SymphonyElixir.Config.{Migration, SystemSchema}
 
   @backup "symphony.yml.before-v1"
+  @active_states_note "v0.0.1.1223 removed `issues.states.active` from your settings: the states that get runs are Symphony's own flow, the same for every install"
 
   setup do
     root = Path.join(System.tmp_dir!(), "symphony-migration-#{System.unique_integer([:positive])}")
@@ -294,14 +295,16 @@ defmodule SymphonyElixir.Config.MigrationTest do
   describe "a previous release's live file" do
     @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
 
-    test "loads once its coding phases are removed, keeping phases.qa" do
+    test "loads once its coding phases and its active states are removed, keeping phases.qa and the terminal states" do
       text = File.read!(@live)
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 3
+      assert length(notes) == 4
+      assert @active_states_note in notes
       assert {:ok, %{} = document} = YamlElixir.read_from_string(migrated)
       assert Map.keys(document["phases"]) == ["qa"]
+      assert Map.keys(document["issues"]["states"]) == ["terminal"]
       assert {:ok, _config} = SystemSchema.parse(document)
     end
   end
@@ -463,7 +466,8 @@ defmodule SymphonyElixir.Config.MigrationTest do
                  "v0.0.1.1186 removed `issues.states.plan_review` from your settings: the Plan Review state is retired: the Conductor plans every ticket and nobody approves a plan",
                  "v0.0.1.1186 removed `runs.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts",
                  "v0.0.1.1186 removed `repositories[].runs.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts",
-                 "v0.0.1.1186 removed `phases.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
+                 "v0.0.1.1186 removed `phases.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts",
+                 @active_states_note
                ])
 
       migrated = File.read!(path)
@@ -472,7 +476,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       refute migrated =~ ~r/^\s*(plan_review|breakdown):/m
 
       document = YamlElixir.read_from_file!(path)
-      assert document["issues"]["states"] == %{"active" => ["Todo", "In Progress"], "epic_review" => "Epic Review"}
+      assert document["issues"]["states"] == %{"epic_review" => "Epic Review"}
       assert document["runs"]["landing"] == %{"effort" => "low"}
       assert document["phases"] == %{"qa" => %{"stepped" => true}}
       assert [%{"runs" => %{"landing" => %{"effort" => "medium"}}}] = document["repositories"]
@@ -605,6 +609,42 @@ defmodule SymphonyElixir.Config.MigrationTest do
       document = YamlElixir.read_from_file!(path)
       assert document["execution"]["concurrency"] == %{}
       assert {:ok, _config} = SystemSchema.parse(document)
+    end
+
+    test "a previous release's file listing the active states loses them, with a note, and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+        states:
+          active: [Todo, In Progress, Merging, Rework]
+          terminal: [Done, Canceled]
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:error, {:invalid_symphony_config, message}} = path |> YamlElixir.read_from_file!() |> SystemSchema.parse()
+      assert message =~ "issues.states"
+
+      assert {:ok, [@active_states_note], backup} = Migration.migrate_file(path)
+      assert File.read!(backup) =~ "active: [Todo, In Progress, Merging, Rework]"
+
+      migrated = File.read!(path)
+      assert migrated =~ "# Symphony: #{@active_states_note} (feat/remote-runs). The file as it was: "
+      refute migrated =~ ~r/^\s*active:/m
+
+      document = YamlElixir.read_from_file!(path)
+      assert document["issues"]["states"] == %{"terminal" => ["Done", "Canceled"]}
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
     end
 
     test "writes nothing when nothing migrates or the file can't be read", %{root: root} do

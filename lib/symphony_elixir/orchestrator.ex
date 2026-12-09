@@ -5710,7 +5710,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc """
   The machine's active states of `settings` (the dispatch gate and the reconciliation filter), trimmed
-  and lowercased: the configured active states plus the phase states
+  and lowercased: the flow's active states, the waiting state and the phase states
   (`StateMachine.tracker_active_states/1`). Public for the same reason as `terminal_state_set/1`.
   """
   @spec active_state_set(Schema.t()) :: MapSet.t(String.t())
@@ -6935,7 +6935,7 @@ defmodule SymphonyElixir.Orchestrator do
       check_tracker_workflow_states()
       tracker_settings = Config.settings!().tracker
       record_issues = startup_record_issues()
-      candidate_issues_result = startup_issues_in(record_issues, tracker_settings.active_states)
+      candidate_issues_result = startup_issues_in(record_issues, StateMachine.tracker_active_states(tracker_settings))
       terminal_issues_result = startup_issues_in(record_issues, tracker_settings.terminal_states)
 
       tracked_issue_identifiers_result =

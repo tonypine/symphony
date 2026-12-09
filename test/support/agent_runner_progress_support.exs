@@ -94,7 +94,6 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
       do: :ok = SymphonyElixir.Handoff.emit("default", "issue-progress", %{head: handoff, branch: "auto/TP-337"})
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       max_turns: 3,
       auto_review: Keyword.get(opts, :auto_review, %{enabled: true}),
       repos: Keyword.get(opts, :repos)

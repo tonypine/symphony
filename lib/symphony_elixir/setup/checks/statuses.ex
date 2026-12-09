@@ -11,8 +11,7 @@ defmodule SymphonyElixir.Setup.Checks.Statuses do
       board, just after the designed state of the same type before it, or first of its type when
       the team has none of those (the app's Create Status sheet says which). A state of the wrong
       type is its own error; changing a type is the operator's call, so the fix opens Linear.
-    * Configured names (S4, error): a name in `issues.states.active` or `issues.states.terminal` that
-      no state of the team has. A designed name is left to the designed states, and the default
+    * Configured names (S4, error): a name in `issues.states.terminal` that no state of the team has. A designed name is left to the designed states, and the default
       terminal list, spellings any one of which will do, is not judged. The fix opens Settings.
 
   Names match whatever the case and the spaces around them. A team whose states read returns none
@@ -45,7 +44,7 @@ defmodule SymphonyElixir.Setup.Checks.Statuses do
   # The colors of Linear's own states of each type, for a state the fix creates.
   @colors %{"unstarted" => "#e2e2e2", "started" => "#f2c94c", "completed" => "#5e6ad2", "canceled" => "#95a2b3"}
 
-  @configured_lists [{:active_states, "issues.states.active"}, {:terminal_states, "issues.states.terminal"}]
+  @configured_lists [{:terminal_states, "issues.states.terminal"}]
 
   @impl true
   def id, do: "statuses"
@@ -196,11 +195,6 @@ defmodule SymphonyElixir.Setup.Checks.Statuses do
   defp judged_names(:terminal_states, tracker) do
     if tracker.terminal_states == %Schema.Tracker{}.terminal_states, do: [], else: List.wrap(tracker.terminal_states)
   end
-
-  defp judged_names(field, tracker), do: tracker |> Map.get(field) |> List.wrap()
-
-  defp unknown_consequence(:active_states, name, team),
-    do: ~s(Symphony never picks up tickets from "#{name}": no state in team #{team} has that name. Check the spelling in Settings.)
 
   defp unknown_consequence(:terminal_states, name, team),
     do: ~s(Symphony doesn't count "#{name}" as finished: no state in team #{team} has that name. Check the spelling in Settings.)

@@ -35,7 +35,6 @@ defmodule SymphonyElixir.WorkspaceRebuildTest do
     git!(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       workspace_root: Path.join(test_root, "workspaces"),
       workspace_strategy: "worktree",
       workspace_repo: primary,

@@ -1810,9 +1810,8 @@ defmodule SymphonyElixir.AgentRunner do
     |> log_audit_error("record linear_state_change")
   end
 
-  # The machine's active states, not the raw `tracker.active_states`: tickets are dispatched from
-  # the phase states (`Code Review`, `QA`, `Rework`, the CI Fix lane) too, even though the config
-  # lists only the base states.
+  # The machine's active states: the flow's own and the phase states (`Code Review`, `QA`, the CI
+  # Fix lane).
   defp active_issue_state?(state_name) when is_binary(state_name) do
     normalized_state = normalize_issue_state(state_name)
 

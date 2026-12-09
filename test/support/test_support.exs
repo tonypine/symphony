@@ -957,7 +957,6 @@ defmodule SymphonyElixir.TestSupport do
           tracker_team: nil,
           tracker_labels: [],
           tracker_assignee: nil,
-          tracker_active_states: ["Todo", "In Progress"],
           tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
           tracker_phase_names: nil,
           tickets: nil,
@@ -1040,7 +1039,6 @@ defmodule SymphonyElixir.TestSupport do
     tracker_team = Keyword.get(config, :tracker_team)
     tracker_labels = Keyword.get(config, :tracker_labels)
     tracker_assignee = Keyword.get(config, :tracker_assignee)
-    tracker_active_states = Keyword.get(config, :tracker_active_states)
     tracker_terminal_states = Keyword.get(config, :tracker_terminal_states)
     tracker_phase_names = Keyword.get(config, :tracker_phase_names)
     tickets = Keyword.get(config, :tickets)
@@ -1115,7 +1113,6 @@ defmodule SymphonyElixir.TestSupport do
           team: tracker_team,
           labels: tracker_labels,
           assignee: tracker_assignee,
-          active_states: tracker_active_states,
           terminal_states: tracker_terminal_states,
           phase_names: tracker_phase_names,
           interval_ms: poll_interval_ms
@@ -1276,7 +1273,6 @@ defmodule SymphonyElixir.TestSupport do
       "      labels: #{yaml_value(config.labels)}",
       config.memory_issues_file && "  memory:\n    issues_file: #{yaml_value(config.memory_issues_file)}",
       "  states:",
-      "    active: #{yaml_value(config.active_states)}",
       "    terminal: #{yaml_value(config.terminal_states)}",
       phase_names_yaml(config.phase_names)
     ]

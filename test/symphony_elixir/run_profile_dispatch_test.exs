@@ -73,8 +73,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           max_turns: 1,
           agent_model: "claude-opus-5-5",
           agent_effort: "medium",
-          agent_run_profiles: @run_profiles,
-          tracker_active_states: ["Todo", "In Progress", "Merging"]
+          agent_run_profiles: @run_profiles
         ],
         overrides
       )

@@ -42,7 +42,6 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.write!(Path.join(root, "run.jsonl"), stream("sess-run", "Done."))
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Code Review", "Rework", @waiting],
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(root, "workspaces"),
       agent_kind: "claude",

@@ -553,10 +553,6 @@ defmodule SymphonyElixir.ConfigSettingsTest do
              "networkAccess" => true
            }
 
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_active_states: ",")
-    assert {:error, {:invalid_workflow_config, message}} = Config.validate_repo_workflows()
-    assert message =~ "issues.states.active"
-
     write_workflow_file!(Workflow.workflow_file_path(), max_concurrent_agents: "bad")
     assert {:error, {:invalid_workflow_config, message}} = Config.validate_repo_workflows()
     assert message =~ "execution.concurrency.max_total"
@@ -618,7 +614,6 @@ defmodule SymphonyElixir.ConfigSettingsTest do
     assert message =~ "workspaces.strategy"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: %{todo: true},
       tracker_terminal_states: %{done: true},
       poll_interval_ms: %{bad: true},
       workspace_root: 123,

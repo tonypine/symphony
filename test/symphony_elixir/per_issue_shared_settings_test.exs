@@ -38,7 +38,7 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
 
   test "a repository's WORKFLOW.md can't set the states or the finished states" do
     for {key, value} <- [
-          {"issues", %{"states" => %{"active" => ["Todo"]}}},
+          {"issues", %{"states" => %{"terminal" => ["Done"]}}},
           {"tracker", %{"terminal_states" => ["Shipped"]}},
           {"agent", %{"effort" => "low"}},
           {"state_machine", "designed"}
@@ -68,7 +68,6 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
 
     capture_log(fn ->
       write_workflow_file!(workflow_path,
-        tracker_active_states: ["Todo", "Doing"],
         tracker_terminal_states: ["Shipped", "Dropped"],
         repos: [
           [key: "web", workflow: workflow_path, team: "Test", labels: ["web"], default: true],
@@ -94,7 +93,6 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
     refute api.human_actions.enabled
 
     # ...and the ones the per-issue decisions read stay the shared ones.
-    assert Enum.take(shared.tracker.active_states, 2) == ["Todo", "Doing"]
     assert shared.tracker.terminal_states == ["Shipped", "Dropped"]
     assert api.tracker == shared.tracker
   end

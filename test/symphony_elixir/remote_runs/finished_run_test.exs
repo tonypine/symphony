@@ -170,7 +170,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
   test "a run.finished applied for a run with a kept spec is decided in a task, from the spec's ticket and list" do
     run_id = "run-spec-#{System.unique_integer([:positive])}"
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"])
+    write_workflow_file!(Workflow.workflow_file_path())
     on_ticket_record(%Issue{id: "issue-progress", identifier: "TP-337", state: "In Progress", repo_key: "default"})
     SymphonyElixir.TestSupport.put_ticket_phase("default", "issue-progress", "In Progress")
     run = %{repo_key: "default", run_id: run_id, issue_id: "issue-progress", issue_identifier: "TP-337"}

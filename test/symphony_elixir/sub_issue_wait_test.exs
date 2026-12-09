@@ -4,7 +4,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.Config.{Schema, SystemSchema}
-  alias SymphonyElixir.{RunKind, RunStore, SubIssueWait}
+  alias SymphonyElixir.{RunKind, RunStore, StateMachine, SubIssueWait}
   alias SymphonyElixir.{TicketPlan, TicketPullRequest, TicketSignals, TicketState}
 
   @waiting "Waiting on sub-tickets"
@@ -34,26 +34,18 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       settings = Config.settings!()
 
       assert settings.tracker.waiting_on_sub_issues_state == @waiting
-      assert settings.tracker.active_states == ["Todo", "In Progress", @waiting]
+      assert @waiting in StateMachine.active_states(settings)
       assert SubIssueWait.state(settings) == @waiting
       assert SubIssueWait.enabled?(settings)
-    end
-
-    test "is not listed twice when the active states already name it" do
-      write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", " waiting on sub-tickets"]
-      )
-
-      assert Config.settings!().tracker.active_states == ["Todo", "In Progress", " waiting on sub-tickets"]
     end
 
     test "can be renamed or turned off with null or a blank string" do
       repositories = [%{"key" => "default", "workflow" => "WORKFLOW.md"}]
 
       for {value, expected_state, expected_active} <- [
-            {"Parked", "Parked", ["Todo", "In Progress", "Parked"]},
-            {nil, nil, ["Todo", "In Progress"]},
-            {" ", nil, ["Todo", "In Progress"]}
+            {"Parked", "Parked", ["Todo", "In Progress", "Rework", "Merging", "Parked", "Code Review", "QA", "Epic Review", "CI Fix"]},
+            {nil, nil, ["Todo", "In Progress", "Rework", "Merging", "Code Review", "QA", "Epic Review", "CI Fix"]},
+            {" ", nil, ["Todo", "In Progress", "Rework", "Merging", "Code Review", "QA", "Epic Review", "CI Fix"]}
           ] do
         assert {:ok, system_config} =
                  SystemSchema.parse(%{
@@ -66,7 +58,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
         tracker = SystemSchema.to_config_map(system_config)["tracker"]
         assert {:ok, %Schema{tracker: parsed}} = Schema.parse(%{"tracker" => tracker})
         assert parsed.waiting_on_sub_issues_state == expected_state
-        assert parsed.active_states == expected_active
+        assert StateMachine.tracker_active_states(parsed) == expected_active
       end
 
       assert {:ok, %Schema{} = settings} = Schema.parse(%{"tracker" => %{"kind" => "memory", "waiting_on_sub_issues_state" => nil}})

@@ -83,9 +83,9 @@ final class SetupFixSheetTests: XCTestCase {
             ["kind": "linear", "action": "create_state", "team": "TP", "name": "QA", "type": "started", "after": "Code Review"]
         )
 
-        // The retired-state warning opens the drain report, and the misspelt active state opens Settings.
+        // The retired-state warning opens the drain report, and the misspelt terminal state opens Settings.
         XCTAssertEqual(payload.problems.first { $0.id == "status_use:retired:In Review" }?.fix, .open(.drainReport, url: nil))
-        XCTAssertEqual(payload.problems.first { $0.id == "statuses:unknown:TP:issues.states.active:In Progres" }?.fix, .open(.settings, url: nil))
+        XCTAssertEqual(payload.problems.first { $0.id == "statuses:unknown:TP:issues.states.terminal:Canceld" }?.fix, .open(.settings, url: nil))
     }
 
     func testAnUnknownLinearActionStillSaysWhere() throws {

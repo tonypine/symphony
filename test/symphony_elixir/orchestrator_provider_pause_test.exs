@@ -496,7 +496,6 @@ defmodule SymphonyElixir.OrchestratorProviderPauseTest do
       Workflow.workflow_file_path(),
       Keyword.merge(
         [
-          tracker_active_states: ["Todo", "In Progress", "Rework", "Merging"],
           tracker_terminal_states: ["Done", "Canceled"],
           workspace_root: Path.join(ctx.test_root, "workspaces"),
           agent_kind: "claude",

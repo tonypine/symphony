@@ -33,7 +33,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
   describe "a landing run in Merging" do
     setup ctx do
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
         workspace_root: ctx.test_root,
         agent_kind: "claude",
         max_turns: 1
@@ -82,7 +81,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
       git!(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         workspace_root: Path.join(ctx.test_root, "workspaces"),
         workspace_strategy: "worktree",
         workspace_repo: primary,

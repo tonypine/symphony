@@ -383,7 +383,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     end
 
     test "a run's end that only the ticket's next run ends lets that run start: landing on a green head, CI Fix on a red one, a closed PR's run", ctx do
-      write_skipped_workflow!(ctx, tracker_active_states: @active_states ++ ["CI Fix"], max_concurrent_agents: 5)
+      write_skipped_workflow!(ctx, max_concurrent_agents: 5)
       SymphonyElixir.HostDispatchDouble.install()
       on_exit(fn -> RunStore.clear() end)
 
@@ -997,7 +997,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       Workflow.workflow_file_path(),
       Keyword.merge(
         [
-          tracker_active_states: @active_states,
           tracker_terminal_states: ["Done", "Canceled"],
           workspace_root: Path.join(ctx.test_root, "workspaces"),
           agent_kind: "claude",
