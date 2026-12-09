@@ -21,6 +21,16 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
       assert_raise ArgumentError, ~r/names `qa_helper_\*`/, fn -> build("Any `qa_helper_*` code.") end
     end
 
+    test "a host's terms check the runner's `ui_*` names, and still the `qa_*` ones" do
+      terms = PromptTerms.terms(tools: ~w(ui_start_app ui_look), statuses: ~w(pass fail), tool_prefix: "ui_")
+
+      assert build("Start it with `ui_start_app`, look with `ui_look`, then `qa_verdict`.", terms) =~ "`ui_look`"
+      assert_raise ArgumentError, ~r/names `ui_drag`/, fn -> build("Drag with `ui_drag`.", terms) end
+      assert_raise ArgumentError, ~r/names `qa_click`/, fn -> build("Click with `qa_click`.", terms) end
+      # The Mac's terms leave a `ui_*` word alone.
+      assert build("The host's `ui_drag`.") =~ "ui_drag"
+    end
+
     test "a step status outside the status list, naming the prompt and the word" do
       error = assert_raise ArgumentError, fn -> build("Answer {{status:pass}} or {{status:passed}}.") end
       assert error.message == "priv/qa_steps/made_up/walk.md gives the step status `passed`, which is not one of `pass`, `fail` or `unprovable`"

@@ -18,7 +18,9 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
 
   - every `qa_*` name must be a tool the driver serves, a tool Symphony serves itself
     (`qa_verdict`), or a code a QA tool or Symphony answers with (`codes/0`); a name ending in `*`
-    (`qa_worker_*`) must start at least one of them;
+    (`qa_worker_*`) must start at least one of them. Terms for a host's prompts
+    (`tool_prefix: "ui_"`, the runner's `SymphonyElixir.Runner.UiTools` as `tools`) check every
+    `ui_*` name the same way;
   - no window size (digits × digits) is written by hand: a size a prompt states comes from the QA
     target or the step's setting, which the text around the prompt renders. A quoted text (what the
     app shows, between double quotes) may hold one.
@@ -46,7 +48,13 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @quoted ~r/"[^"]*"/
   @size ~r/\d+\s*×\s*\d+/u
 
-  @type terms :: %{tools: [String.t()], statuses: [String.t()], symphony_tools: [String.t()], codes: [String.t()]}
+  @type terms :: %{
+          required(:tools) => [String.t()],
+          required(:statuses) => [String.t()],
+          required(:symphony_tools) => [String.t()],
+          required(:codes) => [String.t()],
+          optional(:tool_prefix) => String.t()
+        }
 
   @doc """
   The terms the built-in prompts are built from: the driver's tools, the step statuses, the tools
@@ -61,6 +69,7 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
       symphony_tools: Keyword.get_lazy(overrides, :symphony_tools, fn -> [Verdict.tool_name()] end),
       codes: Keyword.get(overrides, :codes, @codes)
     }
+    |> Map.merge(Map.new(Keyword.take(overrides, [:tool_prefix])))
   end
 
   @doc "The codes the QA tools and Symphony answer with, which a prompt may name."
@@ -108,7 +117,7 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   defp check_names!(text, name, terms) do
     known = terms.tools ++ terms.symphony_tools ++ terms.codes
 
-    case @qa_name |> Regex.scan(text) |> List.flatten() |> Enum.uniq() |> Enum.reject(&known_name?(&1, known)) do
+    case text |> tool_words(terms) |> Enum.uniq() |> Enum.reject(&known_name?(&1, known)) do
       [] ->
         text
 
@@ -118,6 +127,12 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
                 "a tool Symphony serves (#{Enum.join(terms.symphony_tools, ", ")}) or a code a QA tool answers with"
     end
   end
+
+  defp tool_words(text, %{tool_prefix: prefix}) when prefix != "qa_" do
+    tool_words(text, %{}) ++ (prefix |> Regex.escape() |> then(&Regex.compile!("\\b#{&1}[a-z0-9_]*\\*?")) |> Regex.scan(text) |> List.flatten())
+  end
+
+  defp tool_words(text, _terms), do: @qa_name |> Regex.scan(text) |> List.flatten()
 
   defp known_name?(word, known) do
     if String.ends_with?(word, "*"),

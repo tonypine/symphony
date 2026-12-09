@@ -134,25 +134,20 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.{
     AgentTelemetry,
     AgentTmpDir,
-    Artifacts,
-    Messages,
     PhaseSteps,
     PromptSafety,
     QaAgent,
-    QaDriver,
-    RunStore,
-    TicketEvents
+    QaDriver
   }
 
-  alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
-  alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaAgent.{PassServices, PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
-  alias SymphonyElixir.{TicketJourney, Walkthrough}
+  alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.Walkthrough
 
   @plan "plan"
   @review "review"
@@ -227,6 +222,39 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     {key, PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses), keep: ~w(pid root where health relaunch why path))}
                   end
                 )
+
+  # The same texts for a pass on a host (`job.on_host`), which drives the app through the runner's
+  # `ui_*` tools (`SymphonyElixir.Runner.UiTools`): Symphony starts the app for each session with
+  # `ui_start_app` in the step's launch settings, and its `pid` is the runner's count of the starts.
+  @host_around_texts Map.new(
+                       [
+                         launched:
+                           "The app: Symphony started it for this session with `ui_start_app` (start {{pid}}), running now, {{where}} " <>
+                             "{{health}}{{relaunch}}",
+                         launch_failed:
+                           "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
+                             "Start it with `ui_start_app` in the step's launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
+                         not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
+                         relaunch_by_brief:
+                           "When your brief's `launch` (in the design check, the briefs' fixtures and stand-ins) names another state " <>
+                             "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
+                             "`ui_start_app` with those launch settings, then `ui_resize` to the brief's size when it names one. " <>
+                             "Otherwise use it as it is and open the page the step needs.",
+                         relaunch_in_setting:
+                           "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
+                             "(another appearance or size in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings.",
+                         unhealthy: "`ui_app_status` found it unhealthy at start: {{health}}. "
+                       ],
+                       fn {key, text} ->
+                         {key,
+                          PromptTerms.build!(
+                            "lib/symphony_elixir/qa_agent/steps.ex: the host #{key} text",
+                            text,
+                            PromptTerms.terms(statuses: @statuses, tools: UiTools.tool_names(), tool_prefix: "ui_"),
+                            keep: ~w(pid where health relaunch why)
+                          )}
+                       end
+                     )
 
   @typedoc "What a stepped pass gives back: `QaAgent.run_result/0`'s, with the review's session (`session_id`)."
   @type run_result :: %{result: QaAgent.result(), tokens: map(), session_id: String.t() | nil}
@@ -334,14 +362,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
         phase: job.issue.state,
         run_id: Map.get(job, :run_id),
         workspace: worktree,
-        sink: LocalSink,
+        sink: Keyword.get(opts, :qa_step_sink, LocalSink),
         steps: expanded,
         answer_dir: tmp_dir
       }
       |> Map.merge(for {:qa_step_runner, runner} <- opts, into: %{}, do: {:command_runner, runner})
+      |> Map.merge(Keyword.get(opts, :qa_step_context, %{}))
 
     %{
       agent_module: agent_module,
+      services: Keyword.get(opts, :qa_pass_services, PassServices.Local),
       job: job,
       worktree: worktree,
       opts: opts,
@@ -486,7 +516,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # -- the step boundary ----------------------------------------------------------
   #
-  # Between two steps the pass keeps where it stands (`RunStore.put_qa_pass/3`), then asks to begin
+  # Between two steps the pass keeps where it stands (`PassServices.put_pass/2`), then asks to begin
   # its next step (`opts[:qa_boundary]`, the orchestrator's answer): while an update waits for its
   # moment, a pass between steps counts as no active run, and once the update holds dispatch its next
   # step waits, so Symphony restarts at that boundary rather than after the rest of the pass
@@ -548,7 +578,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     keep_evidence(state)
 
-    case RunStore.put_qa_pass(state.context.repo_key, state.context.issue_id, pass) do
+    case state.services.put_pass(state.context, pass) do
       :ok -> :ok
       {:error, reason} -> Logger.warning("QA pass of #{state.job.issue.identifier} could not keep where it stands: #{inspect(reason)}")
     end
@@ -556,7 +586,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp forget_pass(state) do
     File.rm_rf(kept_evidence_dir(state))
-    RunStore.delete_qa_pass(state.context.repo_key, state.context.issue_id)
+    state.services.delete_pass(state.context)
   end
 
   # The evidence the finished steps wrote under `qa-evidence/` is kept beside the worktree, which the
@@ -584,15 +614,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
     :ok
   end
 
-  # A pass whose last run Symphony's restart stopped (`RunStore.restart_interrupted?/1`), on the same
+  # A pass whose last run Symphony's restart stopped (`PassServices.restart_interrupted?/2`), on the same
   # commit and list, goes on at the step after the last one that ended, with the results of the
   # steps already done; the step the restart stopped mid-step runs again, and no step that ended does.
   # The app the earlier run launched is gone with its QA session, so the build and launch steps run
   # again first when the next step drives the app. Anything else starts the list from the top.
   defp restore(state) do
-    with %{} = pass <- RunStore.get_qa_pass(state.context.repo_key, state.context.issue_id),
+    with %{} = pass <- state.services.get_pass(state.context),
          true <- pass.sha == Map.get(state.job, :sha) and pass.listed == Enum.map(state.listed, & &1.id),
-         true <- restart_interrupted?(state, pass.run_id),
+         true <- state.services.restart_interrupted?(state.context, pass.run_id),
          %Step{} = next <- Enum.find(pass.steps, &(&1.id == pass.next)) do
       Logger.info("QA pass of #{state.job.issue.identifier} goes on at step #{next.id} after Symphony's restart")
       state = restored(state, pass)
@@ -604,11 +634,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
         forget_pass(state)
         {state, List.first(state.steps)}
     end
-  end
-
-  defp restart_interrupted?(state, run_id) do
-    runs = RunStore.list_issue_runs(state.context.repo_key, state.context.issue_id)
-    is_list(runs) and Enum.any?(runs, &(Map.get(&1, :run_id) == run_id and RunStore.restart_interrupted?(&1)))
   end
 
   defp restored(state, pass) do
@@ -794,27 +819,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp record_pictures(_state, %{"files" => []}), do: ""
 
   defp record_pictures(state, %{"files" => files} = changes) do
-    context = state.context
-
-    meta =
-      &%{
-        repo_key: context.repo_key,
-        issue_id: context.issue_id,
-        run_id: context.run_id,
-        kind: "screenshot",
-        label: Path.basename(&1)
-      }
-
-    ids =
-      for path <- files, {:ok, %{id: id}} <- [Artifacts.ingest(Path.join(state.worktree, path), meta.(path), roots: [state.worktree])], do: id
-
     caption =
       "Gallery pictures the change changed (#{length(changes["changed"])}) or added (#{length(changes["new"])}), " <>
         "drawn by Symphony at the QA target, for the design check"
 
-    case TicketEvents.record(context.repo_key, context.issue_id, "evidence", %{caption: caption}, run_id: context.run_id, artifacts: ids) do
-      {:ok, _event} when length(ids) == length(files) -> ""
-      {:ok, _event} -> "#{length(files) - length(ids)} of the pictures could not be kept on the ticket's history; they are in #{@evidence_dir}/.\n"
+    case state.services.keep_pictures(state.context, files, caption) do
+      {:ok, kept} when kept == length(files) -> ""
+      {:ok, kept} -> "#{length(files) - kept} of the pictures could not be kept on the ticket's history; they are in #{@evidence_dir}/.\n"
       {:error, reason} -> "The pictures could not be put on the ticket's history (#{inspect(reason)}); they are in #{@evidence_dir}/.\n"
     end
   end
@@ -845,24 +856,30 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp launch_session(state, setting) do
-    {args, page} = launch_args(setting)
+    {args, page} = launch_args(state, setting)
 
     with {:ok, %{"pid" => pid} = launched} <- tool(state, "qa_launch_app", args),
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, _resized} <- tool(state, "qa_resize_window", resize_args(pid, setting)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
          :ok <- running(state, pid, health) do
-      {:launched, %{pid: pid, root: Map.get(launched, "root", 1), setting: setting, page: page, health: health}}
+      {:launched, %{pid: pid, root: Map.get(launched, "root", 1), setting: setting, page: start_phrase(state, page), health: health}}
     else
       {:error, error} -> {:failed, String.trim(tool_error(error))}
     end
   end
 
-  # `qa_launch_app`'s arguments for a setting, and where its page opens the app.
-  defp launch_args(nil), do: {%{}, nil}
+  # Where a start place opens the app, as the session reads it: a page of the window as "its <page>
+  # page", a ticket's page by its own text.
+  defp start_phrase(_state, nil), do: nil
+  defp start_phrase(state, %{view: _view} = start) when not is_map_key(start, :ticket), do: "its #{state.services.page_start_text(start)} page"
+  defp start_phrase(state, start), do: state.services.page_start_text(start)
 
-  defp launch_args(%{} = setting) do
-    page = Pages.start(Map.get(setting, :page))
+  # `qa_launch_app`'s arguments for a setting, and where its page opens the app.
+  defp launch_args(_state, nil), do: {%{}, nil}
+
+  defp launch_args(state, %{} = setting) do
+    page = state.services.page_start(Map.get(setting, :page))
 
     args =
       case setting do
@@ -981,16 +998,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
     # Only an answer written in this turn counts.
     _removed = File.rm(answer_path(state, step))
 
-    # The Conductor's steers waiting for the pass open its next step's prompt (`SymphonyElixir.Conductor.Steer`).
-    # The person's messages no run was given yet, written before the pass started, open each step's
-    # prompt: every step is a turn of the same pass, so each is given the same ones and their read is
-    # recorded once, for the pass. A message written while the pass works waits for the next run.
-    run_id = Map.get(state.job, :run_id)
-
-    prompt =
-      run_id
-      |> Steer.turn_prompt(false, fn -> prompt(state, step, notes) end)
-      |> Messages.prepend_unread(Map.get(state.job, :repo_key), Map.get(state.job.issue, :id), run_id)
+    # The place the pass runs in opens each step's prompt with what waits for the run
+    # (`PassServices.turn_prompt/2`): on the Mac, the Conductor's steers and the person's messages no
+    # run was given yet, written before the pass started (each step is a turn of the same pass, so
+    # each is given the same ones and their read is recorded once, for the pass).
+    prompt = state.services.turn_prompt(state.job, fn -> prompt(state, step, notes) end)
 
     case run_turn(state, step, run.profile, prompt, run.resume) do
       {:ok, state, session_id, lines} ->
@@ -1226,7 +1238,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         verdict -> verdict |> Verdict.from_map() |> verdict_answer()
       end
     else
-      {:error, why} -> {:error, around_text(:no_verdict, why: why)}
+      {:error, why} -> {:error, around_text(@around_texts, :no_verdict, why: why)}
     end
   end
 
@@ -1533,7 +1545,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp prompt(state, step, notes) do
     [
-      QaAgent.prompt_parts(state.job, parent(state), [:intro]),
+      state.services.prompt_parts(state.job, parent(state), [:intro]),
       general_rules(),
       PhaseSteps.prompt_section(surface_step(state, step), nil, notes),
       context_for(state, step)
@@ -1567,7 +1579,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp context_for(state, %Step{id: @plan}) do
     [
-      QaAgent.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
+      state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
       plan_facts(state),
       command_line_plan(state),
       screen_rules(state)
@@ -1578,10 +1590,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp context_for(state, %Step{id: @review}) do
     [
-      QaAgent.prompt_parts(state.job, parent(state), [:issue, :unprovable]),
+      state.services.prompt_parts(state.job, parent(state), [:issue, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
-      around_text(:review_answer, path: answer_path(state, %Step{id: @review}))
+      around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
@@ -1635,7 +1647,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp surface_lines(state, brief) do
     [
       if(command_line?(state, brief), do: command_line_rules(state), else: app_line(state)),
-      QaAgent.prompt_parts(state.job, nil, [:servers, qa_mode_part(state)])
+      state.services.prompt_parts(state.job, nil, [:servers, qa_mode_part(state)])
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
@@ -1697,7 +1709,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
       gallery_pictures(state.gallery),
       "The plan's briefs, for the screens and fixtures to use:\n" <> json(Map.get(plan, "walk", [])),
-      QaAgent.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
+      state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
     ]
     |> Enum.join("\n\n")
   end
@@ -1705,7 +1717,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # The plan's design checks this check judges, by id: its answer's `checks` names those it judged,
   # and a passing design check proves them (`TicketJourney.record_walked/4`).
   defp design_checks_text(state) do
-    case TicketJourney.design_checks(state.job.issue) do
+    case state.services.design_checks(state.job) do
       [] ->
         ""
 
@@ -1737,12 +1749,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp removed_pictures(%{"removed" => [_ | _] = removed}), do: "\nRemoved by the change, not judged: " <> Enum.join(removed, ", ")
   defp removed_pictures(_changes), do: ""
 
-  defp app_line(%{session: {:launched, %{pid: pid, root: root} = app}}) do
-    around_text(:launched, pid: to_string(pid), root: root, where: where_text(app), health: health_text(app.health), relaunch: relaunch_text(app))
+  defp app_line(%{session: {:launched, %{pid: pid, root: root} = app}} = state) do
+    fills = [pid: to_string(pid), root: root, where: where_text(app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
+    around_text(state, :launched, fills)
   end
 
-  defp app_line(%{session: {:failed, why}}), do: around_text(:launch_failed, why: why)
-  defp app_line(_state), do: around_text(:not_launched, [])
+  defp app_line(%{session: {:failed, why}} = state), do: around_text(state, :launch_failed, why: why)
+  defp app_line(state), do: around_text(state, :not_launched, [])
 
   defp where_text(%{setting: nil}) do
     "on the default fixtures, at the QA target: its appearance, with its window sized to the target. The plan gives this step no setting, " <>
@@ -1756,33 +1769,38 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # A session with no setting from the plan reaches its state from its brief, as before; a session
   # in a setting uses the app as it is.
-  defp relaunch_text(%{setting: nil}), do: around_text(:relaunch_by_brief, [])
-  defp relaunch_text(_app), do: around_text(:relaunch_in_setting, [])
+  defp relaunch_text(state, %{setting: nil}), do: around_text(state, :relaunch_by_brief, [])
+  defp relaunch_text(state, _app), do: around_text(state, :relaunch_in_setting, [])
 
   defp source_text(%{source: "live"}), do: "on the live server (`environment: live`)"
   defp source_text(%{source: "fixture", fixture: fixture}), do: "on the fixture `#{fixture}`"
 
-  defp page_text(%{view: _view} = start, _page) when not is_map_key(start, :ticket), do: "open on its #{Pages.start_text(start)} page"
-  defp page_text(%{} = start, _page), do: "open on #{Pages.start_text(start)}"
+  defp page_text(start, _page) when is_binary(start), do: "open on #{start}"
 
   defp page_text(nil, page) when is_binary(page),
     do: "on its first page: the setting's page (#{inspect(page)}) is not one Symphony can open at launch, so navigate there yourself"
 
   defp page_text(nil, _page), do: "on its first page: the setting names no page to open at launch, so navigate there yourself"
 
-  defp health_text(%{"healthy" => true}), do: ""
-  defp health_text(health), do: around_text(:unhealthy, health: Jason.encode!(health))
+  defp health_text(_state, %{"healthy" => true}), do: ""
+  defp health_text(state, health), do: around_text(state, :unhealthy, health: Jason.encode!(health))
 
-  # One of `@around_texts`, its kept markers filled with the run's values.
-  defp around_text(key, fills) do
-    Enum.reduce(fills, Map.fetch!(@around_texts, key), fn {marker, value}, text -> String.replace(text, "{{#{marker}}}", to_string(value)) end)
+  # One of the pass's around texts (`@around_texts`, or `@host_around_texts` on a host), its kept
+  # markers filled with the run's values.
+  defp around_text(%{job: job}, key, fills) do
+    texts = if Map.get(job, :on_host) == true, do: @host_around_texts, else: @around_texts
+    around_text(texts, key, fills)
+  end
+
+  defp around_text(texts, key, fills) do
+    Enum.reduce(fills, Map.fetch!(texts, key), fn {marker, value}, text -> String.replace(text, "{{#{marker}}}", to_string(value)) end)
   end
 
   defp plan_facts(state) do
     walked =
       case state.targets do
         [] -> "- none: no walkthrough step is QA's to walk (`walk` is then empty)"
-        targets -> Enum.map_join(targets, "\n", &"- Step #{&1.number}: #{String.slice(&1.text, 0, 600)}\n  #{setting_fact(&1)}")
+        targets -> Enum.map_join(targets, "\n", &"- Step #{&1.number}: #{String.slice(&1.text, 0, 600)}\n  #{setting_fact(state, &1)}")
       end
 
     checks = state.job |> Map.get(:proofs, []) |> QaPreCheck.report_checks() |> Enum.map_join("\n", &"- #{&1.name}: #{&1.status}: #{&1.detail}")
@@ -1798,7 +1816,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "The app's fixtures, pages and Gallery, read by Symphony for this pass (use them as given; the element names are the " <>
         "\"QA names\" in the screen rules below):",
       PlanFacts.fixtures(state.facts.worktree),
-      PlanFacts.pages(),
+      state.services.pages_text(),
       PlanFacts.gallery(tool(state, "qa_gallery", %{})),
       "- The design check: Symphony draws the Gallery from the change's app and from its base's, and hands the design check the pictures " <>
         "that changed. Name no gallery entry in `screens`."
@@ -1833,21 +1851,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.
-  defp setting_fact(%{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
+  defp setting_fact(state, %{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
     page = Map.get(setting, :page)
 
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), "page: #{page_fact(page)}", "window: #{width}×#{height}", "appearance: #{appearance}"], "; ")
+      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height}", "appearance: #{appearance}"], "; ")
   end
 
-  defp setting_fact(_step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
+  defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
 
   # Where the walk starts, as a person reads it; a plan's free text that names nowhere, as written.
-  defp page_fact(page) do
-    case Pages.start(page) do
+  defp page_fact(state, page) do
+    case state.services.page_start(page) do
       nil when is_binary(page) -> page
       nil -> "none named"
-      start -> Pages.start_text(start)
+      start -> state.services.page_start_text(start)
     end
   end
 
