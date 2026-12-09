@@ -16,6 +16,9 @@
 //
 // `symphony-agent as-user <uid> <gid> -- <program> [arguments...]` is its own helper on macOS: it
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
+// `symphony-agent desktop-user` makes a macOS host's desktop user and its auto-login
+// (macuser.Driver.EnsureDesktopUser), as the agent does at every start: a Mac's host VM provisioning
+// runs it before the VM's first restart.
 package main
 
 import (
@@ -50,6 +53,12 @@ func main() {
 		err := execAsUser(os.Args[2:])
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(126)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "desktop-user" {
+		if err := ensureDesktopUser(); err != nil {
+			os.Exit(1)
+		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {

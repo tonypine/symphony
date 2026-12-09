@@ -679,9 +679,12 @@ defmodule SymphonyElixir.Infrastructure do
   the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
   at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
   joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
-  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent` and runs
-  it as the `#{@macos_agent_label}` launchd daemon, kept alive, which starts it again after an
-  update (`SymphonyElixir.Infrastructure.AgentUpdate`). Homebrew runs as the user who owns it, never
+  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
+  make the desktop user desktop jobs run as and macOS's auto-login of it (`symphony-agent
+  desktop-user`), and installs it as the `#{@macos_agent_label}` launchd daemon, kept alive, which
+  starts it again after an update (`SymphonyElixir.Infrastructure.AgentUpdate`). The script does not
+  start the daemon: the machine restarts the VM once the script ends, so the desktop user logs in at
+  that boot and the daemon starts with it, and no restart cuts the agent's enrolment short. Homebrew runs as the user who owns it, never
   as root. The token and the tailnet key are the only secrets it carries, both single use.
   """
   @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
@@ -723,11 +726,12 @@ defmodule SymphonyElixir.Infrastructure do
           "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
           "chmod 0755 /opt/symphony/symphony-agent.new",
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
+          "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
+          "/opt/symphony/symphony-agent desktop-user",
+          "# Started at boot: the machine restarts the VM once this script ends.",
           "cat > /Library/LaunchDaemons/#{@macos_agent_label}.plist <<'PLIST'",
           String.trim_trailing(@macos_agent_job),
-          "PLIST",
-          "launchctl bootout system/#{@macos_agent_label} 2>/dev/null || true",
-          "launchctl bootstrap system /Library/LaunchDaemons/#{@macos_agent_label}.plist"
+          "PLIST"
         ],
       "\n"
     ) <> "\n"

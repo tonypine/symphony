@@ -129,7 +129,10 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   defp config, do: Application.get_env(:symphony_elixir, :host_agent, [])
 
   defp cli(config) do
-    if config[:tailscale_cli], do: existing(config[:tailscale_cli]), else: System.find_executable("tailscale") || existing(@app_cli)
+    case config[:tailscale_cli] do
+      nil -> System.find_executable("tailscale") || existing(@app_cli)
+      configured -> existing(configured)
+    end
   end
 
   defp existing(path), do: if(File.exists?(path), do: path)

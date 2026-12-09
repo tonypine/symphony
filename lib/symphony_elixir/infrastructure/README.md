@@ -260,7 +260,10 @@ enrolment so the first boot window does not time the download), given its cores,
 `tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
 provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
 (`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
-missing, joins the tailnet, downloads the agent and runs it as a launchd daemon. The VM's owner is kept in a
+missing, joins the tailnet, downloads the agent, has it make the desktop user (`symphony-desktop`, a
+standard hidden user macOS logs in at boot, which desktop jobs and UI sessions run as) and installs it as
+a launchd daemon; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
+that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a
 file beside it in place of Hyper-V's notes. The disk setting never goes below the image's disk nor the disk
 the VM reports (the report's `host_vm` `image_disk_gb` and `disk_gb`, `HostVmSettings.limits/1`): tart only
 grows a disk, so a Reconfigure never asks it to shrink one. The same row, settings, status, Restart and Recreate show in

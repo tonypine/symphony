@@ -27,7 +27,9 @@ import (
 
 // fakeTool is every system tool the driver runs, told apart by the name it is called by. Each keeps
 // its command line in <root>/s/argv; the users are files in <root>/s/users/, and the user at the
-// desktop is <root>/s/console (symphony-desktop when it is not there). launchctl keeps its
+// desktop is <root>/s/console (symphony-desktop when it is not there). chmod refuses an access entry
+// naming a user that is not there, as macOS's does; loginwindow's auto-login is <root>/s/auto-login
+// (defaults) and the _developer group's members <root>/s/developer-<user>. launchctl keeps its
 // environment in <root>/s/env, runs an adapter as cat (it exits at once while <root>/s/adapter-exits
 // is there) and, for a desktop job, prints its command line. The tools are in
 // <root>/bin: the state folder is found from there, since launchctl gets only the run's variables.
@@ -49,12 +51,33 @@ sysadminctl)
   exit 0 ;;
 dscl)
   mkdir -p "$state/groups"
+  # dscl . reading its commands on standard input (a password): what it says is <root>/s/dscl-says.
+  [ $# -eq 1 ] && { cat > "$state/dscl-stdin"; cat "$state/dscl-says" 2> /dev/null; exit 0; }
   case "$2 $3" in
   "-read /Groups/"*) [ -f "$state/groups/${3#/Groups/}" ] || exit 56 ;;
   "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
   "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
   "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
   "-create /Users/"*) [ "$4" = PrimaryGroupID ] && echo "$5" > "$state/users/${3#/Users/}.gid" ;;
+  esac
+  exit 0 ;;
+chmod)
+  # As macOS's: an access entry naming a user that is not there is refused.
+  case "$1" in +a|-a)
+    name=$(printf '%s' "$2" | sed -n 's/^user:\([^ ]*\) .*/\1/p')
+    [ -z "$name" ] || [ -f "$state/users/$name" ] || { echo "chmod: Unable to translate '$name' to a UUID" >&2; exit 1; }
+  esac
+  exit 0 ;;
+defaults)
+  case "$1" in
+  read) cat "$state/auto-login" 2> /dev/null || exit 1 ;;
+  write) [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  esac
+  exit 0 ;;
+dseditgroup)
+  case "$2" in
+  checkmember) [ -f "$state/developer-$4" ] || exit 67 ;;
+  edit) touch "$state/developer-$4" ;;
   esac
   exit 0 ;;
 stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
@@ -136,7 +159,8 @@ func newFixture(t *testing.T) *fixture {
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
-		"mise": &tools.Mise,
+		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
+		"dseditgroup": &tools.Dseditgroup,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
@@ -164,7 +188,10 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
-		Log:             log.New(io.Discard, "", 0),
+		// loginwindow's preferences and the auto-login's password file are the test's.
+		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
+		KcpasswordFile:         filepath.Join(root, "kcpassword"),
+		Log:                    log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}

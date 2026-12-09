@@ -277,7 +277,10 @@ func (v *VM) address(ctx context.Context) string {
 
 // Create clones the image into the VM for owner, gives it settings (its disk only grows from the
 // image's), keeps owner beside it, starts it through its launchd job, waits for the guest's agent
-// and runs userData (Symphony's provisioning script) in it as root.
+// and runs userData (Symphony's provisioning script) in it as root. It then restarts the VM, its
+// disk synced first: the script made the desktop user macOS logs in at boot, and installed the host
+// agent's daemon, which starts at boot (the script does not start it, so a restart never cuts the
+// agent's enrolment short).
 func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
 	v.stage(hostvm.StageCreate, 0, 0)
 	// A job left loaded would start the VM before it has its settings.
@@ -300,7 +303,14 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if _, err := v.Run.Run(ctx, userData, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s"); err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
-	return nil
+	// Restart stops the VM hard: what the script wrote is on the disk first.
+	if _, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/bin/sync"); err != nil {
+		return fmt.Errorf("provisioning the host VM: %w", err)
+	}
+	if err := v.Restart(ctx); err != nil {
+		return err
+	}
+	return v.awaitGuest(ctx)
 }
 
 // set gives the VM settings: its cores and memory, and its disk when that grows it (tart only grows
