@@ -83,7 +83,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     alias SymphonyElixir.Infrastructure
 
     {:ok, transient} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1", spec: %{"protocol" => 1}})
-    assert %{"id" => ^transient} = decline(transient, credential, %{"reason" => "no digest", "permanent" => "yes"}) |> json_response(200)
+    assert %{"id" => ^transient} = decline(transient, credential, %{"reason" => "no digest", "permanent" => "yes", "step" => "Pull the run image"}) |> json_response(200)
     assert [host] = Infrastructure.list_hosts()
     assert Infrastructure.run_start_refusal(host) == nil
 

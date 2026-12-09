@@ -68,7 +68,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   describe "dispatch/3" do
-    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit} do
+    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit, clone: clone} do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
 
@@ -93,6 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
+      assert spec.commit_identity == RunSpec.commit_identity(clone)
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
@@ -112,6 +113,29 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert RunStore.get_run_spec("run-1").internet_access == "open"
+    end
+
+    test "a repository's allowed domains, less its denied ones, are the run's egress" do
+      host!("linux", 2, 0)
+      network!("allowlist")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == ["api.example.com", "*.cdn.example.com"]
+      refute "hex.pm" in RunStore.get_run_spec("run-1").egress
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: ["only.example.com"]) == {:ok, "run-2"}
+      assert RunStore.get_run_spec("run-2").egress == ["only.example.com"]
+    end
+
+    test "a repository that sets no allowed domains, blocks the network or cannot be read sends none" do
+      host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == []
+
+      network!("block")
+      assert Config.host_run_allowed_domains("web") == []
+      assert Config.host_run_allowed_domains("nowhere") == []
     end
 
     test "a ticket whose run that asked a question is gone enters at the question's step with its answer, in that run's session" do
@@ -1169,6 +1193,24 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   # The repository `web`, Symphony's managed clone of `acme/web`, and the `more` repositories' YAML.
+  # The repository's network setting: two allowed domains, one of them written loosely, and one denied.
+  defp network!(mode) do
+    path = Workflow.symphony_file_path()
+
+    File.write!(
+      path,
+      String.replace(
+        File.read!(path),
+        "execution:\n",
+        "execution:\n  permissions:\n    network:\n      mode: #{mode}\n" <>
+          "      allowed_domains: [API.example.com, '*.cdn.example.com', denied.example.com]\n" <>
+          "      denied_domains: [denied.example.com]\n"
+      )
+    )
+
+    Cache.clear()
+  end
+
   defp write_symphony!(root, more \\ "") do
     File.write!(Workflow.symphony_file_path(), """
     issues:

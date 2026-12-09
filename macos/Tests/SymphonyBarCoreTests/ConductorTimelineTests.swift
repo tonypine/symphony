@@ -48,14 +48,14 @@ final class ConductorTimelineTests: XCTestCase {
                 + "needs, so Code Review looks at that first."
         )
         XCTAssertFalse(update.isMechanical)
-        XCTAssertEqual(update.actor, "Conductor run 1")
+        XCTAssertEqual(update.actor, "Conductor #1")
 
         let shown = all.showing(allEvents: true)
         XCTAssertEqual(shown, all)
         XCTAssertEqual(shown.items.map(\.id), ["entry-c3", "entry-c2", "run-run-c1", "entry-p1", "run-run-1"])
         let conductorRun = try XCTUnwrap(shown.run("run-c1"))
         XCTAssertTrue(conductorRun.isMechanical)
-        XCTAssertEqual(conductorRun.title, "Conductor run 1")
+        XCTAssertEqual(conductorRun.title, "Conductor #1")
         XCTAssertFalse(try XCTUnwrap(shown.run("run-1")).isMechanical)
         let instructions = try XCTUnwrap(entries(shown).first { $0.id == "c3" })
         XCTAssertEqual(instructions.kind, .note)

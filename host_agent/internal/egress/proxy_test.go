@@ -208,14 +208,31 @@ func TestTheBaseAllowlistAndTheRuntimesRegistries(t *testing.T) {
 	want := []string{
 		"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com",
 		"symphony.tail.ts.net:443",
-		"registry.npmjs.org", "hex.pm", "repo.hex.pm",
+		"registry.npmjs.org", "hex.pm", "repo.hex.pm", "builds.hex.pm",
 		"cdn.example.com",
 	}
 	if !reflect.DeepEqual(hosts, want) {
 		t.Fatalf("allowlist %v", hosts)
 	}
-	if hosts := Allowlist("http://symphony:4000/api", []string{"go"}, nil); !reflect.DeepEqual(hosts[4:], []string{"symphony:4000", "proxy.golang.org"}) {
+	if hosts := Allowlist("http://symphony:4000/api", []string{"go"}, nil); !reflect.DeepEqual(hosts[4:], []string{"symphony:4000", "proxy.golang.org", "sum.golang.org"}) {
 		t.Fatalf("allowlist %v", hosts)
+	}
+}
+
+// mix local.hex and mix local.rebar download from builds.hex.pm, mix deps.get from repo.hex.pm: an
+// Elixir toolchain's sandbox reaches all of Hex's hosts, whichever of its two runtimes names them.
+func TestAnElixirToolchainReachesEveryHostHexInstallsFrom(t *testing.T) {
+	proxy := New(log.New(io.Discard, "", 0))
+	for _, runtimes := range [][]string{{"erlang", "elixir"}, {"elixir"}, {"erlang"}} {
+		proxy.Allow("10.0.0.2", Allowlist("https://symphony.tail.ts.net", runtimes, nil))
+		for _, host := range []string{"hex.pm", "repo.hex.pm", "builds.hex.pm"} {
+			if !proxy.Allows("10.0.0.2", host+":443") {
+				t.Fatalf("runtimes %v: %s is refused", runtimes, host)
+			}
+		}
+		if proxy.Allows("10.0.0.2", "registry.npmjs.org:443") {
+			t.Fatalf("runtimes %v reach npm's registry", runtimes)
+		}
 	}
 }
 

@@ -60,7 +60,7 @@
           "seq": 2,
           "summary": {
             "detail": "Claude Opus 5.5 · at aaa1111",
-            "title": "Implementation run 1 started"
+            "title": "Code #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -123,7 +123,7 @@
           "seq": 4,
           "summary": {
             "detail": "Claude Opus 5.5 · 17 min",
-            "title": "Implementation run 1 ended: handoff"
+            "title": "Code #1 ended: handoff"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -142,7 +142,7 @@
       "status": "ended",
       "summary": {
         "detail": "Claude Opus 5.5 · 17 min",
-        "title": "Implementation run 1 ended: handoff"
+        "title": "Code #1 ended: handoff"
       },
       "verdict": null
     },
@@ -204,7 +204,7 @@
           "seq": 6,
           "summary": {
             "detail": "Claude Sonnet 5.5 · at bbb2222",
-            "title": "QA run 1 started"
+            "title": "QA #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -355,7 +355,7 @@
           "seq": 10,
           "summary": {
             "detail": "Claude Sonnet 5.5 · 15 min",
-            "title": "QA run 1 ended: ended normally"
+            "title": "QA #1 ended: ended normally"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -374,7 +374,7 @@
       "status": "ended",
       "summary": {
         "detail": "Claude Sonnet 5.5 · 15 min",
-        "title": "QA run 1 ended: ended normally"
+        "title": "QA #1 ended: ended normally"
       },
       "verdict": {
         "at": "2026-10-18T10:45:00.000000Z",
@@ -497,7 +497,7 @@
           "seq": 14,
           "summary": {
             "detail": "Claude Sonnet 5.5 · at ccc3333",
-            "title": "QA run 2 started"
+            "title": "QA #2 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -575,7 +575,7 @@
       "status": "running",
       "summary": {
         "detail": "Claude Sonnet 5.5 · at ccc3333",
-        "title": "QA run 2 started"
+        "title": "QA #2 started"
       },
       "verdict": null
     }

@@ -75,7 +75,7 @@ final class RunVisibilityTests: XCTestCase {
     }
 
     func testTheRunNowsLinesAreItsSessionAndARunWithNothingHasNone() {
-        var live = RunGroupModel(id: "r", title: "QA run 1", state: .running, word: "Running")
+        var live = RunGroupModel(id: "r", title: "QA #1", state: .running, word: "Running")
         XCTAssertFalse(SessionReader.canRead(live))
         XCTAssertNil(SessionReader.build(identifier: "T-1", run: live) { _ in .loading }.session)
 
@@ -87,7 +87,7 @@ final class RunVisibilityTests: XCTestCase {
 
         // A run with steps reads them, never a session of its own.
         let stepped = RunGroupModel(
-            id: "s", title: "Implementation run 1", state: .passed, word: "Passed",
+            id: "s", title: "Code #1", state: .passed, word: "Passed",
             steps: [RunStep(id: "code", stepID: "code", title: "Write the code", state: .done)]
         )
         XCTAssertNil(SessionReader.build(identifier: "T-1", run: stepped) { _ in .loading }.session)

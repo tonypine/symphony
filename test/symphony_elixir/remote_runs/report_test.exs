@@ -56,7 +56,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
       assert Report.apply(@run_id, [report(1, "agent.usage", @usage)]) == {:ok, 1}
 
-      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :usage, @run_id, update}
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :harness_update, @run_id, update}
       assert %{event: :turn_completed, usage_series: 4, usage: %{input_tokens: 12, output_tokens: 3}} = update
       assert events() == []
     end
@@ -66,6 +66,47 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => -1}})])
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => "3"}})])
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"secret" => 3}})])
+    end
+  end
+
+  describe "the agent's activity" do
+    test "is no ticket event: it goes to the task waiting on the run as the update the harness gives on the Mac" do
+      {:ok, _owner} = Registry.register(SymphonyElixir.RemoteRuns.HostRun, @run_id, nil)
+      at = "2026-12-09T21:44:47Z"
+
+      reports = [
+        report(1, "agent.activity", %{"event" => "session_started", "at" => at, "session_id" => "s-1"}),
+        report(2, "agent.activity", %{"event" => "agent_text", "at" => at, "text" => "Writing the change."}),
+        report(3, "agent.activity", %{"event" => "tool_use", "at" => at, "tool" => "Edit", "file" => "lib/a.ex"}),
+        report(4, "agent.activity", %{"event" => "tool_result", "at" => at, "text" => "boom", "failed" => true})
+      ]
+
+      assert Report.apply(@run_id, reports) == {:ok, 4}
+      {:ok, timestamp, 0} = DateTime.from_iso8601(at)
+      assert [started, said, called, answered] = harness_updates(4)
+      assert %{event: :session_started, session_id: "s-1", timestamp: ^timestamp} = started
+      assert %{event: :agent_text, payload: %{params: %{msg: %{content: "Writing the change."}}}} = said
+      assert %{event: :tool_use, payload: %{params: %{tool: "Edit", file: "lib/a.ex"}}} = called
+      assert %{event: :tool_result, payload: %{params: %{text: "boom", failed: true}}} = answered
+      assert events() == []
+    end
+
+    test "is refused with an unknown event, no time, a field the event doesn't carry, or a text too long" do
+      at = "2026-12-09T21:44:47Z"
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "other", "at" => at})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "text" => "hi"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => "yesterday", "text" => "hi"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at, "tool" => "Edit"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "tool_result", "at" => at, "text" => "x", "failed" => "yes"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at, "text" => String.duplicate("x", 4_001)})])
+    end
+  end
+
+  defp harness_updates(count) do
+    for _n <- 1..count do
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :harness_update, @run_id, update}
+      update
     end
   end
 
@@ -355,7 +396,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
+      assert Report.reportable_types() ==
+               ~w(step.started step.completed note run.prepared run.setup_step runtime.added agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do

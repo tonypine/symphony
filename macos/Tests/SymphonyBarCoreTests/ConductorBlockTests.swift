@@ -98,7 +98,7 @@ final class ConductorBlockTests: XCTestCase {
     }
 
     func testQuestionReadsItsDecisionAndOptions() throws {
-        let read = try blocks(#"[{"type":"question","decision_id":"d1","title":"Stop the run?","question":"Stop Rework run 2?","options":[{"label":"Stop","recommended":true},{"label":"Let it run"},{"recommended":true}]}]"#)
+        let read = try blocks(#"[{"type":"question","decision_id":"d1","title":"Stop the run?","question":"Stop Rework #2?","options":[{"label":"Stop","recommended":true},{"label":"Let it run"},{"recommended":true}]}]"#)
         guard case let .question(question)? = read.first else { return XCTFail("\(read)") }
         XCTAssertEqual(question.decisionID, "d1")
         XCTAssertEqual(question.options.map(\.label), ["Stop", "Let it run"])

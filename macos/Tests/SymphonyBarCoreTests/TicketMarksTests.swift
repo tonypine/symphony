@@ -139,7 +139,7 @@ final class TicketMarksTests: XCTestCase {
             return nil
         }.first)
         XCTAssertEqual(message.title, "You wrote: \u{201C}Check the stopped run first.\u{201D}")
-        XCTAssertEqual(message.detail, "Read by Implementation run 3 at 14:02")
+        XCTAssertEqual(message.detail, "Read by Code #3 at 14:02")
         XCTAssertEqual(timeline.marker?.before, "entry-a1")
         XCTAssertEqual(timeline.items.filter(\.isNew).map(\.id), ["run-run-3", "entry-n1"])
 

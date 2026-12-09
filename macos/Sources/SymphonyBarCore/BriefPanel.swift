@@ -17,7 +17,7 @@ public struct BriefPanelModel: Equatable {
     public var kind: Kind
     /// "Brief", "Asked for".
     public var title: String
-    /// "written by Implementation run 2 at 11:20", "no run has written a brief yet".
+    /// "written by Code #2 at 11:20", "no run has written a brief yet".
     public var note: String?
     /// The text the panel opens with: the brief, or the ticket's goal.
     public var text: String
@@ -63,7 +63,7 @@ public struct BriefPanelModel: Equatable {
         return BriefPanelModel(kind: .askedFor, title: askedForTitle, note: noBriefNote, text: goal, walkthrough: nil, asked: nil)
     }
 
-    /// "written by Implementation run 2 at 11:20": the run that wrote it, when the feed knows it, and when; nil when
+    /// "written by Code #2 at 11:20": the run that wrote it, when the feed knows it, and when; nil when
     /// the read says neither.
     static func writtenNote(_ brief: TicketBriefRead, runs: [String: TicketEventsPayload.Run], reference: Date, calendar: Calendar) -> String? {
         var who: String?

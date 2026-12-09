@@ -326,6 +326,25 @@ func TestAPermanentDeclineSaysSo(t *testing.T) {
 	}
 }
 
+func TestADeclineOfARunsStartNamesTheSetupStepItFailedIn(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(8, "run.start"))
+		return true
+	}}
+	handler := func(Command) error {
+		return &Declined{Reason: "no space left on device", Step: "Pull the run image"}
+	}
+	_, cancel, done := start(t, fake, handler)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
+	cancel()
+	<-done
+	want := `8/decline {"reason":"no space left on device","permanent":false,"agent_started_at":"2026-12-08T10:00:00Z","step":"Pull the run image"}`
+	if _, acks := fake.seen(); acks[0] != want {
+		t.Fatalf("answers %q", acks)
+	}
+}
+
 func TestAFailedAckReconnectsAndAcksAgainWithoutHandlingTwice(t *testing.T) {
 	fake := &symphony{ackStatus: http.StatusBadGateway, serve: func(_ int, w http.ResponseWriter) bool {
 		_, _ = fmt.Fprint(w, event(5, "run.remove"))

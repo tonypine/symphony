@@ -757,11 +757,26 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A coding run went to a host's sandbox (`SymphonyElixir.RemoteRuns.HostRun`): its entry names the
   # host, which the snapshot shows, and the watchdogs leave it to its runner's own timeouts.
-  defp handle_info_message({:host_run, issue_id, %{run_id: run_id, host_id: host_id}}, %{running: running} = state) when is_binary(issue_id) do
+  # The run sets up (`SymphonyElixir.RemoteRuns.SetupSteps`) until its runner prepared the workspace.
+  defp handle_info_message({:host_run, issue_id, %{run_id: run_id, host_id: host_id} = host}, %{running: running} = state) when is_binary(issue_id) do
     case Map.get(running, issue_id) do
       %{run_id: ^run_id} = running_entry ->
         notify_dashboard()
-        {:noreply, %{state | running: Map.put(running, issue_id, Map.put(running_entry, :host_run, %{host_id: host_id}))}}
+        host_run = %{host_id: host_id, host_name: Map.get(host, :host_name), setup: %{phase: "setting_up"}}
+        {:noreply, %{state | running: Map.put(running, issue_id, Map.put(running_entry, :host_run, host_run))}}
+
+      _other_run ->
+        {:noreply, state}
+    end
+  end
+
+  # What a host run's setup is on now, as its waiting task follows it: its phase and its step.
+  defp handle_info_message({:host_run_setup, issue_id, run_id, setup}, %{running: running} = state) when is_binary(issue_id) and is_map(setup) do
+    case Map.get(running, issue_id) do
+      %{run_id: ^run_id, host_run: %{} = host_run} = running_entry ->
+        notify_dashboard()
+        running_entry = running_entry |> Map.put(:host_run, Map.put(host_run, :setup, setup)) |> Map.put(:last_event_at, DateTime.utc_now())
+        {:noreply, %{state | running: Map.put(running, issue_id, running_entry)}}
 
       _other_run ->
         {:noreply, state}

@@ -224,7 +224,7 @@
             "situation": {
               "kind": "working",
               "word": "Working",
-              "cause": "Implementation run 1 is writing the code.",
+              "cause": "Code #1 is writing the code.",
               "next": null,
               "since": "2026-11-12T15:35:00Z",
               "waits_on": null,

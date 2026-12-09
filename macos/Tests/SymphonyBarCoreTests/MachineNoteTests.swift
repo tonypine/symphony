@@ -119,6 +119,6 @@ final class MachineNoteTests: XCTestCase {
         XCTAssertEqual(run.endReason, "The Tests step failed twice")
         XCTAssertEqual(run.endAnswer?.entries, [.init(label: "Handoff", value: "Not handed off")])
         XCTAssertTrue(try XCTUnwrap(run.meta).hasSuffix("The Tests step failed twice"))
-        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 14 min · 1.8M tokens · The Tests step failed twice")
+        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 1.8M tokens · The Tests step failed twice")
     }
 }

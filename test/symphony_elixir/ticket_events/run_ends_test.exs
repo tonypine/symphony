@@ -59,7 +59,7 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
 
   describe "an app update's shutdown" do
     test "a run held between turns keeps, after the next boot, the tokens Symphony last held for it and its real end" do
-      # Implementation run 1 worked from minute 0, reported its tokens as it went and its last agent
+      # Code #1 worked from minute 0, reported its tokens as it went and its last agent
       # event at minute 16, then waited between turns for the update. A Conductor turn looked in at
       # minute 11 meanwhile and spent 40 tokens.
       :ok =
@@ -137,8 +137,8 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
 
   describe "close_unended/1" do
     test "the update's quit: a run Symphony held when it quit gets its end, once, at the next run's start or its last step" do
-      # Implementation run 1 waited between turns for an update; Symphony quit to install it, and the
-      # boot dispatched Implementation run 2. Rework run 5 waited the same way on another ticket, and
+      # Code #1 waited between turns for an update; Symphony quit to install it, and the
+      # boot dispatched Code #2. Rework #5 waited the same way on another ticket, and
       # no run came after it.
       record!(@issue_id, 0, "run.started", Map.merge(started("run-1", "implementation", 1), %{model: "claude-opus-5-5", effort: "high"}))
       record!(@issue_id, 22, "run.started", started("run-2", "implementation", 2))
@@ -174,6 +174,29 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
       # The next boot finds nothing left to close.
       assert RunEnds.close_unended() == 0
       assert length(TicketEvents.query(@issue_id, types: ["run.ended"])) == 2
+    end
+
+    test "a run on a host Symphony keeps a spec for outlives the boot: it is left open, and its real end is written later" do
+      # MA-7's Code #14: paused on a question across a restart, then answered and working again.
+      record!(@issue_id, 0, "run.started", started("run-14", "implementation", 14))
+      record!(@issue_id, 4, "step.completed", step("run-14"))
+      record!(@other_issue, 0, "run.started", started("run-3", "qa", 3))
+      :ok = RunStore.put_run_spec("run-14", %{run_id: "run-14", host_id: "host-a"})
+
+      capture_log(fn -> assert RunEnds.close_unended() == 1 end)
+      assert TicketEvents.query(@issue_id, types: ["run.ended"]) == []
+      assert [%{payload: %{run_id: "run-3"}}] = TicketEvents.query(@other_issue, types: ["run.ended"])
+
+      record!(@issue_id, 30, "run.ended", %{run_id: "run-14", exit: "handoff"})
+      assert [%{payload: %{exit: "handoff"}}] = TicketEvents.query(@issue_id, types: ["run.ended"])
+    end
+
+    test "specs that can't be read close none" do
+      record!(@issue_id, 0, "run.started", started("run-1", "qa", 1))
+      unreadable = fn -> {:error, :unavailable} end
+      log = capture_log(fn -> assert RunEnds.close_unended(specs: unreadable) == 0 end)
+      assert log =~ "Failed to read the runs that ended without a recorded end"
+      assert TicketEvents.query(@issue_id, types: ["run.ended"]) == []
     end
 
     test "a store that can't be read closes none" do

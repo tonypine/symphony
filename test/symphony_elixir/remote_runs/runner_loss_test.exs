@@ -118,6 +118,24 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert %{run_id: "run-other"} = RunStore.get_run_spec("run-other")
   end
 
+  test "a run whose runner never reached Symphony ends lost in its start step, its runner stopped; another host's run is left alone", %{host_id: host_id} do
+    run!("run-1", host_id)
+    other = host!()
+    run!("run-other", other)
+
+    capture_log(fn ->
+      assert RunnerLoss.runner_unreached(host_id, "run-1", "The runner could not reach Symphony") == :ok
+      assert RunnerLoss.runner_unreached(host_id, "run-other", "The runner could not reach Symphony") == :ok
+      # A run that ended already is left alone.
+      assert RunnerLoss.runner_unreached(host_id, "run-1", "again") == :ok
+    end)
+
+    assert [%{payload: %{outcome: "lost", error: "Start the runner failed: The runner could not reach Symphony"} = payload}] = finished("run-1")
+    refute Map.has_key?(payload, :start_refused)
+    assert CommandStream.pending?(host_id, "run-1", "run.stop")
+    assert finished("run-other") == []
+  end
+
   test "a run.start declined for good ends its run lost, marked as a start its host refused", %{host_id: host_id} do
     run!("run-1", host_id)
     {:ok, command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})

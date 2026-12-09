@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
-  of the runner's own (`run.prepared`, `runtime.added`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, which are no ticket event: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3`); the payload must pass the
+  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, and `agent.activity`, what its agent said and did, which are no ticket events: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3` and `HostRun.notify_activity/2`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
   the events that name one set to the run's own, never the body's. Two more are the agent's: what
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
@@ -61,13 +61,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed note run.prepared run.setup_step runtime.added agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
-  @sink_actions ~w(checks.refused step.transcript agent.usage)
+  @sink_actions ~w(checks.refused step.transcript agent.usage agent.activity)
   # The reportable types whose payload names the run: set from the path, never from the body.
-  @run_types ~w(run.prepared runtime.added agent.event run.finished)
+  @run_types ~w(run.prepared run.setup_step runtime.added agent.event run.finished)
+  # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
+  @setup_types ~w(run.prepared run.setup_step)
   # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).
   @usage_keys %{
     "input_tokens" => :input_tokens,
@@ -79,6 +81,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     "usage_series" => :usage_series
   }
   @usage_events %{"token_count" => :token_count, "turn_completed" => :turn_completed}
+  # What the agent said and did, as a runner forwards it (`SymphonyElixir.Runner.Walk`): the event and
+  # the fields of each, all strings but `failed`.
+  @activity_fields %{
+    "session_started" => ~w(session_id),
+    "agent_text" => ~w(text),
+    "tool_use" => ~w(tool summary file),
+    "tool_result" => ~w(text failed)
+  }
+  @activity_text_max 4_000
   @extension ~r/\A\.[a-z0-9]{1,10}\z/
   @head_sha ~r/\A[0-9a-f]{40}\z/
   @label_max 200
@@ -313,6 +324,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     HostRun.notify_usage(run_id, event, usage)
   end
 
+  # What the agent said and did is no ticket event either: the run's waiting task hands it to the
+  # orchestrator as the Mac's harness updates are (`HostRun.notify_activity/2`), for the run's turns,
+  # last message and live lines.
+  defp keep(run_id, _progress, %{type: "agent.activity", payload: update}), do: HostRun.notify_activity(run_id, update)
+
   defp keep(run_id, %{applied_through: applied} = progress, %{type: "step.transcript", payload: payload} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
@@ -336,6 +352,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     with {:ok, artifacts} <- keep_artifact(context, report),
          opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
          {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
+      if type in @setup_types, do: HostRun.notify_setup(run_id, type, report.payload)
       :ok
     else
       {:error, reason} -> unavailable(run_id, applied, reason)
@@ -429,6 +446,19 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       else: {:error, ["usage needs non-negative whole token counts under #{Enum.join(Map.keys(@usage_keys), ", ")}"]}
   end
 
+  defp check_payload(_run_id, "agent.activity", %{"event" => event, "at" => at} = payload, _actor)
+       when is_map_key(@activity_fields, event) and is_binary(at) do
+    fields = Map.drop(payload, ["event", "at"])
+
+    with {:ok, timestamp, _offset} <- DateTime.from_iso8601(at),
+         true <- Enum.all?(fields, &activity_field?(event, &1)),
+         %{} = update <- activity_update(event, Map.new(fields, fn {key, value} -> {String.to_existing_atom(key), value} end), timestamp) do
+      {:ok, update}
+    else
+      _invalid -> {:error, ["payload is invalid for agent.activity"]}
+    end
+  end
+
   defp check_payload(_run_id, type, _payload, _actor) when type in @sink_actions, do: {:error, ["payload is invalid for #{type}"]}
 
   defp check_payload(run_id, type, %{} = payload, actor) do
@@ -442,6 +472,20 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   defp check_payload(_run_id, _type, _payload, _actor), do: {:error, ["payload must be an object"]}
+
+  defp activity_field?(_event, {"failed", value}), do: is_boolean(value)
+
+  defp activity_field?(event, {key, value}),
+    do: key in Map.fetch!(@activity_fields, event) and is_binary(value) and String.length(value) <= @activity_text_max
+
+  # The update the Mac's harness gives for the same event (`SymphonyElixir.ClaudeCode.AppServer.event_to_update/1`).
+  defp activity_update("session_started", %{session_id: id}, at), do: %{event: :session_started, timestamp: at, session_id: id, payload: %{session_id: id}}
+  defp activity_update("agent_text", %{text: text}, at), do: tool_update(:agent_text, "agent_message_delta", %{msg: %{content: text}}, at)
+  defp activity_update("tool_use", %{tool: _tool} = fields, at), do: tool_update(:tool_use, "item/tool/call", fields, at)
+  defp activity_update("tool_result", %{text: _text} = fields, at), do: tool_update(:tool_result, "item/tool/result", fields, at)
+  defp activity_update(_event, _fields, _at), do: nil
+
+  defp tool_update(event, method, params, at), do: %{event: event, timestamp: at, payload: %{method: method, params: params}}
 
   defp validate_as(:machine, type, payload), do: Types.validate(type, payload, :machine, nil)
   defp validate_as({:agent, _run_id, run_kind}, type, payload), do: Types.validate(type, payload, :agent, run_kind)

@@ -105,7 +105,7 @@ public struct TimelineEntry: Equatable, Identifiable {
     /// What happened: "Entered In Progress from Todo", "Paused: waiting for TP-1443 to finish".
     public var title: String
     public var detail: String?
-    /// Who did it: "Symphony", a rule ("Rule: CI wait"), a person, a run ("Implementation run 2").
+    /// Who did it: "Symphony", a rule ("Rule: CI wait"), a person, a run ("Code #2").
     public var actor: String
     /// A pause's end; nil while it lasts.
     public var endedAt: Date?
@@ -199,7 +199,7 @@ public struct TimelineEntry: Equatable, Identifiable {
         return payload.reason?.trimmedNonEmpty.map { "\(planChanged): \($0)" } ?? planChanged
     }
 
-    /// A message's line: `messageWaits` until a run read it, then "Read by Implementation run 2 at 11:51" (the day too
+    /// A message's line: `messageWaits` until a run read it, then "Read by Code #2 at 11:51" (the day too
     /// when it isn't `reference`'s).
     public static func messageReadLine(_ read: TicketEventsPayload.MessageRead?, reference: Date, calendar: Calendar) -> String {
         guard let read else { return messageWaits }
@@ -238,7 +238,7 @@ public struct TimelineFinding: Equatable {
     public var title: String
     public var text: String?
     public var screenshots: [TicketScreenshot]
-    /// Who resolved it, once a run or a person did: "Resolved in Implementation run 3". Nil while it is open.
+    /// Who resolved it, once a run or a person did: "Resolved in Code #3". Nil while it is open.
     public var resolution: String?
 
     public init(title: String, text: String? = nil, screenshots: [TicketScreenshot] = [], resolution: String? = nil) {
@@ -582,11 +582,18 @@ public struct TimelineModel: Equatable {
     /// The events a run's group stands for: they fold into it.
     static let runTypes: Set<String> = [
         "run.started", "run.ended", "step.started", "step.completed", "step.skipped", "attempt.pushed", "verdict.recorded",
-        "evidence", "checklist.answered", "conductor.steer",
+        "evidence", "checklist.answered", "conductor.steer", "run.setup_step", "git.push_failed",
     ]
 
     /// Bookkeeping that changes nothing a person reads.
     static let silentTypes: Set<String> = ["note.read", "message.read"]
+    /// Agent events that are only the runner's bookkeeping: the agent's session id, which the session reader uses.
+    static let silentAgentEventKinds: Set<String> = ["session"]
+
+    /// Whether `event` is bookkeeping no person reads.
+    static func silent(_ event: TicketEventsPayload.Event) -> Bool {
+        silentTypes.contains(event.type) || (event.type == "agent.event" && silentAgentEventKinds.contains(event.payload.kind ?? ""))
+    }
 
     /// The situations worth an entry of their own; every other restates an entry beside it (a pause, a run, a question).
     static let situationsShown: Set<String> = ["retrying"]
@@ -626,7 +633,7 @@ public struct TimelineModel: Equatable {
         let groomed = history.events.contains { $0.type == planType }
 
         for (order, event) in history.events.enumerated() {
-            guard let at = event.date, !silentTypes.contains(event.type), !event.bookkeeping else { continue }
+            guard let at = event.date, !silent(event), !event.bookkeeping else { continue }
             // A groomed ticket's message nothing answered leaves the top once the ticket has moved on without a reply.
             if groomed, event.type == ConductorMessage.eventType || event.runID != nil {
                 for index in drafts.indices

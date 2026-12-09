@@ -11,7 +11,7 @@ final class SessionReaderTests: XCTestCase {
     }
 
     private func run(_ steps: [RunStep], state: RunGroupModel.State = .failed) -> RunGroupModel {
-        RunGroupModel(id: "run-1", title: "Implementation run 1", state: state, word: "Failed", steps: steps)
+        RunGroupModel(id: "run-1", title: "Code #1", state: state, word: "Failed", steps: steps)
     }
 
     // MARK: - The reader
@@ -38,7 +38,7 @@ final class SessionReaderTests: XCTestCase {
         }
         let reader = SessionReader.build(identifier: "TP-1452", run: run(steps, state: .running), lines: lines)
 
-        XCTAssertEqual(reader.windowTitle, "TP-1452 · Implementation run 1")
+        XCTAssertEqual(reader.windowTitle, "TP-1452 · Code #1")
         XCTAssertEqual(reader.sections.map(\.id), ["code", "tests", "checks", "gone", "none", "code#2"])
         guard case let .lines(first) = reader.sections[0].content else { return XCTFail("The code step reads its lines") }
         XCTAssertEqual(first.map(\.line), [said, long])
@@ -126,7 +126,7 @@ final class SessionReaderTests: XCTestCase {
         }
         let reader = SessionReader.build(identifier: "TP-1244", run: earlier, lines: transcripts.lines)
 
-        XCTAssertEqual(reader.windowTitle, "TP-1244 · Implementation run 1")
+        XCTAssertEqual(reader.windowTitle, "TP-1244 · Code #1")
         XCTAssertEqual(reader.sections.map(\.step.title), ["Write the code", "Tests"])
         XCTAssertEqual(reader.lines.count, 10)
         XCTAssertEqual(reader.lines.first?.line.text, "Reading the ticket and the timeline before writing the change.")

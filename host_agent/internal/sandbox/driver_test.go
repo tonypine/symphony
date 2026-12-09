@@ -30,7 +30,7 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 	}
 	want := []string{
 		"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com",
-		"symphony.tail.ts.net:443", "hex.pm", "repo.hex.pm", "registry.npmjs.org",
+		"symphony.tail.ts.net:443", "hex.pm", "repo.hex.pm", "builds.hex.pm", "registry.npmjs.org",
 		"cdn.example.com", "registry.example.com",
 	}
 	if got := spec.Allowlist(); !reflect.DeepEqual(got, want) {

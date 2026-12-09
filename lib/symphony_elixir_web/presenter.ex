@@ -1400,7 +1400,9 @@ defmodule SymphonyElixirWeb.Presenter do
       state: entry.state,
       url: URLUtils.present_url(Map.get(entry, :url)),
       pull_request_url: URLUtils.pull_request_url(entry),
-      worker_host: Map.get(entry, :worker_host),
+      worker_host: worker_host(entry),
+      phase: run_phase(entry),
+      setup_step: setup_step_payload(entry),
       workspace_path: Map.get(entry, :workspace_path),
       session_id: entry.session_id,
       transcript_path: Map.get(entry, :transcript_path),
@@ -1544,17 +1546,20 @@ defmodule SymphonyElixirWeb.Presenter do
     running
     |> Map.get(:issue_id)
     |> Transcript.run_now(Map.get(running, :run_id), buffered_transcript_events(running))
+    |> put_setup_step(running)
     |> Map.merge(%{
       run_id: Map.get(running, :run_id),
       repo_key: Map.get(running, :repo_key),
-      worker_host: Map.get(running, :worker_host),
+      worker_host: worker_host(running),
+      phase: run_phase(running),
+      setup_step: setup_step_payload(running),
       workspace_path: Map.get(running, :workspace_path),
       session_id: running.session_id,
       transcript_path: Map.get(running, :transcript_path),
       turn_count: Map.get(running, :turn_count, 0),
       state: running.state,
       started_at: iso8601(running.started_at),
-      last_event: running.last_codex_event,
+      last_event: running.last_codex_event || setup_event(running),
       last_message: running_message(running),
       linear_wait_until: running |> Map.get(:linear_wait_until) |> iso8601(),
       pending_tool: running |> Map.get(:pending_tool) |> pending_tool_payload(),
@@ -1569,6 +1574,32 @@ defmodule SymphonyElixirWeb.Presenter do
       }
     })
   end
+
+  # A run on a host names the host it went to; one on this Mac its SSH worker, if any.
+  defp worker_host(entry), do: Map.get(entry, :worker_host) || get_in(entry, [:host_run, :host_name])
+
+  # A host run sets up (`SymphonyElixir.RemoteRuns.SetupSteps`) until its runner prepared the
+  # workspace; every other run is running.
+  defp run_phase(%{host_run: %{setup: %{phase: phase}}}) when is_binary(phase), do: phase
+  defp run_phase(_entry), do: "running"
+
+  # The setup step a host run is on while it sets up, with an image pull's bytes; nil otherwise.
+  defp setup_step_payload(%{host_run: %{setup: %{phase: "setting_up", step: step} = setup}}) when is_binary(step),
+    do: Map.take(setup, [:step, :started_at, :bytes_done, :bytes_total])
+
+  defp setup_step_payload(_entry), do: nil
+
+  defp setup_event(entry), do: if(setup_step_payload(entry), do: "run.setup_step")
+
+  # While a host run sets up and walks no step yet, its current step is the setup step it is on.
+  defp put_setup_step(%{current_step: nil} = now, running) do
+    case setup_step_payload(running) do
+      %{step: step} = setup -> %{now | current_step: %{id: "setup", title: step, mode: nil, started_at: Map.get(setup, :started_at)}}
+      nil -> now
+    end
+  end
+
+  defp put_setup_step(now, _running), do: now
 
   defp retry_issue_payload(retry) do
     %{

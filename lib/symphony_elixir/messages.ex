@@ -38,7 +38,7 @@ defmodule SymphonyElixir.Messages do
   @marker "messages_from_notes_v1"
   @migrated "message.migrated:"
 
-  @typedoc "Who read a message: the run's id, its title (`Implementation run 2`) and when."
+  @typedoc "Who read a message: the run's id, its title (`Code #2`) and when."
   @type read :: %{run_id: String.t() | nil, run: String.t(), at: String.t() | nil}
 
   @doc "The one person the control API names today."
@@ -151,7 +151,7 @@ defmodule SymphonyElixir.Messages do
   @spec read_event(Event.t(), [Event.t()]) :: Event.t() | nil
   def read_event(%Event{id: id}, events), do: Enum.find(events, &match?(%Event{type: "message.read", payload: %{message_id: ^id}}, &1))
 
-  @doc "A run's title among `events`, from its `run.started`: `Implementation run 2`, else `a run`."
+  @doc "A run's title among `events`, from its `run.started`: `Code #2`, else `a run`."
   @spec run_title(String.t() | nil, [Event.t()]) :: String.t()
   def run_title(run_id, events) do
     case is_binary(run_id) && Enum.find(events, &match?(%Event{type: "run.started", run_id: ^run_id}, &1)) do

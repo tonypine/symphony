@@ -89,14 +89,14 @@ defmodule SymphonyElixir.MessagesTest do
       other = record!("message.sent", %{text: "And the footer."}, actor: {:person, "the Director"}, at: at(2))
       read = record!("message.read", %{message_id: message.id, run_id: "run-7"}, run_id: "run-7", at: at(3))
 
-      assert Messages.read_by(message, events()) == %{run_id: "run-7", run: "Code Review run 2", at: DateTime.to_iso8601(read.at)}
+      assert Messages.read_by(message, events()) == %{run_id: "run-7", run: "Code review #2", at: DateTime.to_iso8601(read.at)}
       assert Messages.read_by(other, events()) == nil
       assert Messages.run_title("run-unknown", events()) == "a run"
       assert Messages.run_title(nil, events()) == "a run"
 
       # A read event without a time (a hand-built one) says when as nil.
       untimed = %Event{type: "message.read", payload: %{message_id: other.id, run_id: "run-7"}, at: nil}
-      assert %{run: "Code Review run 2", at: nil} = Messages.read_by(other, [untimed | events()])
+      assert %{run: "Code review #2", at: nil} = Messages.read_by(other, [untimed | events()])
     end
 
     test "a read the store refuses is logged, and the prompt goes on" do

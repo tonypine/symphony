@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -94,6 +95,36 @@ func TestALinkedCacheKeepsTheFillsFolderAndLinksItsRuntimes(t *testing.T) {
 	}
 	if strings.Join(asked, " ") != "install node@22 install node@22,22.0" {
 		t.Errorf("asked %v", asked)
+	}
+}
+
+// fillSteps keeps the setup steps a fill tells.
+type fillSteps struct{ told []string }
+
+func (f *fillSteps) Begin(step string) { f.told = append(f.told, "begin "+step) }
+func (f *fillSteps) End(step string, err error) {
+	if err != nil {
+		step += " failed"
+	}
+	f.told = append(f.told, "end "+step)
+}
+func (f *fillSteps) Cached(step string)            { f.told = append(f.told, "cached "+step) }
+func (f *fillSteps) Progress(string, int64, int64) {}
+
+func TestAFillTellsEachRuntimeItInstallsAsASetupStepAndOneFilledBeforeAsCached(t *testing.T) {
+	cache := newCache(t, true)
+	var asked []string
+	steps := &fillSteps{}
+	ctx := sandbox.WithSetupSteps(context.Background(), steps)
+	if err := cache.Fill(ctx, fakeInstaller{asked: &asked}, map[string]string{"core:node": "22"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Fill(ctx, fakeInstaller{asked: &asked}, map[string]string{"node": "22"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"begin Install node 22", "end Install node 22", "cached Install node 22"}
+	if !reflect.DeepEqual(steps.told, want) {
+		t.Fatalf("told %v", steps.told)
 	}
 }
 

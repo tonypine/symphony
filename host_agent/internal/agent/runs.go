@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -76,6 +77,11 @@ type Runs struct {
 	Secret      RunSecretSource
 	Dir         string
 	Log         *log.Logger
+	// Changed, when set, is told a run's setup steps changed (setupsteps.go), so the host reports
+	// them at once rather than at its next heartbeat.
+	Changed func()
+	// Now is the clock of the setup steps' times; nil is the system's.
+	Now func() time.Time
 
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
@@ -91,6 +97,9 @@ type Runs struct {
 	// run.start the agent's restart cut short was not acked, and Symphony sends it again to the
 	// agent's next start.
 	starting map[string]bool
+	// setups are the setup steps of the runs whose start began on this agent (setupsteps.go),
+	// guarded by startingMu.
+	setups map[string]*runSetup
 
 	// updating: an agent.update holds the host (HoldForUpdate); a run.start waits for the new build.
 	updating bool
@@ -148,7 +157,11 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 	}
 	switch command.Type {
 	case commandRunStart:
-		return r.declineFailedStart(ctx, command.RunID, r.start(ctx, command))
+		ctx := sandbox.WithSetupSteps(ctx, runSteps{runs: r, runID: command.RunID})
+		err := r.start(ctx, command)
+		answer := r.declineFailedStart(ctx, command.RunID, err)
+		r.endSetup(command.RunID, err == nil)
+		return answer
 	case commandRunStop:
 		return r.onLatestRun(ctx, command, r.Sandboxes.Stop)
 	case commandRunRemove:
@@ -174,13 +187,14 @@ func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) 
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
+	step := r.failSetup(runID, err)
 	var permanent permanentStart
 	if errors.As(err, &permanent) {
 		r.Log.Printf("run.start for run %s declined permanently: %v", runID, err)
-		return commands.DeclinePermanently(err.Error())
+		return &commands.Declined{Reason: err.Error(), Permanent: true, Step: step}
 	}
 	r.Log.Printf("run.start for run %s declined: %v", runID, err)
-	return commands.Decline(err.Error())
+	return &commands.Declined{Reason: err.Error(), Step: step}
 }
 
 // permanentStart is a start failure of the host itself, which no run sent to it can mend until a
@@ -245,7 +259,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if fields.Runner.Platform != platform {
 		return permanent(fmt.Errorf("run.start for run %s carries the runner for %q, this host runs %s", spec.RunID, fields.Runner.Platform, platform))
 	}
-	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, platform, fields.Runner.SHA256, r.DownloadRunner); err != nil {
+	if err := r.fetchRunner(ctx, spec, platform, fields.Runner.SHA256); err != nil {
 		return err
 	}
 	if err := r.fetchClaudeCode(ctx, spec, fields, platform); err != nil {
@@ -262,7 +276,9 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		}
 		env[name] = value
 	}
+	endCreate := sandbox.BeginStep(ctx, sandbox.StepCreateSandbox)
 	box, err := r.Sandboxes.Create(ctx, spec)
+	endCreate(err)
 	var runtimeErr *sandbox.RuntimeError
 	if errors.As(err, &runtimeErr) {
 		return runtimeErr
@@ -273,6 +289,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
 		return err
 	}
+	// The step ends when Symphony hears the runner: the agent reports it begun, and Symphony ends it.
+	_ = sandbox.BeginStep(ctx, sandbox.StepStartRunner)
 	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion}); err != nil {
 		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
 	}
@@ -295,7 +313,39 @@ func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields st
 	if claudeCode.Platform != platform {
 		return permanent(fmt.Errorf("run.start for run %s carries Claude Code for %q, this host runs %s", spec.RunID, claudeCode.Platform, platform))
 	}
-	_, err := r.Runners.FetchClaudeCode(ctx, claudeCode.Version, platform, claudeCode.SHA256, r.DownloadClaudeCode)
+	return fetchStep(ctx, sandbox.StepGetClaudeCode, r.DownloadClaudeCode, func(download runnerrelease.Download) error {
+		_, err := r.Runners.FetchClaudeCode(ctx, claudeCode.Version, platform, claudeCode.SHA256, download)
+		return err
+	})
+}
+
+// fetchRunner fetches into the cache the runner tree the spec names, for the host's platform.
+func (r *Runs) fetchRunner(ctx context.Context, spec sandbox.Spec, platform, digest string) error {
+	return fetchStep(ctx, sandbox.StepDownloadRunner, r.DownloadRunner, func(download runnerrelease.Download) error {
+		_, err := r.Runners.Fetch(ctx, spec.RunnerTree, platform, digest, download)
+		return err
+	})
+}
+
+// fetchStep runs fetch, a fetch into the runner cache with download, as setup step step: the step
+// begins when the cache downloads and ends with the fetch; a fetch the cache answered without
+// downloading is the step cached, or failed when it failed.
+func fetchStep(ctx context.Context, step string, download runnerrelease.Download, fetch func(runnerrelease.Download) error) error {
+	var end func(error)
+	err := fetch(func(downloadCtx context.Context, key, platform string, out io.Writer) error {
+		if end == nil {
+			end = sandbox.BeginStep(ctx, step)
+		}
+		return download(downloadCtx, key, platform, out)
+	})
+	switch {
+	case end != nil:
+		end(err)
+	case err == nil:
+		sandbox.CachedStep(ctx, step)
+	default:
+		sandbox.BeginStep(ctx, step)(err)
+	}
 	return err
 }
 
@@ -316,17 +366,29 @@ func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
 		return nil
 	}
 	held, err := puller.HasImage(ctx, spec.Image)
-	if err != nil || held {
+	if err != nil {
 		return err
 	}
+	if held {
+		sandbox.CachedStep(ctx, sandbox.StepPullImage)
+		return nil
+	}
+	endCredential := sandbox.BeginStep(ctx, sandbox.StepPullCredential)
 	if r.PullCredential == nil {
-		return errors.New("no way to fetch the image pull credential")
+		err := errors.New("no way to fetch the image pull credential")
+		endCredential(err)
+		return err
 	}
 	credential, err := r.PullCredential(ctx, spec.RunID)
 	if err != nil {
-		return fmt.Errorf("the image pull credential: %w", err)
+		err = fmt.Errorf("the image pull credential: %w", err)
+		endCredential(err)
+		return err
 	}
+	endCredential(nil)
+	endPull := sandbox.BeginStep(ctx, sandbox.StepPullImage)
 	err = puller.PullImage(ctx, spec.Image, credential)
+	endPull(err)
 	if errors.Is(err, sandbox.ErrPullRefused) && r.PullRefused != nil {
 		if told := r.PullRefused(ctx, spec.RunID, credential.SetAt); told != nil {
 			r.Log.Printf("telling Symphony the image pull credential was refused: %v", told)
@@ -549,7 +611,7 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 	listed := map[string]bool{}
 	for _, runID := range r.startingRuns() {
 		listed[runID] = true
-		reported = append(reported, manifest.Run{RunID: runID, Starting: true})
+		reported = append(reported, manifest.Run{RunID: runID, Starting: true, SetupSteps: r.setupSteps(runID)})
 	}
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
 	for _, key := range keys {
@@ -563,7 +625,7 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
 			gone = err == nil && state != sandbox.StateRunning
 		}
-		reported = append(reported, manifest.Run{RunID: runID, RunnerGone: gone})
+		reported = append(reported, manifest.Run{RunID: runID, RunnerGone: gone, SetupSteps: r.setupSteps(runID)})
 	}
 	return reported
 }

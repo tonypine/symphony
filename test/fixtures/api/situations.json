@@ -6,13 +6,13 @@
       "situation": {
         "kind": "working",
         "word": "Working on the tests step",
-        "cause": "Implementation run 2 is answering Code Review's finding.",
+        "cause": "Code #2 is answering Code Review's finding.",
         "next": "It hands off to Code Review when it pushes.",
         "since": "2026-10-30T16:09:00Z",
         "waits_on": { "step": "tests", "run_id": "run-2" },
         "and_more": 0,
         "step": { "id": "tests", "title": "Tests and coverage" },
-        "run": { "id": "run-2", "kind": "rework", "number": 2, "label": "Implementation run 2" },
+        "run": { "id": "run-2", "kind": "rework", "number": 2, "label": "Code #2" },
         "retry": null
       }
     },
@@ -66,7 +66,7 @@
       "situation": {
         "kind": "waiting_on_you",
         "word": "Waiting on you",
-        "cause": "Implementation run 3 asked how the paused line's times should read.",
+        "cause": "Code #3 asked how the paused line's times should read.",
         "next": "Answer below; the next run starts at once.",
         "since": "2026-10-30T16:09:00Z",
         "waits_on": { "question_id": "q-3" },

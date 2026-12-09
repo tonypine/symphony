@@ -3089,7 +3089,9 @@ not require recognizing or validating extension fields unless that extension is 
   list only; `open` reaches any public host besides, and the proxy MUST refuse a host outside the
   allow list that resolves to an address that is not public (loopback, private, link-local, the
   tailnet's). The run spec carries it (`internet_access`); it applies to every run kind on both
-  host kinds.
+  host kinds. The allow list includes the repo's
+  `execution.permissions.network.allowed_domains`, less its `denied_domains`, which the run spec
+  carries as `egress`.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`
@@ -5096,6 +5098,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
+- The spec carries the git identity the run's commits are made with (`commit_identity`: `name`,
+  `email`): the `user.name` and `user.email` git reads in Symphony's clone of the repository, the
+  identity a run on the Mac commits with, else `Symphony AI <symphony-ai@users.noreply.github.com>`.
+  A sandbox user has no git identity: the runner writes it into the clone's config once it checks
+  out the run's branch, so the agent's, the machine steps' and the runner's own commits all use it.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
   proxy, which tunnels HTTPS (`CONNECT`) and nothing else, to the run's allow list, or to any
   public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
@@ -5136,6 +5143,19 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends
   none. A loss that could not be recorded is tried again at the host's next report. Symphony's
   startup runs the same check once, from each host's last stored report.
+- A run on a host is setting up its sandbox from its dispatch until the runner prepared its
+  workspace, and only then running; its ticket reads "Setting up sandbox" meanwhile. Each setup step
+  is a `run.setup_step` ticket event (`step`, `state` `running`, `done`, `cached` or `failed`,
+  `started_at`, `ended_at`, `error`): the agent's (download the runner, get Claude Code, get the pull
+  credential, pull the run image, install each runtime, create the sandbox, start the runner) carried
+  in its report's runs as `setup_steps`, and sent at once when one changes, and the runner's (clone the
+  repository, install the runtimes, install dependencies) reported on the Run API. A step that needed
+  no work is `cached`. An image pull carries its bytes done and total, at most once a second, shown
+  with the step and never recorded. "Start the runner" ends with the runner's first Run API call; a runner not heard within three minutes
+  fails that step ("The runner could not reach Symphony"), and the run ends lost as a declined start
+  does, its runner sent `run.stop`. A
+  declined `run.start` names the step that failed (`step`), recorded as that step's failure, and the
+  run's loss reads "<step> failed: <reason>".
 - A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
   ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. A host's
   agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
@@ -5208,9 +5228,13 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
-  step walker records or one of the runner's own (`run.prepared`, `runtime.added`, `agent.event`,
-  `agent.usage`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
-  report refuses the batch (`422`). A `protocol` other than this engine's or the one before it is
+  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`,
+  `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
+  (what it said and did: a session started, a message, a tool's call or result, each with its time,
+  texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
+  the Mac's harness updates are, so a run on a host shows its tokens, turns, last message and live
+  lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step.
@@ -7322,13 +7346,15 @@ Minimum endpoints:
     placed where its first event on the page falls. Its header is read from the ticket's whole
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that
-    only while the orchestrator holds a run with its id (or the run started after the snapshot
-    read was taken); a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
+    only while the orchestrator holds a run with its id or Symphony keeps a spec for it as a run on a
+    host (waiting on an answer or across a restart, it has no task; when the specs can't be read, no
+    run reads `ended` without its end), or the run started after the snapshot read was taken; a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
     with the `ended_at` of its own last activity (the later of its last step and the last agent event
     its row in the run list kept; a run with neither ends at the ticket's next `run.started` that is
     not a Conductor turn, else at its start: a Conductor turn never gives another run's end) and the
     exit `ended; no end was recorded`. Each boot, before its first tick, writes that `run.ended` for
-    every run left without one (a run Symphony held when it quit, say to install an update), once,
+    every run left without one (a run Symphony held when it quit, say to install an update) but a run
+    on a host Symphony still keeps a spec for, which goes on and writes its own end, once,
     at that same time, with the `tokens` its row in the run list last kept for it (left out when it
     kept none) and `counted: false`, so the ticket's budget and token totals count the run while it
     counts toward no loop limit. `verdict` is the

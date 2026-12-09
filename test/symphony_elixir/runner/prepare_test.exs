@@ -54,7 +54,21 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert File.read!(Path.join(workspace, "work-in-progress.txt")) == "kept\n"
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == base_commit
 
-    assert [%{"type" => "run.prepared", "payload" => %{"run_id" => "run-1"}}, %{"type" => "run.prepared"}] = ReportBuffer.journal(server)
+    journal = ReportBuffer.journal(server)
+    assert [%{"payload" => %{"run_id" => "run-1"}}, _second] = Enum.filter(journal, &(&1["type"] == "run.prepared"))
+
+    # Each part is a setup step of the run, reported as it begins and as it ends.
+    steps = for %{"type" => "run.setup_step", "payload" => payload} <- journal, do: {payload["step"], payload["state"]}
+
+    assert Enum.take(steps, 4) == [
+             {"Clone the repository", "running"},
+             {"Clone the repository", "done"},
+             {"Install dependencies", "running"},
+             {"Install dependencies", "done"}
+           ]
+
+    assert %{"started_at" => started_at, "ended_at" => ended_at} = Enum.at(journal, 1)["payload"]
+    assert started_at <= ended_at
   end
 
   test "origin's base is Symphony's last fetch of it, not its clone's local branch, on the first run and later ones",
@@ -98,6 +112,26 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
+  test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
+       %{spec: spec, workspace: workspace, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    identity = %{"name" => "Pat Example", "email" => "pat@example.com"}
+
+    assert Prepare.run(Map.put(spec, "commit_identity", identity), options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+    assert workspace |> git!(["config", "--local", "user.email"]) |> String.trim() == "pat@example.com"
+
+    File.write!(Path.join(workspace, "change.txt"), "change\n")
+    git!(workspace, ["add", "change.txt"])
+    no_user_config = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+    {_output, 0} = System.cmd("git", ["commit", "-q", "-m", "change"], cd: workspace, env: no_user_config)
+    assert workspace |> git!(["log", "-1", "--format=%an <%ae> %cn <%ce>"]) |> String.trim() == "Pat Example <pat@example.com> Pat Example <pat@example.com>"
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+  end
+
   test "a branch origin has is checked out from origin", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
     git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
     File.write!(Path.join(seed, "change.txt"), "change\n")
@@ -135,7 +169,13 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     assert {:error, "clone", output} = Prepare.run(spec, workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server)
     refute output =~ @run_token
-    assert ReportBuffer.journal(server) == []
+
+    assert [
+             %{"type" => "run.setup_step", "payload" => %{"step" => "Clone the repository", "state" => "running"}},
+             %{"type" => "run.setup_step", "payload" => %{"step" => "Clone the repository", "state" => "failed", "error" => error}}
+           ] = ReportBuffer.journal(server)
+
+    refute error =~ @run_token
   end
 
   test "a failing install command stops preparing at install, before prepare", %{spec: spec, workspace: workspace, server: server} do

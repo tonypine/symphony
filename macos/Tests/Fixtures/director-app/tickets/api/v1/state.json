@@ -701,7 +701,7 @@
             "situation": {
               "kind": "working",
               "word": "Working on the Write the code step",
-              "cause": "Implementation run 2 is writing the code.",
+              "cause": "Code #2 is writing the code.",
               "next": "Checks run when it ends the step.",
               "since": "2026-10-07T13:58:00Z",
               "waits_on": null,
@@ -713,7 +713,7 @@
               "run": {
                 "kind": "implementation",
                 "number": 2,
-                "label": "Implementation run 2"
+                "label": "Code #2"
               },
               "retry": null
             }
@@ -723,7 +723,7 @@
             "situation": {
               "kind": "working",
               "word": "Working",
-              "cause": "Implementation run 1 is writing the code.",
+              "cause": "Code #1 is writing the code.",
               "next": "Checks run when it ends the step.",
               "since": "2026-10-07T14:06:00Z",
               "waits_on": null,
@@ -732,7 +732,7 @@
               "run": {
                 "kind": "implementation",
                 "number": 1,
-                "label": "Implementation run 1"
+                "label": "Code #1"
               },
               "retry": null
             }

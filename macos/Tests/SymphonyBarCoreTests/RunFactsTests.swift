@@ -38,7 +38,7 @@ final class RunFactsTests: XCTestCase {
     // MARK: - c1: a review's verdict
 
     func testACodeReviewsVerdictIsAChipWithItsFindingsFilesAndLinesWhereItWasRecorded() throws {
-        let review = try run("ticket-review-conversation", "Code Review run 1")
+        let review = try run("ticket-review-conversation", "Code review #1")
         XCTAssertTrue(review.steps.isEmpty)
         let session = try lines("ticket-review-conversation", review.transcript)
 
@@ -68,7 +68,7 @@ final class RunFactsTests: XCTestCase {
     // MARK: - c2, c3, c5: a QA walk's answers, evidence and pictures
 
     func testAQAWalksStepAnswersAreDrawnWhereRecordedFromTheirAnswersNotTheirCommands() throws {
-        let qa = try run("ticket-facts", "QA run 1")
+        let qa = try run("ticket-facts", "QA #1")
         XCTAssertEqual(qa.steps.map(\.stepID), ["check_1", "walk_2_3"])
         let walk = qa.steps[1]
         XCTAssertTrue(walk.canUnfold)
@@ -99,7 +99,7 @@ final class RunFactsTests: XCTestCase {
     }
 
     func testAQAChecksEvidenceCountsMeasuresAndRealPicturesAreDrawnWhereRecorded() throws {
-        let qa = try run("ticket-facts", "QA run 1")
+        let qa = try run("ticket-facts", "QA #1")
         let check = qa.steps[0]
         let drawn = entries(try lines("ticket-facts", check.transcript), check.facts)
 
@@ -169,7 +169,7 @@ final class RunFactsTests: XCTestCase {
     // MARK: - c4, c6: a coding run's test result, proved check, files and commits
 
     func testACodingRunsTestResultProvedCheckFilesAndCommitAreItsFactsInOrder() throws {
-        let impl = try run("ticket-facts", "Implementation run 1")
+        let impl = try run("ticket-facts", "Code #1")
         XCTAssertTrue(impl.steps.isEmpty)
         XCTAssertNil(impl.transcript)
 
@@ -242,7 +242,7 @@ final class RunFactsTests: XCTestCase {
     // MARK: - Placement in a run
 
     func testAFactOutsideEveryStepIsTheRunsOwnAndAStepsCompletionIsItsSteps() throws {
-        let qa = try run("ticket-facts", "QA run 1")
+        let qa = try run("ticket-facts", "QA #1")
         // The verdict (10:51) after both steps: the run's own.
         XCTAssertEqual(qa.facts.count, 1)
         guard case let .verdict(verdict) = qa.facts.first?.kind else { return XCTFail("the QA verdict is not the run's") }
@@ -250,7 +250,7 @@ final class RunFactsTests: XCTestCase {
         // check_1's completion (10:46) is check_1's, though walk_2_3 started the same minute.
         XCTAssertTrue(qa.steps[0].facts.contains { $0.id == "fx-12|answer" || $0.id == "fx-12" })
         XCTAssertFalse(qa.steps[1].facts.contains { $0.id.hasPrefix("fx-12") })
-        let review = try run("ticket-facts", "Code Review run 1")
+        let review = try run("ticket-facts", "Code review #1")
         guard case let .verdict(rework) = review.facts.first?.kind else { return XCTFail("the review's verdict is not the run's") }
         XCTAssertEqual(rework.state, .sentBack)
         XCTAssertEqual(rework.findings.map(\.linesText), ["42–47", "9"])

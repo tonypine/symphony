@@ -120,7 +120,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
-  `egress`, `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
   run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
@@ -707,7 +707,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
-      egress: Keyword.get(opts, :egress, []),
+      egress: Keyword.get_lazy(opts, :egress, fn -> Config.host_run_allowed_domains(ticket.repo_key) end),
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
@@ -715,7 +715,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
-      host_id: place.host_id
+      host_id: place.host_id,
+      commit_identity: Keyword.get_lazy(opts, :commit_identity, fn -> RunSpec.commit_identity(place.clone) end)
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end

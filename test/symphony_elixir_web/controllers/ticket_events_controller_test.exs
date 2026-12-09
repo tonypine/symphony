@@ -105,7 +105,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       assert response(get(build_conn(), url), 200) == "error: undefined function render/2\n"
       # The next attempt is below the failure, and the run's line names the step it is on.
       assert List.last(steps)["summary"]["detail"] == "Writing the code"
-      assert line == %{"title" => "Implementation run 1 running a step", "detail" => "Writing the code"}
+      assert line == %{"title" => "Code #1 running a step", "detail" => "Writing the code"}
     end
 
     test "a QA run still under way says it is running", %{workspace: workspace} do
@@ -160,7 +160,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
                "ended_at" => nil,
                "head" => "abc1234",
                "model" => nil,
-               "summary" => %{"title" => "QA run 3 started"},
+               "summary" => %{"title" => "QA #3 started"},
                "verdict" => %{"kind" => "qa", "outcome" => "pass", "head" => "abc1234", "at" => verdict_at},
                "events" => [%{"type" => "verdict.recorded", "payload" => %{"outcome" => "pass"}}]
              } = run
@@ -366,7 +366,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
 
     assert [entered, started, verdict] = body["events"]
     assert %{"type" => "phase.entered", "seq" => 1, "summary" => %{"title" => "Entered QA from Code Review"}, "actor" => %{"kind" => "machine"}} = entered
-    assert %{"type" => "run.started", "run_id" => "run-1", "summary" => %{"title" => "QA run 1 started"}} = started
+    assert %{"type" => "run.started", "run_id" => "run-1", "summary" => %{"title" => "QA #1 started"}} = started
     assert %{"type" => "verdict.recorded", "payload" => %{"kind" => "qa", "outcome" => "pass"}, "summary" => %{"title" => "QA verdict: pass"}} = verdict
     assert verdict["at"] == DateTime.to_iso8601(at(3))
     assert body["next_since"] == verdict["seq"]

@@ -45,7 +45,7 @@ final class EquatableGatesTests: XCTestCase {
     /// The run's fold is a binding over the timeline's state, so both rows would read its current value: the row keeps
     /// the value it was made with, and a fold or unfold opens the gate.
     func testARunRowOpensItsGateWhenItsFoldChanges() {
-        let run = RunGroupModel(id: "run-1", title: "Implementation run 1", state: .failed, word: "Failed", steps: [])
+        let run = RunGroupModel(id: "run-1", title: "Code #1", state: .failed, word: "Failed", steps: [])
         let transcripts = StepTranscripts { _ in .unreachable }
         var unfolded = false
         let fold = Binding(get: { unfolded }, set: { unfolded = $0 })

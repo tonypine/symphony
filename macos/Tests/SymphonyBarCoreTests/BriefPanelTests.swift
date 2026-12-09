@@ -39,7 +39,7 @@ final class BriefPanelTests: XCTestCase {
         XCTAssertEqual(model.kind, .brief)
         XCTAssertTrue(model.folds)
         XCTAssertEqual(model.title, "Brief")
-        XCTAssertEqual(model.note, "written by Implementation run 1 at 09:12")
+        XCTAssertEqual(model.note, "written by Code #1 at 09:12")
         XCTAssertTrue(model.text.hasPrefix("Adds the last three panels"))
         XCTAssertTrue(model.walkthrough?.hasPrefix("Write a note and save it") ?? false)
         // What was asked reads as prose: no heading or list markers.
@@ -54,7 +54,7 @@ final class BriefPanelTests: XCTestCase {
             text: "Now it folds.", at: ISO8601DateFormatter().date(from: "2026-11-09T18:05:00Z"), runID: "run-9", runKind: "rework"
         ))
         let model = BriefPanelModel.build(read, runs: runs, reference: reference, calendar: utc)
-        XCTAssertEqual(model?.note, "written by Rework run 2 yesterday at 18:05")
+        XCTAssertEqual(model?.note, "written by Rework #2 yesterday at 18:05")
         XCTAssertNil(model?.walkthrough)
         XCTAssertNil(model?.asked)
     }
@@ -64,7 +64,7 @@ final class BriefPanelTests: XCTestCase {
             BriefPanelModel.build(TicketDetailsRead(brief: brief), runs: [:], reference: reference, calendar: utc)?.note
         }
         // A run the feed doesn't hold yet is named by its kind.
-        XCTAssertEqual(note(TicketBriefRead(text: "It works.", runID: "gone", runKind: "implementation")), "written by Implementation run")
+        XCTAssertEqual(note(TicketBriefRead(text: "It works.", runID: "gone", runKind: "implementation")), "written by Code")
         XCTAssertEqual(
             note(TicketBriefRead(text: "It works.", at: ISO8601DateFormatter().date(from: "2026-11-06T08:00:00Z"))),
             "written on Fri 6 Nov at 08:00"
