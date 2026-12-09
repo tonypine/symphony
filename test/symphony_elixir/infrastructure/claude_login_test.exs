@@ -106,7 +106,8 @@ defmodule SymphonyElixir.Infrastructure.ClaudeLoginTest do
     assert ClaudeLogin.submit_code(first, "good-code#state", server: server) == {:error, :replaced}
 
     task = Task.async(fn -> ClaudeLogin.submit_code(second, "good-code#state", server: server) end)
-    Process.sleep(100)
+    # The task's code reached the CLI first: the login is finishing.
+    assert Enum.any?(1..200, fn _poll -> match?(%{login: %{phase: :finishing}}, :sys.get_state(server)) or (Process.sleep(10) && false) end)
     assert ClaudeLogin.submit_code(second, "good-code#state", server: server) == {:error, :code_already_sent}
 
     # The CLI never finishes: the login ends on its own.
