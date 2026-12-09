@@ -240,9 +240,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp git_config(directory, key, env) do
-    args = ["-C", directory | GitConfigCommands.subcommand_args(["config", "--get", key])]
+    options = [stderr_to_stdout: true, env: env]
 
-    case System.cmd("git", args, stderr_to_stdout: true, env: env) do
+    case System.cmd("git", ["-C", directory | GitConfigCommands.subcommand_args(["config", "--get", key])], options) do
       {value, 0} -> if String.trim(value) == "", do: nil, else: String.trim(value)
       _unset -> nil
     end
