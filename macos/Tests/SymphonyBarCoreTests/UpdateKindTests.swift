@@ -187,10 +187,6 @@ final class UpdateKindTests: XCTestCase {
         XCTAssertEqual(one.title, "Updating Symphony to v0.0.1.42")
         XCTAssertEqual(one.body, "Dispatch is paused until 1 agent run finishes. Symphony then updates and resumes dispatch.")
         XCTAssertEqual(
-            one.messageWithCancelUpdate,
-            "Dispatch is paused until 1 agent run finishes. Symphony then updates and resumes dispatch. · Cancel Update"
-        )
-        XCTAssertEqual(
             UpdateNotice.updateStarted(version: "0.0.1.42", activeRuns: 3).body,
             "Dispatch is paused until 3 agent runs finish. Symphony then updates and resumes dispatch."
         )

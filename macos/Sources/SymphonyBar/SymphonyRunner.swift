@@ -236,10 +236,10 @@ final class SymphonyRunner {
         try? handle.write(contentsOf: Data(text.utf8))
     }
 
-    /// Posts a notification, or shows an alert when notifications aren't allowed. Scripted QA mode records it.
+    /// Posts a notification, or shows an alert when notifications aren't allowed. QA mode records it instead.
     func notify(title: String, body: String) {
-        if let script = QAScriptDriver.shared {
-            script.record(alertTitle: title, message: body)
+        if let recorder = QANotificationRecorder.shared {
+            recorder.recordPosted(title: title, body: body)
             return
         }
         // UNUserNotificationCenter needs an app bundle; `swift run` has none.
@@ -260,12 +260,8 @@ final class SymphonyRunner {
         }
     }
 
-    /// Shows an alert, or in scripted QA mode records it instead.
+    /// Shows an alert.
     static func showAlert(title: String, body: String) {
-        if let script = QAScriptDriver.shared {
-            script.record(alertTitle: title, message: body)
-            return
-        }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = body
@@ -273,22 +269,15 @@ final class SymphonyRunner {
         alert.runModal()
     }
 
-    /// Asks `alert`'s question and returns true for its first button. Scripted QA mode records it and answers yes.
+    /// Asks `alert`'s question and returns true for its first button.
     static func confirm(_ alert: NSAlert) -> Bool {
-        if let script = QAScriptDriver.shared {
-            script.record(alertTitle: alert.messageText, message: alert.informativeText)
-            return true
-        }
         activateApp()
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Asks `alert`'s question with `field` under it and returns the field's text for its first button, nil for any
-    /// other. Scripted QA mode records it and answers with the press's input.
+    /// other.
     static func prompt(_ alert: NSAlert, field: NSTextField) -> String? {
-        if let script = QAScriptDriver.shared {
-            return script.answer(promptTitle: alert.messageText, message: alert.informativeText)
-        }
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         activateApp()
