@@ -31,6 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   require Logger
 
   alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore}
+  alias SymphonyElixir.Conductor.Message
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
   @step_id_max 200
@@ -63,18 +64,46 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   nothing (`:not_remote`). An answer that cannot be sent (the run's spec names no host) is logged;
   it goes down the stream of the run's host when that stream connects
   (`SymphonyElixir.RemoteRuns.Control.connect/2`), and the runner gets it when it asks the question
-  again (`ask/2`).
+  again (`ask/2`). An answer the ticket's Conductor is reading is not sent yet (`:held`, `held?/1`):
+  it goes once that turn ended (`release/1`), so the run goes on with what the answer promised
+  already carried out.
   """
-  @spec send_answer(map()) :: :ok | :not_remote | {:error, :no_host}
+  @spec send_answer(map()) :: :ok | :not_remote | :held | {:error, :no_host}
   def send_answer(%{id: id, step: step, asked_by: %{run_id: run_id}, answer: %{text: _text}} = question)
       when is_binary(step) and is_binary(run_id) do
     case RunStore.get_run_spec(run_id) do
-      %{ticket: ticket} = spec -> send_to_host(spec, ticket, run_id, id, question)
+      %{ticket: ticket} = spec -> if held?(ticket), do: :held, else: send_to_host(spec, ticket, run_id, id, question)
       _local -> :not_remote
     end
   end
 
   def send_answer(_question), do: :not_remote
+
+  @doc """
+  Whether the answers to the questions of the runs on `ticket` (a run spec's ticket) are held back:
+  the ticket's Conductor is reading one (`SymphonyElixir.Conductor.Message.reading?/1`), and the run
+  goes on only once that turn carried out what the answer promises.
+  """
+  @spec held?(map()) :: boolean()
+  def held?(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id), do: Message.reading?({:ticket, repo_key, issue_id})
+  def held?(_ticket), do: false
+
+  @doc """
+  Sends the answers `ticket`'s runs on hosts still wait for, once the Conductor no longer reads
+  them (`send_answer/1`): each answered question a run asked at a step whose host's agent has not
+  acked it. Always `:ok`.
+  """
+  @spec release(Questions.ticket()) :: :ok
+  def release({:ticket, _repo_key, _issue_id} = ticket) do
+    for %{step: step, asked_by: %{run_id: run_id}} = question <- Questions.answered(ticket),
+        is_binary(step) and is_binary(run_id),
+        question.id not in List.wrap(delivered(run_id)),
+        do: send_answer(question)
+
+    :ok
+  end
+
+  defp delivered(run_id), do: with({:error, _reason} <- RunStore.get_answers_delivered(run_id), do: [])
 
   defp send_to_host(spec, ticket, run_id, id, question) do
     case Map.get(spec, :host_id) do
@@ -95,7 +124,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp answered_or_asked(ticket, run_id, step_id, request) do
     case answered(ticket, run_id, step_id, request) do
       nil -> with {:ok, %{id: id}} <- ask_on(ticket, run_id, step_id, request), do: {:ok, %{id: id, answer: nil}}
-      question -> {:ok, %{id: question.id, answer: Control.answer_of(question)}}
+      # An answer the Conductor still reads is not the run's yet: the question reads as open.
+      question -> {:ok, %{id: question.id, answer: if(held?(ticket), do: nil, else: Control.answer_of(question))}}
     end
   end
 

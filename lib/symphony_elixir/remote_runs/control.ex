@@ -31,7 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
-  alias SymphonyElixir.RemoteRuns.{RunnerLoss, SetupSteps}
+  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
   @typedoc "An answer as a run receives it."
   @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
@@ -220,7 +220,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp send_undelivered_answers(host_id, specs) do
     send_pending_steers(host_id, specs)
 
+    # An answer the ticket's Conductor still reads goes once that turn ended (`RunQuestions.release/1`).
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+        not RunQuestions.held?(ticket),
         delivered = RunStore.get_answers_delivered(run_id),
         question <- answered(ticket, run_id),
         question.id not in delivered do

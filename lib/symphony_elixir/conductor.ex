@@ -1396,7 +1396,7 @@ defmodule SymphonyElixir.Conductor do
     {route, filed} = answer |> route_taken(plan, issue, run_id) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
     prove(Map.get(answer, :prove, []), plan, issue, run_id)
-    waive(answer.waive, plan, issue, run_id)
+    waive(answer, plan, issue, run_id)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
     # A question what ended answered is settled before the move, so it no longer holds the ticket.
@@ -1499,11 +1499,18 @@ defmodule SymphonyElixir.Conductor do
   end
 
   # The checks the answer waives, each recorded with its reason; one the plan does not hold is dropped.
-  defp waive(waivers, plan, issue, run_id) do
+  # The answer's plan is recorded first (`with_plan/5`), so a check that plan no longer holds is
+  # already gone, as the waiver wanted: nothing was left undone, and nothing is said.
+  defp waive(%{waive: waivers} = answer, plan, issue, run_id) do
+    plan_written = Map.get(answer, :plan)
+
     for %{check_id: check_id, reason: reason} <- waivers do
       case TicketChecks.waive(plan.repo_key, plan.issue_id, check_id, reason) do
         {:ok, _event} ->
           Logger.info("Conductor waived check #{check_id} #{context(issue, plan)} junction=#{plan.junction}")
+
+        {:error, {:unknown_check, _id}} when is_map(plan_written) ->
+          Logger.info("Conductor's waiver of #{check_id} needs nothing #{context(issue, plan)} junction=#{plan.junction}: the plan the same answer wrote no longer holds the check")
 
         {:error, reason} ->
           Logger.warning("Conductor's waiver of #{check_id} was dropped #{context(issue, plan)}: #{inspect(reason)}")
