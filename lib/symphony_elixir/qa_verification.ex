@@ -117,8 +117,8 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{Report, Verdict}
-  alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass}
+  alias SymphonyElixir.QaAgent.{Report, Steps, Verdict}
+  alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketEvents.VerdictFacts
 
@@ -555,13 +555,15 @@ defmodule SymphonyElixir.QaVerification do
     checks = QaPreCheck.report_checks(proofs)
 
     if Keyword.get(opts, :qa_host_pass, false),
-      do: QaPass.dispatch(issue, job, host_pass(job, playbooks, checks), opts),
+      do: QaPass.dispatch(issue, job, host_pass(issue, job, playbooks, checks, opts), opts),
       else: run_here(issue, job, opts, settings, head, playbooks, checks)
   end
 
-  # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec.
-  defp host_pass(job, playbooks, checks) do
-    %{
+  # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec. A
+  # pass whose playbook has a step list to walk (`QaAgent.Steps.list/2`) carries it, which the
+  # runner walks as `QaAgent.run/3` walks it here.
+  defp host_pass(issue, job, playbooks, checks, opts) do
+    pass = %{
       head: job.sha,
       pr_url: job.pr_url,
       playbooks: playbook_kinds(playbooks),
@@ -569,6 +571,11 @@ defmodule SymphonyElixir.QaVerification do
       checks: checks,
       unprovable: job.unprovable
     }
+
+    case Steps.list(job, opts) do
+      [] -> pass
+      steps -> Map.put(pass, :stepped, SteppedQa.pass(job, steps, QaAgent.parent(issue)))
+    end
   end
 
   defp run_here(issue, job, opts, settings, head, playbooks, checks) do
@@ -615,6 +622,9 @@ defmodule SymphonyElixir.QaVerification do
       _verdict when build != nil ->
         host_build_failed(issue, opts, settings, pass, pass_end, build, extra)
 
+      _verdict when is_map_key(pass, :stepped) ->
+        apply_stepped_pass(issue, opts, settings, pass, pass_end, {extra, fault})
+
       {:ok, result} ->
         started = pass_end.app_started
 
@@ -631,6 +641,27 @@ defmodule SymphonyElixir.QaVerification do
       {:error, reason} ->
         cause = "the QA run on its host ended without a verdict: #{host_pass_error(pass_end.verdict, reason, pass_end.error)}"
         blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(extra) |> Map.merge(fault || %{}))
+    end
+  end
+
+  # A pass the runner walked in steps ends as `QaAgent.run/3`'s does here (`SteppedQa.read_result/1`):
+  # its result is settled as one on this Mac, and a pass that could not end is a block naming why.
+  defp apply_stepped_pass(issue, opts, settings, pass, pass_end, {extra, fault}) do
+    case SteppedQa.read_result(Map.get(pass_end, :stepped)) do
+      {:ok, %{result: result, tokens: tokens}} ->
+        outcome =
+          result
+          |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil})
+          |> run_outcome(tokens, [])
+          |> Map.merge(extra)
+          |> with_host_fault(fault)
+          |> settle_unprovable(pass.unprovable)
+
+        apply_outcome(issue, opts, settings, pass.head, outcome)
+
+      {:error, reason, tokens} ->
+        cause = "the QA run on its host could not end its pass: #{inspect(reason, limit: 20)}"
+        blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(Map.put(extra, :tokens, tokens)) |> Map.merge(fault || %{}))
     end
   end
 

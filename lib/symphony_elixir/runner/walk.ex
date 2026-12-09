@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{QaSteps, Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.{UsageLimit, Workspace}
 
@@ -103,7 +103,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
           context = context |> Map.merge(%{manifest: manifest, walker: walker}) |> start_ui_sessions()
-          steps |> walk_from(entry(steps, context), context) |> tell_qa_pass(context)
+          context |> walk_run(steps) |> tell_qa_pass(context)
         end
       end)
 
@@ -128,6 +128,9 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {__MODULE__, :qa_pass, qa_pass} ->
         supervise(task, step_id, Map.put(context, :qa_pass, qa_pass))
+
+      {__MODULE__, :stepped_qa, stepped} ->
+        supervise(task, step_id, Map.put(context, :stepped_qa, stepped))
 
       {__MODULE__, :usage_limit, usage_limit} ->
         supervise(task, step_id, Map.put(context, :usage_limit, usage_limit))
@@ -191,13 +194,22 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
   # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
-  defp end_facts(%{kind: "qa"} = context, _outcome), do: %{head: head(context), qa: Map.get(context, :qa_pass)}
+  defp end_facts(%{kind: "qa"} = context, _outcome), do: %{head: head(context), qa: qa_facts(context)}
 
   defp end_facts(context, outcome) do
     clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
     workspace = WorkspaceFacts.leave(clone, outcome, Map.get(context, :start_head))
     %{head: Map.get(workspace, :head), workspace: workspace}
   end
+
+  # A stepped pass's end rides with the pass (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`).
+  defp qa_facts(%{qa_pass: %{} = pass, stepped_qa: stepped}), do: Map.put(pass, :stepped, stepped)
+  defp qa_facts(context), do: Map.get(context, :qa_pass)
+
+  # A QA run whose spec carries a stepped pass walks Symphony's QA steps (`QaSteps`); any other run
+  # walks the spec's step list.
+  defp walk_run(%{kind: "qa", spec: %{"qa" => %{"stepped" => _stepped}}} = context, _steps), do: QaSteps.walk(context)
+  defp walk_run(context, steps), do: walk_from(steps, entry(steps, context), context)
 
   # The pass a QA run came to is read before the walk's task ends, which ends the pass's sessions.
   defp tell_qa_pass(result, %{ui_sessions: ui_sessions, walker: walker}) do
@@ -474,12 +486,18 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  # A turn the provider's usage limit, or a model API it could not reach, ended: the run's end
-  # carries it (`usage_limit`), so Symphony holds the run as it holds one on the Mac.
-  defp tell_usage_limit({held, %{} = info}, %{walker: walker}) when held in [:usage_limited, :model_api_unreachable],
-    do: send(walker, {__MODULE__, :usage_limit, UsageLimit.to_report(info)})
+  @doc """
+  Tells the walk a turn ended on the provider's usage limit, or on a model API it could not reach
+  (`reason`, the harness's error): the run's end carries it (`usage_limit`), so Symphony holds the
+  run as it holds one on the Mac. Any other reason is not told. `context` is the walk's.
+  """
+  @spec tell_usage_limit(term(), map()) :: :ok
+  def tell_usage_limit({held, %{} = info}, %{walker: walker}) when held in [:usage_limited, :model_api_unreachable] do
+    send(walker, {__MODULE__, :usage_limit, UsageLimit.to_report(info)})
+    :ok
+  end
 
-  defp tell_usage_limit(_reason, _context), do: :ok
+  def tell_usage_limit(_reason, _context), do: :ok
 
   # A QA pass's agent ends its step with `qa_verdict`, not the step tool.
   defp with_qa_verdict(:none, %{ui_sessions: ui_sessions}) do
@@ -564,8 +582,15 @@ defmodule SymphonyElixir.Runner.Walk do
   # What the harness streams, as the orchestrator reads it on the Mac (`AgentRunner.codex_message_handler/2`).
   defp on_message(message, owner, context), do: report_update(AppServer.event_to_update(message) || message, owner, context)
 
+  @doc """
+  Reports what the harness streamed in a turn of the walk (`context`) outside its step list (a
+  stepped QA pass's, `SymphonyElixir.Runner.QaSteps`): the session it started and the tokens it spent.
+  """
+  @spec report_agent_message(term(), map()) :: :ok
+  def report_agent_message(message, context), do: report_update(AppServer.event_to_update(message) || message, nil, context)
+
   defp report_update(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
-    send(owner, {__MODULE__, :session, session_id})
+    if owner, do: send(owner, {__MODULE__, :session, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
     :ok
