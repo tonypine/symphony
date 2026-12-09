@@ -176,6 +176,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
     assert error =~ "has not reported for 11 minutes"
     assert finished("run-reporting") == []
+    # A runner that outlived the silence is stopped before the ticket's next run starts there.
+    assert CommandStream.pending?(host_id, "run-1", "run.stop")
+    refute CommandStream.pending?(reporting, "run-reporting", "run.stop")
 
     # By default silence counts from Symphony's start, a moment ago here; a host that never
     # reported counts from it too.

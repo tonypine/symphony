@@ -34,7 +34,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   three, and past a host VM's restart and boot, so a VM its machine restarts or recreates is
   recovered, and its runs ended, by `SymphonyElixir.Infrastructure.HostVm` first). Silence is
   measured from Symphony's own start at the latest: a host could not report while Symphony was
-  down. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
+  down. Each such run is also sent `run.stop`, which its host hears first when it comes back, so a
+  runner that outlived the silence frees its ticket's sandbox before the ticket's next run starts. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
   on a host silent past Placement's window) ends its run `stopped` at once, or, while a batch of the
   run's reports is being applied, as soon as it is through, never holding up its caller (the
   orchestrator). If the host comes back,
@@ -138,6 +139,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         seconds = silent_seconds(host, since, now),
         seconds > @silent_run_seconds do
       end_lost(run_id, host_id, "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach.")
+      stop_when_heard(host_id, run_id)
     end
 
     after_refusals(Map.new(specs), now)
@@ -306,6 +308,14 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   defp dispatched_before?(_spec, _bound), do: false
+
+  # A runner out of reach may still live (a network partition), holding its ticket's sandbox: the
+  # host's agent hears the stop before the ticket's next run.start, which would be declined while it
+  # does, as its stream sends commands in order.
+  defp stop_when_heard(host_id, run_id) do
+    {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+    :ok
+  end
 
   defp end_lost(run_id, host_id, reason, opts \\ []) do
     Logger.warning("Run #{run_id} on host #{host_id} is lost: #{reason}")
