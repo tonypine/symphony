@@ -136,7 +136,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
     start_agent(context.socket, relay_to(fake))
 
-    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 2: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "no host agent, no adapter of the run, no adapter for the platform", context do

@@ -1193,7 +1193,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp device_file_name(name) do
-    if is_binary(name) and Regex.match?(@file_name, name),
+    if Regex.match?(@file_name, name),
       do: {:ok, name},
       else: {:error, "invalid_params", "#{inspect(name)} is not a file name: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit"}
   end
