@@ -6,14 +6,16 @@ defmodule SymphonyElixir.Infrastructure.Store do
   `read/1` and `write/1` open the transaction; the other functions run inside one. `write/1`'s
   function returns `{:ok, result, events}`, and the events land on the infrastructure stream in the
   same transaction (`SymphonyElixir.RunStore.infrastructure_transaction/1`), so a write and its
-  ledger event are kept together or not at all.
+  ledger event are kept together or not at all. Once the transaction committed, each event goes out
+  on the live channel (`SymphonyElixir.TicketEvents.notify/1`, issue id `infrastructure`), so a
+  client showing infrastructure reads it again.
 
   An append-only entity's record (an environment revision, a host report) is written once: `insert/2`
   refuses an id the table holds, and `update/4` and `delete/2` refuse it.
   """
 
   alias SymphonyElixir.Infrastructure.Entity
-  alias SymphonyElixir.RunStore
+  alias SymphonyElixir.{RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
   @doc "Runs `fun`, which reads, in one transaction."
@@ -22,7 +24,12 @@ defmodule SymphonyElixir.Infrastructure.Store do
 
   @doc "Runs `fun`, which writes and returns `{:ok, result, events}`, in one durable transaction."
   @spec write((-> {:ok, term(), [Event.t()]} | {:error, term()})) :: {:ok, term(), [Event.t()]} | {:error, term()}
-  def write(fun) when is_function(fun, 0), do: RunStore.infrastructure_transaction(fun)
+  def write(fun) when is_function(fun, 0) do
+    with {:ok, _result, events} = written <- RunStore.infrastructure_transaction(fun) do
+      Enum.each(events, &TicketEvents.notify/1)
+      written
+    end
+  end
 
   @doc "Every record of `entity`, oldest first by `created_at`, then `id`."
   @spec all(module()) :: [Entity.record()]
