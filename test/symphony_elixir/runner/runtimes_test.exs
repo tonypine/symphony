@@ -133,8 +133,8 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     refute_received {:ran, _command, _workspace, _timeout}
   end
 
-  test "a sandbox with no host agent socket fails the call", %{workspace: workspace, home: home} do
-    answer = Runtimes.call(nil, workspace, nil, home: home)
+  test "a sandbox with no host agent socket fails the call, before anything runs or is written", %{workspace: workspace} do
+    answer = Runtimes.call(nil, workspace, nil)
 
     assert answer["success"] == false
     assert decode(answer)["error"]["detail"] =~ "The host agent could not be asked"
