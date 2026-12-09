@@ -354,22 +354,18 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec host_name(String.t()) :: String.t() | nil
   def host_name(host_id) when is_binary(host_id) do
-    Store.read(fn ->
-      case Store.get(Host, host_id) do
-        %{name: name, machine_id: machine_id} when is_binary(name) and is_binary(machine_id) ->
-          case Store.get(Host, machine_id) do
-            %{name: machine} when is_binary(machine) -> "#{name} (#{machine})"
-            _machine -> name
-          end
-
-        %{name: name} when is_binary(name) ->
-          name
-
-        _host ->
-          nil
-      end
-    end)
+    Store.read(fn -> host_name_with_machine(Store.get(Host, host_id)) end)
   end
+
+  defp host_name_with_machine(%{name: name, machine_id: machine_id}) when is_binary(name) and is_binary(machine_id) do
+    case Store.get(Host, machine_id) do
+      %{name: machine} when is_binary(machine) -> "#{name} (#{machine})"
+      _machine -> name
+    end
+  end
+
+  defp host_name_with_machine(%{name: name}) when is_binary(name), do: name
+  defp host_name_with_machine(_host), do: nil
 
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()

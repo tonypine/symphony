@@ -68,7 +68,7 @@ defmodule SymphonyElixirWeb.PresenterTicketEventsTest do
       assert [%{kind: "run", run_id: "run-1", events: [%{type: "run.ended"}]} = run] =
                Presenter.ticket_timeline_json(@repo_key, @issue_id, [ended], [verdict, ended])
 
-      assert %{run_kind: "qa", run_number: 2, status: "ended", started_at: nil, head: nil, summary: %{title: "QA run 2 ended: ended normally"}} = run
+      assert %{run_kind: "qa", run_number: 2, status: "ended", started_at: nil, head: nil, summary: %{title: "QA #2 ended: ended normally"}} = run
       assert %{kind: "qa", outcome: "pass", head: "abc1234"} = run.verdict
     end
   end

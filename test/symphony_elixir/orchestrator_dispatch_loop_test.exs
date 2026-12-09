@@ -330,7 +330,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       # The run's model and effort, from its start.
       assert %{model: "claude-opus-5-5", effort: "high"} = payload
       assert payload.duration_ms >= 90_000
-      assert ended.summary.title == "Implementation run 3 ended: handoff"
+      assert ended.summary.title == "Code #3 ended: handoff"
 
       # The same run's end delivered again is the same event.
       send_down(pid, "run-handoff", "In Progress", :normal)

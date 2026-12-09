@@ -105,7 +105,7 @@ public struct TimelineEntry: Equatable, Identifiable {
     /// What happened: "Entered In Progress from Todo", "Paused: waiting for TP-1443 to finish".
     public var title: String
     public var detail: String?
-    /// Who did it: "Symphony", a rule ("Rule: CI wait"), a person, a run ("Implementation run 2").
+    /// Who did it: "Symphony", a rule ("Rule: CI wait"), a person, a run ("Code #2").
     public var actor: String
     /// A pause's end; nil while it lasts.
     public var endedAt: Date?
@@ -199,7 +199,7 @@ public struct TimelineEntry: Equatable, Identifiable {
         return payload.reason?.trimmedNonEmpty.map { "\(planChanged): \($0)" } ?? planChanged
     }
 
-    /// A message's line: `messageWaits` until a run read it, then "Read by Implementation run 2 at 11:51" (the day too
+    /// A message's line: `messageWaits` until a run read it, then "Read by Code #2 at 11:51" (the day too
     /// when it isn't `reference`'s).
     public static func messageReadLine(_ read: TicketEventsPayload.MessageRead?, reference: Date, calendar: Calendar) -> String {
         guard let read else { return messageWaits }
@@ -238,7 +238,7 @@ public struct TimelineFinding: Equatable {
     public var title: String
     public var text: String?
     public var screenshots: [TicketScreenshot]
-    /// Who resolved it, once a run or a person did: "Resolved in Implementation run 3". Nil while it is open.
+    /// Who resolved it, once a run or a person did: "Resolved in Code #3". Nil while it is open.
     public var resolution: String?
 
     public init(title: String, text: String? = nil, screenshots: [TicketScreenshot] = [], resolution: String? = nil) {
@@ -582,7 +582,7 @@ public struct TimelineModel: Equatable {
     /// The events a run's group stands for: they fold into it.
     static let runTypes: Set<String> = [
         "run.started", "run.ended", "step.started", "step.completed", "step.skipped", "attempt.pushed", "verdict.recorded",
-        "evidence", "checklist.answered", "conductor.steer",
+        "evidence", "checklist.answered", "conductor.steer", "run.setup_step",
     ]
 
     /// Bookkeeping that changes nothing a person reads.

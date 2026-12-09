@@ -91,7 +91,7 @@ defmodule SymphonyElixirWeb.PresenterSituationTest do
     }
 
     assert {:ok, payload} = Presenter.issue_payload("MT-2", orchestrator(%{running: [entry]}), 1_000)
-    assert %{kind: "working", cause: "Implementation run is writing the code."} = payload.situation
+    assert %{kind: "working", cause: "Code is writing the code."} = payload.situation
   end
 
   test "each of the state's issues carries its situation, with the watch block" do

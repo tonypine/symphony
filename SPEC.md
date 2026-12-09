@@ -5121,6 +5121,17 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   dispatch, ends `lost` the same way. A report that does not carry the runs (an older agent) ends
   none. A loss that could not be recorded is tried again at the host's next report. Symphony's
   startup runs the same check once, from each host's last stored report.
+- A run on a host is setting up its sandbox from its dispatch until the runner prepared its
+  workspace, and only then running; its ticket reads "Setting up sandbox" meanwhile. Each setup step
+  is a `run.setup_step` ticket event (`step`, `state` `running`, `done`, `cached` or `failed`,
+  `started_at`, `ended_at`, `error`): the agent's (download the runner, get Claude Code, get the pull
+  credential, pull the run image, install each runtime, create the sandbox, start the runner) carried
+  in its report's runs as `setup_steps`, and sent at once when one changes, and the runner's (clone the
+  repository, install the runtimes, install dependencies) reported on the Run API. A step that needed
+  no work is `cached`. An image pull carries its bytes done and total, at most once a second, shown
+  with the step and never recorded. "Start the runner" ends with the runner's first Run API call. A
+  declined `run.start` names the step that failed (`step`), recorded as that step's failure, and the
+  run's loss reads "<step> failed: <reason>".
 - A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
   ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. A host's
   agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
@@ -5193,8 +5204,8 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
-  step walker records or one of the runner's own (`run.prepared`, `runtime.added`, `agent.event`,
-  `agent.usage`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`,
+  `agent.event`, `agent.usage`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). A `protocol` other than this engine's or the one before it is
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer

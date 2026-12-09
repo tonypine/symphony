@@ -84,7 +84,7 @@ final class RunStepsTests: XCTestCase {
 
     func testAnEndedRunIsFoldedWithItsHeaderAndAStepPerStep() throws {
         let run = try XCTUnwrap(groups().first)
-        XCTAssertEqual(run.title, "Implementation run 1")
+        XCTAssertEqual(run.title, "Code #1")
         XCTAssertEqual(run.state, .failed)
         XCTAssertEqual(run.word, "Failed")
         XCTAssertEqual(run.durationSeconds, 1_320)
@@ -99,9 +99,9 @@ final class RunStepsTests: XCTestCase {
         XCTAssertEqual(run.steps.map(\.title), ["Write the code", "Build", "Checks", "Tests"])
         XCTAssertEqual(run.steps.map(\.state), [.done, .done, .skipped, .failed])
         XCTAssertEqual(run.whereText, "stopped at Tests")
-        XCTAssertEqual(run.accessibilityLabel, "Implementation run 1, failed, stopped at Tests, 22 minutes, 1.8M tokens, Claude Opus 5.5")
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand Implementation run 1, failed")
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: false), "Collapse Implementation run 1, failed")
+        XCTAssertEqual(run.accessibilityLabel, "Code #1, failed, stopped at Tests, 22 minutes, 1.8M tokens, Claude Opus 5.5")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand Code #1, failed")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: false), "Collapse Code #1, failed")
     }
 
     func testEachStepSaysItsStateItsReasonAndWhetherItCanUnfold() throws {
@@ -149,7 +149,7 @@ final class RunStepsTests: XCTestCase {
         history.merge(TicketEventsPayload.decode(Data(page.utf8))!)
         let runNow = RunNow(currentStep: .init(id: "walk", title: nil, startedAt: "2026-10-07T12:20:00Z"), lines: [TranscriptLine(kind: .say, text: "Walking")])
         let run = RunGroupModel.groups(history, runNow: runNow, reference: reference)[0]
-        XCTAssertEqual(run.title, "QA run 1")
+        XCTAssertEqual(run.title, "QA #1")
         XCTAssertEqual(run.durationSeconds, 1_620)
         XCTAssertNil(run.model)
         XCTAssertEqual(run.steps.map(\.title), ["walk"])
@@ -243,7 +243,7 @@ final class RunStepsTests: XCTestCase {
         )
         XCTAssertNil(live.outcome)
         XCTAssertEqual(passed.outcome, "Pushed and handed off")
-        XCTAssertEqual(passed.title, "Agent run")
+        XCTAssertEqual(passed.title, "Agent")
         XCTAssertEqual(passed.state, .passed)
         XCTAssertEqual(passed.durationSeconds, 180)
         XCTAssertEqual(passed.model, "M")
@@ -581,7 +581,7 @@ final class RunStepsTests: XCTestCase {
     @MainActor
     func testAFinishedRunWithNoStepsKeepsItsConversationFromItsSavedTranscript() async throws {
         let runs = try reviewRuns()
-        XCTAssertEqual(runs.map(\.title), ["Implementation run 1", "Code Review run 1", "Rework run 1", "QA run 1", "Code Review run 2"])
+        XCTAssertEqual(runs.map(\.title), ["Code #1", "Code review #1", "Rework #1", "QA #1", "Code review #2"])
         let review = runs[1]
         XCTAssertTrue(review.steps.isEmpty)
         XCTAssertFalse(review.isLive)
@@ -605,7 +605,7 @@ final class RunStepsTests: XCTestCase {
     }
 
     func testARunWithNoStepsAndNothingSavedHasNoConversationAndNoSentence() {
-        let finished = RunGroupModel(id: "r", title: "QA run 1", state: .passed, word: "Passed")
+        let finished = RunGroupModel(id: "r", title: "QA #1", state: .passed, word: "Passed")
         XCTAssertNil(finished.savedConversation)
         XCTAssertFalse(finished.hasConversation)
         // The session reader draws nothing for it either: no step, no session.

@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.SetupStepsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Store}
   alias SymphonyElixir.RemoteRuns.{Control, HostRun, RunToken, SetupSteps}
 
   @repo_key "web"
@@ -121,6 +121,41 @@ defmodule SymphonyElixir.RemoteRuns.SetupStepsTest do
     assert SetupSteps.declined("hst_1", "run-gone", "Pull the run image", "boom") == :ok
     assert SetupSteps.declined("hst_1", "run-gone", nil, "boom") == :ok
     assert events("run-gone") == []
+  end
+
+  defp host!(attrs) do
+    host = Entity.new(Host, Map.merge(%{created_by: "person"}, attrs), DateTime.utc_now())
+    {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, host), []} end)
+    host.id
+  end
+
+  test "a host is named by its own name and its machine's" do
+    machine = host!(%{name: "tonypine-m2", kind: "machine"})
+    vm = host!(%{name: "symphony-host", kind: "host", machine_id: machine})
+    orphan = host!(%{name: "orphan-host", kind: "host", machine_id: "hst_gone"})
+
+    assert Infrastructure.host_name(vm) == "symphony-host (tonypine-m2)"
+    assert Infrastructure.host_name(orphan) == "orphan-host"
+    assert Infrastructure.host_name(machine) == "tonypine-m2"
+    assert Infrastructure.host_name(host!(%{kind: "host"})) == nil
+    assert Infrastructure.host_name("hst_unknown") == nil
+  end
+
+  test "a host report keeps each run's setup steps and hands them to the run's waiting task" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "steps-host", agent_version: "0.1.4"})
+    {:ok, _owner} = Registry.register(HostRun, "run-5", nil)
+
+    steps = [%{step: "Pull the run image", state: "running", started_at: "t1", bytes_done: 1, bytes_total: 2}]
+    report = %{status: "live", services: %{}, machine: %{}, capacity: %{host_kind: "linux", slots_total: 2, slots_used: 1}}
+
+    capture_log(fn ->
+      {:ok, stored} = Infrastructure.report_host(host.id, Map.put(report, :runs, [%{run_id: "run-5", starting: true, setup_steps: steps}, %{run_id: "run-6", starting: true}]))
+      assert [%{"run_id" => "run-5", "setup_steps" => [%{"step" => "Pull the run image", "bytes_done" => 1}]}, run_6] = stored.last_report["runs"]
+      refute Map.has_key?(run_6, "setup_steps")
+    end)
+
+    assert_received {HostRun, :setup, "run-5", {:setup_steps, [%{"step" => "Pull the run image"}]}}
   end
 
   test "the waiting task follows the run's setup and tells the orchestrator what changed" do

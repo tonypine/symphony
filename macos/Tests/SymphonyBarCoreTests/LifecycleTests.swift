@@ -105,7 +105,7 @@ final class LifecycleTests: XCTestCase {
             .init(from: "Code Review", to: "Rework"), .init(from: "Rework", to: "Code Review"), .init(from: "Code Review", to: "QA"),
             .init(from: "QA", to: "Rework"),
         ])
-        let waiting = Situation(kind: .you, cause: "Implementation run 3 asked how the paused line's times should read.")
+        let waiting = Situation(kind: .you, cause: "Code #3 asked how the paused line's times should read.")
         let model = LifecycleModel.build(lifecycle, path: path, situation: waiting)
         XCTAssertEqual(model.whereLine, "In Coding, the 3rd time: QA sent it back, and it waits on your answer")
         XCTAssertEqual(model.summary, "1 h 16 min of work in 6 runs")

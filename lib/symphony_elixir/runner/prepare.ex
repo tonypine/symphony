@@ -48,18 +48,21 @@ defmodule SymphonyElixir.Runner.Prepare do
 
     buffer = Keyword.get(options, :report_buffer, ReportBuffer)
 
-    with :ok <-
-           setup_step(buffer, "Clone the repository", true, fn ->
-             with :ok <- clone_or_fetch(git, spec["repo"], workspace), do: check_out(git, spec["repo"], get_in(spec, ["qa", "head"]), workspace)
-           end),
+    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone(git, spec, workspace) end),
          :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
-         :ok <-
-           setup_step(buffer, "Install dependencies", commands?(toolchain), fn ->
-             with :ok <- run_commands("install", toolchain, workspace, options), do: run_commands("prepare", toolchain, workspace, options)
-           end) do
+         :ok <- setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
       :ok
     end
+  end
+
+  defp clone(git, spec, workspace) do
+    repo = spec["repo"]
+    with :ok <- clone_or_fetch(git, repo, workspace), do: check_out(git, repo, get_in(spec, ["qa", "head"]), workspace)
+  end
+
+  defp install(toolchain, workspace, options) do
+    with :ok <- run_commands("install", toolchain, workspace, options), do: run_commands("prepare", toolchain, workspace, options)
   end
 
   # A part of preparing reported as a setup step of the run (`SymphonyElixir.RemoteRuns.SetupSteps`):
@@ -77,7 +80,8 @@ defmodule SymphonyElixir.Runner.Prepare do
         :ok
 
       {:error, _part, output} = failed ->
-        report_step(buffer, %{step: step, state: "failed", started_at: started_at, ended_at: now(), error: String.slice(output, -@error_max, @error_max)})
+        error = String.slice(output, -@error_max, @error_max)
+        report_step(buffer, %{step: step, state: "failed", started_at: started_at, ended_at: now(), error: error})
         failed
     end
   end

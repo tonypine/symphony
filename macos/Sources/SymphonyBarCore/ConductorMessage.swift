@@ -81,7 +81,7 @@ public struct ConductorMessage: Equatable, Identifiable {
     public var text: String
     /// The junction it spoke at; nil while it watched a run, or for a junction this app does not know.
     public var junction: ConductorJunction?
-    /// Its own run, "Conductor run 2": the mechanical detail the row keeps under its help.
+    /// Its own run, "Conductor #2": the mechanical detail the row keeps under its help.
     public var runTitle: String?
     /// What it says about the run it watched; nil at a junction.
     public var watch: ConductorWatch?

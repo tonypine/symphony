@@ -45,7 +45,7 @@
       "status": "ended",
       "summary": {
         "detail": "2 h 38 min",
-        "title": "Implementation run 1 ended: handoff"
+        "title": "Code #1 ended: handoff"
       },
       "verdict": null,
       "events": [
@@ -76,7 +76,7 @@
           "seq": 2,
           "summary": {
             "detail": "at aaa0000",
-            "title": "Implementation run 1 started"
+            "title": "Code #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -110,7 +110,7 @@
           "seq": 3,
           "summary": {
             "detail": null,
-            "title": "Implementation run 1 ended: handoff"
+            "title": "Code #1 ended: handoff"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -133,7 +133,7 @@
       "status": "ended",
       "summary": {
         "detail": "2 min",
-        "title": "Code Review run 1 ended: handoff"
+        "title": "Code review #1 ended: handoff"
       },
       "verdict": {
         "kind": "code_review",
@@ -169,7 +169,7 @@
           "seq": 4,
           "summary": {
             "detail": "at aaa1111",
-            "title": "Code Review run 1 started"
+            "title": "Code review #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -219,7 +219,7 @@
               "available": true,
               "id": "7c1e5a9b3d2f4e6a8c0b1d3f5e7a9c2b4d6f8e0a1c3e5b7d9f2a4c6e8b0d1f3a",
               "kind": "transcript",
-              "label": "Code Review run 1 session",
+              "label": "Code review #1 session",
               "mime": "application/x-ndjson",
               "url": "/api/v1/artifacts/7c1e5a9b3d2f4e6a8c0b1d3f5e7a9c2b4d6f8e0a1c3e5b7d9f2a4c6e8b0d1f3a"
             }
@@ -248,7 +248,7 @@
           "seq": 6,
           "summary": {
             "detail": null,
-            "title": "Code Review run 1 ended: handoff"
+            "title": "Code review #1 ended: handoff"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -271,7 +271,7 @@
       "status": "ended",
       "summary": {
         "detail": "30 min",
-        "title": "Rework run 1 ended: handoff"
+        "title": "Rework #1 ended: handoff"
       },
       "verdict": null,
       "events": [
@@ -302,7 +302,7 @@
           "seq": 7,
           "summary": {
             "detail": "at aaa1111",
-            "title": "Rework run 1 started"
+            "title": "Rework #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -336,7 +336,7 @@
           "seq": 8,
           "summary": {
             "detail": null,
-            "title": "Rework run 1 ended: handoff"
+            "title": "Rework #1 ended: handoff"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -359,7 +359,7 @@
       "status": "ended",
       "summary": {
         "detail": "20 min",
-        "title": "QA run 1 ended: ended normally"
+        "title": "QA #1 ended: ended normally"
       },
       "verdict": {
         "kind": "qa",
@@ -395,7 +395,7 @@
           "seq": 9,
           "summary": {
             "detail": "at bbb2222",
-            "title": "QA run 1 started"
+            "title": "QA #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -460,7 +460,7 @@
           "seq": 11,
           "summary": {
             "detail": null,
-            "title": "QA run 1 ended: ended normally"
+            "title": "QA #1 ended: ended normally"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -483,7 +483,7 @@
       "status": "running",
       "summary": {
         "detail": null,
-        "title": "Code Review run 2 started"
+        "title": "Code review #2 started"
       },
       "verdict": null,
       "events": [
@@ -514,7 +514,7 @@
           "seq": 12,
           "summary": {
             "detail": "at ccc3333",
-            "title": "Code Review run 2 started"
+            "title": "Code review #2 started"
           },
           "supersedes": null,
           "type": "run.started"

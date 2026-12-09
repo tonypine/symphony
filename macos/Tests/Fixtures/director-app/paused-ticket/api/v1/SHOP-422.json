@@ -5,7 +5,7 @@
   "open_questions": [
     {
       "asked_at": "2026-10-18T09:50:00Z",
-      "asked_by": "QA run 1",
+      "asked_by": "QA #1",
       "confirm": null,
       "id": "q-422",
       "title": "Ship the gift card copy as written?"
@@ -45,7 +45,7 @@
         "set_at": "2026-10-18T09:50:00Z",
         "set_by": {
           "kind": "run",
-          "name": "QA run 1"
+          "name": "QA #1"
         },
         "text": "Waiting for your answer",
         "waits_on": {

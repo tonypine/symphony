@@ -79,6 +79,31 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       refute_receive {:codex_worker_update, _issue, _update}, 50
     end
 
+    test "follows the run's setup and tells the orchestrator the step it is on until the runner prepared the workspace" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-setup")) end)
+      assert_receive {:host_dispatched, "run-host-setup", _ticket, _kind, _opts}
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-setup", host_name: nil}}
+
+      pull = %{"step" => "Pull the run image", "state" => "running", "started_at" => "t1", "bytes_done" => 5, "bytes_total" => 10}
+      :ok = HostRun.notify_setup_steps("run-host-setup", [pull])
+      assert_receive {:host_run_setup, "issue-host", "run-host-setup", %{phase: "setting_up", step: "Pull the run image", bytes_done: 5}}
+
+      # The same steps again tell nothing.
+      :ok = HostRun.notify_setup_steps("run-host-setup", [pull])
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 50
+
+      :ok = HostRun.notify_setup("run-host-setup", "run.prepared", %{})
+      assert_receive {:host_run_setup, "issue-host", "run-host-setup", %{phase: "running"}}
+      :ok = HostRun.notify_runner_heard("run-host-setup")
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 50
+
+      assert [%{payload: %{step: "Pull the run image", state: "running"}}] = RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+
+      :ok = HostRun.notify_end("run-host-setup", :decided)
+      assert Task.await(task) == :ok
+    end
+
     test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
       ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)

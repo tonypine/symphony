@@ -23,7 +23,7 @@ final class RunHeaderSettleTests: XCTestCase {
     private func read(minutes: Int, lines: Int) -> RunGroupModel {
         let said = (0..<lines).map { TranscriptLine(kind: .say, text: "Line \($0)", at: "2026-11-11T12:00:0\($0 % 10)Z") }
         return RunGroupModel(
-            id: "run-4", title: "Implementation run 4", state: .running, word: "Running",
+            id: "run-4", title: "Code #4", state: .running, word: "Running",
             durationSeconds: minutes * 60, tokens: 12_400 * minutes, model: "claude-opus-5-5 · high",
             steps: [
                 RunStep(id: "code", stepID: "code", title: "Write the code", state: .done, durationSeconds: 300),

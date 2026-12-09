@@ -595,13 +595,13 @@
             "rule": null,
             "situation": {
               "and_more": 0,
-              "cause": "Implementation run 2 is writing the code.",
+              "cause": "Code #2 is writing the code.",
               "kind": "working",
               "next": "Checks run when it ends the step.",
               "retry": null,
               "run": {
                 "kind": "implementation",
-                "label": "Implementation run 2",
+                "label": "Code #2",
                 "number": 2
               },
               "since": "2026-10-07T13:58:00Z",
@@ -628,13 +628,13 @@
             "rule": null,
             "situation": {
               "and_more": 0,
-              "cause": "Implementation run 1 is writing the code.",
+              "cause": "Code #1 is writing the code.",
               "kind": "working",
               "next": "Checks run when it ends the step.",
               "retry": null,
               "run": {
                 "kind": "implementation",
-                "label": "Implementation run 1",
+                "label": "Code #1",
                 "number": 1
               },
               "since": "2026-10-07T14:06:00Z",

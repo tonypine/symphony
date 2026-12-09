@@ -31,6 +31,20 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @type t :: %{title: String.t(), detail: String.t() | nil}
 
   @kind_names %{"qa" => "QA", "ci_fix" => "CI Fix", "pre_push_review" => "Pre-push Review"}
+  # A run kind's short name, as every place a run is titled says it (`Code #2`).
+  @run_kind_names %{
+    "implementation" => "Code",
+    "rework" => "Rework",
+    "code_review" => "Code review",
+    "qa" => "QA",
+    "ci_fix" => "CI fix",
+    "review_feedback" => "Feedback",
+    "landing" => "Landing",
+    "epic_review" => "Epic review",
+    "conductor" => "Conductor",
+    "plan_revision" => "Plan",
+    "pre_push_review" => "Pre-push review"
+  }
   # The step modes whose title is Symphony's words (the step list's), so a title may say it.
   @symphony_steps ["machine", "orchestrated"]
   @step_types ["step.started", "step.completed"]
@@ -84,8 +98,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @doc """
   The line of a run's group in the timeline, from the run's `run.started`, `run.ended` and step
   events in the order they were written: once the run ended, its `run.ended`'s summary; while it
-  runs, the step it is on ("Implementation run 2 running: Build"), or the Question its newest step
-  paused on ("Implementation run 2 paused on your answer"); between steps, its `run.started`'s. Nil
+  runs, the step it is on ("Code #2 running: Build"), or the Question its newest step
+  paused on ("Code #2 paused on your answer"); between steps, its `run.started`'s. Nil
   for a run with neither a start nor an end.
   """
   @spec run_group([Event.t()]) :: t() | nil
@@ -671,12 +685,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @spec model_name(map()) :: String.t() | nil
   def model_name(payload) when is_map(payload), do: ModelNames.display_name(text(payload, :model))
 
-  @doc "A run as a person reads it, from its event's payload: `Implementation run 2`, `Run` with no kind."
+  @doc "A run as a person reads it, from its event's payload: `Code #2`, `Run` with no kind."
   @spec run_name(map()) :: String.t()
   def run_name(payload) do
-    name = kind_name(text(payload, :run_kind))
-    run = if name, do: "#{name} run", else: "Run"
-    run <> suffix(" ", count(payload, :run_number))
+    name = run_kind_name(text(payload, :run_kind))
+    name <> suffix(" #", count(payload, :run_number))
+  end
+
+  defp run_kind_name(nil), do: "Run"
+
+  defp run_kind_name(kind) do
+    Map.get_lazy(@run_kind_names, kind, fn -> kind |> String.replace("_", " ") |> String.capitalize() end)
   end
 
   defp record_phase(payload), do: text(payload, :record_phase) || "its phase"

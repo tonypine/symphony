@@ -138,7 +138,7 @@ defmodule SymphonyElixirWeb.MarksReadTest do
     assert %{unread_messages: 0} = read()
 
     for message <- Enum.filter(feed(), &(&1["type"] == "message.sent")) do
-      assert %{"run_id" => "run-2", "run" => "Implementation run 2", "at" => at} = message["read"]
+      assert %{"run_id" => "run-2", "run" => "Code #2", "at" => at} = message["read"]
       assert {:ok, _at, 0} = DateTime.from_iso8601(at)
     end
 

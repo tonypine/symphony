@@ -352,7 +352,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     end
 
     test "a question is the machine's: asked, answered or withdrawn, each naming the question" do
-      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Implementation run 1"}}
+      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Code #1"}}
       tony = %{kind: :person, name: "Tony"}
       answered = %{question_id: "q-1", answer: "2", option: "Wait", option_number: 2, scope: :ticket, by: tony}
       withdrawn = %{question_id: "q-1", reason: "The ticket was cancelled", title: "Ship it"}

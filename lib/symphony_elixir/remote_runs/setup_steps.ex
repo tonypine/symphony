@@ -59,7 +59,11 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
   """
   @spec read([map()] | term()) :: [step()] | nil
   def read(steps) when is_list(steps) do
-    for %{} = step <- steps, name = field(step, :step), state = field(step, :state), started_at = field(step, :started_at), filled?(name) and state in @states and filled?(started_at) do
+    for %{} = step <- steps,
+        name = field(step, :step),
+        state = field(step, :state),
+        started_at = field(step, :started_at),
+        filled?(name) and state in @states and filled?(started_at) do
       %{"step" => String.slice(name, 0, @step_max), "state" => state, "started_at" => started_at}
       |> put_text("ended_at", field(step, :ended_at))
       |> put_text("error", step |> field(:error) |> bound(@error_max))
@@ -145,16 +149,10 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
 
   # When the step began, as its last `running` event of the run says; nil when none was recorded.
   defp started_at(%{issue_id: issue_id}, run_id, step) do
-    case RunStore.list_ticket_events(issue_id, types: ["run.setup_step"], run_id: run_id) do
-      events when is_list(events) ->
-        events
-        |> Enum.filter(&(field(&1.payload, :step) == step and field(&1.payload, :state) == "running"))
-        |> List.last()
-        |> then(&(&1 && field(&1.payload, :started_at)))
+    # A store that can't be read gives no events, so no start.
+    events = issue_id |> RunStore.list_ticket_events(types: ["run.setup_step"], run_id: run_id) |> List.wrap()
 
-      _unreadable ->
-        nil
-    end
+    List.last(for %{payload: payload} <- events, field(payload, :step) == step and field(payload, :state) == "running", do: field(payload, :started_at))
   end
 
   # A step whose state the setup does not hold yet is recorded; one it holds is nothing new.
