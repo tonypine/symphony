@@ -425,6 +425,7 @@ final class InfrastructurePageTests: XCTestCase {
         guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
         XCTAssertNil(enrolment.pairing)
         XCTAssertNil(enrolment.pairingRefusal, "an older Symphony's missing route is no refusal")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.noJoinAddress, "No address")
         XCTAssertEqual(enrolment.token, "sec_1.x")
         XCTAssertNil(InfrastructurePairing.decode(Data("{}".utf8)))
         XCTAssertEqual(
