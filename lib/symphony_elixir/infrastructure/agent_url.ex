@@ -4,41 +4,145 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   carries (`SymphonyElixir.Infrastructure.enrolment_user_data/2`).
 
   Symphony runs on the person's Mac, so a host reaches it over the tailnet: Tailscale Serve
-  publishes the `/agent` path to the tailnet only, never to the internet. The address is Serve's:
-  `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that knows better passes the address itself
-  (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s `agent_url`); tests set it under
-  `:host_agent` `url` in the app's environment, or the Tailscale CLI it asks under `tailscale_cli`.
+  publishes the paths hosts use to the tailnet only, never to the internet. The address is Serve's:
+  `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that
+  knows better passes the address itself (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s
+  `agent_url`); tests set it under `:host_agent` `url` in the app's environment, or the Tailscale
+  CLI it asks under `tailscale_cli`.
+
+  At start (a task after the HTTP server, `child_spec/1`), `publish/2` has Serve publish every path
+  a host or a machine uses on that address (`served_paths/0`): the agent channel with the agent's
+  and the runners' downloads (`/agent`), the onboarding page (`/join`) and the Run API with its git
+  endpoint (`/run-api`), each to the same path on the HTTP server's loopback port. A path Serve
+  already publishes there is left as it is, and nothing else Serve publishes is touched. A
+  configured address is the caller's to publish: Tailscale is not asked then.
   """
+
+  require Logger
+
+  alias SymphonyElixir.HttpServer
 
   @typedoc "Runs a command with its arguments: `{output, exit status}`, as `System.cmd/3`."
   @type runner :: (String.t(), [String.t()] -> {String.t(), non_neg_integer()})
 
+  @typedoc "How a publish ended: the agent channel's address, why it was skipped, or why it failed."
+  @type outcome :: {:ok, String.t()} | {:skipped, String.t()} | {:error, term()}
+
   @app_cli "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  @served_paths ["/agent", "/join", "/run-api"]
+
+  @doc "The paths of the address Tailscale Serve publishes to the tailnet for hosts and machines."
+  @spec served_paths() :: [String.t()]
+  def served_paths, do: @served_paths
 
   @doc "The agent channel's address, or nil when no address is configured and Tailscale names none."
   @spec resolve(runner()) :: String.t() | nil
   def resolve(runner \\ &run/2) do
-    config = Application.get_env(:symphony_elixir, :host_agent, [])
+    config = config()
 
     case config[:url] do
       url when is_binary(url) and url != "" -> url
-      _none -> tailscale_url(config[:tailscale_cli], runner)
+      _none -> tailscale_url(cli(config), runner)
     end
   end
 
-  defp tailscale_url(configured, runner) do
-    found = if configured, do: existing(configured), else: System.find_executable("tailscale") || existing(@app_cli)
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) do
+    %{
+      id: __MODULE__,
+      start: {Task, :start_link, [fn -> log(publish(Keyword.get_lazy(opts, :port, &HttpServer.bound_port/0))) end]},
+      restart: :temporary
+    }
+  end
 
-    with cli when is_binary(cli) <- found,
-         {output, 0} <- runner.(cli, ["status", "--json"]),
-         {:ok, %{"Self" => %{"DNSName" => dns}}} when is_binary(dns) and dns != "" <- Jason.decode(output) do
-      "https://" <> String.trim_trailing(dns, ".") <> "/agent"
-    else
-      _none -> nil
+  @doc """
+  Has Tailscale Serve publish `served_paths/0` on the tailnet address to `port` on the loopback, as
+  the moduledoc says, then reads them back; answers the agent channel's address.
+  """
+  @spec publish(non_neg_integer() | nil, runner()) :: outcome()
+  def publish(port, runner \\ &run/2) do
+    config = config()
+
+    cond do
+      is_binary(config[:url]) and config[:url] != "" -> {:skipped, "the agent channel's address is configured: #{config[:url]}"}
+      not (is_integer(port) and port > 0) -> {:skipped, "the HTTP server listens on no port"}
+      true -> publish_on_tailnet(cli(config), port, runner)
     end
+  end
+
+  defp publish_on_tailnet(nil, _port, _runner), do: {:error, :no_tailscale_cli}
+
+  defp publish_on_tailnet(cli, port, runner) do
+    with {:ok, dns} <- tailnet_name(cli, runner),
+         {:ok, handlers} <- handlers(cli, dns, runner),
+         :ok <- serve_missing(cli, port, handlers, runner),
+         {:ok, handlers} <- handlers(cli, dns, runner) do
+      case missing(handlers, port) do
+        [] -> {:ok, "https://" <> dns <> "/agent"}
+        paths -> {:error, {:not_published, paths}}
+      end
+    end
+  end
+
+  defp serve_missing(cli, port, handlers, runner) do
+    Enum.reduce_while(missing(handlers, port), :ok, fn path, :ok ->
+      case runner.(cli, ["serve", "--bg", "--set-path", path, target(port, path)]) do
+        {_output, 0} -> {:cont, :ok}
+        {output, status} -> {:halt, {:error, {:serve_failed, path, status, String.trim(output)}}}
+      end
+    end)
+  end
+
+  defp missing(handlers, port), do: Enum.reject(@served_paths, &(handlers[&1] == %{"Proxy" => target(port, &1)}))
+
+  defp target(port, path), do: "http://127.0.0.1:#{port}#{path}"
+
+  # The handlers Serve has on the address's HTTPS port (443), by path.
+  defp handlers(cli, dns, runner) do
+    with {output, 0} <- runner.(cli, ["serve", "status", "--json"]),
+         {:ok, status} when is_map(status) <- Jason.decode(output) do
+      {:ok, get_in(status, ["Web", dns <> ":443", "Handlers"]) || %{}}
+    else
+      {output, status} when is_integer(status) -> {:error, {:serve_status_failed, status, String.trim(output)}}
+      _not_json -> {:error, :serve_status_unreadable}
+    end
+  end
+
+  defp tailscale_url(cli, runner) do
+    case tailnet_name(cli, runner) do
+      {:ok, dns} -> "https://" <> dns <> "/agent"
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp tailnet_name(nil, _runner), do: {:error, :no_tailscale_cli}
+
+  defp tailnet_name(cli, runner) do
+    with {output, 0} <- runner.(cli, ["status", "--json"]),
+         {:ok, %{"Self" => %{"DNSName" => dns}}} when is_binary(dns) and dns != "" <- Jason.decode(output) do
+      {:ok, String.trim_trailing(dns, ".")}
+    else
+      _none -> {:error, :no_tailnet_name}
+    end
+  end
+
+  defp config, do: Application.get_env(:symphony_elixir, :host_agent, [])
+
+  defp cli(config) do
+    if config[:tailscale_cli], do: existing(config[:tailscale_cli]), else: System.find_executable("tailscale") || existing(@app_cli)
   end
 
   defp existing(path), do: if(File.exists?(path), do: path)
 
   defp run(cli, args), do: System.cmd(cli, args, stderr_to_stdout: true)
+
+  defp log({:ok, url}), do: Logger.info("agent_url.published url=#{url} paths=#{Enum.join(@served_paths, ",")}")
+  defp log({:skipped, why}), do: Logger.info("agent_url.publish_skipped reason=#{inspect(why)}")
+
+  defp log({:error, reason}) do
+    Logger.error(
+      "agent_url.publish_failed reason=#{inspect(reason)}: hosts can't reach Symphony at its tailnet address " <>
+        "until Tailscale Serve publishes #{Enum.join(@served_paths, ", ")}"
+    )
+  end
 end

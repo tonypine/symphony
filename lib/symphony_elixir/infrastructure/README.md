@@ -78,7 +78,8 @@ still uses an account) is the message.
 routes, apart from the control API because the caller is a machine. Every route but the enrolment and the
 binary needs `Authorization: Bearer <agent credential>` (`plugs/agent_credential.ex`: one `401` for a missing,
 malformed or unknown credential). Phoenix logs none of their parameters (`log: false`). On the Mac, Tailscale
-Serve publishes `/agent` to the tailnet only, never to the internet. A refusal is `{"error": {"code",
+Serve publishes `/agent` to the tailnet only, never to the internet: Symphony has it publish `/agent`,
+`/join` and `/run-api` at every start (`agent_url.ex`, `AgentUrl.publish/2`). A refusal is `{"error": {"code",
 "message"}}`. The contract the Go agent and these routes share is a pair of fixtures,
 `test/support/fixtures/host_agent/manifest.json` and `report.json`: the server's tests render the one and
 accept the other, the agent's tests decode the one and emit the other.
@@ -172,8 +173,7 @@ Other pieces:
 A Windows PC joins as a **machine** from an onboarding page. It must be on the tailnet first: the person
 installs Tailscale on it and signs in to the same tailnet as Symphony's Mac, since `/join` and `/agent`
 are published to the tailnet only and nothing installs Tailscale on the PC. A person then opens Symphony's `/join` on it
-(`SymphonyElixirWeb.OnboardingController`, tailnet only: `tailscale serve --bg --set-path /join
-http://127.0.0.1:4000/join`) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
+(`SymphonyElixirWeb.OnboardingController`, tailnet only: Symphony publishes `/join` with Tailscale Serve at start) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
 built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
 4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer is a native Win32 window
 (`host_agent/internal/installui`, its window in `installui/gui`; a GUI-subsystem program, so no console ever
