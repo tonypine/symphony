@@ -2,6 +2,10 @@
 // as a systemd service with the channel's address and an enrolment token in /etc/symphony-agent/;
 // on a macOS host it is a launchd daemon, and runs no environments.
 //
+// On a Mac that runs Symphony it is the Mac's own machine (`-machine`): Symphony enrols it itself,
+// with no pairing, writes its identity and address under its state folder and runs it as a launchd
+// job of the person's session; it owns the Mac's host VM in tart (agent.RunMachine with tart.VM).
+//
 // On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
 // person downloads the installer from Symphony's /join page), with Symphony's address in
 // C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types in the
@@ -34,6 +38,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/service"
 	"github.com/tonypine/symphony/host_agent/internal/setup"
 	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/tart"
 	"github.com/tonypine/symphony/host_agent/internal/tray"
 )
 
@@ -57,8 +62,10 @@ func main() {
 	stateDir := flag.String("state-dir", choose(windows, windowsData(`agent\state`), "/var/lib/symphony-agent"), "where the agent keeps its identity and projects")
 	interval := flag.Duration("interval", 30*time.Second, "time between passes")
 	maxSlots := flag.Int("max-slots", 4, "the most tickets' sandboxes the host takes at once")
-	asMachine := flag.Bool("machine", windows, "run as a machine that owns a Hyper-V host VM (Windows)")
-	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start)")
+	asMachine := flag.Bool("machine", windows, "run as a machine that owns a host VM: in Hyper-V on Windows, in tart on a Mac")
+	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: on Windows its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start); on a Mac its owner file and tart's log")
+	tartPath := flag.String("tart", "/opt/homebrew/bin/tart", "the tart a Mac's machine runs its host VM with")
+	vmImage := flag.String("vm-image", tart.Image, "the macOS image a Mac's host VM is cloned from")
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -70,7 +77,9 @@ func main() {
 
 	err := service.Run(func(ctx context.Context) error {
 		if *asMachine {
-			return runMachine(ctx, *configDir, *stateDir, *vmDir, *logPath, *interval)
+			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board) agent.VM {
+				return machineVM(*vmDir, *tartPath, *vmImage, board)
+			})
 		}
 		logger := log.New(os.Stderr, "", 0)
 		executable, digest, onTrial := ownProgram(logger)
@@ -102,9 +111,25 @@ func main() {
 	}
 }
 
-// runMachine is a machine's agent: it owns the host VM in Hyper-V, logs to logPath and to its status
-// board, and serves the status and setup pages on the loopback only.
-func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string, interval time.Duration) error {
+// machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The
+// steps of making it, and the image's bytes as they download, are on the board: the installer's
+// window shows them.
+func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
+	if runtime.GOOS == "darwin" {
+		vm := tart.New(vmDir, tartPath)
+		vm.Image = image
+		vm.Stage = board.AtVMStage
+		return vm
+	}
+	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
+	vm.Stage = board.AtVMStage
+	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
+	return vm
+}
+
+// runMachine is a machine's agent: it owns the host VM makeVM makes, logs to logPath and to its
+// status board, and serves the status and setup pages on the loopback only.
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board) agent.VM) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
 	if logPath != "" {
@@ -117,11 +142,6 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 	}
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
 	executable, digest, onTrial := ownProgram(logger)
-	// The steps of making the host VM, and the image's bytes as they download, are on the board:
-	// the installer's window shows them.
-	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
-	vm.Stage = board.AtVMStage
-	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
 	a := &agent.Agent{
 		ConfigDir:  configDir,
 		StateDir:   stateDir,
@@ -130,7 +150,7 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		Hostname:   os.Hostname,
 		Machine:    machine.New(),
 		Kind:       "machine",
-		VM:         vm,
+		VM:         makeVM(board),
 		Board:      board,
 		Log:        logger,
 		Executable: executable,

@@ -1,0 +1,478 @@
+// Package tart is a Mac's host VM, driven through the tart CLI: the counterpart of package hyperv on
+// a Windows machine, behind the same methods (agent.VM), so the machine's agent decides the same for
+// both. It only translates each step into tart's:
+//
+//   - the image is a macOS image from an OCI registry (Image), pulled once (FetchImage) and cloned
+//     into the VM (Create);
+//   - tart's shared NAT network needs nothing made (EnsureNetwork), and the guest's address is the
+//     one the NAT gave it (`tart ip`);
+//   - a tart VM runs as long as its `tart run` does: a launchd job of the person's session runs it,
+//     kept alive and started at login (EnsureAutoStart), so a restart of the agent leaves the VM
+//     running;
+//   - there is no cloud-init in a macOS guest: Create runs Symphony's provisioning script as root in
+//     the guest, through the Tart Guest Agent (`tart exec`), on its standard input, so the
+//     enrolment token is never on a command line or on the Mac's disk (RemoveSeed has nothing to
+//     remove);
+//   - the owner (the enrolment the VM was made for) is kept in a file beside the job, as Hyper-V
+//     keeps it in the VM's notes.
+//
+// Every command goes through a Runner, so tests read the command lines a fake runner was given;
+// nothing here starts a VM on the machine that runs the tests.
+package tart
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+)
+
+// Image is the macOS image the host VM is cloned from: Cirrus Labs' macOS with Xcode, which carries
+// Homebrew, the Tart Guest Agent and an administrator with passwordless sudo.
+const Image = "ghcr.io/cirruslabs/macos-tahoe-xcode:latest"
+
+// Label is the launchd job that runs the VM in the person's session.
+const Label = "com.tonypine.symphony.host-vm"
+
+// Runner runs one program with its arguments and, when stdin is not empty, that on its standard
+// input; it answers the program's output.
+type Runner interface {
+	Run(ctx context.Context, stdin, program string, args ...string) (string, error)
+}
+
+// Exec runs programs on this Mac.
+type Exec struct{}
+
+// Run runs program and answers its output; one that fails answers its output's last lines.
+func (Exec) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, program, args...)
+	if stdin != "" {
+		command.Stdin = strings.NewReader(stdin)
+	}
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return string(output), fmt.Errorf("%s %s: %w: %s", filepath.Base(program), strings.Join(firstArguments(args), " "), err, tail(string(output), 2000))
+	}
+	return string(output), nil
+}
+
+// firstArguments are the arguments an error names: the subcommand and the VM, never what follows.
+func firstArguments(args []string) []string {
+	if len(args) > 2 {
+		return args[:2]
+	}
+	return args
+}
+
+func tail(text string, size int) string {
+	text = strings.TrimSpace(text)
+	if len(text) > size {
+		return text[len(text)-size:]
+	}
+	return text
+}
+
+// VM is the Mac's host VM.
+type VM struct {
+	Name string
+	// Dir holds the VM's owner file.
+	Dir   string
+	Image string
+	// Tart, Launchctl and Ping are the programs run.
+	Tart      string
+	Launchctl string
+	Ping      string
+	// LaunchAgents is the folder of the person's launchd jobs, and UID the person's user id: the job
+	// runs in their session (gui/<uid>), as tart's VMs are the person's.
+	LaunchAgents string
+	UID          int
+	Run          Runner
+	// GuestWait is how long Create waits for the guest's agent to answer after the VM starts.
+	GuestWait time.Duration
+	// Sleep waits between tries (time.Sleep).
+	Sleep func(time.Duration)
+	// Stage, when set, hears the step of making the VM the driver is at.
+	Stage func(stage string, done, total int64)
+}
+
+// New is the host VM `symphony-host`, cloned from Image, run by tart at tartPath, its owner kept
+// under dir and its launchd job under the person's ~/Library/LaunchAgents.
+func New(dir, tartPath string) *VM {
+	home, _ := os.UserHomeDir()
+	return &VM{
+		Name:         "symphony-host",
+		Dir:          dir,
+		Image:        Image,
+		Tart:         tartPath,
+		Launchctl:    "/bin/launchctl",
+		Ping:         "/sbin/ping",
+		LaunchAgents: filepath.Join(home, "Library", "LaunchAgents"),
+		UID:          os.Getuid(),
+		Run:          Exec{},
+		GuestWait:    10 * time.Minute,
+		Sleep:        time.Sleep,
+	}
+}
+
+// GuestPlatform is the platform the VM runs: macOS.
+func (v *VM) GuestPlatform() string { return hostvm.PlatformMacOS }
+
+// LockDown makes Dir readable by the person only.
+func (v *VM) LockDown(context.Context) error {
+	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+		return fmt.Errorf("the host VM's folder: %w", err)
+	}
+	if err := os.Chmod(v.Dir, 0o700); err != nil {
+		return fmt.Errorf("locking down the host VM's folder: %w", err)
+	}
+	return nil
+}
+
+// EnsureNetwork has nothing to make: tart's VMs share the Mac's network through its NAT.
+func (v *VM) EnsureNetwork(context.Context) error { return nil }
+
+// EnsureAutoStart writes the launchd job that runs the VM (`tart run --no-graphics`, kept alive,
+// started at login) and loads it when it is not: the VM then runs.
+func (v *VM) EnsureAutoStart(ctx context.Context) error {
+	if err := v.writeJob(); err != nil {
+		return fmt.Errorf("the host VM's auto start: %w", err)
+	}
+	if v.jobLoaded(ctx) {
+		return nil
+	}
+	if err := v.startJob(ctx); err != nil {
+		return fmt.Errorf("the host VM's auto start: %w", err)
+	}
+	return nil
+}
+
+// FetchImage pulls the image once: an image tart holds already is kept.
+func (v *VM) FetchImage(ctx context.Context) error {
+	output, err := v.Run.Run(ctx, "", v.Tart, "list", "--source", "oci", "--format", "json")
+	if err != nil {
+		return fmt.Errorf("the host VM's image: %w", err)
+	}
+	var images []struct{ Name string }
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &images); err != nil {
+		return fmt.Errorf("the host VM's image: %q: %w", output, err)
+	}
+	for _, image := range images {
+		if image.Name == v.Image {
+			return nil
+		}
+	}
+	v.stage(hostvm.StageImage, 0, 0)
+	if _, err := v.Run.Run(ctx, "", v.Tart, "pull", v.Image); err != nil {
+		return fmt.Errorf("the host VM's image: %w", err)
+	}
+	return nil
+}
+
+// listed is a VM as `tart list` names it.
+type listed struct {
+	Name  string
+	State string
+}
+
+// described is a VM as `tart get` describes it: its cores, its memory in MB, its disk in GB.
+type described struct {
+	CPU    int
+	Memory int
+	Disk   int
+	State  string
+}
+
+// Inspect is the VM's state as tart says it (running, stopped and suspended read as Hyper-V's
+// Running, Off and Saved), its cores, memory and disk, its owner, and when it runs the address the
+// NAT gave it and whether the guest answers a ping there.
+func (v *VM) Inspect(ctx context.Context) (hostvm.State, error) {
+	exists, err := v.exists(ctx)
+	if err != nil || !exists {
+		return hostvm.State{}, err
+	}
+	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
+	if err != nil {
+		return hostvm.State{}, fmt.Errorf("the host VM's state: %w", err)
+	}
+	var found described
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
+		return hostvm.State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
+	}
+	state := hostvm.State{
+		Exists: true, State: stateWord(found.State),
+		CPUCores: found.CPU, MemoryGB: found.Memory / 1024, DiskGB: found.Disk,
+		Owner: v.readOwner(),
+	}
+	if state.State == "Running" {
+		state.Address = v.address(ctx)
+		if state.Address != "" {
+			_, err := v.Run.Run(ctx, "", v.Ping, "-c", "1", "-t", "2", state.Address)
+			state.GuestReachable = err == nil
+		}
+	}
+	return state, nil
+}
+
+// stateWord is tart's state in the words a Windows machine's VM reports.
+func stateWord(state string) string {
+	switch state {
+	case "running":
+		return "Running"
+	case "stopped":
+		return "Off"
+	case "suspended":
+		return "Saved"
+	}
+	return state
+}
+
+func (v *VM) exists(ctx context.Context) (bool, error) {
+	output, err := v.Run.Run(ctx, "", v.Tart, "list", "--source", "local", "--format", "json")
+	if err != nil {
+		return false, fmt.Errorf("the host VM's state: %w", err)
+	}
+	var vms []listed
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &vms); err != nil {
+		return false, fmt.Errorf("the host VM's state: %q: %w", output, err)
+	}
+	for _, vm := range vms {
+		if vm.Name == v.Name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// address is the guest's address from the NAT's leases; empty when it has none yet.
+func (v *VM) address(ctx context.Context) string {
+	output, err := v.Run.Run(ctx, "", v.Tart, "ip", v.Name, "--wait", "1")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(output)
+}
+
+// Create clones the image into the VM for owner, gives it settings (its disk only grows from the
+// image's), keeps owner beside it, starts it through its launchd job, waits for the guest's agent
+// and runs userData (Symphony's provisioning script) in it as root.
+func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
+	v.stage(hostvm.StageCreate, 0, 0)
+	// A job left loaded would start the VM before it has its settings.
+	v.stopVM(ctx)
+	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", v.Image, v.Name); err != nil {
+		return fmt.Errorf("creating the host VM: %w", err)
+	}
+	if err := v.set(ctx, settings); err != nil {
+		return fmt.Errorf("creating the host VM: %w", err)
+	}
+	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
+		return fmt.Errorf("creating the host VM: %w", err)
+	}
+	if err := v.EnsureAutoStart(ctx); err != nil {
+		return err
+	}
+	if err := v.awaitGuest(ctx); err != nil {
+		return err
+	}
+	if _, err := v.Run.Run(ctx, userData, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s"); err != nil {
+		return fmt.Errorf("provisioning the host VM: %w", err)
+	}
+	return nil
+}
+
+// set gives the VM settings: its cores and memory, and its disk when that grows it (tart only grows
+// a disk).
+func (v *VM) set(ctx context.Context, settings hostvm.Settings) error {
+	current, err := v.disk(ctx)
+	if err != nil {
+		return err
+	}
+	args := []string{"set", v.Name, "--cpu", strconv.Itoa(settings.CPUCores), "--memory", strconv.Itoa(settings.MemoryGB * 1024)}
+	if settings.DiskGB > current {
+		args = append(args, "--disk-size", strconv.Itoa(settings.DiskGB))
+	}
+	_, err = v.Run.Run(ctx, "", v.Tart, args...)
+	return err
+}
+
+// disk is the size of the VM's disk, in GB.
+func (v *VM) disk(ctx context.Context) (int, error) {
+	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
+	if err != nil {
+		return 0, fmt.Errorf("the host VM's disk: %w", err)
+	}
+	var found described
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
+		return 0, fmt.Errorf("the host VM's disk: %q: %w", output, err)
+	}
+	return found.Disk, nil
+}
+
+// awaitGuest waits until the guest's agent runs a command, at most GuestWait.
+func (v *VM) awaitGuest(ctx context.Context) error {
+	deadline := time.Now().Add(v.GuestWait)
+	for {
+		_, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/usr/bin/true")
+		if err == nil {
+			return nil
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("the host VM's guest never answered: %w", err)
+		}
+		v.Sleep(5 * time.Second)
+	}
+}
+
+func (v *VM) stage(name string, done, total int64) {
+	if v.Stage != nil {
+		v.Stage(name, done, total)
+	}
+}
+
+// Restart stops the VM's job (and with it the VM) and starts it again: a silent guest may not shut
+// down by itself, and the VM holds nothing a hard stop loses.
+func (v *VM) Restart(ctx context.Context) error {
+	v.stopVM(ctx)
+	if err := v.writeJob(); err != nil {
+		return fmt.Errorf("restarting the host VM: %w", err)
+	}
+	if err := v.startJob(ctx); err != nil {
+		return fmt.Errorf("restarting the host VM: %w", err)
+	}
+	return nil
+}
+
+// Recreate removes the VM and its owner file and creates it again with userData and settings for
+// owner: the runs' work is pushed or in sandboxes Symphony recorded as lost. It replaces a VM made
+// for another enrolment as well.
+func (v *VM) Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
+	v.stopVM(ctx)
+	exists, err := v.exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if _, err := v.Run.Run(ctx, "", v.Tart, "delete", v.Name); err != nil {
+			return fmt.Errorf("removing the host VM: %w", err)
+		}
+	}
+	if err := os.Remove(v.ownerPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing the host VM: %w", err)
+	}
+	return v.Create(ctx, userData, settings, owner)
+}
+
+// Reconfigure gives the VM settings: it stops the VM, sets its cores and memory, grows its disk when
+// settings' is larger, and starts it again, whatever failed on the way. A disk smaller than the VM's
+// is refused before anything is touched (hostvm.ErrDiskShrink). Once the VM runs, a grown disk is
+// given to the guest's file system (its APFS container takes the free space), as cloud-init's
+// growpart does on a Linux VM; a guest that does not answer keeps it for the next time.
+func (v *VM) Reconfigure(ctx context.Context, settings hostvm.Settings) error {
+	size, err := v.disk(ctx)
+	if err != nil {
+		return err
+	}
+	if settings.DiskGB < size {
+		return fmt.Errorf("reconfiguring the host VM: %w (%d GB now)", hostvm.ErrDiskShrink, size)
+	}
+	v.stopVM(ctx)
+	setErr := v.set(ctx, settings)
+	startErr := v.startJob(ctx)
+	if setErr != nil {
+		return fmt.Errorf("reconfiguring the host VM: %w", setErr)
+	}
+	if startErr != nil {
+		return fmt.Errorf("reconfiguring the host VM: %w", startErr)
+	}
+	if settings.DiskGB > size && v.awaitGuest(ctx) == nil {
+		_, _ = v.Run.Run(ctx, growDisk, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
+	}
+	return nil
+}
+
+// growDisk gives the guest's APFS container the disk's free space (tart's FAQ).
+const growDisk = `yes | diskutil repairDisk disk0 >/dev/null 2>&1 || true
+diskutil apfs resizeContainer disk0s2 0
+`
+
+// RemoveSeed has nothing to remove: the provisioning script reached the guest on standard input.
+func (v *VM) RemoveSeed(context.Context) error { return nil }
+
+// stopVM unloads the VM's job, which stops its `tart run`, and stops the VM should it still run.
+// Either may have nothing to stop.
+func (v *VM) stopVM(ctx context.Context) {
+	_, _ = v.Run.Run(ctx, "", v.Launchctl, "bootout", v.domain()+"/"+Label)
+	_, _ = v.Run.Run(ctx, "", v.Tart, "stop", v.Name)
+}
+
+func (v *VM) startJob(ctx context.Context) error {
+	_, err := v.Run.Run(ctx, "", v.Launchctl, "bootstrap", v.domain(), v.jobPath())
+	return err
+}
+
+func (v *VM) jobLoaded(ctx context.Context) bool {
+	_, err := v.Run.Run(ctx, "", v.Launchctl, "print", v.domain()+"/"+Label)
+	return err == nil
+}
+
+// writeJob writes the VM's launchd job: `tart run --no-graphics <name>`, kept alive and started at
+// load, its output in Dir.
+func (v *VM) writeJob() error {
+	if err := os.MkdirAll(v.LaunchAgents, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(v.jobPath(), []byte(Job(v.Tart, v.Name, filepath.Join(v.Dir, "tart-run.log"))), 0o644)
+}
+
+// Job is the launchd job that runs the VM name with tart, its output going to log.
+func Job(tartPath, name, log string) string {
+	var arguments strings.Builder
+	for _, value := range []string{tartPath, "run", "--no-graphics", name} {
+		arguments.WriteString("\t\t<string>" + escape(value) + "</string>\n")
+	}
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>` + Label + `</string>
+	<key>ProgramArguments</key>
+	<array>
+` + arguments.String() + `	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>` + escape(log) + `</string>
+	<key>StandardErrorPath</key>
+	<string>` + escape(log) + `</string>
+</dict>
+</plist>
+`
+}
+
+// escape is text inside a plist's XML.
+func escape(text string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
+}
+
+func (v *VM) domain() string { return "gui/" + strconv.Itoa(v.UID) }
+
+func (v *VM) jobPath() string { return filepath.Join(v.LaunchAgents, Label+".plist") }
+
+func (v *VM) ownerPath() string { return filepath.Join(v.Dir, v.Name+".owner") }
+
+// readOwner is the enrolment the VM was made for; zero when the file names none.
+func (v *VM) readOwner() hostvm.Owner {
+	data, _ := os.ReadFile(v.ownerPath())
+	return hostvm.ParseOwner(string(data))
+}

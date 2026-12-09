@@ -160,7 +160,7 @@ func TestInspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, CPUCores: 4, MemoryGB: 8, DiskGB: 100, Owner: owner}) {
+	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: GuestAddress, CPUCores: 4, MemoryGB: 8, DiskGB: 100, Owner: owner}) {
 		t.Fatalf("state = %+v", state)
 	}
 	if state.Settings() != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
@@ -197,7 +197,7 @@ func TestInspect(t *testing.T) {
 // before owners were written) are no one's.
 func TestTheVMsNotesNameItsOwner(t *testing.T) {
 	for notes, want := range map[string]Owner{
-		owner.notes():              owner,
+		owner.Notes():              owner,
 		"":                         {},
 		"made by hand for a test":  {},
 		"symphony-machine=hst_old": {MachineID: "hst_old"},
@@ -582,5 +582,38 @@ func TestPowerShellRunsTheScriptFromItsStandardInput(t *testing.T) {
 	}
 	if tail(strings.Repeat("a", 3000), 10) != strings.Repeat("a", 10) {
 		t.Fatal("tail")
+	}
+}
+
+// FetchImage downloads the image once, before the VM's enrolment is asked for: a second fetch, and
+// the Create after it, keep the image on disk. The VM runs Linux.
+func TestFetchImageDownloadsOnce(t *testing.T) {
+	vm, _ := testVM(t, &fakeRunner{})
+	fetches := 0
+	fetch := vm.Fetch
+	vm.Fetch = func(ctx context.Context, image Image, path string) error { fetches++; return fetch(ctx, image, path) }
+	for i := 0; i < 2; i++ {
+		if err := vm.FetchImage(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+		t.Fatal(err)
+	}
+	if fetches != 1 {
+		t.Fatalf("fetched %d times", fetches)
+	}
+	if vm.GuestPlatform() != "linux" {
+		t.Fatalf("platform %q", vm.GuestPlatform())
+	}
+	vm.Fetch = func(context.Context, Image, string) error { return errors.New("offline") }
+	os.Remove(vm.imagePath())
+	if err := vm.FetchImage(context.Background()); err == nil || !strings.Contains(err.Error(), "the cloud image: offline") {
+		t.Fatalf("err = %v", err)
+	}
+	vm.Dir = filepath.Join(vm.Dir, "seed.vhdx", "x")
+	os.WriteFile(filepath.Join(filepath.Dir(vm.Dir)), nil, 0o600)
+	if err := vm.FetchImage(context.Background()); err == nil {
+		t.Fatal("a folder that cannot be made is an error")
 	}
 }

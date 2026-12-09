@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 )
 
 // The host VM's network: one fixed private /24 on the machine's own internal switch, NATed to the
@@ -50,84 +52,30 @@ type Runner interface {
 // Fetcher downloads image to path, checked against its SHA-256.
 type Fetcher func(ctx context.Context, image Image, path string) error
 
-// The steps of making the VM, as Create reports them to Stage.
+// The steps of making the VM, as Create reports them to Stage (hostvm's).
 const (
-	// StagePrepare: the VM is about to be made (its host enrolled with Symphony); its maker sets it.
-	StagePrepare = "preparing_vm"
-	// StageImage: the cloud image downloads (its bytes so far and in all).
-	StageImage = "downloading_image"
-	// StageCreate: the image is on disk; the VM's disks and the VM itself are made and started.
-	StageCreate = "creating_vm"
+	StagePrepare = hostvm.StagePrepare
+	StageImage   = hostvm.StageImage
+	StageCreate  = hostvm.StageCreate
 )
 
-// State is what Hyper-V says of the VM: whether it exists, its state (Running, Off, ...), its
-// heartbeat integration service (OkApplicationsUnknown, LostCommunication, ...) and whether the
-// guest answers on its static address.
-type State struct {
-	Exists         bool   `json:"exists"`
-	State          string `json:"state"`
-	Heartbeat      string `json:"heartbeat"`
-	GuestReachable bool   `json:"guest_reachable"`
-	// The VM's cores, its startup memory and its disk's size, in GB: what it has now, which Symphony
-	// compares with the settings it sent.
-	CPUCores int `json:"cpu_cores"`
-	MemoryGB int `json:"memory_gb"`
-	DiskGB   int `json:"disk_gb"`
-	// Owner is the enrolment the VM was made for, read from its notes: zero for a VM whose notes
-	// name none (one made before owners were written, or by hand).
-	Owner Owner `json:"-"`
-}
+// State is what Hyper-V says of the VM (hostvm.State): its heartbeat is the integration service's
+// (OkApplicationsUnknown, LostCommunication, ...), its address GuestAddress, and its Owner read
+// from its notes.
+type State = hostvm.State
 
-// Owner is the enrolment a VM was made for: the machine's host (its agent's identity, new at every
-// pairing) and the host VM's own host. Create writes it into the VM's notes, so an agent tells a VM
-// made for its own enrolment from one left by an earlier one (another pairing, another Symphony).
-type Owner struct {
-	MachineID string
-	HostID    string
-}
+// Owner is the enrolment a VM was made for (hostvm.Owner), kept in the VM's notes.
+type Owner = hostvm.Owner
 
-// The keys of an Owner in the VM's notes.
-const (
-	machineKey = "symphony-machine"
-	hostKey    = "symphony-host"
-)
+// Settings are what the machine gives the VM (hostvm.Settings).
+type Settings = hostvm.Settings
 
-// notes is owner as the VM's notes hold it: one line of key=value pairs.
-func (o Owner) notes() string {
-	return machineKey + "=" + o.MachineID + " " + hostKey + "=" + o.HostID
-}
-
-// ParseOwner is the Owner the VM's notes name; a key the notes lack is empty.
-func ParseOwner(notes string) Owner {
-	var owner Owner
-	for _, field := range strings.Fields(notes) {
-		key, value, _ := strings.Cut(field, "=")
-		switch key {
-		case machineKey:
-			owner.MachineID = value
-		case hostKey:
-			owner.HostID = value
-		}
-	}
-	return owner
-}
-
-// Settings are the cores, memory and disk the VM has now.
-func (s State) Settings() Settings {
-	return Settings{CPUCores: s.CPUCores, MemoryGB: s.MemoryGB, DiskGB: s.DiskGB}
-}
-
-// Settings are what the machine gives the VM: its cores, its memory and its disk, in GB. Symphony
-// keeps them; the VM is made and reconfigured with them.
-type Settings struct {
-	CPUCores int `json:"cpu_cores"`
-	MemoryGB int `json:"memory_gb"`
-	DiskGB   int `json:"disk_gb"`
-}
+// ParseOwner is the Owner the VM's notes name.
+var ParseOwner = hostvm.ParseOwner
 
 // ErrDiskShrink refuses settings whose disk is smaller than the VM's: Resize-VHD would cut its file
 // system short.
-var ErrDiskShrink = errors.New("the disk can grow but not shrink")
+var ErrDiskShrink = hostvm.ErrDiskShrink
 
 // VM is the machine's host VM.
 type VM struct {
@@ -253,6 +201,9 @@ if ($vm) {
 		return State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
 	}
 	found.State.Owner = ParseOwner(found.Notes)
+	if found.State.Exists {
+		found.State.Address = GuestAddress
+	}
 	return found.State, nil
 }
 
@@ -265,13 +216,10 @@ func (v *VM) Create(ctx context.Context, userData string, settings Settings, own
 		return err
 	}
 	defer os.RemoveAll(v.seedDir())
-	image := filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img")
-	if _, err := os.Stat(image); err != nil {
-		v.stage(StageImage, 0, 0)
-		if err := v.Fetch(ctx, v.Image, image); err != nil {
-			return fmt.Errorf("the cloud image: %w", err)
-		}
+	if err := v.FetchImage(ctx); err != nil {
+		return err
 	}
+	image := v.imagePath()
 	v.stage(StageCreate, 0, 0)
 	if err := v.writeSeed(userData); err != nil {
 		return fmt.Errorf("the cloud-init seed: %w", err)
@@ -300,12 +248,35 @@ Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthori
 Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
 Start-VM -Name %[7]s`,
 		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
-		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.notes()))
+		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.Notes()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	return nil
 }
+
+// FetchImage downloads the cloud image once, checked against its SHA-256; an image on disk already
+// is kept. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
+// first boot is not timed while the image downloads.
+func (v *VM) FetchImage(ctx context.Context) error {
+	image := v.imagePath()
+	if _, err := os.Stat(image); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+		return fmt.Errorf("the host VM's folder: %w", err)
+	}
+	v.stage(StageImage, 0, 0)
+	if err := v.Fetch(ctx, v.Image, image); err != nil {
+		return fmt.Errorf("the cloud image: %w", err)
+	}
+	return nil
+}
+
+func (v *VM) imagePath() string { return filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img") }
+
+// GuestPlatform is the platform the VM runs: Ubuntu, Linux.
+func (v *VM) GuestPlatform() string { return hostvm.PlatformLinux }
 
 func (v *VM) stage(name string, done, total int64) {
 	if v.Stage != nil {

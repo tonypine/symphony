@@ -274,18 +274,20 @@ func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnsw
 	return answer, err
 }
 
-// HostVMEnrolment is the cloud-init user data a machine's host VM boots with: it installs the host
-// agent with a fresh enrolment token for the VM's host.
+// HostVMEnrolment is the user data a machine's host VM is provisioned with (cloud-init for a Linux
+// VM, a shell script for a macOS one): it installs the host agent with a fresh enrolment token for
+// the VM's host.
 type HostVMEnrolment struct {
 	HostID   string `json:"host_id"`
 	UserData string `json:"user_data"`
 }
 
 // HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a new VM or a
-// recreated one.
-func (c *Client) HostVMEnrolment(ctx context.Context) (HostVMEnrolment, error) {
+// recreated one that runs platform (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a
+// provisioning script).
+func (c *Client) HostVMEnrolment(ctx context.Context, platform string) (HostVMEnrolment, error) {
 	var enrolment HostVMEnrolment
-	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", map[string]string{}, true, &enrolment)
+	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", map[string]string{"platform": platform}, true, &enrolment)
 	return enrolment, err
 }
 
