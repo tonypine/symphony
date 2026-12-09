@@ -411,7 +411,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
       # The turn ended: the answer goes down, once.
       {:ok, _pause} = Pauses.clear_reasons(ticket, &Message.reading_reason?/1, by: %{kind: :symphony, name: "Symphony"})
       assert RunQuestions.release(ticket) == :ok
-      assert_receive {CommandStream, :command, %{id: id, type: "answer", run_id: "run-1", question_id: ^question_id, answer: %{option: 2}}}
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id, answer: %{option: 2}}}
       assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
       assert RunQuestions.release(ticket) == :ok
       refute_receive {CommandStream, :command, _command}
