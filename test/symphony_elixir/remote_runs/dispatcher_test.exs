@@ -947,11 +947,16 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
 
     @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
-    test "stays on the Mac when no product has an app environment: nothing holds it here" do
-      assert Dispatcher.hold(@ticket) == {:no_host, :linux}
-      assert Dispatcher.hold(@ticket, kind: :qa) == nil
-      refute Dispatcher.qa_on_host?(@ticket)
+    test "goes to a host when no product has an app environment, with no UI adapter; a repository with no clone keeps it on the Mac",
+         %{base_commit: base_commit} do
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:no_host, :linux}
+      assert Dispatcher.qa_on_host?(@ticket)
       refute Dispatcher.qa_on_host?(%{@ticket | repo_key: "nope"})
+
+      _host_id = host!("linux", 2, 0)
+      qa = %{head: base_commit}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
+      assert %{kind: "qa", adapters: []} = RunStore.get_run_spec("run-qa")
     end
 
     @tag manifest: @android_app

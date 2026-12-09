@@ -41,8 +41,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   is held while Claude is not connected (`:claude_not_connected`) or its connection has expired
   (`:claude_connection_expired`): Connect Claude on Settings › Infrastructure stores it.
 
-  A QA run goes to a host only when the manifest has a product with an app environment
-  (`qa_on_host?/2`); its spec carries the UI adapters of the manifest's products, a prompt that ends
+  A QA run goes to a host whenever its repository has a manifest (`qa_on_host?/2`); its spec carries
+  the UI adapters of the manifest's products that have an app environment (none when no product has
+  one: the agent then checks the change from the host's shell), a prompt that ends
   with those products, their adapters' gaps and their catalogs (`QaProducts.prompt_section/1`), and
   the pass's context (`qa`), which Symphony applies the verdict with once the run ends
   (`SymphonyElixir.RemoteRuns.QaPass`).
@@ -208,9 +209,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   @doc """
-  Whether `ticket`'s QA pass goes to a host: its repository's manifest, at the base commit, has a
-  product with an app environment (`app`) for the QA tools to start and drive. A repository with no
-  manifest, or one that cannot be read, keeps QA on the Mac. Option `base_commit`, as `hold/2`'s.
+  Whether `ticket`'s QA pass goes to a host: its repository's manifest can be read at the base
+  commit, whatever its products. A repository with no manifest, or one that cannot be read, keeps QA
+  on the Mac. Option `base_commit`, as `hold/2`'s.
   Option `clone_if_missing` (`RepoClone.path/2`): the pass's own task makes Symphony's clone first
   when it is missing (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`), so the pass does not stay on
   the Mac only because the clone is not made yet; the gate (`hold/2`) only reads it.
@@ -219,8 +220,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def qa_on_host?(%{repo_key: repo_key}, opts \\ []) do
     with {:ok, clone} <- RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])),
          {:ok, base_commit} <- given_base_commit(opts, clone, Config.base_branch(repo_key)),
-         {:ok, %RepoManifest{products: products}} <- manifest(clone, base_commit) do
-      Enum.any?(products, &match?(%Product{app: %Product.App{}}, &1))
+         {:ok, %RepoManifest{}} <- manifest(clone, base_commit) do
+      true
     else
       _none -> false
     end
