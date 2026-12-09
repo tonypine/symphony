@@ -5,6 +5,7 @@ defmodule SymphonyElixir.QaPolicyTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaPolicy
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Workflow
 
   @workspace "/tmp/qa-policy-workspace"
@@ -17,15 +18,14 @@ defmodule SymphonyElixir.QaPolicyTest do
     settings
   end
 
-  # A macos_app playbook whose project server runs on live passes, and no `cli` one beside it.
-  defp live_settings!(dev_server) do
+  # A macos_app playbook, and no `cli` one beside it.
+  defp app_settings! do
     macos_app = %{"build" => "make", "app" => "A.app", "paths" => ["macos/**"]}
-
-    settings!(%{
-      "verification" => %{"dev_server" => Map.merge(%{"health_check_url" => "http://127.0.0.1:8090/api/v1/state", "runs" => "live_qa_pass"}, dev_server)},
-      "auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-    })
+    settings!(%{"auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}})
   end
+
+  # The repository's manifest gives the app a server to start first (`app.needs`).
+  @live_server [live_server?: true]
 
   defp kinds({:run, playbooks, reason}), do: {:run, Enum.map(playbooks, & &1.kind), reason}
 
@@ -274,7 +274,7 @@ defmodule SymphonyElixir.QaPolicyTest do
 
     test "a groomed plan with nothing on screen and no QA or design check spares the macos_app pass a path match started" do
       swift = ["macos/Sources/App/Model.swift"]
-      settings = live_settings!(%{})
+      settings = app_settings!()
 
       write_plan = fn ticket, layers, checks ->
         size = %{tokens: 1, runs: 1}
@@ -301,11 +301,10 @@ defmodule SymphonyElixir.QaPolicyTest do
       write_plan.(ticket, ["engine"], [outcome])
       assert {:skip, ^reason} = QaPolicy.decision(ticket, settings, swift)
 
-      live = live_settings!(%{"start_cmd" => "scripts/qa-server-start.sh"})
-
       # Asked live by a label, the pass runs; so does a `qa:macos_app` label.
       write_plan.(ticket, ["engine"], [outcome])
-      assert {:run, [%{kind: "macos_app", live: true}], _reason} = QaPolicy.decision(%{ticket | labels: ["qa:live"]}, live, swift)
+      labeled = %{ticket | labels: ["qa:live"]}
+      assert {:run, [%{kind: "macos_app", live: true}], _reason} = QaPolicy.decision(labeled, settings, swift, @live_server)
       assert {:run, [%{kind: "macos_app"}], _reason} = QaPolicy.decision(%{ticket | labels: ["qa:macos_app"]}, settings, swift)
 
       # No plan: the paths decide, as before.
@@ -353,69 +352,69 @@ defmodule SymphonyElixir.QaPolicyTest do
     end
 
     test "marks a macos_app pass live when the plan sets a QA check QA walks on the live server, whatever its words" do
-      settings = live_settings!(%{"start_cmd" => "scripts/qa-server-start.sh"})
+      settings = app_settings!()
       ticket = groomed!([qa_check("c2", "The Home screen shows the moved ticket.", @live_setting)])
 
       for paths <- [["macos/Sources/Inbox.swift"], ["lib/symphony_elixir/questions.ex"], ["priv/other.txt", "macos/Sources/Inbox.swift"]] do
         assert {:run, [%{kind: "macos_app", live: true, live_reason: "the plan's QA check c2 is set to the live server"}], reason} =
-                 QaPolicy.decision(ticket, settings, paths)
+                 QaPolicy.decision(ticket, settings, paths, @live_server)
 
         assert reason =~ "; the app gets a live server: the plan's QA check c2 is set to the live server"
       end
     end
 
     test "no word in a step makes a pass live: QA checks set to a fixture, and a ticket with no plan, read fixtures only" do
-      settings = live_settings!(%{"start_cmd" => "scripts/qa-server-start.sh"})
+      settings = app_settings!()
       server_and_app = ["lib/symphony_elixir/questions.ex", "macos/Sources/Inbox.swift"]
       ticket = groomed!([qa_check("c2", "In the Director's Inbox, press Decide, then Undo.", @fixture_setting)])
 
-      assert {:run, [macos_app], reason} = QaPolicy.decision(ticket, settings, server_and_app)
+      assert {:run, [macos_app], reason} = QaPolicy.decision(ticket, settings, server_and_app, @live_server)
       refute Map.has_key?(macos_app, :live)
       assert macos_app.live_reason == "no QA check of the plan that QA walks is set to the live server"
       assert reason =~ "; the app reads fixtures only: no QA check of the plan that QA walks is set to the live server"
 
       :ok = RunStore.clear()
       director = issue(%{description: "## User walkthrough\n\n1. In the Director's Inbox, press Decide.\n"})
-      assert {:run, [macos_app], _reason} = QaPolicy.decision(director, settings, server_and_app)
+      assert {:run, [macos_app], _reason} = QaPolicy.decision(director, settings, server_and_app, @live_server)
       refute Map.has_key?(macos_app, :live)
       assert macos_app.live_reason == "the ticket has no plan, so no QA check is set to the live server"
 
       # A server-only change gives the Mac app nothing to walk without the plan asking for the server.
-      assert {:skip, _reason} = QaPolicy.decision(director, settings, ["lib/symphony_elixir/questions.ex"])
+      assert {:skip, _reason} = QaPolicy.decision(director, settings, ["lib/symphony_elixir/questions.ex"], @live_server)
     end
 
     test "a live QA check QA no longer walks, and a plan whose QA checks carry no setting, read fixtures only" do
-      settings = live_settings!(%{"start_cmd" => "start"})
+      settings = app_settings!()
       app = ["macos/Sources/Inbox.swift"]
 
       ticket = groomed!([qa_check("c2", "The Home screen moves.", @live_setting)])
-      assert {:run, [%{live: true}], _reason} = QaPolicy.decision(ticket, settings, app)
+      assert {:run, [%{live: true}], _reason} = QaPolicy.decision(ticket, settings, app, @live_server)
       {:ok, _event} = SymphonyElixir.TicketChecks.prove("repo-a", ticket.id, %{check_id: "c2", by: "test", test: "test/home_test.exs"})
-      assert {:run, [macos_app], _reason} = QaPolicy.decision(ticket, settings, app)
+      assert {:run, [macos_app], _reason} = QaPolicy.decision(ticket, settings, app, @live_server)
       refute Map.has_key?(macos_app, :live)
 
       ticket = groomed!([qa_check("c2", "The Home screen moves.", @live_setting)])
       {:ok, _event} = SymphonyElixir.TicketChecks.waive("repo-a", ticket.id, "c2", "Covered elsewhere.")
-      assert {:run, [macos_app], _reason} = QaPolicy.decision(ticket, settings, app)
+      assert {:run, [macos_app], _reason} = QaPolicy.decision(ticket, settings, app, @live_server)
       refute Map.has_key?(macos_app, :live)
 
       # A plan written before settings still gets its QA pass, on fixtures only.
       ticket = groomed!([qa_check("c2", "The Director shows the decision.", nil)])
-      assert {:run, [macos_app], "the change delivers or updates a user journey" <> note} = QaPolicy.decision(ticket, settings, app)
+      assert {:run, [macos_app], "the change delivers or updates a user journey" <> note} = QaPolicy.decision(ticket, settings, app, @live_server)
       refute Map.has_key?(macos_app, :live)
       assert note == "; the app reads fixtures only: no QA check of the plan that QA walks is set to the live server"
     end
 
     test "the labels override the plan: qa:fixture wins over qa:live" do
-      settings = live_settings!(%{"start_cmd" => "start"})
+      settings = app_settings!()
 
       assert {:run, [%{live: true, live_reason: "the issue has the `qa:live` label"}], reason} =
-               QaPolicy.decision(issue(%{labels: ["QA:Live"]}), settings, ["macos/Sources/Inbox.swift"])
+               QaPolicy.decision(issue(%{labels: ["QA:Live"]}), settings, ["macos/Sources/Inbox.swift"], @live_server)
 
       assert reason =~ "the issue has the `qa:live` label"
 
       ticket = groomed!([qa_check("c2", "The Home screen moves.", @live_setting)])
-      assert {:run, [macos_app], reason} = QaPolicy.decision(%{ticket | labels: ["qa:live", "qa:fixture"]}, settings, ["macos/Sources/Inbox.swift"])
+      assert {:run, [macos_app], reason} = QaPolicy.decision(%{ticket | labels: ["qa:live", "qa:fixture"]}, settings, ["macos/Sources/Inbox.swift"], @live_server)
       refute Map.has_key?(macos_app, :live)
       assert macos_app.live_reason == "the issue has the `qa:fixture` label"
       assert reason =~ "the issue has the `qa:fixture` label"
@@ -429,30 +428,28 @@ defmodule SymphonyElixir.QaPolicyTest do
       refute Map.has_key?(macos_app, :live)
 
       assert macos_app.live_reason ==
-               "the project's server does not run on live passes (`verification.dev_server.runs: live_qa_pass`), though the plan's QA check c2 is set to the live server"
+               "the repository's manifest gives the app no server to start (`app.needs`), though the plan's QA check c2 is set to the live server"
 
-      assert reason =~ "; the app reads fixtures only: the project's server does not run on live passes"
+      assert reason =~ "; the app reads fixtures only: the repository's manifest gives the app no server to start"
 
       :ok = RunStore.clear()
       assert {:run, [macos_app], "the change delivers or updates a user journey"} = QaPolicy.decision(issue(), settings, ["macos/Sources/Inbox.swift"])
       refute Map.has_key?(macos_app, :live_reason)
     end
 
-    test "Symphony's own WORKFLOW.md still loads, and its live server runs only when the plan asks for it" do
+    test "Symphony's own WORKFLOW.md still loads, and its manifest gives the Director a live server only the plan turns on" do
       assert {:ok, %{config: config}} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
-      assert {:ok, _workflow} = RepoWorkflowSchema.parse(config)
-      own = get_in(config, ["auto_review", "playbooks", "macos_app"])
-      assert own["requires"] == ["mise"]
+      assert {:ok, workflow} = RepoWorkflowSchema.parse(config)
+      # The QA pass's server it described (`runs: live_qa_pass`) is dropped as it loads.
+      assert workflow.verification.dev_server.start_cmd == nil
 
-      # The operator's symphony.yml names the build and the app; the repository adds the rest.
-      macos_app = Map.merge(%{"build" => "make -C macos qa-app", "app" => "macos/build/Symphony.app"}, own)
-      assert config["verification"]["dev_server"]["runs"] == "live_qa_pass"
+      assert {:ok, manifest} = RepoManifest.parse(File.read!(Path.expand("../../.symphony/manifest.yml", __DIR__)))
+      assert RepoManifest.macos_app_needs_server?(manifest)
+      live = [live_server?: RepoManifest.macos_app_needs_server?(manifest)]
 
-      settings =
-        settings!(%{
-          "verification" => config["verification"],
-          "auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-        })
+      # The operator's symphony.yml names the build and the app.
+      macos_app = %{"build" => "make -C macos qa-app", "app" => "macos/build/Symphony.app"}
+      settings = settings!(%{"auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}})
 
       macos = fn {:run, playbooks, _reason} -> Enum.find(playbooks, &(&1.kind == "macos_app")) end
       both = ["lib/symphony_elixir/questions.ex", "macos/Sources/SymphonyBar/InboxView.swift"]
@@ -460,20 +457,35 @@ defmodule SymphonyElixir.QaPolicyTest do
       # A Director walkthrough and a server change, with no plan: fixtures only.
       :ok = RunStore.clear()
       director = issue(%{description: "## User walkthrough\n\n1. In the Director's Inbox, press Decide, then Undo.\n"})
-      held = macos.(QaPolicy.decision(director, settings, both))
+      held = macos.(QaPolicy.decision(director, settings, both, live))
       refute Map.has_key?(held, :live)
       assert held.live_reason == "the ticket has no plan, so no QA check is set to the live server"
 
       # A plan that sets its QA check on the live server: the live server, on a Mac-only diff too.
       ticket = groomed!([qa_check("c2", "The Home screen moves.", @live_setting)])
-      assert %{live: true} = macos.(QaPolicy.decision(ticket, settings, ["macos/Sources/SymphonyBar/InboxView.swift"]))
+      assert %{live: true} = macos.(QaPolicy.decision(ticket, settings, ["macos/Sources/SymphonyBar/InboxView.swift"], live))
+    end
+
+    test "decide/3 reads the app's live server from the repository's manifest at the head, and none from a manifest it cannot read" do
+      settings = app_settings!()
+      ticket = groomed!([qa_check("c2", "The Home screen moves.", @live_setting)])
+      {:ok, manifest} = RepoManifest.parse(File.read!(Path.expand("../../.symphony/manifest.yml", __DIR__)))
+      app = git(["macos/Sources/Inbox.swift"])
+
+      read = fn @workspace, @sha -> {:ok, manifest} end
+      assert {:run, [%{live: true}], _reason} = QaPolicy.decide(ticket, settings, workspace: @workspace, repo_key: "repo", git: app, sha: @sha, read_manifest: read)
+
+      unreadable = fn @workspace, @sha -> {:error, :no_manifest} end
+      assert {:run, [macos_app], _reason} = QaPolicy.decide(ticket, settings, workspace: @workspace, repo_key: "repo", git: app, sha: @sha, read_manifest: unreadable)
+      refute Map.has_key?(macos_app, :live)
     end
 
     test "a pass with nothing on screen to judge says it reads fixtures only, and why" do
-      settings = live_settings!(%{"start_cmd" => "start", "paths" => ["lib/**"]})
+      settings = app_settings!()
       :ok = RunStore.clear()
 
-      assert {:run, [%{kind: "macos_app", scope: :none}], reason} = QaPolicy.decision(issue(%{labels: ["qa:macos_app"]}), settings, ["lib/a.ex"])
+      labeled = issue(%{labels: ["qa:macos_app"]})
+      assert {:run, [%{kind: "macos_app", scope: :none}], reason} = QaPolicy.decision(labeled, settings, ["lib/a.ex"], @live_server)
 
       assert reason =~
                "building and launching the app are the whole check; the app reads fixtures only: the ticket has no plan, so no QA check is set to the live server"
@@ -502,12 +514,12 @@ defmodule SymphonyElixir.QaPolicyTest do
 
   describe "the QA selection log line" do
     test "names the playbooks it runs and why each other one does not, with the flag each reads" do
-      # A Mac app repo: verification off, its dev server run on the QA host beside the app.
+      # A Mac app repo: verification off, so its dev server does not run on this host.
       settings =
         settings!(%{
           "verification" => %{
             "enabled" => false,
-            "dev_server" => %{"start_cmd" => "server/scripts/dev-server.sh", "health_check_url" => "http://127.0.0.1:8090/health", "runs" => "every_qa_pass"}
+            "dev_server" => %{"start_cmd" => "server/scripts/dev-server.sh", "health_check_url" => "http://127.0.0.1:8090/health"}
           },
           "auto_review" => %{
             "worker_host" => "qa-vm",

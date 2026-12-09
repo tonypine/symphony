@@ -10,6 +10,8 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @android_note "v0.0.1.1223 removed `auto_review.android` from your settings: Android QA runs on a host's emulator, which the repo manifest's product names"
   @qa_host_tools_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.requires` from your settings: QA runs on a host, whose tools the repo manifest's toolchain names"
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
+  @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
+  @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
 
   setup do
     root = Path.join(System.tmp_dir!(), "symphony-migration-#{System.unique_integer([:positive])}")
@@ -740,6 +742,50 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert notes == [@qa_host_tools_note, @build_timeout_note]
       assert File.read!(backup) =~ "requires: [go, pg_ctl]"
       assert File.read!(backup) =~ "build_timeout_ms: 1200000"
+
+      document = YamlElixir.read_from_file!(path)
+
+      assert document["auto_review"]["playbooks"]["macos_app"] == %{
+               "build" => "make -C macos qa-app",
+               "app" => "macos/build/Symphony.app",
+               "window_width" => 1440
+             }
+
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "a previous release's file naming the Mac app's server port and launch environment loses them, with a note, and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      auto_review:
+        enabled: true
+        playbooks:
+          macos_app:
+            build: make -C macos qa-app
+            app: macos/build/Symphony.app
+            dev_server_port: 8091
+            launch_env:
+              HUB_API_URL: "http://127.0.0.1:$SYMPHONY_VERIFICATION_PORT"
+            window_width: 1440
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:ok, notes, backup} = Migration.migrate_file(path)
+      assert notes == [@server_port_note, @launch_env_note]
+      assert File.read!(backup) =~ "dev_server_port: 8091"
+      assert File.read!(backup) =~ "HUB_API_URL"
 
       document = YamlElixir.read_from_file!(path)
 

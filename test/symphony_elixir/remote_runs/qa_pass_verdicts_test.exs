@@ -307,7 +307,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert :ok = host_run(ended(dev_server_block()))
 
       assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
-      assert description =~ "set `verification.dev_server.runs` to when it runs"
+      assert description =~ "add it to the app product's `app.needs`"
     end
 
     test "a second ticket hitting the same break reuses the one fix ticket" do
@@ -556,12 +556,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**Verdict:** pass → Merging"
       assert report =~ "- **unprovable** Watch the run in the Mac app"
-      assert report =~ "Unprovable here: Watch the run in the Mac app (this repo runs its own server only beside the app on the QA host"
+      assert report =~ "Unprovable here: Watch the run in the Mac app (this repo sets up a dev server but keeps it switched off on the Symphony host"
 
       # The agent was told which steps fall there, and why.
       assert_received {:dispatched, dispatched}
       assert dispatched[:qa].unprovable.unselected == ["macos_app"]
-      assert dispatched[:qa].unprovable.dev_server_ruled_out =~ "keeps its dev server switched off on the Symphony host"
+      assert dispatched[:qa].unprovable.dev_server_ruled_out =~ "keeps it switched off on the Symphony host"
       assert dispatched[:prompt] =~ "Some steps cannot be proved in this pass:"
       assert dispatched[:prompt] =~ ~s("status": "pass" | "fail" | "blocked" | "skipped" | "unprovable")
     end

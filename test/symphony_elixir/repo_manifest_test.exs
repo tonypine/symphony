@@ -95,6 +95,16 @@ defmodule SymphonyElixir.RepoManifestTest do
   @web "{name: Web, kind: frontend, platform: web, path: web, source: package.json"
   @mac "{name: Mac, kind: frontend, platform: macos, path: macos, source: Package.swift"
 
+  describe "macos_app_needs_server?/1" do
+    test "is true when a macOS product's app needs another product started first, as Symphony's own Director does" do
+      assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../.symphony/manifest.yml", __DIR__)))
+      assert RepoManifest.macos_app_needs_server?(own)
+
+      assert {:ok, alone} = RepoManifest.parse(v6([@mac <> "}"]))
+      refute RepoManifest.macos_app_needs_server?(alone)
+    end
+  end
+
   describe "v6 products" do
     test "a web product without a test id attribute reads data-testid; one that names it keeps it" do
       assert {:ok, %RepoManifest{products: [web]}} = RepoManifest.parse(v6([@web <> "}"]))

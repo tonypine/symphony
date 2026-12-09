@@ -254,6 +254,15 @@ defmodule SymphonyElixir.RepoManifest do
   defp needs(%Product{}), do: []
 
   @doc """
+  Whether a macOS product's app needs another product's app environment started first
+  (`app.needs`): the project's own server, which a QA pass the plan marks live reaches.
+  """
+  @spec macos_app_needs_server?(t) :: boolean()
+  def macos_app_needs_server?(%__MODULE__{products: products}) do
+    Enum.any?(products, &(&1.platform == :macos and needs(&1) != []))
+  end
+
+  @doc """
   Every secret name a manifest document (a run spec's `manifest`) lists, in any `secrets` list at
   any depth: its toolchains' and their checks'. Anything that is not a document lists none.
   """

@@ -5,7 +5,6 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RunStore
-  alias SymphonyElixir.Verification
 
   @server_change ["lib/symphony_elixir/questions.ex"]
   @walkthrough """
@@ -96,27 +95,20 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
   end
 
   test "a change outside its paths selects the macos_app playbook when the plan sets a QA check on the live server", %{issue: issue} do
-    dev_server = %{"start_cmd" => "scripts/qa-server-start.sh", "health_check_url" => "http://127.0.0.1:8090/api/v1/state", "runs" => "live_qa_pass"}
     macos_app = %{"build" => "make", "app" => "A.app", "paths" => ["macos/**"]}
-    playbooks = %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}
-
-    assert {:ok, settings} =
-             Schema.parse(%{"tracker" => %{"kind" => "memory"}, "verification" => %{"dev_server" => dev_server}, "auto_review" => %{"playbooks" => playbooks}})
-
-    opts = Verification.selection_opts(settings)
+    auto_review = %{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
+    # The repository's manifest gives the app a server to start first (`app.needs`).
+    opts = [live_server?: true]
 
     # The walkthrough names the Director, but no plan sets the server: nothing selects the app.
-    assert {:skip, _reason} = Selection.decide(issue, @server_change, settings.auto_review, opts)
+    assert {:skip, _reason} = Selection.decide(issue, @server_change, auto_review, opts)
 
     groom!(issue.id, [@outcome, qa_check("c2", "The Home screen moves.", @live)])
-    assert {:run, [%{kind: "macos_app", live_server: true}]} = Selection.decide(issue, @server_change, settings.auto_review, opts)
-    assert {:skip, _reason} = Selection.decide(%{issue | labels: ["qa:fixture"]}, @server_change, settings.auto_review, opts)
+    assert {:run, [%{kind: "macos_app", live_server: true}]} = Selection.decide(issue, @server_change, auto_review, opts)
+    assert {:skip, _reason} = Selection.decide(%{issue | labels: ["qa:fixture"]}, @server_change, auto_review, opts)
 
-    # A server that runs on another rule gives the playbook no live server, and nothing selects it.
-    for runs <- ["symphony_host", "every_qa_pass"] do
-      {:ok, other} = Schema.parse(%{"tracker" => %{"kind" => "memory"}, "verification" => %{"dev_server" => %{dev_server | "runs" => runs}}, "auto_review" => %{"playbooks" => playbooks}})
-      assert {:skip, _reason} = Selection.decide(issue, @server_change, other.auto_review, Verification.selection_opts(other))
-    end
+    # An app the manifest gives no server has no live server, and nothing selects it.
+    assert {:skip, _reason} = Selection.decide(issue, @server_change, auto_review, [])
   end
 
   test "no setting of the macos_app playbook matches words or paths to start the server: the old keys are refused" do

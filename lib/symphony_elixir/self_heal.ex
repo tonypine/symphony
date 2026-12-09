@@ -121,13 +121,11 @@ defmodule SymphonyElixir.SelfHeal do
   `verification.dev_server`) would then run against a decision the repo already made. A repo that
   configures `verification.dev_server` but keeps `verification.enabled` off made it: its server
   exists, and it must not start on this host, where every agent run would start it inside its
-  sandbox. So does one whose server's `runs` rule is `every_qa_pass` or `live_qa_pass`. A selected
-  playbook counted as having the server (`web`, or a `macos_app` playbook `SymphonyElixir.QaAgent.Selection`
-  flags `dev_server: true`, or `live_server: true` on a pass marked live) is never told otherwise,
-  and its `needs_dev_server` block takes the repair as before; no host pass starts the server
-  beside the Mac app, so for `macos_app` that count rests on the flag alone. When such a `macos_app`
-  playbook is enabled but not selected, the reason names it. A repo without
-  `verification.dev_server`, or with verification on, gets the repair as before.
+  sandbox. A selected playbook counted as having the server (`web`, or a `macos_app` playbook
+  `SymphonyElixir.QaAgent.Selection` flags `live_server: true`, from the manifest's `app.needs`, on
+  a pass marked live) is never told otherwise, and its `needs_dev_server` block takes the repair as
+  before. A repo without `verification.dev_server`, or with verification on, gets the repair as
+  before.
   """
   @spec dev_server_ruled_out(Schema.t(), [Selection.playbook()]) :: String.t() | nil
   def dev_server_ruled_out(%Schema{} = settings, selected) do
@@ -138,26 +136,15 @@ defmodule SymphonyElixir.SelfHeal do
       Enum.any?(selected, &runs_server?/1) ->
         nil
 
-      own_server_playbook?(settings) ->
-        "this repo runs its own server only beside the app on the QA host, in the Mac app's QA pass, " <>
-          "and keeps its dev server switched off on the Symphony host, so no other pass has the server"
-
       true ->
         "this repo sets up a dev server but keeps it switched off on the Symphony host, so no QA pass here has the server"
     end
   end
 
   # The playbooks counted as having the project's server: `web`, whose host starts it from the
-  # repo manifest's product, and a `macos_app` playbook the `runs` rule flags.
+  # repo manifest's product, and a live `macos_app` pass whose app the manifest gives one.
   defp runs_server?(playbook) do
-    Map.get(playbook, :kind) == "web" or Map.get(playbook, :dev_server) == true or
-      (Map.get(playbook, :live_server) == true and Map.get(playbook, :live) == true)
-  end
-
-  defp own_server_playbook?(settings) do
-    settings.auto_review
-    |> Selection.playbooks(Verification.selection_opts(settings))
-    |> Enum.any?(&(&1.kind == "macos_app" and (Map.get(&1, :dev_server) == true or Map.get(&1, :live_server) == true)))
+    Map.get(playbook, :kind) == "web" or (Map.get(playbook, :live_server) == true and Map.get(playbook, :live) == true)
   end
 
   @doc """
@@ -674,7 +661,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp fix_description(issue, @dev_server, signature, %{needs_dev_server: true} = outcome) do
     """
     #{evidence(issue, signature, outcome)}
-    QA had no running copy of this project's own server: the steps above need it, Symphony started no dev server for the pass, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here. In this repo's `WORKFLOW.md`, set `verification.enabled: true` and `verification.dev_server` (`build_cmd`, `start_cmd`, `health_check_url`), start any database the server needs from `start_cmd` on a unix socket in the dev server's temp folder, seed the data those steps look at, and set `verification.dev_server.runs` to when it runs (`symphony_host` for a pass on the Symphony host, `every_qa_pass` beside the Mac app on the QA host). Symphony then starts that server outside the QA agent's sandbox for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
+    QA had no running copy of this project's own server: the steps above need it, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here: declare the server as a product in `.symphony/manifest.yml` and add it to the app product's `app.needs`, with its start command, health check and seed. The runner then starts it beside the app for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
     """
   end
 

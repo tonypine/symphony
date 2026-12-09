@@ -1491,9 +1491,9 @@ defmodule SymphonyElixir.Config.Schema do
       @primary_key false
       @stop_signals ["TERM", "INT", "QUIT", "HUP", "KILL"]
       # When the project's server runs (TP-1663): on Symphony's host for agent runs while
-      # `verification.enabled` is on (and the `web` playbook's switch). `every_qa_pass` and
-      # `live_qa_pass` only flag the `macos_app` playbook (`QaAgent.Selection`): no host pass starts it.
-      @runs ["symphony_host", "every_qa_pass", "live_qa_pass"]
+      # `verification.enabled` is on (and the `web` playbook's switch). A QA pass's server is a
+      # product of the repository's manifest (`app.needs`), so no other value is left.
+      @runs ["symphony_host"]
 
       embedded_schema do
         field(:build_cmd, :string)

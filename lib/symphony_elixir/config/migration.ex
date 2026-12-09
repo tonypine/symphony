@@ -15,8 +15,8 @@ defmodule SymphonyElixir.Config.Migration do
   the line it sits on, and only the keys the rewrite left in place.
 
   Moves the table can't say have movers of their own, run after it: the `agent` section's move to
-  `execution` and `runs` (`RunsRewrite`), and the project's server described once in
-  `verification.dev_server` with its `runs` rule (`DevServerMove`).
+  `execution` and `runs` (`RunsRewrite`), and the removal of the server a Mac app QA pass started
+  (`DevServerMove`).
 
   `symphony start` and `symphony run` migrate the file in place. `symphony check --migrate`, which
   the macOS app runs with a downloaded build before it installs it, checks a migrated copy and
@@ -231,6 +231,20 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "QA runs on a host, which builds the app from the repo manifest's product"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.dev_server_port",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "QA runs on a host, where the repo manifest's product names the server's port"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.launch_env",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
     })
   ]
 
@@ -255,8 +269,8 @@ defmodule SymphonyElixir.Config.Migration do
     end
   end
 
-  # Then a file that still describes the project's server twice, in `verification.dev_server` and
-  # a playbook's `dev_server` or `live`, has it described once (`DevServerMove`).
+  # Then a file that still describes the server a Mac app QA pass started, in a playbook's
+  # `dev_server` or `live` or a retired `runs` rule, loses it (`DevServerMove`).
   defp move_dev_server({:ok, text, notes}, backup) do
     %{} = document = read_map(text)
 

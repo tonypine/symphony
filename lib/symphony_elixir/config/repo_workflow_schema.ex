@@ -23,9 +23,9 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
   # dropped, whatever its value. `proof_check` named the check a QA pass read to confirm a recorded
   # test proof; a recorded proof is now complete, and CI gates the merge.
   @dropped_keys ~w(proof_check)
-  # An older file describes the project's server twice, in `verification.dev_server` and a
-  # playbook's `dev_server: true` or `live`: it loads described once, with its `runs` rule
-  # (`DevServerMove`, TP-1663), in memory, so every repository and open ticket branch keeps working.
+  # An older file describes the server a Mac app QA pass started, in a playbook's `dev_server: true`
+  # or `live` or a `verification.dev_server` with a retired `runs` rule: it loads without it
+  # (`DevServerMove`), in memory, so every repository and open ticket branch keeps working.
 
   embedded_schema do
     field(:configured_paths, :map, virtual: true, default: %{})

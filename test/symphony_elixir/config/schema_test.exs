@@ -9,19 +9,17 @@ defmodule SymphonyElixir.Config.SchemaTest do
 
     refute changeset.valid?
     assert {message, _} = changeset.errors[:playbooks]
-    assert message =~ "auto_review.playbooks.cli.live is gone: the project's server is described once, in verification.dev_server"
+    assert message =~ "auto_review.playbooks.cli.live is gone: the server a QA pass starts is a product of the repo manifest"
   end
 
-  test "the project's server takes a runs rule from a closed set, symphony_host by default" do
-    assert DevServer.runs_values() == ~w(symphony_host every_qa_pass live_qa_pass)
+  test "the project's server runs on Symphony's host only, the rules for Mac app QA passes retired" do
+    assert DevServer.runs_values() == ~w(symphony_host)
     assert %DevServer{runs: "symphony_host"} = %DevServer{}
+    assert DevServer.changeset(%DevServer{}, %{"runs" => "symphony_host"}).valid?
 
-    for runs <- DevServer.runs_values() do
-      assert DevServer.changeset(%DevServer{}, %{"runs" => runs}).valid?
+    for runs <- ~w(every_qa_pass live_qa_pass sometimes) do
+      assert {"must be one of symphony_host", _} = DevServer.changeset(%DevServer{}, %{"runs" => runs}).errors[:runs]
     end
-
-    changeset = DevServer.changeset(%DevServer{}, %{"runs" => "sometimes"})
-    assert {"must be one of symphony_host, every_qa_pass, live_qa_pass", _} = changeset.errors[:runs]
   end
 
   test "the Conductor lists every junction in the order a ticket meets them" do

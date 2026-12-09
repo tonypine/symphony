@@ -48,18 +48,16 @@ defmodule SymphonyElixir.Verification do
     do: enabled?(settings) and dev_server_command_configured?(settings) and runs(settings) == "symphony_host"
 
   @doc """
-  When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host` (this
-  host, for agent runs, while verification is on, and the rule that turns on the `web` playbook),
-  `every_qa_pass` or `live_qa_pass`. The last two start no server anywhere: QA passes run on hosts,
-  and `SymphonyElixir.QaAgent.Selection` only reads them to flag the `macos_app` playbook
-  (`dev_server: true`, `live_server: true`).
+  When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host`, this
+  host, for agent runs while verification is on, and the rule that turns on the `web` playbook. A
+  QA pass's server is a product of the repository's manifest (`app.needs`), which the runner starts.
   """
   @spec runs(Schema.t()) :: String.t()
   def runs(%Schema{verification: %{dev_server: %{runs: runs}}}), do: runs
 
   @doc """
-  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says: all the
-  `macos_app` playbook's `every_qa_pass` and `live_qa_pass` flags need (`selection_opts/1`).
+  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says
+  (`selection_opts/1`).
   """
   @spec dev_server_command_configured?(Schema.t()) :: boolean()
   def dev_server_command_configured?(%Schema{verification: %{dev_server: %{start_cmd: command}}}),
@@ -68,12 +66,7 @@ defmodule SymphonyElixir.Verification do
   @doc "The dev-server flags `SymphonyElixir.QaAgent.Selection` reads to turn playbooks on."
   @spec selection_opts(Schema.t()) :: keyword()
   def selection_opts(%Schema{} = settings),
-    do: [
-      dev_server?: dev_server_configured?(settings),
-      verification_enabled?: enabled?(settings),
-      dev_server_command?: dev_server_command_configured?(settings),
-      dev_server_runs: runs(settings)
-    ]
+    do: [dev_server?: dev_server_configured?(settings), dev_server_command?: dev_server_command_configured?(settings)]
 
   @doc "The dev server's base URL: the health check URL's scheme, host and port."
   @spec dev_server_url(pos_integer(), Schema.t()) :: String.t()
