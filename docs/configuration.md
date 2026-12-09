@@ -2001,7 +2001,7 @@ so the host agent runs the adapter as `symphony-desktop` in a desktop session, h
 desktop lock for the whole pass (`host_agent/internal/desktop`); the runner talks to it through its
 sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_app` with the
 `settings` the product's `ui.launch_settings` allows, `ui_look`, `ui_find`, `ui_click`, `ui_type`,
-`ui_resize`, `ui_appearance`, `ui_menu_bar`, `ui_put_state`, `ui_install`, `ui_relaunch`,
+`ui_resize`, `ui_appearance`, `ui_menu_bar`, `ui_write_workspace_file`, `ui_install`, `ui_relaunch`,
 `ui_update_feed` and the others), and the gallery's entries through `ui_catalog_list` and
 `ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.

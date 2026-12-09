@@ -274,7 +274,7 @@ test("a find describes the first FIND_LIMIT elements it matched and says more ma
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
-test("an element UiAutomator2 no longer finds is stale, as it reports it; a look's handle is found by its XPath", async () => {
+test("an element UiAutomator2 no longer finds is stale, as it reports it, and so is a look's handle its XPath no longer finds", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
@@ -283,7 +283,7 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it; a look
   assert.equal(status.test_id, "status");
   world.source = world.source.replace(/<android\.widget\.Button [^>]*\/>/, "").replace(":id/status", ":id/state");
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
-  await assert.rejects(driver.read({ handle: status.handle }), (error) => error.code === "not_found");
+  await assert.rejects(driver.read({ handle: status.handle }), (error) => error.code === "stale");
 });
 
 test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
@@ -350,9 +350,9 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   await driver.start({ target });
   const [items] = (await driver.find({ test_id: "items" })).elements;
   await driver.scroll({ target: { handle: items.handle }, y: 200 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630, speed: 1000 }]);
   await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1, speed: 1000 }]);
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));
@@ -401,6 +401,20 @@ test("a reveal stops when the area can scroll no more, and the element still hid
   await assert.rejects(driver.scroll({ reveal: last.handle }), (error) => error.code === "not_found" && /did not show/.test(error.message));
   assert.equal(gesturesOf(world).length, 1);
   assert.deepEqual(world.settings, { limitXPathContextScope: true }, "the setting is put back");
+});
+
+test("a reveal whose area reaches its end before the row shows waits for the row to show", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.executed = [];
+  world.answers["mobile: scrollGesture"] = () => {
+    setTimeout(() => (world.source = world.source.replace(HIDDEN_BELOW, 'bounds="[42,900][1038,1026]" displayed="true"')), 300);
+    return false;
+  };
+  await driver.scroll({ reveal: last.handle });
+  assert.equal(gesturesOf(world).length, 1, "one gesture reached the end; the row showed after it");
 });
 
 test("a reveal that never shows the element makes at most 20 gestures: not_found, not a wait", async () => {
@@ -537,14 +551,37 @@ test("while a menu is open over the app, the app's elements are found, and earli
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }], "the element's id stays its own");
 });
 
-test("device rotates, scales the font and turns dark mode on the emulator, and replaces the view", async () => {
+test("device rotates and scales the font on the emulator, and replaces the view", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  assert.deepEqual(await driver.device({ rotation: "landscape", font_scale: 1.3, appearance: "dark" }), {});
+  assert.deepEqual(await driver.device({ rotation: "landscape", font_scale: 1.3 }), {});
   assert.deepEqual(world.called.at(-1), ["setOrientation", "LANDSCAPE"]);
-  assert.deepEqual(world.shell.slice(-2), ["settings put system font_scale 1.3", "cmd uimode night yes"]);
+  assert.deepEqual(world.shell.slice(-1), ["settings put system font_scale 1.3"]);
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+});
+
+test("appearance turns the emulator's night mode on or off, as ui_appearance does on every platform, and replaces the view", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.deepEqual(world.shell.at(-1), "cmd uimode night yes");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.deepEqual(world.shell.at(-1), "cmd uimode night no");
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+});
+
+test("a scroll answers how far the content moved: the shift of the texts shown before and after", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  world.answers["mobile: scrollGesture"] = () => {
+    world.source = world.source.replace('bounds="[42,400][1038,526]"', 'bounds="[42,300][1038,426]"');
+    return true;
+  };
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 100 } });
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
 });
 
 test("relaunch stops the app and starts its activity again", async () => {
@@ -709,26 +746,27 @@ test("a build that installs a package outside the product's app is refused and u
   assert.ok(!calls.includes("uninstall com.kept"));
 });
 
-test("put_file puts the file into the emulator's Downloads, and close removes it", async () => {
+test("upload to downloads puts the files into the emulator's Downloads, and close removes them", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const content = Buffer.from("name,amount\nTea,3\n").toString("base64");
 
-  assert.deepEqual(await driver.put_file({ name: "rows.csv", content_base64: content }), { path: "Download/rows.csv", size: 18 });
+  assert.deepEqual(await driver.upload({ to: "downloads", files: [{ name: "rows.csv", content_base64: content }] }), { uploaded: [{ name: "rows.csv", size: 18, path: "Download/rows.csv" }] });
   assert.deepEqual(world.downloads, [["rows.csv", "name,amount\nTea,3\n"]]);
 
   await driver.close();
   assert.deepEqual(world.removedDownloads, ["rows.csv"]);
 });
 
-test("put_file refuses a name outside Downloads' own and a file over 1 MB", async () => {
+test("upload refuses a target, a name outside Downloads' own and a file over 1 MB", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
 
-  await assert.rejects(driver.put_file({ name: "../rows.csv", content_base64: "" }), (error) => error.code === "invalid_params");
-  await assert.rejects(driver.put_file({ name: ".hidden", content_base64: "" }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.upload({ target: { handle: "1.0" }, files: [{ name: "rows.csv", content_base64: "" }] }), (error) => error.code === "invalid_params" && /system picker/.test(error.detail));
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: "../rows.csv", content_base64: "" }] }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: ".hidden", content_base64: "" }] }), (error) => error.code === "invalid_params");
   const large = Buffer.alloc(1024 * 1024 + 1).toString("base64");
-  await assert.rejects(driver.put_file({ name: "large.bin", content_base64: large }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: "large.bin", content_base64: large }] }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
   assert.deepEqual(world.downloads, []);
 });
 

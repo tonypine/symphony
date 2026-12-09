@@ -9,7 +9,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   whose platform query is slower than the protocol expects declares `max_ms`, the longest one call
   takes, and why (`limit`): it is listed among the gaps, and the conformance cases hold the
   adapter to it. `ui_wait_for`,
-  `ui_measure`, `ui_put_state` and `ui_keep_file` are built by Symphony from `find`/`read` frames
+  `ui_measure`, `ui_write_workspace_file` and `ui_keep_file` are built by Symphony from `find`/`read` frames
   and file reads and writes, so they are always supported and never declared.
 
   `requires` names the host capabilities the adapter needs, each with a version or `true`; an OS
@@ -23,7 +23,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   @external_resource @schema_path
   @schema @schema_path |> File.read!() |> Jason.decode!()
   @key {__MODULE__, :resolved}
-  @runner_tools ~w(ui_wait_for ui_measure ui_put_state ui_keep_file)
+  @runner_tools ~w(ui_wait_for ui_measure ui_write_workspace_file ui_keep_file)
 
   @enforce_keys [:adapter, :protocol]
   defstruct [:adapter, :protocol, tools: %{}, bounds: %{}, requires: %{}]

@@ -37,8 +37,8 @@ How to drive the app:
   the app as `ui_app_status` does. Wherever a brief or this prompt says to wait, settle or sleep
   for some seconds, call it with those seconds. Never sleep in your shell: the harness blocks it,
   and a step that says the app was healthy after a wait quotes this call.
-- A file the app must open: write it under `qa-evidence/` or `$TMPDIR`, call `ui_put_state`, and
-  give the app the `path` it returns. A git checkout: `ui_put_state`.
+- A file the app must open: write it under `qa-evidence/` or `$TMPDIR`, call `ui_write_workspace_file`, and
+  give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
 - What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
   action, with `method` or `path` to narrow it.
 - A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of
@@ -61,8 +61,9 @@ How to judge:
 - Judge from the tree, not the window frame alone: the controls the step describes are there, with
   sensible titles and values, and content areas have a real size. An empty or collapsed window, a
   missing control or a control that does nothing is a {{status:fail}}.
-- One `ui_look` per judgment, named as the brief's `screenshots` say, and one after every
-  action that changes what is on screen.
+- One `ui_look` per judgment, named as the brief's `screenshots` say. After an action that
+  changes what is on screen, ask for the view it left with `look: true` on the action itself
+  rather than a separate `ui_look`.
 - Taking a picture records it: each `ui_look` or `ui_catalog_draw` picture is on the ticket's
   history the moment it is taken, under this step, and the tool's `recorded` names its event and
   artifact. Never record it again with `ticket_record`: name its path in your answer's `evidence`.

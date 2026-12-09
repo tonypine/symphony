@@ -2,10 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_put_state and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
-  "protocol": 2,
-  "oldest_protocol": 2,
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 3,
+  "oldest_protocol": 3,
   "handshake": "hello",
+  "call_budget_ms": 20000,
+  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height) is in pixels of the adapter's own screenshot: a frame cut out of a look's picture shows its element, whatever unit the platform works in (Mac points times the backing scale, CSS pixels times devicePixelRatio, Android's pixels as they are). catalog_draw's width alone is the catalog's layout width.",
+  "call_budget": "Symphony bounds every call at 30 s. A call that loops (an edge scroll, a reveal, a wait for what an action opens) starts no native call once call_budget_ms have passed since it started, and answers what it reached: an edge scroll at_edge false, a reveal timeout. No call sleeps a fixed time between its rounds: each round waits on what it reads.",
   "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "methods": {
     "start": { "tool": "ui_start_app", "group": "core", "description": "Start the product's app from its ui.target and attach to it." },
@@ -24,7 +27,7 @@
     "context_menu": { "tool": "ui_context_menu", "group": "pointer", "description": "Open a target's context menu and list its items." },
     "resize": { "tool": "ui_resize", "group": "window", "description": "The window's or viewport's size." },
     "appearance": { "tool": "ui_appearance", "group": "window", "description": "Light or dark, on a desktop or a browser." },
-    "device": { "tool": "ui_device", "group": "device", "description": "Rotation, font scale and appearance on a mobile device." },
+    "device": { "tool": "ui_device", "group": "device", "description": "Rotation and font scale on a mobile device; light or dark is appearance." },
     "catalog_list": { "tool": "ui_catalog_list", "group": "catalog", "description": "The catalog's components and their states." },
     "catalog_draw": { "tool": "ui_catalog_draw", "group": "catalog", "description": "Draw one catalog entry at a width and appearance, with no window, into pictures." },
     "requests": { "tool": "ui_requests", "group": "observe", "description": "The app's network requests to its API that no earlier call returned, narrowed by method and path." },
@@ -34,8 +37,7 @@
     "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
     "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
     "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." },
-    "put_file": { "tool": "ui_put_file", "group": "files", "description": "Put a file into the device's shared Downloads, where the system file picker lists it." },
-    "upload": { "tool": "ui_upload", "group": "files", "description": "Give files to a file input, or drop them onto an element that takes dropped files, as a person picking or dragging them in." },
+    "upload": { "tool": "ui_upload", "group": "files", "description": "Give the app files: to a file input, or dropped onto an element that takes dropped files (target), as a person picking or dragging them in; or into the device's shared Downloads, where the system file picker lists them (to: downloads)." },
     "dialog": { "tool": "ui_dialog", "group": "dialogs", "description": "The dialog the page opened (alert, confirm, prompt, beforeunload), accepted or dismissed when asked." },
     "select": { "tool": "ui_select", "group": "forms", "description": "Choose options in a select, by their value or label." },
     "tabs": { "tool": "ui_tabs", "group": "tabs", "description": "The browser's tabs, and a tab selected, opened or closed when asked." }
@@ -49,10 +51,11 @@
     "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
     "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." },
     "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." },
+    "ui_upload.downloads": { "method": "upload", "param": "to", "group": "files", "description": "upload with to downloads: put the files into the device's shared Downloads, where the system file picker lists them, in place of a target." },
     "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
   },
   "errors": {
-    "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
+    "stale": { "number": -32001, "description": "The handle belongs to an earlier view, or its element is no longer in the view (a closed menu's item, a removed row): find it again. Never retried silently." },
     "not_found": { "number": -32002, "description": "Nothing matches the locator, or the location does not exist." },
     "timeout": { "number": -32003, "description": "The app did not answer within the adapter's bound." },
     "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
@@ -69,7 +72,7 @@
     "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
     "frame": {
       "type": "object",
-      "description": "In screen points.",
+      "description": "In pixels of the adapter's own screenshot (units).",
       "required": ["x", "y", "width", "height"],
       "additionalProperties": false,
       "properties": {
@@ -108,7 +111,7 @@
     },
     "elements": { "type": "array", "items": { "$ref": "#/definitions/element" } },
     "target": {
-      "description": "A handle, or a point in screen points.",
+      "description": "A handle, or a point in pixels of the adapter's own screenshot.",
       "oneOf": [
         { "type": "object", "required": ["handle"], "additionalProperties": false, "properties": { "handle": { "$ref": "#/definitions/handle" } } },
         { "type": "object", "required": ["point"], "additionalProperties": false, "properties": { "point": { "$ref": "#/definitions/point" } } }
@@ -354,7 +357,7 @@
     "scroll_result": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the scroll did, when the adapter can tell: how far the content moved (points, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (pixels, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
       "properties": {
         "moved": { "$ref": "#/definitions/point" },
         "at_edge": { "type": "boolean" },
@@ -453,8 +456,7 @@
       "additionalProperties": false,
       "properties": {
         "rotation": { "enum": ["portrait", "landscape"] },
-        "font_scale": { "type": "number", "minimum": 0.5, "maximum": 3 },
-        "appearance": { "enum": ["light", "dark"] }
+        "font_scale": { "type": "number", "minimum": 0.5, "maximum": 3 }
       }
     },
     "device_result": { "$ref": "#/definitions/acknowledgement" },
@@ -485,7 +487,7 @@
       "properties": {
         "component": { "type": "string", "minLength": 1 },
         "state": { "type": "string", "minLength": 1 },
-        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in points; left out, the catalog's own." },
+        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in the catalog's layout units (points), not pixels: it is the layout the design names; left out, the catalog's own." },
         "appearance": { "enum": ["light", "dark"] }
       }
     },
@@ -660,27 +662,14 @@
       "description": "A file's bytes in base64, at most 1 MB once decoded: the adapter may run on another host than the file."
     },
     "file_size": { "type": "integer", "minimum": 0, "maximum": 1048576, "description": "A file's size in bytes." },
-    "put_file_params": {
-      "type": "object",
-      "required": ["name", "content_base64"],
-      "additionalProperties": false,
-      "properties": { "name": { "$ref": "#/definitions/file_name" }, "content_base64": { "$ref": "#/definitions/file_content" } }
-    },
-    "put_file_result": {
-      "type": "object",
-      "required": ["path", "size"],
-      "additionalProperties": false,
-      "properties": {
-        "path": { "type": "string", "pattern": "^Download/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "description": "Where the file is on the device, under its shared storage." },
-        "size": { "$ref": "#/definitions/file_size" }
-      }
-    },
     "upload_params": {
       "type": "object",
-      "required": ["target", "files"],
+      "required": ["files"],
+      "oneOf": [{ "required": ["target"] }, { "required": ["to"] }],
       "additionalProperties": false,
       "properties": {
         "target": { "$ref": "#/definitions/target" },
+        "to": { "enum": ["downloads"] },
         "files": {
           "type": "array",
           "minItems": 1,
@@ -709,7 +698,11 @@
             "type": "object",
             "required": ["name", "size"],
             "additionalProperties": false,
-            "properties": { "name": { "$ref": "#/definitions/file_name" }, "size": { "$ref": "#/definitions/file_size" } }
+            "properties": {
+              "name": { "$ref": "#/definitions/file_name" },
+              "size": { "$ref": "#/definitions/file_size" },
+              "path": { "type": "string", "pattern": "^Download/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "description": "With to downloads: where the file is on the device, under its shared storage." }
+            }
           }
         }
       }

@@ -14,8 +14,8 @@
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
-// view is replaced (start, open, relaunch, a device change); a handle of an earlier generation is
-// stale, and an element UiAutomator2 no longer finds answers as it reports it.
+// view is replaced (start, open, relaunch, a device or appearance change); a handle of an earlier
+// generation is stale, and so is one whose element UiAutomator2 no longer finds.
 //
 // `stop` and `status` go by the app's process on the emulator, through adb, never through
 // UiAutomator2, so they answer while a call waits on an app that does not respond.
@@ -23,7 +23,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
-import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -31,13 +31,24 @@ const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
+// A distance scroll's swipe speed, in pixels a second: slow enough that the list does not fling on
+// past the distance asked once the finger lifts (UiAutomator2's default flings it several times
+// further).
+const SWIPE_SPEED = 1_000;
+// How long a swipe's content has to start moving before the scroll answers it moved nothing.
+const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
-// goes on making them: half of a call's 30 s, so the click that follows still has time.
+// goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
 const REVEAL_PERCENT = 0.75;
-const REVEAL_WITHIN_MS = 15_000;
+const REVEAL_WITHIN_MS = CALL_BUDGET_MS - 5_000;
+// How long the element has to show once the area answers it can scroll no more: a slow device
+// reports the end before its fling and its accessibility tree have caught up.
+const REVEAL_SETTLE_MS = 2_000;
+// How long a context menu has to show its items after the long press.
+const MENU_WAIT_MS = 2_000;
 // What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
 const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
 // A drag's moves when the call names none, and how long they take together.
@@ -45,7 +56,7 @@ const DRAG_STEPS = 10;
 const DRAG_MS = 300;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
-// A file put_file puts: its name (protocol.schema.json, file_name) and its most bytes.
+// A file upload puts into Downloads: its name (protocol.schema.json, file_name) and its most bytes.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -134,6 +145,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
   // What a source says of the app's windows: each node's key, which names its window by bounds.
   const layoutOf = (root) => flatten(root).map((node) => node.key).join("\n");
+  // Where each node of a source is.
+  const placesOf = (root) => flatten(root).map((node) => `${node.key}@${node.attributes.bounds ?? ""}`).join("\n");
 
   // Waits, after a view change, until two sources a moment apart show the app's windows alike.
   // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
@@ -150,6 +163,43 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       if (layout !== null && layout === before) return;
       before = layout;
     }
+  }
+
+  // A source once two read a moment apart agree, within SETTLED_WITHIN_MS: a swipe's content may
+  // start moving after its gesture answers, and a fling still be moving it. Until the view differs
+  // from the one before the swipe (or MOVE_WAIT_MS pass, when nothing moved), it is not settled.
+  async function stillSource(before) {
+    const started = Date.now();
+    const deadline = started + SETTLED_WITHIN_MS;
+    let root = await source();
+    for (;;) {
+      const unmoved = placesOf(root) === placesOf(before) && Date.now() - started < MOVE_WAIT_MS;
+      const next = await source();
+      if ((!unmoved && placesOf(next) === placesOf(root)) || Date.now() >= deadline) return next;
+      root = next;
+    }
+  }
+
+  // How far the content moved between two sources: the shift most of the texts shown once in both
+  // made, or none (0, 0) when none moved; null when no text shows in both.
+  function movedBetween(before, after) {
+    const once = (root) => {
+      const shown = flatten(root).map(describe).filter((element) => element.text && element.states.includes("visible"));
+      return new Map(shown.filter((each) => shown.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
+    };
+    const earlier = once(before);
+    // A row the scroll area clips has its frame cut to what shows, so only rows shown whole in both
+    // (the same size) tell how far the content moved.
+    const whole = (text, frame) => earlier.has(text) && earlier.get(text).width === frame.width && earlier.get(text).height === frame.height;
+    const shifts = [...once(after)].filter(([text, frame]) => whole(text, frame)).map(([text, frame]) => ({ x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y }));
+    if (shifts.length === 0) return null;
+    const moving = shifts.filter((shift) => shift.x !== 0 || shift.y !== 0);
+    if (moving.length === 0) return { x: 0, y: 0 };
+    const counts = new Map();
+    for (const shift of moving) counts.set(`${shift.x},${shift.y}`, (counts.get(`${shift.x},${shift.y}`) ?? 0) + 1);
+    const [most] = [...counts].sort((first, second) => second[1] - first[1])[0];
+    const [shiftX, shiftY] = most.split(",").map(Number);
+    return { x: shiftX, y: shiftY };
   }
 
   function parseHandle(handle) {
@@ -169,8 +219,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const entry = handles[parseHandle(handle)];
     if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
     if (!entry.elementId) {
-      const id = idOfFound(await bounded((await running()).findElement("xpath", entry.query)));
-      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      const found = await bounded((await running()).findElement("xpath", entry.query)).catch((error) => {
+        if (error.code === "not_found") return null;
+        throw error;
+      });
+      const id = idOfFound(found);
+      if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
       entry.elementId = id;
     }
     return entry.elementId;
@@ -245,7 +299,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const place = await placeAmong(xpathOfElementsAlike(attributes, target.app_package), elementId, rect);
       node = place === -1 ? null : (nodesAlike(root, attributes)[place] ?? null);
     }
-    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -370,6 +424,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // more, at most REVEAL_SWIPES gestures and none begun after revealWithinMs. Each is one short
   // call, so a reveal that fails leaves no scroll running on the device. The handle's element must
   // then show, as itself.
+  // Whether the element shows, read again until it does or the wait is over.
+  async function shownWithin(session, elementId, waitMs) {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true") return true;
+      if (Date.now() >= deadline) return false;
+      await pause(100);
+    }
+  }
+
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
@@ -381,7 +445,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const deadline = Date.now() + revealWithinMs;
     for (let gesture = 0; gesture < REVEAL_SWIPES && (gesture === 0 || Date.now() < deadline); gesture += 1) {
       const more = await execute("mobile: scrollGesture", { elementId: areaId, direction, percent: REVEAL_PERCENT });
-      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true" || more === false) break;
+      if ((await shownWithin(session, elementId, more === false ? REVEAL_SETTLE_MS : 0)) || more === false) break;
     }
     const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
     const after = await nativeElement(elementId).catch(() => null);
@@ -531,19 +595,22 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return {};
     },
 
+    // A swipe of the area by the distance asked, answering how far the content moved: by the texts
+    // the app showed once before and once after, as the view stands once two sources agree.
     async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
       if (reveal) {
         await revealElement(reveal);
-      } else {
-        const where = await located(scrollTarget);
-        const frame = where.elementId ? await rectOf(where.elementId) : null;
-        const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
-        const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
-        if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
-        if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
+        return {};
       }
-      await pause(SETTLE_MS / 3);
-      return {};
+      const where = await located(scrollTarget);
+      const frame = where.elementId ? await rectOf(where.elementId) : null;
+      const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
+      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
+      const before = await source();
+      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height), speed: SWIPE_SPEED });
+      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width), speed: SWIPE_SPEED });
+      const moved = movedBetween(before, await stillSource(before));
+      return moved ? { moved } : {};
     },
 
     // A touch drag from one point to another in `steps` moves, injected through Android's input
@@ -569,23 +636,34 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return { via: "hid", moves: steps };
     },
 
+    // The menu's items as soon as a find shows them, within MENU_WAIT_MS of the long press.
     async context_menu({ target: menuTarget }) {
       await execute("mobile: longClickGesture", await located(menuTarget));
-      await pause(SETTLE_MS);
-      const items = (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
+      const until = Date.now() + MENU_WAIT_MS;
+      const shown = async () => (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
+      let items = await shown();
+      while (items.length === 0 && Date.now() < until) items = await shown();
       return { items };
     },
 
-    // Rotation, font scale and dark mode are the emulator's own, and every session starts them
-    // over (resetDevice), so a change never reaches the next session.
-    async device({ rotation, font_scale: fontScale, appearance }) {
+    // Rotation and font scale are the emulator's own, and every session starts them over
+    // (resetDevice), so a change never reaches the next session.
+    async device({ rotation, font_scale: fontScale }) {
       await running();
       if (rotation) await bounded(browser.setOrientation(ROTATIONS[rotation]));
       if (fontScale !== undefined) await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", String(fontScale)]);
-      if (appearance) await host.deviceShell(emulator, ["cmd", "uimode", "night", appearance === "dark" ? "yes" : "no"]);
       newView();
       await settled();
       return {};
+    },
+
+    // Light or dark is the emulator's night mode, which every session starts light (resetDevice).
+    async appearance({ mode }) {
+      await running();
+      await host.deviceShell(emulator, ["cmd", "uimode", "night", mode === "dark" ? "yes" : "no"]);
+      newView();
+      await settled();
+      return { mode };
     },
 
     // The build's APKs replace the app (its data with it), and a running app is started again.
@@ -602,14 +680,23 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
     // A file into the emulator's shared Downloads, where the system file picker lists it, so a
     // step that imports a file picks it there. It stays across a reinstall, until the session closes.
-    async put_file({ name, content_base64: content }) {
+    // Files go into the device's shared Downloads, where the system file picker lists them; an
+    // Android app has no file input to give them to (a target).
+    async upload({ target: uploadTarget, to, files }) {
       session();
-      if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
-      const bytes = Buffer.from(content ?? "", "base64");
-      if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
-      downloads.add(name);
-      const size = await host.pushDownload(emulator, name, bytes);
-      return { path: `Download/${name}`, size };
+      if (uploadTarget || to !== "downloads") throw new AdapterError("invalid_params", "an Android app takes files from the system picker: upload them to downloads, then pick them in the app");
+      const checked = files.map(({ name, content_base64: content }) => {
+        if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+        const bytes = Buffer.from(content ?? "", "base64");
+        if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+        return { name, bytes };
+      });
+      const uploaded = [];
+      for (const { name, bytes } of checked) {
+        downloads.add(name);
+        uploaded.push({ name, size: await host.pushDownload(emulator, name, bytes), path: `Download/${name}` });
+      }
+      return { uploaded };
     },
 
     // The session's installs leave with it: the apps it installed that the emulator did not hold

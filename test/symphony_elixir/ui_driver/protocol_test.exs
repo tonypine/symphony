@@ -33,13 +33,13 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 2 caps a find's elements at the find limit, with `more`; version 1 did not.
-  test "speaks version 2 and accepts it alone" do
-    assert Protocol.version() == 2
-    assert Protocol.oldest_version() == 2
-    assert Protocol.accepts?(2)
-    refute Protocol.accepts?(1)
-    refute Protocol.accepts?(3)
+  # Version 3 speaks pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
+  test "speaks version 3 and accepts it alone" do
+    assert Protocol.version() == 3
+    assert Protocol.oldest_version() == 3
+    assert Protocol.accepts?(3)
+    refute Protocol.accepts?(2)
+    refute Protocol.accepts?(4)
     refute Protocol.accepts?("2")
   end
 
@@ -50,7 +50,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
              Enum.sort(
                ~w(start stop status open look find click type key scroll read drag hover context_menu resize appearance) ++
                  ~w(device catalog_list catalog_draw requests logs relaunch install update_feed menu_bar sample) ++
-                 ~w(put_file upload dialog select tabs)
+                 ~w(upload dialog select tabs)
              )
 
     assert Protocol.tool("start") == "ui_start_app"

@@ -18,7 +18,7 @@ const TOOLS = {
   drag: "ui_drag", hover: "ui_hover", context_menu: "ui_context_menu", resize: "ui_resize",
   appearance: "ui_appearance", device: "ui_device", catalog_list: "ui_catalog_list", catalog_draw: "ui_catalog_draw",
   requests: "ui_requests", logs: "ui_logs", relaunch: "ui_relaunch", install: "ui_install", update_feed: "ui_update_feed",
-  menu_bar: "ui_menu_bar", sample: "ui_sample", put_file: "ui_put_file", upload: "ui_upload", dialog: "ui_dialog",
+  menu_bar: "ui_menu_bar", sample: "ui_sample", upload: "ui_upload", dialog: "ui_dialog",
   select: "ui_select", tabs: "ui_tabs",
 };
 const ERRORS = { gap: -32004, invalid_params: -32602, adapter_fault: -32603 };
@@ -40,7 +40,7 @@ function toolsOf(method, params) {
 
 // What the adapter answers: a result, or an error [code, detail].
 function answer(method, params) {
-  if (method === "hello") return { result: { protocol: 2, adapter: capabilities.adapter, version, capabilities } };
+  if (method === "hello") return { result: { protocol: 3, adapter: capabilities.adapter, version, capabilities } };
   if (!(method in TOOLS)) return { error: ["invalid_params", `${method} is not a method of the protocol`] };
 
   const gap = toolsOf(method, params).map((tool) => capabilities.tools[tool]).find((each) => each?.status === "unsupported");

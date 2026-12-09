@@ -9,8 +9,11 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
   @moduletag :ui_adapter_conformance
   @moduletag timeout: 600_000
 
+  # One adapter process for the module's cases, each starting its own app session on it.
   setup_all do
-    %{context: Cases.context_from_environment()}
+    context = Cases.share_adapter(Cases.context_from_environment())
+    on_exit(fn -> Cases.close_adapter(context) end)
+    %{context: context}
   end
 
   test("core verbs", %{context: context}, do: Cases.core_verbs(context))
@@ -27,6 +30,7 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
     test("tool #{tool}", %{context: context}, do: Cases.tool_case(context, unquote(tool)))
   end
 
+  test("pixels: an element's frame is where it shows in the screenshot", %{context: context}, do: Cases.pixels(context))
   test("error semantics: a stale handle after a view change", %{context: context}, do: Cases.stale_handle(context))
   test("error semantics: a bounded timeout", %{context: context}, do: Cases.bounded_timeout(context))
   test("error semantics: every declared gap answers gap", %{context: context}, do: Cases.declared_gaps(context))

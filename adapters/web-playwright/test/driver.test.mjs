@@ -481,6 +481,6 @@ test("find is Playwright's own query, from the page or from the element it is fo
 
   await assert.rejects(driver.find({ role: "button", name: "save" }), (error) => error.code === "not_found" && /"name":"save"/.test(error.detail));
   await assert.rejects(driver.find({ role: "window" }), (error) => error.code === "not_found");
-  await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "not_found" && /0.8 is no longer in the view/.test(error.detail));
+  await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "stale" && /0.8 is no longer in the view/.test(error.detail));
   await assert.rejects(driver.find({ name: "Save", within: "3.9" }), (error) => error.code === "stale");
 });

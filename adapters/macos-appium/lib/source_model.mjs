@@ -1,12 +1,13 @@
-// The app's accessibility tree as the protocol's element model: from WebDriverAgentMac's page source
-// for look (XML, one node per XCUIElement snapshot, its attributes elementType, identifier, label,
-// title, value, placeholderValue, enabled, selected, x, y, width and height), and from one element's
-// own attributes for everything else (describeNative).
+// The app's accessibility tree as the protocol's element model, from WebDriverAgentMac's page source
+// (XML, one node per XCUIElement snapshot, its attributes elementType, identifier, label, title,
+// value, placeholderValue, enabled, selected, x, y, width and height). Look, find and read all read
+// it: one page source costs WebDriverAgentMac what one attribute read of one element costs, and it
+// carries every element, so a find matches its fields against the source's nodes (matchesFind), as
+// an NSPredicate over the same attributes would, and an element shows in a find as in a look.
 //
-// A find is WebDriverAgentMac's own: an NSPredicate over the same attributes (predicateOf), which
-// XCTest matches against the app's elements. A node of a look has a path, its XPath from the root
-// by position among siblings of its type, narrowed by its identifier or label (boundQueryOf), which
-// WebDriverAgentMac's XPath finds the element by the first time the look's handle is used.
+// A node has a path, its XPath from the root by position among siblings of its type, narrowed by
+// its identifier or label (boundQueryOf), which WebDriverAgentMac's XPath finds the element by the
+// first time an action needs its element id.
 
 // XCUIElementType names onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
@@ -64,31 +65,6 @@ const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "li
 const VALUE_ROLES = new Set(["textbox", "checkbox", "switch"]);
 const PREFIX = "XCUIElementType";
 
-// XCUIElementType's values (XCUIElementTypes.h), the elementType a predicate matches and an
-// element's elementType attribute answers.
-const TYPE_NAMES = [
-  "Any", "Other", "Application", "Group", "Window", "Sheet", "Drawer", "Alert", "Dialog", "Button", "RadioButton", "RadioGroup", "CheckBox",
-  "DisclosureTriangle", "PopUpButton", "ComboBox", "MenuButton", "ToolbarButton", "Popover", "Keyboard", "Key", "NavigationBar", "TabBar",
-  "TabGroup", "Toolbar", "StatusBar", "Table", "TableRow", "TableColumn", "Outline", "OutlineRow", "Browser", "CollectionView", "Slider",
-  "PageIndicator", "ProgressIndicator", "ActivityIndicator", "SegmentedControl", "Picker", "PickerWheel", "Switch", "Toggle", "Link", "Image",
-  "Icon", "SearchField", "ScrollView", "ScrollBar", "StaticText", "TextField", "SecureTextField", "DatePicker", "TextView", "Menu", "MenuItem",
-  "MenuBar", "MenuBarItem", "Map", "WebView", "IncrementArrow", "DecrementArrow", "Timeline", "RatingIndicator", "ValueIndicator", "SplitGroup",
-  "Splitter", "RelevanceIndicator", "ColorWell", "HelpTag", "Matte", "DockItem", "Ruler", "RulerMarker", "Grid", "LevelIndicator", "Cell",
-  "LayoutArea", "LayoutItem", "Handle", "Stepper", "Tab", "TouchBar", "StatusItem",
-];
-
-// The XCUIElementType name of an elementType value.
-export function typeNameOf(code) {
-  return TYPE_NAMES[Number(code)] ?? "Other";
-}
-
-// The elementType values of the type names given.
-export function typeCodesOf(names) {
-  return names.map((name) => TYPE_NAMES.indexOf(name)).filter((code) => code >= 0);
-}
-
-const typesWithRole = (wanted) => Object.keys(ROLES).filter((type) => ROLES[type] === wanted);
-
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 function unescape(text) {
@@ -115,10 +91,11 @@ export function parseSource(xml) {
       if (stack.length > 1) stack.pop();
       continue;
     }
-    parent.counts[name] = (parent.counts[name] ?? 0) + 1;
     const attributes = {};
     for (const [, key, value] of (attributesText ?? "").matchAll(attribute)) attributes[key] = unescape(value);
-    const node = { type: name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name, attributes, path: `${parent.path}/${name}[${parent.counts[name]}]`, children: [], counts: {} };
+    const step = stepOf(name, attributes, parent);
+    parent.counts[step] = (parent.counts[step] ?? 0) + 1;
+    const node = { type: name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name, attributes, path: `${parent.path}/${step}[${parent.counts[step]}]`, children: [], counts: {} };
     node.parent = parent === root ? null : parent;
     parent.children.push(node);
     if (!selfClosing) stack.push(node);
@@ -127,29 +104,37 @@ export function parseSource(xml) {
   return root.children[0];
 }
 
+// A node's step in its path. A window of the app is named by its identifier, else its title: the
+// source lists windows front to back, so a click that brings another window forward would move a
+// window counted by place, and a handle within it would name the other window.
+function stepOf(name, attributes, parent) {
+  if (name !== `${PREFIX}Window` || parent.type !== "Application") return name;
+  const [key, value] = blank(attributes.identifier) !== null ? ["identifier", attributes.identifier] : ["title", attributes.title ?? ""];
+  const quoted = xpathLiteral(value);
+  return quoted === null ? name : `${name}[@${key}=${quoted}]`;
+}
+
 export function roleOf(node) {
   return ROLES[node.type] ?? "other";
 }
 
-// A string as an NSPredicate literal.
-const literal = (text) => `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-const typeIn = (names) => `elementType IN {${typeCodesOf(names).join(", ")}}`;
+// Whether a node matches a find's fields, as WebDriverAgentMac's NSPredicate of the same fields
+// matched an element: each field given must hold. A role is the element types mapped onto it; a
+// name is the label, the title, or a text box's placeholder; a text is a text-bearing element's
+// value, label or title. Every comparison is exact and case-sensitive.
+export function matchesFind(node, { role, name, test_id: testId, text }) {
+  const nodeRole = roleOf(node);
+  const { identifier, label, title, value, placeholderValue } = node.attributes;
+  if (role !== undefined && nodeRole !== role) return false;
+  if (testId !== undefined && identifier !== testId) return false;
+  if (name !== undefined && label !== name && title !== name && !(nodeRole === "textbox" && placeholderValue === name)) return false;
+  if (text !== undefined && !(TEXT_ROLES.has(nodeRole) && (value === text || label === text || title === text))) return false;
+  return true;
+}
 
-// A find's fields as the NSPredicate WebDriverAgentMac matches elements with (its "predicate
-// string" strategy): each field given is one clause, all of them must hold. A role is the element
-// types mapped onto it; a name is the label, the title, or a text box's placeholder; a text is a
-// text-bearing element's value, label or title. Every comparison is exact and case-sensitive.
-export function predicateOf({ role, name, test_id: testId, text }) {
-  const clauses = [];
-  if (role === "other") clauses.push(`NOT (${typeIn(Object.keys(ROLES))})`);
-  else if (role !== undefined) clauses.push(typesWithRole(role).length > 0 ? typeIn(typesWithRole(role)) : "FALSEPREDICATE");
-  if (testId !== undefined) clauses.push(`identifier == ${literal(testId)}`);
-  if (name !== undefined) clauses.push(`(label == ${literal(name)} OR title == ${literal(name)} OR (${typeIn(typesWithRole("textbox"))} AND placeholderValue == ${literal(name)}))`);
-  if (text !== undefined) {
-    const textTypes = Object.keys(ROLES).filter((type) => TEXT_ROLES.has(ROLES[type]));
-    clauses.push(`(${typeIn(textTypes)} AND (value == ${literal(text)} OR label == ${literal(text)} OR title == ${literal(text)}))`);
-  }
-  return clauses.length > 0 ? clauses.join(" AND ") : "TRUEPREDICATE";
+// The nodes under scope (never scope itself) a find's fields match, in the page source's order.
+export function nodesMatching(scope, wanted) {
+  return flatten(scope).filter((node) => node !== scope && matchesFind(node, wanted));
 }
 
 export function frameOf(node) {
@@ -185,9 +170,9 @@ export function scrollAreaOf(node) {
 
 const blank = (text) => (text === undefined || text === "" ? null : text);
 
-// The protocol's element of an element's attributes (as the page source names them), frame and
-// whether it shows, without its handle or children.
-function elementOf({ type, attributes, frame, visible, focused }) {
+// The protocol's element of a node's attributes, frame and whether it shows, without its handle or
+// children. A source that carries focused (not every WebDriverAgentMac's does) gives the state.
+function elementOf({ type, attributes, frame, visible }) {
   const role = ROLES[type] ?? "other";
   const { identifier, label, title, value, placeholderValue, enabled, selected } = attributes;
   const name = blank(label) ?? blank(title) ?? (role === "textbox" ? blank(placeholderValue) : null);
@@ -201,7 +186,7 @@ function elementOf({ type, attributes, frame, visible, focused }) {
   const states = [];
   if (enabled !== "false") states.push("enabled");
   if (selected === "true") states.push("selected");
-  if (focused) states.push("focused");
+  if (attributes.focused === "true") states.push("focused");
   if (role === "checkbox" || role === "switch") {
     if (elementValue === true) states.push("checked");
   }
@@ -211,51 +196,7 @@ function elementOf({ type, attributes, frame, visible, focused }) {
 
 // The protocol's element of one node of a page source, without its handle or children.
 export function describe(node) {
-  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node), focused: false });
-}
-
-// The attributes describeNative reads of one element through WebDriverAgentMac, besides its rect.
-export const NATIVE_ATTRIBUTES = ["elementType", "identifier", "label", "title", "value", "placeholderValue", "enabled", "selected", "hittable", "focused"];
-
-// The attributes every element's description needs, read first: its type, test id, label, and
-// whether it shows (hittable: XCTest's own answer, which no other read gives).
-export const FIRST_ATTRIBUTES = ["elementType", "identifier", "label", "hittable"];
-// The roles XCTest never answers disabled for: their enabled is not read.
-const ALWAYS_ENABLED_ROLES = new Set(["text", "image"]);
-
-// What a find's fields already fix of every element WebDriverAgentMac's predicate matches, so it
-// is not read again: its type, when the role is one element type, and its test id.
-export function attributesFixedBy({ role, test_id: testId }) {
-  const fixed = {};
-  const types = role === undefined || role === "other" ? [] : typesWithRole(role);
-  if (types.length === 1) fixed.elementType = String(typeCodesOf(types)[0]);
-  if (testId !== undefined) fixed.identifier = testId;
-  return fixed;
-}
-// The roles an element can be selected or focused in; a text, an image or a group never is.
-const STATEFUL_ROLES = new Set(["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "other"]);
-
-// The attributes the description of an element still needs once FIRST_ATTRIBUTES are read: its
-// value where its role has a text or value, its title and placeholder where it has no label, and
-// the states its role can be in (enabled, unless XCTest never disables it). The rest are left unread (null), as describeNative reads them.
-export function remainingAttributes(first) {
-  const role = ROLES[typeNameOf(first.elementType)] ?? "other";
-  const labelled = first.label !== null && first.label !== undefined && first.label !== "";
-  const remaining = [];
-  if (TEXT_ROLES.has(role) || VALUE_ROLES.has(role)) remaining.push("value");
-  if (!labelled) remaining.push("title");
-  if (!labelled && role === "textbox") remaining.push("placeholderValue");
-  if (!ALWAYS_ENABLED_ROLES.has(role)) remaining.push("enabled");
-  if (STATEFUL_ROLES.has(role)) remaining.push("selected", "focused");
-  return remaining;
-}
-
-// The protocol's element of one element's own attributes (NATIVE_ATTRIBUTES, by name) and rect, as
-// WebDriverAgentMac answers them: it shows when XCTest can hit it.
-export function describeNative(attributes, rect) {
-  const strings = Object.fromEntries(Object.entries(attributes).map(([key, value]) => [key, value === null || value === undefined ? undefined : String(value)]));
-  const frame = { x: Number(rect?.x) || 0, y: Number(rect?.y) || 0, width: Math.max(0, Number(rect?.width) || 0), height: Math.max(0, Number(rect?.height) || 0) };
-  return elementOf({ type: typeNameOf(strings.elementType), attributes: strings, frame, visible: strings.hittable === "true", focused: strings.focused === "true" });
+  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node) });
 }
 
 // Every node under (and with) node, depth first.
@@ -266,19 +207,6 @@ export function flatten(node) {
 // The node at path in the tree, or null.
 export function nodeAt(root, path) {
   return flatten(root).find((node) => node.path === path) ?? null;
-}
-
-const sameFrame = (one, other) => ["x", "y", "width", "height"].every((key) => Math.round(one[key]) === Math.round(other[key]));
-
-// The node of a page source that stands for an element described natively (describeNative): of
-// its role, test id and name, at its frame. A page source names no element's WebDriver id, so this
-// is how look within an element and the scroll answers, which read a page source, find the element
-// in it.
-export function nodeMatching(root, element) {
-  return flatten(root).find((node) => {
-    const described = describe(node);
-    return described.role === element.role && described.test_id === element.test_id && described.name === element.name && sameFrame(described.frame, element.frame);
-  }) ?? null;
 }
 
 // The XPath WebDriverAgentMac finds a node by. It evaluates a query against the app's element

@@ -8,7 +8,7 @@
 // Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs), which the
 // page keeps mapped to the element itself, and the view's generation, which every navigation of
 // the page's main frame moves on. A handle of an earlier generation is stale, never looked up
-// again; one whose element left the page is not_found.
+// again; so is one whose element left the page.
 //
 // A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
 // bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
@@ -39,6 +39,10 @@ const MAX_REQUESTS = 500;
 // A file upload gives: its name (protocol.schema.json, file_name) and its most bytes.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
+// How long a wheel's scroll has to stop.
+const SCROLL_STOP_MS = 2_000;
+// How long a context menu has to show its items after the right click.
+const MENU_WAIT_MS = 1_000;
 
 // A URL's path, without its query.
 export function pathOf(url) {
@@ -233,7 +237,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       }, id),
     );
     const node = found.asElement();
-    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -253,7 +257,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function scopeOf(within) {
     if (within === undefined) return running();
     const scope = elementLocator(running(), idOf(within));
-    if ((await answered(scope.count())) === 0) throw new AdapterError("not_found", `${within} is no longer in the view`);
+    if ((await answered(scope.count())) === 0) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
     return scope;
   }
 
@@ -281,7 +285,37 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+  // The scroll offset of the scroll area under a point: the innermost element there that scrolls,
+  // else the page.
+  function scrollOffsetAt(point) {
+    return answered(
+      running().evaluate(({ x, y }) => {
+        const scrolls = (node) => /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY + getComputedStyle(node).overflowX) && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth);
+        let node = document.elementFromPoint(x, y);
+        while (node && node !== document.body && node !== document.documentElement && !scrolls(node)) node = node.parentElement;
+        const area = node && node !== document.body && node !== document.documentElement ? node : document.scrollingElement;
+        return { x: area.scrollLeft, y: area.scrollTop };
+      }, point),
+    );
+  }
+
+  // The offset once two reads a frame apart agree, within SCROLL_STOP_MS.
+  async function stoppedScrollOffsetAt(point) {
+    const until = Date.now() + SCROLL_STOP_MS;
+    let last = await scrollOffsetAt(point);
+    for (;;) {
+      await answered(running().evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve()))));
+      const now = await scrollOffsetAt(point);
+      if ((now.x === last.x && now.y === last.y) || Date.now() >= until) return now;
+      last = now;
+    }
+  }
+
   return {
+    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the page's CSS pixels in
+    // the screenshot's pixels with.
+    pixelsPerCssPixel: () => answered(running().evaluate(() => window.devicePixelRatio)),
+
     async start({ target: appTarget }) {
       const stopsBefore = stops;
       await closeBrowser();
@@ -436,7 +470,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async look({ within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
-      if (!tree) throw new AdapterError("not_found", `${within} is no longer in the view`);
+      if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const options = crop ? { clip: crop } : {};
       const name = await picture("look", options);
       const size = crop ? { width: Math.max(1, Math.round(crop.width)), height: Math.max(1, Math.round(crop.height)) } : page.viewportSize();
@@ -483,16 +517,19 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return {};
     },
 
+    // A wheel at the target, answering how far the scroll area under it moved once it stopped:
+    // the browser scrolls after the wheel event, and may animate it.
     async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
       if (reveal) {
         await (await element(reveal)).scrollIntoViewIfNeeded();
         return {};
       }
       const point = await center(scrollTarget);
+      const before = await scrollOffsetAt(point);
       await page.mouse.move(point.x, point.y);
       await page.mouse.wheel(x, y);
-      await pause(100);
-      return {};
+      const after = await stoppedScrollOffsetAt(point);
+      return { moved: { x: after.x - before.x, y: after.y - before.y } };
     },
 
     async drag({ from, to, hold_ms: holdMs = 0, steps = 10 }) {
@@ -515,12 +552,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     // The menu the page draws itself on a right click; the browser's own menu is not in the page.
+    // The menu's items as soon as the page shows them, within MENU_WAIT_MS of the click.
     async context_menu({ target: menuTarget }) {
       const point = await center(menuTarget);
       await running().mouse.click(point.x, point.y, { button: "right" });
-      await pause(100);
-      const { elements } = await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null);
-      return { items: elements.filter((item) => item.states.includes("visible")) };
+      const until = Date.now() + MENU_WAIT_MS;
+      const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
+      let items = await shown();
+      while (items.length === 0 && Date.now() < until) items = await shown();
+      return { items };
     },
 
     async resize({ width, height }) {

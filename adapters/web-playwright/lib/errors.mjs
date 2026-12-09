@@ -29,13 +29,14 @@ export function errorObject(error) {
   return { code: ERROR_NUMBERS[known.code], message: known.code, data };
 }
 
-// A Playwright (or any other) error as one of the protocol's: a wait that ran out is a timeout, a
-// page or browser that went away is app_crashed, a key Playwright does not know is invalid_params,
+// A Playwright (or any other) error as one of the protocol's: a wait that ran out is a timeout, an
+// element that left the page is stale, a page or browser that went away is app_crashed, a key Playwright does not know is invalid_params,
 // anything else the adapter's own fault. The text is kept whole, as the detail.
 export function fromPlaywright(error) {
   const detail = String(error?.message ?? error).trim() || "the adapter failed without a message";
 
   if (error?.name === "TimeoutError") return new AdapterError("timeout", detail);
+  if (/not attached to the DOM|Element is not attached|detached from the DOM/i.test(detail)) return new AdapterError("stale", detail);
   if (/Target (page, context or browser )?(has been )?closed|Page crashed|Browser has been closed/i.test(detail))
     return new AdapterError("app_crashed", detail);
   if (/Unknown key/i.test(detail)) return new AdapterError("invalid_params", detail);

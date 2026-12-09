@@ -1,6 +1,6 @@
 {
   "adapter": "web-playwright",
-  "protocol": 2,
+  "protocol": 3,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -35,8 +35,8 @@
     "ui_install.feed": {"status": "unsupported", "reason": "a web app has no builds to install"},
     "ui_relaunch.follow_update": {"status": "unsupported", "reason": "a web app has no updater to follow"},
     "ui_look.app_report": { "status": "unsupported", "reason": "a web page's elements are all in its accessibility tree; there is no app report" },
-    "ui_put_file": { "status": "unsupported", "reason": "a browser has no shared Downloads to pick from: ui_upload gives files to the page" },
     "ui_upload": { "status": "supported" },
+    "ui_upload.downloads": { "status": "unsupported", "reason": "a browser has no shared Downloads to pick from: upload to the page's file input or drop zone (target)" },
     "ui_dialog": { "status": "supported" },
     "ui_select": { "status": "supported" },
     "ui_tabs": { "status": "supported" },

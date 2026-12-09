@@ -6,12 +6,15 @@ The `android-appium` adapter boots the emulator in your sandbox and installs the
 drive it with `ui_start_app`, `ui_look`, `ui_find`, `ui_click`, `ui_type`. `ui_stop_app` stops
 it; `ui_look` takes a picture with the screen's element tree; `ui_find` asks the app itself for
 elements by role, name, test id or text (the first 20, with `more` when others match); `ui_key`
-presses `back`, the keyboard action and the other keys; `ui_device` rotates, switches dark mode
-and scales fonts; `ui_put_file` puts a file you wrote into the emulator's `Download/` folder, where
+presses `back`, the keyboard action and the other keys; `ui_device` rotates and scales fonts;
+`ui_appearance` switches dark mode; `ui_upload` puts a file you wrote into the emulator's `Download/` folder, where
 the system file picker lists it under Downloads. Evidence is what those tools keep: name the paths
 they answer (each `ui_look` picture, a file kept with `ui_keep_file`) in a step's `evidence`,
 never a `qa-evidence/` path or a Linear URL. A tool that answers `environment_fault` names what the host lacks; one that answers `gap` is one the
 adapter does not offer, reported with the pass and never a finding.
+
+A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
+locator matches several elements.
 
 Do not edit tracked files in the worktree. The build's own outputs (gitignored files) are fine.
 
@@ -26,7 +29,7 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
    criteria and the changed files) and use the controls it adds or changes. Find elements with
    `ui_find` or `ui_look` and act with `ui_click`, `ui_type` and `ui_key`. Use made-up values,
    never real credentials. To test an import, write a synthetic file (a CSV with made-up rows, or
-   a malformed one for the error path) in the worktree, put it in `Download/` with `ui_put_file`,
+   a malformed one for the error path) in the worktree, put it in `Download/` with `ui_upload`,
    then pick it in the app's file picker under Downloads.
 3. Let every screen settle before you judge it. Screens animate in, load data and lay out again,
    so a tree read right after a tap proves nothing: call `ui_wait_for` after each navigation or
@@ -38,12 +41,13 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
    - their frames have a real size and lie on the display, and nothing the user needs is clipped
      under the status bar, the navigation bar or the on-screen keyboard: when a field has focus,
      the field and the button that submits it stay visible above the keyboard.
-5. Take a `ui_look` of every step you judge, and after every action that changes the UI.
+5. Take a `ui_look` of every step you judge; an action that changes the UI answers the view it
+   left when given `look: true`.
 6. **Design check.** For every screen, dialog or sheet the change adds or changes, judge it by
    sight in light and in dark against its design: the ticket's or the parent's Screens (named
    under "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
    - Light: with the screen settled, take a `ui_look`.
-   - Dark: switch dark mode on with `ui_device`, settle (step 3), take a `ui_look`, then switch it
+   - Dark: switch dark mode on with `ui_appearance`, settle (step 3), take a `ui_look`, then switch it
      off.
    - The emulator has one display size; when the design names another, judge at the emulator's
      and say so in the step.

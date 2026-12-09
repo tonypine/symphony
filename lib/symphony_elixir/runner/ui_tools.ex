@@ -26,13 +26,18 @@ defmodule SymphonyElixir.Runner.UiTools do
       pass for every later call on that product, so a missing grant never hangs, loops or fails QA;
     * `{error: {code, detail}}` otherwise, as a failed tool call.
 
-  `ui_wait_for`, `ui_measure` and `ui_put_state` are the runner's own: built from `find` and `read`
+  `ui_wait_for`, `ui_measure` and `ui_write_workspace_file` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
   in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
-  picture or a report, by the path it answers. `ui_put_file` and `ui_upload` read the workspace files
+  picture or a report, by the path it answers. `ui_upload` reads the workspace files
   they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
   1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
-  their bytes and MIME type, as the adapter may run on another host. A tool that raises answers a failed call
+  their bytes and MIME type, as the adapter may run on another host.
+
+  A tool's target may be a locator, as `ui_find` takes it: Symphony finds it and acts on the one
+  match, else the one visible match (more is `invalid_params`, none `not_found`). An action given
+  `look: true` answers the view it left too (`view`, a shallow `ui_look`, kept as evidence).
+  A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
@@ -60,14 +65,18 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
-                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample ui_keep_file ui_put_file ui_upload ui_dialog ui_select ui_tabs)
+                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
+                 ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
   @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
-  @scoped_depth 4
+  # The params a passed-through tool takes a target in, and the tools that act on the app, which
+  # answer the view they leave when asked (look: true).
+  @target_params ~w(target from to)
+  @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
+  @shallow_depth 4
   @kept_file_max_bytes 10_000_000
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
@@ -76,7 +85,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @install_timeout_ms 180_000
   # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
   @catalog_draw_timeout_ms 125_000
-  # A file ui_put_file and ui_upload hand the app: its most bytes, how many files one upload gives,
+  # A file ui_upload hands the app: its most bytes, how many files one upload gives,
   # and the name it takes on the device (protocol.schema.json, file_name).
   @max_file_bytes 1_048_576
   @max_upload_files 10
@@ -288,10 +297,10 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run(tool, arguments, state) when tool in @passed_through do
     method = Map.fetch!(@methods_by_tool, tool)
+    {look?, arguments} = Map.pop(arguments, "look")
 
-    on_current(state, tool, variants_of(method, arguments), fn entry, state ->
-      state |> request(entry, method, arguments) |> keep_report(entry)
-    end)
+    look? = look? == true and tool in @acting_tools
+    on_current(state, tool, variants_of(method, arguments), &act(&2, &1, method, arguments, look?))
   end
 
   defp run("ui_relaunch", arguments, state) do
@@ -401,26 +410,83 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_measure", _arguments, state), do: {{:error, "invalid_params", "ui_measure takes handles: one or more element handles"}, state}
 
-  defp run("ui_put_state", arguments, state), do: put_state(state, arguments)
+  defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
-  defp run("ui_put_file", arguments, state) do
-    with {:ok, file} <- workspace_file(state, arguments["from"], "from"),
-         {:ok, name} <- device_file_name(arguments["name"] || file.name) do
-      on_current(state, "ui_put_file", [], &request(&2, &1, "put_file", %{"name" => name, "content_base64" => file.content_base64}))
-    else
-      {:error, code, detail} -> {{:error, code, detail}, state}
-    end
-  end
+  # Files to a target (a file input, a drop zone), else into the device's Downloads.
+  defp run("ui_upload", %{"from" => [_ | _] = paths} = arguments, state) when length(paths) <= @max_upload_files do
+    destination = if is_map(arguments["target"]), do: %{"target" => arguments["target"]}, else: %{"to" => "downloads"}
 
-  defp run("ui_upload", %{"target" => target, "from" => [_ | _] = paths}, state) when length(paths) <= @max_upload_files do
     case Enum.reduce_while(paths, {:ok, []}, &add_upload_file(state, &1, &2)) do
-      {:ok, files} -> on_current(state, "ui_upload", [], &request(&2, &1, "upload", %{"target" => target, "files" => Enum.reverse(files)}))
-      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:ok, files} ->
+        params = Map.put(destination, "files", Enum.reverse(files))
+        on_current(state, "ui_upload", variants_of("upload", params), &act(&2, &1, "upload", params, false))
+
+      {:error, code, detail} ->
+        {{:error, code, detail}, state}
     end
   end
 
   defp run("ui_upload", _arguments, state),
-    do: {{:error, "invalid_params", "ui_upload takes a target and from: 1 to #{@max_upload_files} files in the workspace"}, state}
+    do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
+
+  defp act(state, entry, method, arguments, look?) do
+    with {:ok, params, state} <- located_targets(state, entry, arguments),
+         {{:ok, _result}, _state} = answer <- state |> request(entry, method, params) |> keep_report(entry) do
+      if look?, do: with_view(answer, entry), else: answer
+    else
+      {:answer, body, state} -> {body, state}
+      failed -> failed
+    end
+  end
+
+  # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
+  # it finds: the one match, else the one visible match. More is ambiguous and answers
+  # invalid_params with how many matched; none answers find's not_found.
+  defp located_targets(state, entry, arguments) do
+    Enum.reduce_while(@target_params, {:ok, arguments, state}, &locate_param(&1, &2, entry))
+  end
+
+  defp locate_param(param, {:ok, params, state}, entry) do
+    with %{} = target when not is_map_key(target, "handle") and not is_map_key(target, "point") <- params[param],
+         {:ok, handle, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
+      {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), state}}
+    else
+      {:answer, _body, _state} = answered -> {:halt, answered}
+      _handle_or_point -> {:cont, {:ok, params, state}}
+    end
+  end
+
+  defp located_target(state, _entry, locator) when map_size(locator) == 0,
+    do: {:answer, {:error, "invalid_params", "a target is {handle}, {point} or a locator: role, name, test_id, text, within"}, state}
+
+  defp located_target(state, entry, locator) do
+    case request(state, entry, "find", locator) do
+      {{:ok, %{"elements" => elements} = found}, state} -> the_one(elements, found["more"] == true, locator, state)
+      {failed, state} -> {:answer, failed, state}
+    end
+  end
+
+  defp the_one([element], false, _locator, state), do: {:ok, element["handle"], state}
+
+  defp the_one(elements, more?, locator, state) do
+    case Enum.filter(elements, &("visible" in Map.get(&1, "states", []))) do
+      [element] when not more? ->
+        {:ok, element["handle"], state}
+
+      _many ->
+        matched = if more?, do: "More than #{length(elements)}", else: "#{length(elements)}"
+        {:answer, {:error, "invalid_params", "#{matched} elements match #{Jason.encode!(locator)}: narrow the locator or use a handle"}, state}
+    end
+  end
+
+  # An action's answer with the view it left (look: true): a look as ui_look takes it, kept as
+  # evidence; a look that fails is said, the action's answer kept.
+  defp with_view({{:ok, result}, state}, entry) do
+    case request(state, entry, "look", look_params(%{})) do
+      {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, keep_look(state, entry, look)}
+      {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
+    end
+  end
 
   ## Sessions
 
@@ -839,8 +905,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   ## The runner's own tools and what the adapters' answers add
 
   defp look_params(arguments) do
-    within = if arguments["scope"] in [nil, "view"], do: %{}, else: %{"within" => arguments["scope"]}
-    depth = if arguments["full"] == true, do: %{}, else: %{"depth" => @scoped_depth}
+    within = if is_binary(arguments["within"]), do: %{"within" => arguments["within"]}, else: %{}
+    depth = if arguments["full"] == true, do: %{}, else: %{"depth" => @shallow_depth}
     arguments |> Map.take(~w(crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
@@ -1098,9 +1164,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     }
   end
 
-  defp put_state(state, arguments) do
+  defp write_workspace_file(state, arguments) do
     with {:ok, path} <- workspace_path(arguments["path"], "path"),
-         {:ok, contents} <- put_state_contents(state, arguments),
+         {:ok, contents} <- workspace_file_contents(state, arguments),
          :ok <- File.mkdir_p(Path.dirname(Path.join(state.workspace, path))),
          :ok <- File.write(Path.join(state.workspace, path), contents) do
       {{:ok, %{"written" => path}}, state}
@@ -1110,13 +1176,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp put_state_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
+  defp workspace_file_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
 
-  defp put_state_contents(state, %{"from" => from}) do
+  defp workspace_file_contents(state, %{"from" => from}) do
     with {:ok, %{bytes: bytes}} <- WorkspaceFile.read(state.workspace, from, @max_file_bytes, "from"), do: {:ok, bytes}
   end
 
-  defp put_state_contents(_state, _arguments), do: {:error, "invalid_params", "ui_put_state takes content, or from: a file in the workspace"}
+  defp workspace_file_contents(_state, _arguments), do: {:error, "invalid_params", "ui_write_workspace_file takes content, or from: a file in the workspace"}
 
   # A workspace file handed to the app (WorkspaceFile's checks), its bytes in base64, as the
   # adapter may run on another host, and its MIME type from its extension.
@@ -1127,7 +1193,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp device_file_name(name) do
-    if is_binary(name) and Regex.match?(@file_name, name),
+    if Regex.match?(@file_name, name),
       do: {:ok, name},
       else: {:error, "invalid_params", "#{inspect(name)} is not a file name: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit"}
   end
@@ -1153,10 +1219,24 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
   @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
-  @target %{"type" => "object", "description" => "{handle} or {point: {x, y}} in screen points.", "properties" => %{"handle" => @handle, "point" => @point}}
+  @look_after %{"type" => "boolean", "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree)."}
+  @target %{
+    "type" => "object",
+    "description" =>
+      "{handle}, {point: {x, y}} in pixels of ui_look's picture, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+    "properties" => %{
+      "handle" => @handle,
+      "point" => @point,
+      "role" => %{"type" => "string"},
+      "name" => %{"type" => "string"},
+      "test_id" => %{"type" => "string"},
+      "text" => %{"type" => "string"},
+      "within" => @handle
+    }
+  }
   @frame %{
     "type" => "object",
-    "description" => "A region in screen points.",
+    "description" => "A region in pixels of ui_look's picture.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
@@ -1202,9 +1282,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_look",
-        "A picture and the element tree of the current view (scope \"view\", the default) or of one element's subtree (scope: a handle). The tree is scoped to a few levels unless full is true.",
+        "A picture and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true.",
         %{
-          "scope" => %{"type" => "string", "description" => "\"view\" or an element handle."},
+          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within."},
           "crop" => @frame,
           "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
@@ -1241,7 +1321,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y points, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target by x and y pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until the element `reveal` names is shown.",
         %{
@@ -1359,11 +1439,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_menu_bar"), do: spec("ui_menu_bar", "The app's status-bar or menu-bar items.", %{})
 
-  defp tool_spec("ui_put_state"),
+  defp tool_spec("ui_write_workspace_file"),
     do:
       spec(
-        "ui_put_state",
-        "Put a fixture or seed file into the app environment's root (the workspace): its content, or a copy of another workspace file (from).",
+        "ui_write_workspace_file",
+        "Write a file in the workspace, the app environment's root (a fixture, a seed, a file the app opens by its path): its content, or a copy of another workspace file (from).",
         %{
           "path" => %{"type" => "string"},
           "content" => %{"type" => "string"},
@@ -1372,28 +1452,16 @@ defmodule SymphonyElixir.Runner.UiTools do
         ["path"]
       )
 
-  defp tool_spec("ui_put_file"),
-    do:
-      spec(
-        "ui_put_file",
-        "Put a file you wrote in the workspace (a CSV to import, a malformed file) into the device's shared Downloads, where the system file picker lists it, so an import step can pick it there. A regular file of at most 1 MB; it stays until the pass ends, across a reinstall.",
-        %{
-          "from" => %{"type" => "string", "description" => "The file, relative to the workspace, e.g. qa-evidence/import/rows.csv."},
-          "name" => %{"type" => "string", "description" => "Its name in Downloads: letters, digits, `.`, `_`, `-`. Defaults to the file's own name."}
-        },
-        ["from"]
-      )
-
   defp tool_spec("ui_upload"),
     do:
       spec(
         "ui_upload",
-        "Give files you wrote in the workspace to a file input, as a person picks them, or drop them onto an element that takes dropped files (a drop zone). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in the workspace: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
-          "target" => %{"type" => "object", "description" => "{handle}: the file input or the drop zone.", "properties" => %{"handle" => @handle}},
+          "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
           "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}
         },
-        ["target", "from"]
+        ["from"]
       )
 
   defp tool_spec("ui_dialog"),
@@ -1426,16 +1494,16 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_device"),
     do:
-      spec("ui_device", "Rotation, font scale and appearance on a mobile device.", %{
+      spec("ui_device", "Rotation and font scale on a mobile device; light or dark is ui_appearance.", %{
         "rotation" => %{"type" => "string", "enum" => ["portrait", "landscape"]},
-        "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3},
-        "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+        "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3}
       })
 
   defp tool_spec("ui_sample"),
     do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
 
   defp spec(name, description, properties, required \\ []) do
+    properties = if name in @acting_tools, do: Map.put(properties, "look", @look_after), else: properties
     schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
     %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
   end

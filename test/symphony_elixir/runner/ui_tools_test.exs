@@ -12,8 +12,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
-                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_put_state
-                 ui_device ui_sample ui_keep_file ui_put_file ui_upload ui_dialog ui_select ui_tabs)
+                 ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
+                 ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
@@ -78,7 +78,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     look = Enum.find(UiTools.tools("/evidence"), &(&1["name"] == "ui_look"))
     # The agent is told where the pictures are.
     assert look["description"] =~ "read /evidence/<path>"
-    assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full scope)
+    assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full within)
   end
 
   test "an unsupported tool answers its gap without calling the adapter, and the gap list grows once", context do
@@ -575,7 +575,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {"ui_app_status", %{}},
       {"ui_find", %{"test_id" => "save"}},
       {"ui_look", %{}},
-      {"ui_look", %{"scope" => "view", "full" => true, "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}}},
+      {"ui_look", %{"full" => true, "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}}},
       {"ui_click", %{"target" => target}},
       {"ui_type", %{"target" => target, "text" => "hi"}},
       {"ui_key", %{"key" => "Enter", "modifiers" => ["shift"]}},
@@ -615,8 +615,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   test "ui_look is scoped to the view or a handle, its tree shallow unless full; its picture and tree are evidence", context do
     {fake, state} = started(context)
     {_look, true, state} = call!(state, "ui_look")
-    {_look, true, state} = call!(state, "ui_look", %{"scope" => "1:items", "full" => true})
-    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"scope" => "0:items"})
+    {_look, true, state} = call!(state, "ui_look", %{"within" => "1:items", "full" => true})
+    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"within" => "0:items"})
 
     assert [{"look", %{"depth" => 4}}, {"look", %{"within" => "1:items"}}, {"look", %{"within" => "0:items", "depth" => 4}}] =
              fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "look"))
@@ -627,6 +627,42 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert path == Path.join(context.evidence, picture) and File.exists?(path)
     assert tree_label == Path.rootname(picture) <> ".tree.json"
     assert %{"role" => "window"} = Jason.decode!(tree)
+  end
+
+  test "a target may be a locator: the one element it finds, else the one visible; more is ambiguous, none not_found", context do
+    {fake, state} = started(context)
+    {%{}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}})
+    assert {"click", %{"target" => %{"handle" => "1:save"}}} = fake |> FakeAdapter.calls() |> List.last()
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "button"}})
+    assert detail =~ "elements match" and detail =~ "narrow the locator"
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"name" => "No such thing"}})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_click", %{"target" => %{}})
+
+    {_prefix_fake, prefixed} = started(context, web("Web"), match: :prefix)
+    {%{}, true, _state} = call!(prefixed, "ui_click", %{"target" => %{"name" => "Item 3"}})
+
+    {_dragged, true, _state} = call!(state, "ui_drag", %{"from" => %{"test_id" => "save"}, "to" => %{"point" => %{"x" => 5, "y" => 5}}})
+    assert {"drag", %{"from" => %{"handle" => "1:save"}, "to" => %{"point" => %{"x" => 5, "y" => 5}}}} = fake |> FakeAdapter.calls() |> List.last()
+  end
+
+  test "an action answers the view it left when asked (look: true), kept as evidence; a find never takes look", context do
+    {fake, state} = started(context)
+    {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => true})
+    assert ["click", "look"] == fake |> methods() |> Enum.take(-2)
+    assert {"look", %{"depth" => 4}} = fake |> FakeAdapter.calls() |> List.last()
+    {evidence, state} = UiTools.take_evidence(state)
+    assert Enum.any?(evidence, &(&1.label == picture))
+
+    {result, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}})
+    refute Map.has_key?(result, "view")
+    {%{"view" => %{"error" => %{"code" => "timeout"}}}, true, _state} = call!(state, "ui_click", %{"target" => %{"test_id" => "hang"}, "look" => true})
+
+    assert Enum.all?(
+             UiTools.tools("/evidence"),
+             &(Map.has_key?(&1["inputSchema"]["properties"], "look") ==
+                 &1["name"] in ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
+           )
   end
 
   test "a picture the adapter wrote on the host is brought into the evidence directory before it is kept", context do
@@ -875,7 +911,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     if Keeper.state(keeper) == :running, do: await_exit(keeper), else: keeper
   end
 
-  test "ui_measure answers frames and the space between them; ui_put_state writes into the workspace", context do
+  test "ui_measure answers frames and the space between them; ui_write_workspace_file writes into the workspace", context do
     fake =
       FakeAdapter.start(
         fn
@@ -902,33 +938,31 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_measure", %{"handles" => ["a", "c"]})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_measure", %{"handles" => []})
 
-    {%{"written" => "seed/state.json"}, true, state} = call!(state, "ui_put_state", %{"path" => "seed/state.json", "content" => "{}"})
-    {%{"written" => "copy.json"}, true, state} = call!(state, "ui_put_state", %{"path" => "copy.json", "from" => "seed/state.json"})
+    {%{"written" => "seed/state.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "seed/state.json", "content" => "{}"})
+    {%{"written" => "copy.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "copy.json", "from" => "seed/state.json"})
     assert File.read!(Path.join(context.workspace, "copy.json")) == "{}"
 
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "../escape", "content" => "x"})
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "/etc/x", "content" => "x"})
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"content" => "x"})
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x"})
-    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x", "from" => "missing"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "../escape", "content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "/etc/x", "content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"content" => "x"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x"})
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "missing"})
     File.ln_s!("/etc", Path.join(context.workspace, "etc-link"))
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_state", %{"path" => "x", "from" => "etc-link/hosts"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "etc-link/hosts"})
     File.write!(Path.join(context.workspace, "file"), "")
-    {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_put_state", %{"path" => "file/inside", "content" => "x"})
+    {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_write_workspace_file", %{"path" => "file/inside", "content" => "x"})
   end
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
 
-  test "ui_put_file and ui_upload send a workspace file's bytes and type; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
+  test "ui_upload sends a workspace file's bytes and type, to a target or else to Downloads; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
        context do
     {fake, state} = started(context)
     File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
     File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
 
-    {%{"path" => "Download/rows.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv"})
-    {%{"path" => "Download/renamed.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "renamed.csv"})
-    assert {"put_file", %{"name" => "rows.csv", "content_base64" => Base.encode64("a,b\n")}} in FakeAdapter.calls(fake)
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "../rows.csv"})
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => ["qa-evidence/import/rows.csv"]})
+    assert {"upload", %{"to" => "downloads", "files" => [%{"name" => "rows.csv", "content_base64" => "YSxiCg=="}]}} = FakeAdapter.calls(fake) |> List.last()
 
     {%{"elements" => [attach]}, true, state} = call!(state, "ui_find", %{"test_id" => "attach"})
     upload = fn state, from -> call!(state, "ui_upload", %{"target" => %{"handle" => attach["handle"]}, "from" => from}) end
@@ -950,9 +984,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = upload.(state, ["missing.csv"])
-    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_put_file", %{"from" => "large.bin"})
+    File.write!(Path.join(context.workspace, "bad name.csv"), "a")
+    {%{"error" => %{"code" => "invalid_params", "detail" => named}}, false, state} = call!(state, "ui_upload", %{"from" => ["bad name.csv"]})
+    assert named =~ "is not a file name"
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_upload", %{"from" => ["large.bin"]})
     assert detail =~ "1048577 bytes"
-    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_put_file", %{"from" => "linked/secret.txt"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_upload", %{"from" => ["linked/secret.txt"]})
     refute Enum.any?(FakeAdapter.calls(fake), fn {_method, params} -> inspect(params) =~ Base.encode64("secret") end)
   end
 

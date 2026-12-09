@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boundQueryOf, describe, describeNative, flatten, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, queryOf, scrollAreaOf } from "../lib/source_model.mjs";
+import { boundQueryOf, describe, flatten, isVisible, matchesFind, nodeAt, nodesMatching, parseSource, queryOf, scrollAreaOf } from "../lib/source_model.mjs";
 
 export const SOURCE = `<?xml version="1.0" encoding="UTF-8"?>
 <XCUIElementTypeApplication elementType="2" identifier="" label="Fixture" title="" enabled="true" selected="false" x="0" y="0" width="1440" height="900">
@@ -21,7 +21,7 @@ test("the page source becomes a tree whose paths find each node again", () => {
   const all = flatten(root);
   assert.equal(all.length, 9);
   const last = all.at(-1);
-  assert.equal(last.path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2]");
+  assert.equal(last.path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2]");
   assert.equal(nodeAt(root, last.path), last);
   assert.equal(last.attributes.label, "Item 30 & more");
 });
@@ -53,44 +53,43 @@ test("a source with no element is refused", () => {
 test("an XPath names the path below the app, since WebDriverAgentMac reads it from the app's element", () => {
   const all = flatten(parseSource(SOURCE));
   assert.equal(queryOf(all[0].path), ".");
-  assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]");
+  assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1]");
 });
 
-test("a find's fields are one NSPredicate, every comparison exact, a literal's quotes escaped", () => {
-  assert.equal(predicateOf({ test_id: "save" }), 'identifier == "save"');
-  assert.equal(predicateOf({ role: "button" }), "elementType IN {9, 17, 16, 14, 13}");
-  assert.equal(predicateOf({ role: "heading" }), "FALSEPREDICATE");
-  assert.match(predicateOf({ role: "other" }), /^NOT \(elementType IN \{9, /);
-  assert.equal(
-    predicateOf({ role: "button", name: 'Say "hi" \\ bye' }),
-    'elementType IN {9, 17, 16, 14, 13} AND (label == "Say \\"hi\\" \\\\ bye" OR title == "Say \\"hi\\" \\\\ bye" OR (elementType IN {49, 50, 45, 52, 15} AND placeholderValue == "Say \\"hi\\" \\\\ bye"))',
-  );
-  assert.match(predicateOf({ text: "Ready" }), /^\(elementType IN \{.*48.*\} AND \(value == "Ready" OR label == "Ready" OR title == "Ready"\)\)$/);
-  assert.equal(predicateOf({}), "TRUEPREDICATE");
-});
-
-test("an element's own attributes read as the page source's node does; it shows when XCTest can hit it", () => {
-  const save = flatten(parseSource(SOURCE))[2];
-  const attributes = { elementType: "9", identifier: "save", label: "", title: "Save", value: null, placeholderValue: null, enabled: "true", selected: "false", hittable: "true", focused: "false" };
-  assert.deepEqual(describeNative(attributes, { x: 120, y: 120, width: 80, height: 30 }), describe(save));
-  const hidden = describeNative({ ...attributes, hittable: "false", focused: "true" }, { x: 0, y: 0, width: 80, height: 30 });
-  assert.deepEqual(hidden.states, ["enabled", "focused"]);
-  assert.equal(describeNative({ elementType: "48", value: "Ready" }, null).text, "Ready");
+test("a find's fields match a node as WebDriverAgentMac's predicate of them did: every field, exact and case-sensitive", () => {
+  const all = flatten(parseSource(SOURCE));
+  const [app, , save, status, name, , items] = all;
+  assert.equal(matchesFind(save, { test_id: "save" }), true);
+  assert.equal(matchesFind(save, { role: "button", name: "Save" }), true, "a name is the title when there is no label");
+  assert.equal(matchesFind(save, { role: "button", name: "save" }), false);
+  assert.equal(matchesFind(save, { role: "link", name: "Save" }), false);
+  assert.equal(matchesFind(save, { role: "heading" }), false, "a role no element type maps onto matches nothing");
+  assert.equal(matchesFind(name, { name: "Your name" }), true, "a text box is named by its placeholder");
+  assert.equal(matchesFind(status, { name: "Your name" }), false);
+  assert.equal(matchesFind(status, { text: "Ready" }), true);
+  assert.equal(matchesFind(status, { text: "Read" }), false);
+  assert.equal(matchesFind(items, { text: "items" }), false, "a list bears no text");
+  assert.equal(matchesFind(app, { role: "other" }), false, "an Application is a window");
+  assert.deepEqual(nodesMatching(app, { role: "text" }).map((node) => describe(node).text), ["Ready", "Item 1", "Item 30 & more"]);
+  assert.deepEqual(nodesMatching(items, { role: "list" }), [], "a find within an element never matches the element itself");
 });
 
 test("a look's node is found again by its XPath narrowed by its identifier, else its label", () => {
   const all = flatten(parseSource(SOURCE));
   assert.equal(boundQueryOf(all[0]), ".");
-  assert.equal(boundQueryOf(all[2]), '/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1][@identifier="save"]');
-  assert.equal(boundQueryOf(all.at(-1)), '/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2][@label="Item 30 & more"]');
+  assert.equal(boundQueryOf(all[2]), '/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1][@identifier="save"]');
+  assert.equal(boundQueryOf(all.at(-1)), '/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2][@label="Item 30 & more"]');
   const quoted = parseSource(`<XCUIElementTypeApplication><XCUIElementTypeStaticText label="say &quot;hi&quot;"/><XCUIElementTypeStaticText label="it's &quot;x&quot;"/></XCUIElementTypeApplication>`);
   assert.equal(boundQueryOf(flatten(quoted)[1]), `/XCUIElementTypeStaticText[1][@label='say "hi"']`);
   assert.equal(boundQueryOf(flatten(quoted)[2]), "/XCUIElementTypeStaticText[2]");
 });
 
-test("a found element's node in a page source is the one of its role, test id and name at its frame", () => {
-  const root = parseSource(SOURCE);
-  const items = flatten(root)[6];
-  assert.equal(nodeMatching(root, describe(items)), items);
-  assert.equal(nodeMatching(root, { ...describe(items), frame: { x: 0, y: 0, width: 1, height: 1 } }), null);
+test("a window's path names it by identifier, else title, so a window brought forward keeps its nodes' paths", () => {
+  const window = (title) => `<XCUIElementTypeWindow title="${title}" x="0" y="0" width="10" height="10"><XCUIElementTypeButton label="Go" x="0" y="0" width="5" height="5"/></XCUIElementTypeWindow>`;
+  const app = (windows) => `<XCUIElementTypeApplication title="App">${windows.join("")}</XCUIElementTypeApplication>`;
+  const pathOfGo = (root, title) => flatten(root).find((node) => node.type === "Button" && node.parent.attributes.title === title).path;
+  const before = parseSource(app([window("main"), window("deep")]));
+  const after = parseSource(app([window("deep"), window("main")]));
+  assert.equal(pathOfGo(before, "deep"), pathOfGo(after, "deep"));
+  assert.equal(pathOfGo(before, "deep"), '/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@title="deep"][1]/XCUIElementTypeButton[1]');
 });

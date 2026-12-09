@@ -171,6 +171,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   @marked_with "data-cy"
   @hang_ms 2_500
+  # Save's frame, apart from the others' (all at the origin), so a point on it clicks it.
+  @save_frame %{"x" => 40, "y" => 100, "width" => 80, "height" => 24}
   @requests [
     %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
     %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201, "body" => %{"name" => "Draft"}}
@@ -213,19 +215,27 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
       textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
       match: Keyword.get(opts, :match, :exact),
-      crowd_folded: false,
       running: false,
+      generation: 0,
+      attribute: "data-testid",
+      files: 0,
+      updater: nil
+    }
+
+    FakeAdapter.start(&handle/3, Map.merge(state, fresh_app()))
+  end
+
+  # The app as a start launches it: every start, as a real adapter's, begins from it.
+  defp fresh_app do
+    %{
+      crowd_folded: false,
       view: "home",
-      generation: 1,
       status_text: "Ready",
       name_value: "",
-      attribute: "data-testid",
       revealed: MapSet.new(),
       menu_open: false,
       hung_until: nil,
-      files: 0,
       requests: @requests,
-      updater: nil,
       attached_text: "Attached: none",
       answer_text: "Answer: none",
       size: "Small",
@@ -235,8 +245,6 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       tab: 0,
       history: []
     }
-
-    FakeAdapter.start(&handle/3, state)
   end
 
   @doc "Answers one request."
@@ -273,7 +281,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("start", %{"target" => target}, state) do
-    {{:result, %{"state" => "running"}}, %{state | running: true, attribute: Map.get(target, "test_id_attribute", "data-testid")}}
+    started = state |> Map.merge(fresh_app()) |> Map.merge(%{running: true, generation: state.generation + 1, attribute: Map.get(target, "test_id_attribute", "data-testid")})
+    {{:result, %{"state" => "running"}}, started}
   end
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
@@ -371,6 +380,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     |> reply(state)
   end
 
+  defp answer("scroll", %{"target" => target} = params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
+    with {:ok, _key} <- target_key(target, state) do
+      {{:result, %{"moved" => %{"x" => Map.get(params, "x", 0), "y" => Map.get(params, "y", 0)}}}, state}
+    end
+    |> reply(state)
+  end
+
   defp answer("drag", params, state) do
     case Enum.find([target_key(params["from"], state), target_key(params["to"], state)], &match?({:error, _code, _detail}, &1)) do
       nil -> {{:result, %{"via" => "hid", "moves" => Map.get(params, "steps", 10)}}, state}
@@ -428,8 +444,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("install", %{"build" => build}, state), do: {{:result, %{"installed" => build}}, state}
   defp answer("menu_bar", _params, state), do: {{:result, %{"items" => [element(state, "status-item", "menuitem", "Fixture")]}}, state}
 
-  defp answer("put_file", %{"name" => name, "content_base64" => content}, state) do
-    {{:result, %{"path" => "Download/" <> name, "size" => byte_size(Base.decode64!(content))}}, state}
+  defp answer("upload", %{"to" => "downloads", "files" => files}, state) do
+    uploaded = Enum.map(files, &%{"name" => &1["name"], "size" => byte_size(Base.decode64!(&1["content_base64"])), "path" => "Download/" <> &1["name"]})
+    {{:result, %{"uploaded" => uploaded}}, state}
   end
 
   defp answer("upload", %{"target" => target, "files" => files}, state) do
@@ -554,7 +571,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp subtree(_params, state), do: {:ok, Map.put(element(state, "window", "window", "Fixture"), "children", elements(state))}
 
   defp target_key(%{"handle" => handle}, state), do: handle_key(handle, state)
-  defp target_key(%{"point" => _point}, _state), do: {:ok, nil}
+  # A point on Save's frame is Save; any other point, no element of the fixture's.
+  defp target_key(%{"point" => %{"x" => x, "y" => y}}, _state) do
+    %{"x" => left, "y" => top, "width" => width, "height" => height} = @save_frame
+    if x >= left and x <= left + width and y >= top and y <= top + height, do: {:ok, "save"}, else: {:ok, nil}
+  end
 
   defp handle_key(handle, state) do
     case String.split(handle, ":", parts: 2) do
@@ -564,7 +585,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
           # A broken adapter acts on whatever the old handle once named.
           generation != Integer.to_string(state.generation) -> {:ok, key}
           Enum.any?(flatten(elements(state)), &(&1["handle"] == handle(state, key))) -> {:ok, key}
-          true -> {:error, :not_found, "no element #{key} in this view"}
+          true -> {:error, :stale, "#{key} is no longer in the view"}
         end
 
       _other ->
@@ -583,7 +604,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       end
 
     [
-      element(state, "save", "button", "Save"),
+      element(state, "save", "button", "Save", frame: @save_frame),
       element(state, "name", "textbox", textbox_name(state), value: state.name_value),
       element(state, "status", "text", nil, text: state.status_text),
       state |> element("items", "list", "Items") |> Map.put("children", items),
@@ -633,7 +654,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "text" => Keyword.get(opts, :text),
       "value" => Keyword.get(opts, :value),
       "states" => states,
-      "frame" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 20},
+      "frame" => Keyword.get(opts, :frame, %{"x" => 0, "y" => 0, "width" => 100, "height" => 20}),
       "handle" => handle(state, key)
     }
   end

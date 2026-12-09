@@ -119,9 +119,27 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     Cases.declared_gaps(context)
   end
 
+  test "a shared adapter process serves every case, each with its own app session, and a failed case gets a new one" do
+    context = Cases.share_adapter(context())
+    on_exit(fn -> Cases.close_adapter(context) end)
+
+    first = Cases.with_session(context, &Function.identity/1)
+    assert :ok = Cases.core_verbs(context)
+    assert :ok = Cases.exact_match(context)
+    assert Cases.with_session(context, &Function.identity/1) == first, "the cases opened a new adapter process"
+
+    assert_raise ExUnit.AssertionError, fn -> Cases.with_session(context, fn _session -> flunk("a failed case") end) end
+    refute Process.alive?(first), "the failed case's adapter process was kept"
+    assert Cases.with_session(context, &Function.identity/1) != first
+
+    Cases.bounded_timeout(context)
+    refute Cases.with_session(context, &Function.identity/1) == first
+  end
+
   test "the fixture app passes the error semantics" do
     context = context()
     Cases.stale_handle(context)
+    Cases.pixels(context)
     Cases.declared_gaps(context)
     Cases.bounded_timeout(context)
   end

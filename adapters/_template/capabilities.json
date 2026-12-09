@@ -1,6 +1,6 @@
 {
   "adapter": "platform-tool",
-  "protocol": 2,
+  "protocol": 3,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -35,8 +35,8 @@
     "ui_install.feed": { "status": "unsupported", "reason": "not written yet" },
     "ui_relaunch.follow_update": { "status": "unsupported", "reason": "not written yet" },
     "ui_look.app_report": { "status": "unsupported", "reason": "not written yet" },
-    "ui_put_file": { "status": "unsupported", "reason": "not written yet" },
     "ui_upload": { "status": "unsupported", "reason": "not written yet" },
+    "ui_upload.downloads": { "status": "unsupported", "reason": "not written yet" },
     "ui_dialog": { "status": "unsupported", "reason": "not written yet" },
     "ui_select": { "status": "unsupported", "reason": "not written yet" },
     "ui_tabs": { "status": "unsupported", "reason": "not written yet" },

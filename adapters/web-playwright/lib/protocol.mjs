@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 // The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
 export const CANCEL = "$/cancel";
@@ -18,9 +18,78 @@ export const CANCEL = "$/cancel";
 // platform's query matched.
 export const FIND_LIMIT = 20;
 
+// How long a call that loops (an edge scroll, a reveal, a wait for a menu) goes on starting native
+// calls (protocol.schema.json, call_budget_ms): Symphony bounds every call at 30 s, and the rest is
+// for the last native call and the answer. Past it the call answers what it reached.
+export const CALL_BUDGET_MS = 20_000;
+
 // A find's answer: the elements described, and more when the query matched others too.
 export function findResult(elements, matched) {
   return matched > elements.length ? { elements, more: true } : { elements };
+}
+
+// Every coordinate, frame, size and distance on the wire is in pixels of the adapter's own
+// screenshot (protocol.schema.json, units), whatever unit the platform works in: Mac points, CSS
+// pixels. inPixels gives a driver that works in its platform's unit (one pixel is `scale` of them
+// apart) the protocol's: what comes in is divided by the scale, what goes out multiplied. The
+// scale is asked for only by a call that carries a coordinate.
+export function inPixels(driver, pixelsPerUnit) {
+  const wrapped = Object.create(driver);
+  for (const method of Object.keys(TOOLS)) {
+    if (typeof driver[method] !== "function") continue;
+    wrapped[method] = async (params = {}, ...rest) => {
+      const scale = carriesCoordinates(method, params) ? await pixelsPerUnit() : null;
+      const result = await driver[method](scale ? scaledParams(method, params, 1 / scale) : params, ...rest);
+      if (!answersCoordinates(method, result)) return result;
+      return scaledResult(method, result, scale ?? (await pixelsPerUnit()));
+    };
+  }
+  return wrapped;
+}
+
+const FRAME_KEYS = new Set(["frame", "scroll_area", "crop"]);
+const PARAM_DISTANCES = { scroll: ["x", "y"], resize: ["width", "height"] };
+const RESULT_SIZES = { resize: ["width", "height"] };
+
+function carriesCoordinates(method, params) {
+  return JSON.stringify(params).match(/"(point|crop)"/) !== null || (PARAM_DISTANCES[method] ?? []).some((key) => key in params);
+}
+
+function answersCoordinates(method, result) {
+  return typeof result === "object" && result !== null && (method in RESULT_SIZES || JSON.stringify(result).match(/"(frame|scroll_area|moved)"/) !== null);
+}
+
+const times = (value, scale) => (typeof value === "number" ? value * scale : value);
+
+function scaledFrame(frame, scale) {
+  const scaled = { ...frame };
+  for (const key of ["x", "y", "width", "height"]) scaled[key] = times(frame[key], scale);
+  return scaled;
+}
+
+// Every frame, point and distance below value, scaled.
+function scaledTree(value, scale) {
+  if (Array.isArray(value)) return value.map((each) => scaledTree(each, scale));
+  if (value === null || typeof value !== "object") return value;
+  const scaled = {};
+  for (const [key, inner] of Object.entries(value)) {
+    if (FRAME_KEYS.has(key) && inner && typeof inner === "object") scaled[key] = scaledFrame(inner, scale);
+    else if ((key === "point" || key === "moved") && inner && typeof inner === "object") scaled[key] = { ...inner, x: times(inner.x, scale), y: times(inner.y, scale) };
+    else scaled[key] = scaledTree(inner, scale);
+  }
+  return scaled;
+}
+
+function scaledParams(method, params, scale) {
+  const scaled = scaledTree(params, scale);
+  for (const key of PARAM_DISTANCES[method] ?? []) if (key in params) scaled[key] = method === "resize" ? Math.round(params[key] * scale) : params[key] * scale;
+  return scaled;
+}
+
+function scaledResult(method, result, scale) {
+  const scaled = scaledTree(result, scale);
+  for (const key of RESULT_SIZES[method] ?? []) if (key in result) scaled[key] = Math.round(result[key] * scale);
+  return scaled;
 }
 
 // Each method's QA tool (protocol.schema.json, methods).
@@ -51,7 +120,6 @@ export const TOOLS = {
   update_feed: "ui_update_feed",
   menu_bar: "ui_menu_bar",
   sample: "ui_sample",
-  put_file: "ui_put_file",
   upload: "ui_upload",
   dialog: "ui_dialog",
   select: "ui_select",
@@ -65,6 +133,7 @@ export const VARIANTS = {
   "ui_open.catalog": { method: "open", param: "component" },
   "ui_open.back": { method: "open", param: "back" },
   "ui_appearance.reduced_motion": { method: "appearance", param: "reduced_motion" },
+  "ui_upload.downloads": { method: "upload", param: "to" },
   "ui_scroll.edge": { method: "scroll", param: "to" },
   "ui_scroll.lines": { method: "scroll", param: "lines" },
   "ui_install.feed": { method: "install", param: "feed" },

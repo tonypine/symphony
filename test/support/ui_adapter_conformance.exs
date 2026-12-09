@@ -63,12 +63,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @file_content "conformance file\n"
 
   @type context :: %{
-          adapter: String.t(),
-          platform: String.t(),
-          connect: Session.connect(),
-          fixture: map(),
-          capabilities: Capabilities.t(),
-          evidence_directory: Path.t()
+          required(:adapter) => String.t(),
+          required(:platform) => String.t(),
+          required(:connect) => Session.connect(),
+          required(:fixture) => map(),
+          required(:capabilities) => Capabilities.t(),
+          required(:evidence_directory) => Path.t(),
+          optional(:adapter_holder) => pid()
         }
 
   @doc "The context `mix ui_adapters.conformance` hands the suite through the environment."
@@ -89,6 +90,86 @@ defmodule SymphonyElixir.UiAdapterConformance do
       capabilities: capabilities,
       evidence_directory: evidence_directory
     }
+  end
+
+  @doc """
+  The context with one adapter process its cases share: `with_session/2` hands each case that
+  process, so the servers the adapter starts (WebDriverAgentMac and Appium, an emulator's Appium)
+  start once a module, not once a case, while each case starts its own app session on it (`start`
+  and `stop`). A case that fails, or whose `stop` fails, closes the process, and the next case gets a
+  new one, so a case's failure never reaches the next. `close_adapter/1` closes it.
+  """
+  @spec share_adapter(context()) :: context()
+  def share_adapter(context) do
+    {:ok, holder} = Agent.start(fn -> nil end)
+    Map.put(context, :adapter_holder, holder)
+  end
+
+  @doc "Closes the adapter process `share_adapter/1` shared, if one is open."
+  @spec close_adapter(context()) :: :ok
+  def close_adapter(%{adapter_holder: holder}) do
+    discard(%{adapter_holder: holder})
+    Agent.stop(holder)
+  end
+
+  @doc """
+  Runs `fun` with a session on the context's adapter: the shared one (`share_adapter/1`), or a new
+  one closed after. The app is stopped after `fun`, whatever it did.
+  """
+  @spec with_session(context(), (pid() -> term())) :: term()
+  def with_session(context, fun) do
+    session = checkout(context)
+
+    try do
+      fun.(session)
+    rescue
+      exception ->
+        discard(context)
+        reraise exception, __STACKTRACE__
+    after
+      if Process.alive?(session), do: stop_or_discard(context, session)
+      release(context, session)
+    end
+  end
+
+  # The shared session, opened in the holder (its owner, which outlives every case), or a new one.
+  defp checkout(%{adapter_holder: holder} = context) do
+    opened!(context, Agent.get_and_update(holder, &live_or_opened(&1, context.connect), :infinity))
+  end
+
+  defp checkout(context), do: opened!(context, Session.open(context.connect))
+
+  defp live_or_opened(session, connect) do
+    if session && Process.alive?(session) do
+      {{:ok, session}, session}
+    else
+      case Session.open(connect) do
+        {:ok, opened} -> {{:ok, opened}, opened}
+        error -> {error, nil}
+      end
+    end
+  end
+
+  defp opened!(context, opened) do
+    assert {:ok, session} = opened, "the adapter did not open a session"
+    assert Session.hello(session).adapter == context.adapter
+    session
+  end
+
+  defp release(%{adapter_holder: _holder}, _session), do: :ok
+  defp release(_context, session), do: Session.close(session)
+
+  defp discard(%{adapter_holder: holder}) do
+    Agent.update(holder, fn session -> session && Session.close(session) && nil end, :infinity)
+  end
+
+  defp discard(_context), do: :ok
+
+  defp stop_or_discard(context, session) do
+    case Session.call(session, "stop", %{}, @call_timeout_ms) do
+      {:ok, _stopped} -> :ok
+      _failed -> discard(context)
+    end
   end
 
   @doc """
@@ -139,16 +220,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp in_crowd_app(%{fixture: %{"crowd_pad" => pad}} = context, fun) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       start!(session, context, context.fixture["window_pads"][pad])
       fun.(session)
       :ok
-    after
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
+    end)
   end
 
   defp in_crowd_app(context, fun), do: with_app(context, fun)
@@ -175,9 +251,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc "The core verbs on the home view, from `start` to `stop`."
   def core_verbs(context) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       assert Session.hello(session).capabilities == context.capabilities, "hello's capabilities differ from capabilities.json"
       assert %{"state" => "running"} = start!(session, context, context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
@@ -209,7 +283,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       # Gone is no visible match (ui_wait_for absent): a row in the tree, scrolled out of the list's
       # view, is found and not visible.
       refute :visible in find!(session, %{"name" => "Item 30"}).states, "Item 30, below the list's view, was found visible"
-      call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
+      assert_find_and_look_agree(session, items, "Item 1")
+      assert_find_and_look_agree(session, items, "Item 30")
+      scrolled = call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
+      assert get_in(scrolled, ["moved", "y"]) > 0, "a scroll of the list down answered no distance moved: #{inspect(scrolled)}"
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})
       settle!(fn -> :visible in read!(session, last).states end, "Item 30 was not shown after scrolling to it")
@@ -222,11 +299,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert %{"state" => "running"} = call!(session, "status", %{})
       assert %{"state" => "stopped"} = call!(session, "stop", %{})
       :ok
-    after
-      # A failure above skips the stop: stop here so the target is down before the next test starts it.
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
+    end)
   end
 
   @doc """
@@ -271,10 +344,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp exercise_supported(_session, _context, tool) when tool in @flow_tools, do: :ok
   defp exercise_supported(session, context, tool) when tool in @driven_in_group, do: tool_works(session, context, tool)
 
+  # A menu item, once its menu closed, is gone from the same view: stale, as a handle of an earlier
+  # view is, on every platform.
   defp exercise_supported(session, context, "ui_context_menu") do
-    conform(session, context, "ui_context_menu")
+    result = ok!("ui_context_menu", exercise(session, context, "ui_context_menu"))
+    check("ui_context_menu", Capabilities.status(context.capabilities, "ui_context_menu"), result, context)
     close_menu(session)
+    [item | _others] = result["items"]
+    # A menu closes on its own time after Escape.
+    settle!(
+      fn -> match?({:error, %{code: :stale}}, Session.call(session, "read", %{"handle" => item["handle"]}, @call_timeout_ms)) end,
+      "a menu item read after its menu closed was never stale"
+    )
   end
+
+  defp exercise_supported(session, context, "ui_upload"), do: tool_works(session, context, "ui_upload")
 
   defp exercise_supported(session, context, "ui_scroll.edge") do
     conform(session, context, "ui_scroll.edge")
@@ -297,7 +381,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
     ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
-       ui_put_file ui_upload ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
+       ui_upload ui_upload.downloads ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
   @doc """
@@ -410,10 +494,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
   end
 
+  # An adapter that takes files only to the device's Downloads (limited) refuses a target.
   defp tool_works(session, context, "ui_upload") do
-    files = context.fixture["files"] || flunk("the fixture names no files, so no upload can be shown")
-    upload_shown!(session, files, files["input"], "picked.txt")
-    if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
+    case {context.fixture["files"], Capabilities.status(context.capabilities, "ui_upload")} do
+      {nil, {:limited, _limit}} ->
+        file = %{"name" => "picked.txt", "content_base64" => Base.encode64(@file_content)}
+        refused = Session.call(session, "upload", %{"target" => save_target(session), "files" => [file]}, @call_timeout_ms)
+        assert match?({:error, %{code: :invalid_params}}, refused), "an upload to a target was taken: #{inspect(refused)}"
+
+      {nil, _supported} ->
+        flunk("the fixture names no files, so no upload can be shown")
+
+      {files, _status} ->
+        upload_shown!(session, files, files["input"], "picked.txt")
+        if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
+    end
   end
 
   defp tool_works(session, context, "ui_dialog") do
@@ -514,6 +609,44 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp click_test_id!(session, test_id), do: call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => test_id}).handle}})
 
+  # A find and a look of the same view tell the same of an element's visibility.
+  defp assert_find_and_look_agree(session, list, name) do
+    found = :visible in find!(session, %{"name" => name}).states
+    tree = call!(session, "look", %{"within" => list.handle})["tree"]
+    looked = tree |> tree_nodes() |> Enum.find(&(&1["name"] == name || &1["text"] == name))
+    assert looked, "a look of the list showed no #{name}"
+    assert found == "visible" in looked["states"], "find and look disagree on whether #{name} is visible"
+  end
+
+  defp tree_nodes(node), do: [node | Enum.flat_map(Map.get(node, "children", []), &tree_nodes/1)]
+
+  @doc """
+  Pixels only: an element's frame is where it shows in the adapter's own screenshot. It lies
+  within the look's picture; cut out of it (look's crop, where supported), it gives a picture of
+  the frame's own size; and a click at its centre, a point in the same pixels, reaches it.
+  """
+  def pixels(context) do
+    with_app(context, fn session ->
+      save = find!(session, %{"test_id" => "save"})
+      {x, y, width, height} = save.frame
+      look = call!(session, "look", %{"depth" => 1})
+
+      assert x >= 0 and y >= 0 and x + width <= look["width"] and y + height <= look["height"],
+             "Save's frame #{inspect(save.frame)} is not within the #{look["width"]}x#{look["height"]} picture"
+
+      if supported?(context, "ui_look.crop") do
+        cut = call!(session, "look", %{"depth" => 1, "crop" => %{"x" => x, "y" => y, "width" => width, "height" => height}})
+
+        assert abs(cut["width"] - width) <= 2 and abs(cut["height"] - height) <= 2,
+               "Save's frame cut out of the picture is #{cut["width"]}x#{cut["height"]}, not its #{width}x#{height}"
+      end
+
+      status = find!(session, %{"test_id" => "status"})
+      call!(session, "click", %{"target" => %{"point" => %{"x" => x + width / 2, "y" => y + height / 2}}})
+      settle!(fn -> read!(session, status).text == "Saved" end, "a click at the centre of Save's frame did not reach Save")
+    end)
+  end
+
   @doc "A handle from before a view change is `stale`, never quietly found again."
   def stale_handle(context) do
     with_app(context, fn session ->
@@ -525,7 +658,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end)
   end
 
-  @doc "A call to a hung app ends within its bound as a `timeout`, and the session lives on."
+  @doc """
+  A call to a hung app ends within its bound as a `timeout`, and the session lives on. The adapter
+  process is closed after it: a native call may still wait on the hung app.
+  """
   def bounded_timeout(context) do
     with_app(context, fn session ->
       call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}})
@@ -535,6 +671,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
       assert Process.alive?(session), "the session ended at a timeout"
     end)
+
+    discard(context)
   end
 
   @doc "Every tool the adapter declares unsupported answers `gap` with its reason."
@@ -573,14 +711,19 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(session, _context, "ui_hover"), do: {"hover", %{"target" => save_target(session), "hold_ms" => 100}}
   defp request(session, _context, "ui_context_menu"), do: {"context_menu", %{"target" => save_target(session)}}
-  defp request(_session, _context, "ui_resize"), do: {"resize", %{"width" => 800, "height" => 600}}
+  # Pixels: at a backing scale of 2 a Mac window gets 500 by 450 points, above the fixture's fitting
+  # size; at 1 it still fits a 1080 pixel screen.
+  defp request(_session, _context, "ui_resize"), do: {"resize", %{"width" => 1000, "height" => 900}}
   defp request(_session, _context, "ui_appearance"), do: {"appearance", %{"mode" => "dark"}}
-  defp request(_session, _context, "ui_device"), do: {"device", %{"appearance" => "dark"}}
+  defp request(_session, _context, "ui_device"), do: {"device", %{"rotation" => "portrait"}}
   defp request(_session, context, "ui_install"), do: {"install", %{"build" => Map.get(context.fixture, "build", "main")}}
   defp request(_session, _context, "ui_look.crop"), do: {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
   defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"app_report" => true}}
   defp request(_session, _context, "ui_sample"), do: {"sample", %{"seconds" => 1}}
-  defp request(_session, _context, "ui_put_file"), do: {"put_file", %{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}}
+
+  defp request(_session, _context, "ui_upload.downloads"),
+    do: {"upload", %{"to" => "downloads", "files" => [%{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}]}}
+
   defp request(_session, _context, "ui_dialog"), do: {"dialog", %{}}
   defp request(_session, _context, "ui_tabs"), do: {"tabs", %{}}
   defp request(_session, _context, "ui_open.back"), do: {"open", %{"back" => true}}
@@ -604,7 +747,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     {Enum.find(Protocol.methods(), &(Protocol.tool(&1) == tool)), %{}}
   end
 
-  defp check("ui_resize", :supported, result, _context), do: assert(result == %{"width" => 800, "height" => 600})
+  defp check("ui_resize", :supported, result, _context), do: assert(result == %{"width" => 1000, "height" => 900})
 
   defp check("ui_scroll.edge", _status, result, _context) do
     assert result["at_edge"] == true, "the scroll to the bottom never reached it: #{inspect(result)}"
@@ -627,8 +770,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_look.crop", _status, result, context), do: assert_file(context, result["picture"])
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
 
-  defp check("ui_put_file", _status, result, _context) do
-    assert result == %{"path" => "Download/conformance.txt", "size" => byte_size(@file_content)}, "the file put is not the one given: #{inspect(result)}"
+  defp check("ui_upload.downloads", _status, result, _context) do
+    assert result == %{"uploaded" => [%{"name" => "conformance.txt", "size" => byte_size(@file_content), "path" => "Download/conformance.txt"}]},
+           "the file put into Downloads is not the one given: #{inspect(result)}"
   end
 
   defp check("ui_upload", _status, result, _context), do: assert(result == %{"uploaded" => [%{"name" => "conformance.txt", "size" => byte_size(@file_content)}]})
@@ -653,23 +797,12 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp ok!(tool, result), do: flunk("#{tool} is declared but failed: #{inspect(result)}")
 
   defp with_app(context, target \\ nil, fun) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       start!(session, context, target || context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
       fun.(session)
       :ok
-    after
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
-  end
-
-  defp open!(context) do
-    assert {:ok, session} = Session.open(context.connect), "the adapter did not open a session"
-    assert Session.hello(session).adapter == context.adapter
-    session
+    end)
   end
 
   # A start that times out names where the adapter got to: the last lines of each log it keeps

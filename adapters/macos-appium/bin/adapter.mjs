@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { remote } from "webdriverio";
 import { createDriver } from "../lib/driver.mjs";
 import * as host from "../lib/host.mjs";
-import { serve } from "../lib/protocol.mjs";
+import { inPixels, serve } from "../lib/protocol.mjs";
 
 const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -31,7 +31,9 @@ mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
 const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
 const stage = host.stageLog(logs);
 
-const driver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage });
+// The driver works in screen points; the protocol speaks the screenshot's pixels.
+const pointDriver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage });
+const driver = inPixels(pointDriver, pointDriver.pixelsPerPoint);
 // A signal ends the adapter as input ending does: the driver closes first, which puts the desktop
 // user's appearance back.
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
