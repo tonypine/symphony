@@ -1223,8 +1223,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   What the answer to a machine step's Question says to do. On a no-result Question (`question/3`):
   go on past the step (`:go_on`), run it again (`:again`), or, in the person's own words, hand them
-  to the agent step it returns to on failure (`:words`). The failed-check step's Question
-  (`FailedCheck.question/3`) takes the same three. The End-to-end tests step's "could not run"
+  to the agent step it returns to on failure (`:words`). The End-to-end tests step's "could not run"
   Question (`EndToEndTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
   (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
   options, so the runner, which holds no Question, passes those alone.

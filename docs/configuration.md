@@ -4368,12 +4368,10 @@ the workspace's workflow files (`.github/workflows`), and a job that `needs` oth
 steps are all `run` lines, with no `uses` (nothing checks the repository out or runs an action),
 reports on its `needs`. It counts as proved by them, and the step's output names them. The ones of
 them that failed are failed checks of the run too and run again as above: one that fails again sends
-the run back to `fix`, and one the step has no way to run still asks. Any other check the step has no way
-to run, or can't read, stops the run on a Question before the push: the person lets CI prove it ("Go
-on past it"), runs it again, or sends their words to `fix`. A CI Fix run sent for a merge conflict, with
-no failed check, skips the step. A CI Fix run with neither a failed check nor a merge conflict (a
-failure record lost, or a ticket moved into CI Fix by hand) stops on the same Question: the step
-never passes without running what failed.
+the run back to `fix`. Any other check the step has no way to run, or can't read, is left to CI: the
+step passes, says why in its output, and CI runs the check again on the push. A CI Fix run sent for a
+merge conflict, with no failed check, skips the step. A CI Fix run that does not know which check failed
+(a host run, or a failure record lost) leaves it to CI the same way.
 
 Agents run none of the commands in these lists: the prompts name no check command, and a run with no
 step list leaves them to CI, apart from the test it is fixing and the push check.

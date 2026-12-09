@@ -346,11 +346,10 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
 
       :ok = RunStore.clear()
       checks = [%{name: "lint"}, %{name: "backend-ci", job_id: "102"}]
-      assert {:paused, %{id: "failed_check"}, question_id} = walk(context(checks, %{}))
-      assert [%{outcome: "paused"} = paused] = completed()
-      assert output(paused) =~ "(could not run: Symphony could not read the result of lint on GitHub (:no_job))
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(checks, %{}))
+      assert [%{outcome: "passed"} = passed] = completed()
+      assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub (:no_job))
 "
-      assert Questions.find({:ticket, @repo_key, @issue_id}, question_id).question =~ "(lint, backend-ci)"
     end
 
     test "a run sent for a merge conflict, with no failed check, skips the step" do
@@ -358,19 +357,16 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [%{outcome: "skipped", reason: "the run was sent for a merge conflict, and no check failed on GitHub for it"}] = completed()
     end
 
-    test "a CI Fix run with neither a failed check nor a merge conflict stops on a question before the push" do
+    test "a CI Fix run that does not know which check failed leaves it to CI and goes on to the push" do
       for overrides <- [%{ci_failure: nil}, %{ci_failure: failure([])}] do
         :ok = RunStore.clear()
 
-        assert {:paused, %{id: "failed_check"}, question_id} = walk(context([], %{}, Map.put(overrides, :pr_conflict, nil)))
+        assert {:turn, %{id: "handoff"}, nil} = walk(context([], %{}, Map.put(overrides, :pr_conflict, nil)))
         refute_received {:read, _repo, _job, _opts}
         refute_received {:ran, _command}
-        assert [%{outcome: "paused", question_id: ^question_id} = paused] = completed()
-        assert output(paused) =~ "(could not run: Symphony does not know which check failed on GitHub for this run)"
-        refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
-
-        question = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
-        assert question.question =~ "The CI Fix run of TP-88 fixed what failed on GitHub, but Symphony"
+        assert [%{outcome: "passed"} = passed] = completed()
+        assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony does not know which check failed on GitHub for this run)"
+        assert Questions.open({:ticket, @repo_key, @issue_id}) == []
       end
     end
 
@@ -401,47 +397,36 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "$ mix format --check-formatted\nstill going\n"
     end
 
-    test "a check it has no way to run stops the run on a question before the push; the person may let CI prove it" do
+    test "a check it has no way to run is left to CI: the run goes on to the push with no question" do
       checks = [%{name: "sandbox-ci tests", job_id: "9"}, %{name: "lint"}, %{name: "audit", job_id: "8"}]
       jobs = %{"9" => job(%{failed_steps: ["Run the Seatbelt tests"]}), "8" => {:error, :gh_down}}
 
-      assert {:paused, %{id: "failed_check"}, question_id} = walk(context(checks, jobs))
-      assert [%{outcome: "paused", question_id: ^question_id} = paused] = completed()
-      assert output(paused) =~ "(could not run: Symphony has no way to run the step Run the Seatbelt tests of sandbox-ci tests outside GitHub; "
-      assert output(paused) =~ "Symphony could not read the result of lint on GitHub (:no_job); "
-      assert output(paused) =~ "Symphony could not read the result of audit on GitHub (:gh_down))"
-      refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
-
-      question = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
-      assert question.title == "TP-88: a failed check cannot be run again before the push"
-      assert question.question =~ "(sandbox-ci tests, lint, audit)"
-      assert question.why =~ "Only the checks Settings › Phases lists as proved by CI alone are pushed without that."
-      assert [%{label: "Go on past it", recommended?: true}, %{label: "Run it again"}, %{label: "Send it back to the code"}] = question.options
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 1, text: "Go on past it"}}) == :go_on
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 2, text: "Run it again"}}) == :again
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 3, text: "Send it back to the code"}}) == :words
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(checks, jobs))
+      assert [%{outcome: "passed"} = passed] = completed()
+      assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony has no way to run the step Run the Seatbelt tests of sandbox-ci tests outside GitHub; "
+      assert output(passed) =~ "Symphony could not read the result of lint on GitHub (:no_job); "
+      assert output(passed) =~ "Symphony could not read the result of audit on GitHub (:gh_down))"
+      assert Questions.open({:ticket, @repo_key, @issue_id}) == []
     end
 
     test "without the pull request, or GitHub's job, the check can't be read" do
       overrides = %{pr_url: nil, identifier: nil, ci_failure: %{failed_checks: [%{name: "lint", job_id: "2"}]}}
       context = context([], %{"2" => job(%{failed_steps: ["Run lint"]})}, overrides)
-      assert {:ask, output, question} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
+      assert {:ok, {output, 0}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
       assert output =~ "What failed on GitHub, run again on this run's commit:\n"
       assert output =~ "(:no_pull_request)"
-      assert question.title =~ "this ticket: "
 
       context = context([%{name: "lint", job_id: "5"}], %{})
-      assert {:ask, output, _question} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
+      assert {:ok, {output, 0}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
       assert output =~ "Symphony could not read the result of lint on GitHub (:no_job)"
     end
 
-    test "a failed step that drives an app's window never runs here: the step asks, and the End-to-end tests step runs the suite" do
+    test "a failed step that drives an app's window never runs here: CI and the End-to-end tests step run it" do
       checks = [%{name: "checks / macos checks", job_id: "7"}]
       jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling"]})}
 
-      assert {:ask, output, question} = FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("a window test never runs on the host") end)
+      assert {:ok, {output, 0}} = FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("a window test never runs on the host") end)
       assert output =~ "no way to run it: Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"
-      assert question.title =~ "TP-88"
     end
   end
 end
