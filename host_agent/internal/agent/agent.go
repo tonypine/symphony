@@ -129,7 +129,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	go a.watchTrial(ctx)
-	a.runs.Restore(ctx)
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
@@ -144,6 +143,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
+	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
+	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
+	a.runs.Restore(ctx)
 	if a.keepsClaudeCode() {
 		var keeping sync.WaitGroup
 		keeping.Add(1)
