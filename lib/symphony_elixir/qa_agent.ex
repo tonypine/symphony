@@ -110,9 +110,9 @@ defmodule SymphonyElixir.QaAgent do
   @typedoc """
   The files a pass kept (`SymphonyElixir.Artifacts`): `files` maps each evidence entry that names a
   kept file (its `qa-evidence/` path, relative to the worktree or absolute, and each Linear URL it
-  was uploaded under) to its artifact id; `transcript` is the session transcript's id.
+  was uploaded under) to its artifact id.
   """
-  @type artifacts :: %{files: %{String.t() => String.t()}, transcript: String.t() | nil}
+  @type artifacts :: %{files: %{String.t() => String.t()}}
 
   @doc """
   The artifact id `entry`, an evidence entry of a step or finding, names in a pass's `artifacts`:

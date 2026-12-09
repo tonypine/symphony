@@ -13,7 +13,7 @@ defmodule SymphonyElixir.QaVerificationSupport do
   alias SymphonyElixir.{Handoff, HostDispatchDouble, Pauses, QaVerification, UsageLimit}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Verdict
-  alias SymphonyElixir.RemoteRuns.QaPass
+  alias SymphonyElixir.RemoteRuns.{QaPass, SteppedQa}
 
   @repo_key "repo-qa-verification"
   @issue_id "issue-qa-verification"
@@ -133,13 +133,18 @@ defmodule SymphonyElixir.QaVerificationSupport do
   QA agent stand-in (`opts[:qa_agent]`, `FakeQaAgent` by default) gives, reported as a host's runner
   reports it and applied as `FinishedRun` applies it. The stand-in gets the pass's job (its issue,
   head, pull request, playbooks and what it cannot prove, with the prompt as `host_prompt`).
+  `opts[:issue]` changes the ticket's fields; with `stepped: true` the pass is one the runner walked
+  in steps, whose end carries the result as `SteppedQa.result/1` reports it (the shape a verdict
+  with step `needs`, a `design` judgment or the `inconclusive` verdict comes back in).
   Answers what the run's task ends with.
   """
   def run(workspace, opts, state \\ "QA") do
     {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: workspace)
     HostDispatchDouble.install()
     HostDispatchDouble.qa_head_at({:ok, %{clone: workspace, head: String.trim(head)}})
-    issue = issue(state)
+    {attrs, opts} = Keyword.pop(opts, :issue, %{})
+    {stepped?, opts} = Keyword.pop(opts, :stepped, false)
+    issue = issue(state, attrs)
     {agent, opts} = Keyword.pop(opts, :qa_agent, FakeQaAgent)
     settings = Keyword.get(opts, :settings, settings!())
     shared = [settings: settings, fixer: Keyword.get(opts, :fixer, FakeFixer), symphony_repo_key: @symphony_repo_key]
@@ -155,10 +160,10 @@ defmodule SymphonyElixir.QaVerificationSupport do
 
     receive do
       {:host_dispatched, run_id, ticket, :qa, dispatched} ->
-        qa = dispatched[:qa]
+        qa = if stepped?, do: Map.put(dispatched[:qa], :stepped, %{"pass" => "walked"}), else: dispatched[:qa]
         job = %{issue: issue, sha: qa.head, pr_url: qa.pr_url, playbooks: qa.playbooks, unprovable: qa.unprovable, host_prompt: dispatched[:host_prompt]}
         spec = %{kind: "qa", ticket: ticket, qa: qa, agent: %{model: @profile.model}}
-        QaPass.apply_end(run_id, spec, run_end(agent.run(job, settings, [])), [fetch_issue: fn _id -> {:ok, issue} end] ++ guard_opts)
+        QaPass.apply_end(run_id, spec, run_end(agent.run(job, settings, []), stepped?), [fetch_issue: fn _id -> {:ok, issue} end] ++ guard_opts)
         Task.await(task)
 
       {^ref, result} ->
@@ -170,14 +175,21 @@ defmodule SymphonyElixir.QaVerificationSupport do
   end
 
   # What a host's runner reports for the stand-in's answer: the verdict its agent recorded (string
-  # keys, as the tool took it), the usage limit it stopped on, or an end without a verdict.
-  defp run_end({:ok, %{result: verdict}}) do
+  # keys, as the tool took it), the usage limit it stopped on, or an end without a verdict. A pass
+  # walked in steps reports its result as the runner does.
+  defp run_end({:ok, %{result: verdict} = answer}, true) do
+    stepped = SteppedQa.result({:ok, Map.put_new(answer, :tokens, %{})})
+    qa = %{"stepped" => stepped |> Jason.encode!() |> Jason.decode!(), "gaps" => [], "app_started" => true}
+    %{"outcome" => if(verdict[:verdict] == :pass, do: "passed", else: "failed"), "qa" => qa}
+  end
+
+  defp run_end({:ok, %{result: verdict}}, false) do
     recorded = verdict |> Jason.encode!() |> Jason.decode!() |> Map.take(Verdict.tool_arguments())
     qa = %{"verdict" => recorded, "gaps" => [], "app_started" => true}
     %{"outcome" => if(verdict[:verdict] == :pass, do: "passed", else: "failed"), "qa" => qa}
   end
 
-  defp run_end({:error, reason, _tokens}) do
+  defp run_end({:error, reason, _tokens}, _stepped?) do
     case SymphonyElixir.QaAgent.usage_limit(reason) do
       nil -> %{"outcome" => "failed", "error" => inspect(reason), "qa" => %{"verdict" => nil, "app_started" => false}}
       info -> %{"outcome" => "failed", "usage_limit" => info |> UsageLimit.to_report() |> Jason.encode!() |> Jason.decode!()}

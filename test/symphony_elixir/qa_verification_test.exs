@@ -9,6 +9,7 @@ defmodule SymphonyElixir.QaVerificationTest do
   alias SymphonyElixir.MergeConfirmation
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.QaVerification
+  alias SymphonyElixir.QaVerificationSupport.FailingTracker
   alias SymphonyElixir.QaVerificationSupport.LivePolicy
   alias SymphonyElixir.QaVerificationSupport.NoPlaybookPolicy
   alias SymphonyElixir.QaVerificationSupport.NothingToVerifyPolicy
@@ -366,6 +367,34 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
       refute_received {:memory_tracker_comment, _, _}
     end
+
+    test "a merge confirmation that cannot be posted leaves the pass's verdict unapplied, naming why" do
+      {workspace, _head} = git_workspace!()
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :linear_down})
+
+      log = capture_log(fn -> run(workspace, settings: settings!(%{"manual_review" => "on"})) end)
+
+      assert log =~ "could not be applied: {:qa_merge_confirmation_failed, {:merge_confirmation_request_failed, :linear_down}}"
+      refute_received {:memory_tracker_state_update, @issue_id, _state}
+    end
+
+    test "a tracker that refuses the move leaves the pass's verdict unapplied, naming the move" do
+      {workspace, _head} = git_workspace!()
+
+      log = capture_log(fn -> run(workspace, tracker: FailingTracker) end)
+
+      assert log =~ "could not be applied: {:qa_move_failed, :qa_pass, :rate_limited}"
+    end
+
+    test "a ticket with no identifier is named by its id" do
+      {workspace, head} = git_workspace!()
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :fail, summary: "No.", steps: [], findings: ["The header is clipped."]}, tokens: %{}}})
+
+      log = capture_log(fn -> assert :ok = run(workspace, issue: %{identifier: nil}, run_id: "run-qa-unnamed") end)
+
+      assert log =~ "QA failed for #{inspect(@issue_id)} head=#{head}: The header is clipped."
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
   end
 
   describe "blocked runs" do
@@ -487,6 +516,18 @@ defmodule SymphonyElixir.QaVerificationTest do
 
       assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
       assert description =~ "set `verification.dev_server.runs` to when it runs"
+    end
+
+    test "names a ticket with no title by its identifier alone when it asks a person" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:qa_agent_result, blocked_result(["Watch the update banner"], "The app cannot be pointed at a fake update feed"))
+
+      capture_log(fn ->
+        assert :ok = run(workspace, issue: %{title: nil})
+        assert :ok = run(workspace, issue: %{title: nil})
+      end)
+
+      assert %{question: "QA ran TP-816 2 times on the same change without a pass or a fail. How should it continue?"} = deciding()
     end
 
     test "a QA agent's own account of a block files no fix ticket: it retries once, then asks a person" do
@@ -655,6 +696,25 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "It ran. Unprovable here: Open the Mac app (no app playbook)."
+    end
+
+    defp marked(name, needs), do: %{name: name, status: "unprovable", details: "Symphony marked it before any session: it needs #{needs}.", evidence: [], needs: [needs]}
+
+    test "a step Symphony marked keeps unprovable on a pass that offered no such case, and the report and the ticket's record say what it needed" do
+      {workspace, _head} = git_workspace!()
+      steps = [step("Walkthrough step 2", "pass"), marked("Walkthrough step 1 (check c1)", "the live server, which this pass does not run")]
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :pass, summary: "It ran.", steps: steps, findings: []}, tokens: %{}}})
+
+      assert :ok = run(workspace, settings: settings!(), stepped: true)
+
+      assert_received {:qa_agent_run, %{unprovable: %{unselected: [], dev_server_ruled_out: nil}}, _settings}
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- **unprovable** Walkthrough step 1 (check c1)"
+
+      assert [evidence] = for(%{payload: %{result: %{status: "unprovable"}}} = event <- SymphonyElixir.TicketEvents.query(@issue_id, types: ["evidence"], limit: 50), do: event)
+      assert evidence.payload.step == "Walkthrough step 1 (check c1)"
+      assert evidence.payload.result.actual == "Symphony marked it before any session: it needs the live server, which this pass does not run."
     end
 
     test "a pass with no unprovable step, and a fail, are left as the agent gave them" do

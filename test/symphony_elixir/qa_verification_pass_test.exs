@@ -96,10 +96,35 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       SymphonyElixir.PrWatchSupport.put_watch!(@repo_key, @issue_id, watch)
       Process.put(:qa_agent_result, target_missing())
 
-      capture_log(fn -> assert :ok = run(workspace, []) end)
+      capture_log(fn -> assert :ok = run(workspace, stepped: true) end)
 
       assert [%{outcome: "blocked", details: %{component: "ci", reason: "CI is red on this head"}}] = verdicts()
       refute deciding()
+    end
+
+    test "a missing target resize reruns once, then asks a person, and never reaches the self-heal lane" do
+      {workspace, head} = git_workspace!()
+      Process.put(:qa_agent_result, target_missing())
+
+      log = capture_log(fn -> assert :ok = run(workspace, stepped: true) end)
+
+      assert log =~ "QA inconclusive for TP-816 head=#{head} model=claude-test playbooks=cli (attempt 1/2); rerunning: the app was not judged at the QA target"
+      refute deciding()
+      assert_received {:memory_tracker_comment, @issue_id, rerunning}
+      assert rerunning =~ "**Verdict:** inconclusive → QA (inconclusive, rerunning)"
+
+      log = capture_log(fn -> assert :ok = run(workspace, stepped: true) end)
+
+      assert log =~ "(attempt 2/2); asking a person: the app was not judged at the QA target"
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "**Verdict:** inconclusive → QA (inconclusive; a person decides)"
+
+      # The self-heal lane was never asked: no fix ticket, no hold of its own, no move.
+      refute_received {:fixer_create, _attrs}
+      refute blocked?(@issue_id)
+      refute_received {:memory_tracker_state_update, _, _}
+      assert %{question: "QA ran TP-816 (Land the QA state) 2 times on the same change without a pass or a fail. How should it continue?"} = deciding()
+      assert Enum.map(verdicts(), & &1.outcome) == ["inconclusive", "inconclusive"]
     end
   end
 
@@ -127,6 +152,17 @@ defmodule SymphonyElixir.QaVerificationPassTest do
 
     defp rework_ended! do
       {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "run.ended", %{run_id: "rework-1", run_kind: "rework", exit: "handoff"}, run_id: "rework-1")
+    end
+
+    test "an inconclusive pass takes the Conductor's turn too" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :inconclusive, summary: "It ran.", steps: [], findings: [], reason: "the app was not judged"}, tokens: %{}}})
+
+      capture_log(fn -> assert :ok = run(workspace, stepped: true, conductor: conductor({:rework, @finding})) end)
+
+      assert_received {:conductor, @issue_id, @repo_key}
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert [%{outcome: "inconclusive"}] = verdicts()
     end
 
     test "a Conductor that routes nothing leaves the pass as it was: a retry, then Symphony's own question" do
@@ -452,6 +488,24 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
     end
 
+    test "a pass whose Design check passed proves the design checks it judged, and goes to Merging with no Rework (TP-1679)" do
+      {workspace, _head} = named_workspace!()
+      prove_check!("c1", "test/check_test.exs")
+
+      # TP-1688: the walk proved c2; c3 rests on the Design check alone, whose words name nothing.
+      steps = [%{name: "[c2] The dashboard shows the result", status: "pass", details: "It says passed.", evidence: []}]
+      design = %{status: "pass", checks: ["c3"], details: "The run-conversation components match the approved design."}
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :pass, summary: "Passed.", steps: steps, findings: [], design: design}, tokens: %{}}})
+
+      assert :ok = run(workspace, stepped: true, merge_conductor: fn _issue, _repo_key -> flunk("nothing is open") end)
+
+      assert %{state: :proved, proved_by: %{by: "design", details: "The run-conversation components match the approved design."}} =
+               Enum.find(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.id == "c3"))
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
+
     for {name, design} <- [failed: %{status: "fail", checks: ["c3"]}, unjudged: %{status: "pass", checks: []}] do
       test "a Design check that #{name} proves no design check" do
         {workspace, _head} = named_workspace!()
@@ -460,7 +514,8 @@ defmodule SymphonyElixir.QaVerificationPassTest do
         result = %{verdict: :pass, summary: "Passed.", steps: steps, findings: [], design: unquote(Macro.escape(design))}
         Process.put(:qa_agent_result, {:ok, %{result: result, tokens: %{}}})
 
-        capture_log(fn -> assert :ok = run(workspace, merge_conductor: fn _issue, _repo_key -> {:none, nil} end) end)
+        none = fn _issue, _repo_key -> {:none, nil} end
+        capture_log(fn -> assert :ok = run(workspace, stepped: true, merge_conductor: none) end)
         assert %{state: :open} = Enum.find(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.id == "c3"))
         assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
       end
@@ -664,12 +719,54 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       @issue_id |> RunStore.list_ticket_events([]) |> SymphonyElixir.TicketEvents.findings() |> Map.new(&{&1.finding.id, &1})
     end
 
+    test "a fail on the same step reopens the resolved finding, pointing at the resolution it supersedes" do
+      {workspace, head} = git_workspace!()
+      {finding, resolution} = resolved_finding!(%{step: "Step 2", viewport: "1400×900 pt"}, head)
+      {elsewhere, _other} = resolved_finding!(%{step: "Step 3"}, head)
+
+      findings = [
+        %{summary: "The row is still clipped.", step: "step 2", viewport: "1400×900 pt", evidence: ["qa-evidence/row.png"]},
+        %{summary: "The row is clipped again.", step: "Step 2", viewport: "1400×900 pt"},
+        "The header is clipped."
+      ]
+
+      agent_result(%{verdict: :fail, summary: "Still clipped.", steps: [], findings: findings})
+
+      assert :ok = run(workspace, run_id: "run-qa-9")
+      assert :ok = run(workspace, run_id: "run-qa-9")
+
+      assert [_found, _elsewhere_found, reopen, second, header] = Enum.filter(events(), &(&1.type == "finding.recorded"))
+      assert reopen.supersedes == resolution.id
+      assert reopen.payload.evidence == ["qa-evidence/row.png"]
+      # One report finding supersedes a resolution at most; a finding with no step matches none.
+      assert second.supersedes == nil
+      assert header.supersedes == nil
+
+      states = finding_states()
+      assert %{state: :reopened, reopened_by: %{id: reopen_id}, superseded: %{id: superseded}} = states[finding.id]
+      assert {reopen_id, superseded} == {reopen.id, resolution.id}
+      assert %{state: :resolved} = states[elsewhere.id]
+    end
+
+    test "a fail with no findings records its failing steps as findings, and moves on a reason of its own" do
+      {workspace, head} = git_workspace!()
+      step = %{name: "Open the home", status: "fail", details: "It is blank.", evidence: []}
+      agent_result(%{verdict: :fail, summary: "No.", steps: [step], findings: []})
+
+      log = capture_log(fn -> assert :ok = run(workspace, run_id: "run-qa-2") end)
+
+      assert [%{type: "finding.recorded", payload: %{description: "Open the home: It is blank.", step: "Open the home"}}] =
+               Enum.filter(events(), &(&1.type == "finding.recorded"))
+
+      assert log =~ "QA failed for TP-816 head=#{head}: the run could not verify the change"
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
+
     test "a fail matches the viewport too: the same step at another viewport is a new finding" do
       {workspace, head} = git_workspace!()
       {finding, _resolution} = resolved_finding!(%{step: "Step 2", viewport: "1400×900 pt"}, head)
 
-      details = [%{line: "Step 2: clipped.", step: "Step 2", viewport: "2560×1440 pt", evidence: []}]
-      agent_result(%{verdict: :fail, summary: "Clipped.", steps: [], findings: Enum.map(details, & &1.line), finding_details: details})
+      agent_result(%{verdict: :fail, summary: "Clipped.", steps: [], findings: [%{summary: "clipped.", step: "Step 2", viewport: "2560×1440 pt"}]})
 
       assert :ok = run(workspace, run_id: "run-qa-10")
 

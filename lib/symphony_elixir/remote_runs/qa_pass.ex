@@ -159,7 +159,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       build ->
         {:ok,
          %{
-           result: pass_end.verdict |> QaVerification.host_build_outcome(build) |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, gaps: pass_end.gaps}),
+           result: pass_end.verdict |> QaVerification.host_build_outcome(build) |> Map.merge(%{artifacts: %{files: pass_end.files}, gaps: pass_end.gaps}),
            tokens: QaAgent.empty_tokens()
          }}
     end
@@ -178,7 +178,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       case Verdict.from_map(pass_end.verdict) do
         {:ok, result} ->
           result
-          |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, gaps: pass_end.gaps})
+          |> Map.merge(%{artifacts: %{files: pass_end.files}, gaps: pass_end.gaps})
           |> QaVerification.with_host_fault(fault)
 
         {:error, reason} ->

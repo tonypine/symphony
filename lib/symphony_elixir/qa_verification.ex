@@ -185,7 +185,7 @@ defmodule SymphonyElixir.QaVerification do
   # findings beside the build's, and anything else is replaced by the build failure. It never
   # becomes a fix ticket of the environment.
   defp host_build_failed(issue, opts, settings, pass, pass_end, build, extra) do
-    outcome = pass_end.verdict |> host_build_outcome(build) |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil}) |> Map.merge(extra)
+    outcome = pass_end.verdict |> host_build_outcome(build) |> Map.put(:artifacts, %{files: pass_end.files}) |> Map.merge(extra)
     fail_to_rework(issue, opts, settings, pass.head, outcome)
   end
 
@@ -471,7 +471,7 @@ defmodule SymphonyElixir.QaVerification do
 
         outcome =
           result
-          |> Map.merge(%{artifacts: %{files: pass_end.files, transcript: nil}, app_check: %{built: started, launched: started, checked: started}})
+          |> Map.merge(%{artifacts: %{files: pass_end.files}, app_check: %{built: started, launched: started, checked: started}})
           |> run_outcome(nil, [])
           |> Map.merge(extra)
           |> with_host_fault(fault)
@@ -492,7 +492,7 @@ defmodule SymphonyElixir.QaVerification do
       {:ok, %{result: result, tokens: tokens}} ->
         outcome =
           result
-          |> Map.put(:artifacts, %{files: pass_end.files, transcript: nil})
+          |> Map.put(:artifacts, %{files: pass_end.files})
           |> run_outcome(tokens, [])
           |> Map.merge(extra)
           |> with_host_fault(fault)
@@ -637,10 +637,6 @@ defmodule SymphonyElixir.QaVerification do
 
   defp apply_outcome(issue, opts, settings, head, %{verdict: :inconclusive} = outcome) do
     inconclusive(issue, opts, settings, head, outcome)
-  end
-
-  defp apply_outcome(_issue, _opts, _settings, _head, %{verdict: verdict}) do
-    {:error, {:qa_unknown_verdict, verdict}}
   end
 
   # A pass or fail verdict ran on a working QA environment, so the reason an access hold set beside
@@ -973,14 +969,12 @@ defmodule SymphonyElixir.QaVerification do
   # published, and the ticket stays in QA: the dispatch gate holds QA back on that head, and the
   # watcher's next read routes it. No blocked attempt is spent and no fix ticket is filed. Only the
   # watcher's record of this same head counts; with none, the outcome is applied as it is.
-  defp ci_rejection(issue, opts, head) when is_binary(head) do
+  defp ci_rejection(issue, opts, head) do
     case PrWatch.watch(issue.id, repo_key: repo_key(issue, opts)) do
       %{head_sha: ^head, facts: facts} -> rejection(facts)
       _none_or_other_head -> nil
     end
   end
-
-  defp ci_rejection(_issue, _opts, _head), do: nil
 
   defp rejection(%{mergeable: :dirty}), do: "the PR conflicts with its base branch, so CI cannot run on this head"
   defp rejection(%{ci: :red, failing_check: check}) when is_binary(check), do: "CI is red on this head: #{check} failed"
@@ -1106,7 +1100,7 @@ defmodule SymphonyElixir.QaVerification do
   defp blocked_outcome(cause, extra) do
     base = %{
       verdict: :blocked,
-      reason: error_reason(cause),
+      reason: cause,
       cause: cause,
       summary: nil,
       steps: [],
@@ -1234,10 +1228,10 @@ defmodule SymphonyElixir.QaVerification do
   defp qa_run_id(issue, opts, head), do: Keyword.get(opts, :run_id) || "qa-#{issue.identifier}-#{String.slice(to_string(head), 0, 12)}"
 
   # A verdict the QA pass reached, after the pass's own events: one `evidence` per step that cites
-  # evidence and one for the session's transcript, then, on a `fail`, one `finding.recorded` per
-  # finding. The QA run writes them (`agent{run_id, run_kind: "qa"}`), keyed on the run and their
-  # position, so handling the same outcome again writes none twice. A write that fails is logged
-  # (`TicketSignals.record_event/5`) and changes neither the verdict nor the move.
+  # evidence, then, on a `fail`, one `finding.recorded` per finding. The QA run writes them
+  # (`agent{run_id, run_kind: "qa"}`), keyed on the run and their position, so handling the same
+  # outcome again writes none twice. A write that fails is logged (`TicketSignals.record_event/5`)
+  # and changes neither the verdict nor the move.
   defp record_pass_verdict(issue, opts, head, verdict, outcome, details \\ %{}) do
     repo_key = repo_key(issue, opts)
 
@@ -1299,13 +1293,7 @@ defmodule SymphonyElixir.QaVerification do
         {"#{step.name}: #{step.status}", ids, fields}
       end
 
-    transcript =
-      case artifacts do
-        %{transcript: id} when is_binary(id) -> [{"QA session transcript", [id], %{}}]
-        _none -> []
-      end
-
-    (steps ++ transcript)
+    steps
     |> Enum.with_index(1)
     |> Enum.each(fn {{caption, ids, fields}, n} ->
       payload = Map.put(fields, :caption, cut(caption, 500))
@@ -1466,17 +1454,6 @@ defmodule SymphonyElixir.QaVerification do
   defp verdict_reason(%{findings: [first | _]}) when is_binary(first), do: first
   defp verdict_reason(%{reason: reason}) when is_binary(reason) and reason != "", do: reason
   defp verdict_reason(_outcome), do: "the run could not verify the change"
-
-  defp error_reason(reason) when is_binary(reason), do: reason
-  defp error_reason({:remote_worker_unsupported, host}), do: "QA cannot run on the remote worker #{inspect(host)}"
-  defp error_reason({:malformed_qa_response, detail}), do: malformed_answer(detail)
-  defp error_reason(reason), do: inspect(reason)
-
-  # A QA agent that answered without a verdict, in words: the Inbox's "why" quotes it.
-  defp malformed_answer(detail) when detail in [:no_verdict_object, :empty_response],
-    do: "the QA agent ended its run without saying whether the change passed or failed"
-
-  defp malformed_answer(_detail), do: "the QA agent gave a pass or fail answer Symphony could not read"
 
   defp repo_key(issue, opts), do: Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key)
 
