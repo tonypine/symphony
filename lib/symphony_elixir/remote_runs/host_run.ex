@@ -45,6 +45,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
   """
 
+  alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.FailedCheck
@@ -100,7 +101,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
         host_id = dispatched_host_id(run_id)
         tell_host(recipient, issue.id, run_id, host_id)
-        await_end(run_id, host_id, recipient)
+        await_end(run_id, host_id, recipient, issue.id)
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
@@ -119,6 +120,21 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, run_id, run_end})
     :ok
   end
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, the token usage its agent reported (`event`,
+  `token_count` or `turn_completed`, and the counts), which the task hands to the orchestrator as
+  the update the Mac's harness would have sent, so the run's tokens are recorded the same way.
+  """
+  @spec notify_usage(String.t(), :token_count | :turn_completed, map()) :: :ok
+  def notify_usage(run_id, event, usage) when is_binary(run_id) and is_map(usage) do
+    update = usage_update(event, usage)
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :usage, run_id, update})
+    :ok
+  end
+
+  defp usage_update(:token_count, usage), do: AppServer.event_to_update({:token_usage, usage})
+  defp usage_update(:turn_completed, usage), do: AppServer.event_to_update({:turn_completed, usage})
 
   @doc """
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
@@ -230,12 +246,22 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   defp tell_host(_recipient, _issue_id, _run_id, _host_id), do: :ok
 
-  defp await_end(run_id, host_id, recipient) do
+  defp await_end(run_id, host_id, recipient, issue_id) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
+    await_end(run_id, host_id, recipient, issue_id, monitor)
+  end
 
+  defp await_end(run_id, host_id, recipient, issue_id, monitor) do
     receive do
-      {__MODULE__, ^run_id, run_end} -> result(host_id, run_end)
-      {:DOWN, ^monitor, :process, _pid, reason} -> {:error, {:orchestrator_down, reason}}
+      {__MODULE__, ^run_id, run_end} ->
+        result(host_id, run_end)
+
+      {__MODULE__, :usage, ^run_id, update} ->
+        if is_pid(recipient), do: send(recipient, {:codex_worker_update, issue_id, update})
+        await_end(run_id, host_id, recipient, issue_id, monitor)
+
+      {:DOWN, ^monitor, :process, _pid, reason} ->
+        {:error, {:orchestrator_down, reason}}
     end
   end
 

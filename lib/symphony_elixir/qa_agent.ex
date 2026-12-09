@@ -343,7 +343,7 @@ defmodule SymphonyElixir.QaAgent do
                    the number (`value`), its `unit` and the number expected (`expected`) when there is one. The
                    tool's description lists every payload's shape. The Director's timeline shows each step's evidence.
                    Name the same environment on the verdict's step (`environment`: `fixture` for the committed
-                   fixtures, `live` for the live server); the QA report shows it beside the step.
+                   fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox); the QA report shows it beside the step.
                    The verdict is not an event you record: the `qa_verdict` tool records it, and `ticket_record`
                    refuses one.
 
@@ -359,7 +359,7 @@ defmodule SymphonyElixir.QaAgent do
                          "name": "<what you checked>",
                          "status": "pass" | "fail" | "blocked" | "skipped"{{unprovable_status}},
                          "details": "<command and the relevant output, or what you saw>",
-                         "environment": "fixture" | "live",
+                         "environment": "fixture" | "live" | "host",
                          "evidence": ["{{evidence_entry}}"]{{checklist_field}}
                        }
                      ],

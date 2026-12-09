@@ -270,6 +270,7 @@ defmodule SymphonyElixir.QaAgent.Report do
 
   defp environment_note("live"), do: "proved on the live server"
   defp environment_note("fixture"), do: "proved on the fixtures"
+  defp environment_note("host"), do: "proved on the host's sandbox"
   defp environment_note(_environment), do: nil
 
   defp evidence_note([]), do: nil

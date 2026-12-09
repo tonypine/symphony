@@ -56,7 +56,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   have. A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
   and is never a finding. A tool that answers `environment_fault` names what the host lacks: block
   on it, naming it. The pictures and reports the tools keep are the pass's evidence: name their
-  paths, as the tools answered them, in each step's `evidence`. End the pass with one `qa_verdict` call.
+  paths, as the tools answered them, in each step's `evidence`. Name `host` as each step's `environment`
+  (the app you drove in this host's sandbox), never `fixture` or `live`. End the pass with one `qa_verdict` call.
   """
 
   @doc """

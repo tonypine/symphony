@@ -61,6 +61,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{UsageLimit, Workspace}
 
   @session_event_kind "session"
+  @usage_keys ~w(input_tokens uncached_input_tokens cached_input_tokens cache_creation_input_tokens output_tokens total_tokens usage_series)a
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
@@ -560,14 +561,25 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp on_message(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
+  # What the harness streams, as the orchestrator reads it on the Mac (`AgentRunner.codex_message_handler/2`).
+  defp on_message(message, owner, context), do: report_update(AppServer.event_to_update(message) || message, owner, context)
+
+  defp report_update(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
     send(owner, {__MODULE__, :session, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
     :ok
   end
 
-  defp on_message(_message, _owner, _context), do: :ok
+  # The agent's token usage, as the harness counts it: Symphony records it on the run as it does
+  # the Mac's (`RemoteRuns.HostRun.notify_usage/3`), so a run on a host shows the tokens it spent.
+  defp report_update(%{event: event, usage: %{} = usage}, _owner, context) when event in [:token_count, :turn_completed] do
+    payload = %{event: Atom.to_string(event), usage: Map.take(usage, @usage_keys)}
+    _seq = ReportBuffer.append("agent.usage", payload, nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp report_update(_update, _owner, _context), do: :ok
 
   defp last_session_id(known) do
     receive do

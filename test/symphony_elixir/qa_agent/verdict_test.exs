@@ -113,6 +113,9 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
       assert {:ok, %{steps: [%{environment: "fixture"}]}} =
                Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "fixtures"}]})
 
+      assert {:ok, %{steps: [%{environment: "host"}]}} =
+               Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "Host sandbox"}]})
+
       # Nothing is dropped: an environment that is not one of its words, a field the tool does not
       # name and an entry that is not a string are refused.
       assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "staging"}]}) ==
