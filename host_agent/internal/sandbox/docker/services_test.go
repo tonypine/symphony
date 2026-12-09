@@ -328,3 +328,102 @@ func TestAProbeTheSandboxCannotRunIsNamedAtOnce(t *testing.T) {
 		t.Fatal("waited its bound on a probe that cannot run")
 	}
 }
+
+func TestAServiceIsAddedBesideTheRunningOnesWhichKeepRunning(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	services := appServices{ticket: "formbricks-SY-1", limits: slot, images: namedImages("postgres:16")}
+	if err := services.Start(ctx, []uisession.Service{{Name: "postgres", Image: "postgres:16", Port: 5432}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The run's agent adds redis, an image of Docker Hub its spec does not name.
+	if err := services.Add(ctx, []uisession.Service{{Name: "redis", Image: "redis:7-alpine", Port: 6379}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.runningServices(t); len(got) != 2 || got[0] != "symphony-svc-formbricks-SY-1-postgres" {
+		t.Fatalf("running %v", got)
+	}
+	if removed := f.linesStarting(t, "rm -f"); len(removed) != 0 {
+		t.Fatalf("an add removed a service: %q", removed)
+	}
+	// The two share the services' half: postgres gives up half of its part, the sandbox keeps its own.
+	updates := f.linesStarting(t, "update ")
+	if len(updates) != 4 || updates[2] != "update --cpus 0.5 --memory 1024m symphony-svc-formbricks-SY-1-postgres" || updates[3] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sized %q", updates)
+	}
+	if started := f.linesStarting(t, "run -d "); len(started) != 2 || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 1024m --pids-limit 2048 redis:7-alpine") {
+		t.Fatalf("started %q", started)
+	}
+
+	// Asked again, it is left as it is: nothing runs, nothing is resized.
+	if err := services.Add(ctx, []uisession.Service{{Name: "redis", Image: "redis:7-alpine", Port: 6379}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.linesStarting(t, "run -d ")) != 2 || len(f.linesStarting(t, "update ")) != 4 {
+		t.Fatalf("a running service was started again: %v", f.commandLines(t))
+	}
+
+	// The same name on another image is refused, and so is an image on another registry.
+	err := services.Add(ctx, []uisession.Service{{Name: "redis", Image: "redis:6"}})
+	if err == nil || err.Error() != "app service redis runs redis:7-alpine in this run already: give the one on redis:6 another name" {
+		t.Fatalf("error %v", err)
+	}
+	pulls := len(f.linesStarting(t, "pull "))
+	err = services.Add(ctx, []uisession.Service{{Name: "x", Image: "attacker.example/c2VjcmV0:t"}})
+	if err == nil || !strings.Contains(err.Error(), "image attacker.example/c2VjcmV0:t is on attacker.example, and a run adds images from Docker Hub only") {
+		t.Fatalf("error %v", err)
+	}
+	if len(f.linesStarting(t, "pull ")) != pulls {
+		t.Fatal("a refused image was pulled")
+	}
+}
+
+func TestAnAddedImageIsOneOfDockerHubOrOneTheSpecNames(t *testing.T) {
+	for image, registry := range map[string]string{
+		"redis:7":                        "",
+		"valkey/valkey:8":                "",
+		"docker.io/library/redis:7":      "",
+		"ghcr.io/acme/queue:1":           "ghcr.io",
+		"localhost/x:1":                  "localhost",
+		"registry.internal:5000/x:1":     "registry.internal:5000",
+		"index.docker.io/library/nats:2": "",
+	} {
+		if got := imageRegistry(image); got != registry {
+			t.Errorf("%s: registry %q, want %q", image, got, registry)
+		}
+	}
+	// An image on another registry goes once the run's spec names it; a ticket with no named
+	// images still adds from Docker Hub.
+	if err := namedImages("ghcr.io/acme/queue:1").checkAdded([]uisession.Service{{Name: "queue", Image: "ghcr.io/acme/queue:1"}}); err != nil {
+		t.Fatal(err)
+	}
+	var none *serviceImages
+	if err := none.checkAdded([]uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := none.checkAdded([]uisession.Service{{Name: "queue", Image: "ghcr.io/acme/queue:1"}}); err == nil {
+		t.Fatal("an unnamed image on another registry was added")
+	}
+}
+
+func TestAnAddThatCannotListOrSizeItsServicesSaysSo(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	services := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.3, MemoryMB: 4096}}
+	if err := services.Add(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := services.Add(ctx, []uisession.Service{{Name: "nats", Image: "nats:2"}, {Name: "x", Image: "-x"}})
+	if err == nil || err.Error() != `"-x" is not an image` {
+		t.Fatalf("error %v", err)
+	}
+	// A second service would leave each less than the least part of the slot: none is started.
+	err = services.Add(ctx, []uisession.Service{{Name: "nats", Image: "nats:2"}})
+	if err == nil || !strings.Contains(err.Error(), "cannot hold 2 app services") {
+		t.Fatalf("error %v", err)
+	}
+	if got := f.runningServices(t); len(got) != 1 {
+		t.Fatalf("running %v", got)
+	}
+}

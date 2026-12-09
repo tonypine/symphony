@@ -181,8 +181,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
   no ticket context. `app_service_images` are the images of the app services the manifest's
-  products start (`SymphonyElixir.Runner.AppServices.needed/1`), as they are named there: the
-  host's agent starts no app service whose image the spec does not name.
+  products start (`SymphonyElixir.Runner.AppServices.needed/1`) and of the services it declares
+  (`declared/1`), as they are named there: the host's agent starts no other image for a
+  pass, and adds no image of a registry other than Docker Hub that the spec does not name.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
@@ -209,7 +210,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
-      app_service_images: manifest |> AppServices.needed() |> Enum.map(& &1.image),
+      app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest)) |> Enum.map(& &1.image) |> Enum.uniq(),
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume:

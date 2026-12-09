@@ -1,9 +1,17 @@
 defmodule SymphonyElixir.Runner.AppServices do
   @moduledoc """
-  The `app.services` of a QA run's products, started by the host agent as containers beside the
+  The `app.services` of a run's products, started by the host agent as containers beside the
   sandbox, on its network, each reachable at its name (`postgres:5432`): `start/3` asks for them
   before the walk (`POST /run/app-services` on the agent socket, `SymphonyElixir.Runner.AgentSocket`)
-  and `stop/2` removes them after it (`DELETE`).
+  and `stop/2` removes them after it (`DELETE`). `add/3` starts more beside them while the run
+  works, the ones its agent asks for (`SymphonyElixir.Runner.RunServices`): the running ones keep
+  running, and one that runs already is left as it is. An added service is one the manifest
+  declares, one of the names below or any image of Docker Hub (`named/3`); the host refuses an
+  image on another registry unless a product of the manifest names it.
+
+  A service the run can reach is told to its commands in the variables its clients read by
+  convention (`connection_env/1`): `REDIS_URL` for `redis` and `valkey`, `DATABASE_URL` for
+  `postgres`, `mysql` and `mariadb`, `MONGODB_URL`, `AMQP_URL` (`rabbitmq`) and `NATS_URL`.
 
   A service is the manifest's `services` entry of that name: its `version` is the image's tag
   (`latest` when it pins none). The names the manifest schema knows are images of their own
@@ -82,6 +90,11 @@ defmodule SymphonyElixir.Runner.AppServices do
     "opensearch" => %{"discovery.type" => "single-node", "DISABLE_SECURITY_PLUGIN" => "true"}
   }
   @fileless ~w(sqlite)
+  # The tag of a service asked for by name with no version (`named/3`).
+  @default_tags %{"postgres" => "17-alpine", "redis" => "7-alpine"}
+  @service_name ~r/\A[a-z0-9][a-z0-9_.-]{0,62}\z/
+  @image ~r/\A[A-Za-z0-9][A-Za-z0-9_.\/:@-]{0,254}\z/
+  @variable ~r/\A[A-Za-z_][A-Za-z0-9_.]{0,127}\z/
 
   @typedoc """
   One service to start: its name (its address on the network), its image, its environment and,
@@ -123,6 +136,91 @@ defmodule SymphonyElixir.Runner.AppServices do
   end
 
   @doc """
+  The services `manifest` declares (its `services`), whatever product names them: what the
+  repository knows of each (its version, its port), as `needed/1` reads them. None for no manifest.
+  """
+  @spec declared(RepoManifest.t() | nil) :: [service()]
+  def declared(%RepoManifest{raw: raw}) do
+    for %{"name" => name} = entry <- raw |> Map.get("services", []) |> List.wrap(), is_binary(name), name not in @fileless, do: service(name, entry)
+  end
+
+  def declared(nil), do: []
+
+  @doc """
+  The service asked for as `name` (`start_service`'s `service`): one `manifest` declares, as it
+  declares it; else one of the names the manifest schema knows (`redis`, `postgres`, ...), or an
+  image of any other (`valkey/valkey:8`, `axllent/mailpit`). `options` are the tool's other
+  arguments: `version`, its tag when the name carries none (with neither, the manifest's, else
+  `postgres:17-alpine`, `redis:7-alpine`, else `latest`), `env`, set over what opens a database to
+  the run, and `port`, the one an image the schema does not know listens on. `{:error, detail}`
+  for a name that is no image, a variable that is no name, and `sqlite`, a file.
+  """
+  @spec named(String.t(), map(), RepoManifest.t() | nil) :: {:ok, service()} | {:error, String.t()}
+  def named(name, options \\ %{}, manifest \\ nil) when is_binary(name) and is_map(options) do
+    {repository, tag} = repository_and_tag(String.trim(name))
+    service = service(repository, tag_and_port(repository, tag, options, entry(manifest, repository)))
+    env = options["env"] || %{}
+
+    cond do
+      repository in @fileless ->
+        {:error, "#{repository} is a file of the app's, not a service: nothing to start"}
+
+      not (service.name =~ @service_name and service.image =~ @image) ->
+        {:error, "#{inspect(name)} names no service: give a name such as redis or postgres, or a Docker Hub image such as valkey/valkey:8"}
+
+      not is_map(env) or not Enum.all?(env, &variable?/1) ->
+        {:error, "env takes variables with text values, such as {\"POSTGRES_DB\": \"app\"}"}
+
+      true ->
+        {:ok, %{service | env: Map.merge(service.env, env)}}
+    end
+  end
+
+  defp tag_and_port(repository, tag, options, entry) do
+    tag = tag || blank_to_nil(options["version"]) || blank_to_nil(entry["version"]) || Map.get(@default_tags, repository, "latest")
+    %{"version" => tag, "port" => options["port"] || entry["port"]}
+  end
+
+  defp entry(%RepoManifest{raw: raw}, name), do: raw |> Map.get("services", []) |> List.wrap() |> Enum.find(%{}, &(is_map(&1) and &1["name"] == name))
+  defp entry(nil, _name), do: %{}
+
+  defp variable?({name, value}), do: is_binary(name) and name =~ @variable and is_binary(value)
+
+  # `redis:7` is redis at 7, `registry:5000/acme/queue` has no tag: a tag follows the last `/`.
+  defp repository_and_tag(name) do
+    case Regex.run(~r/\A(.+):([^\/:]+)\z/, name) do
+      [_all, repository, tag] -> {repository, tag}
+      nil -> {name, nil}
+    end
+  end
+
+  defp blank_to_nil(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: String.trim(value))
+  defp blank_to_nil(_none), do: nil
+
+  @doc "Where the run reaches `service`: its name on the sandbox's network and, when known, its port."
+  @spec address(service()) :: String.t()
+  def address(%{name: name} = service), do: if(service[:port], do: "#{name}:#{service.port}", else: name)
+
+  @doc """
+  The variables a client of `service` reads by convention, with the service's address as the run
+  reaches it; none for a service with no such convention. A database is open, as it started.
+  """
+  @spec connection_env(service()) :: %{String.t() => String.t()}
+  def connection_env(%{name: name} = service) do
+    address = address(service)
+
+    case name do
+      "postgres" -> %{"DATABASE_URL" => "postgres://postgres@#{address}/postgres"}
+      mysql when mysql in ~w(mysql mariadb) -> %{"DATABASE_URL" => "mysql://root@#{address}/mysql"}
+      redis when redis in ~w(redis valkey) -> %{"REDIS_URL" => "redis://#{address}"}
+      "mongodb" -> %{"MONGODB_URL" => "mongodb://#{address}"}
+      "rabbitmq" -> %{"AMQP_URL" => "amqp://#{address}"}
+      "nats" -> %{"NATS_URL" => "nats://#{address}"}
+      _other -> %{}
+    end
+  end
+
+  @doc """
   Asks the host agent at `socket` to start `services` for the pass `pass_id`. `:ok` when there are
   none to start; `{:error, detail}`, the environment fault's words, when the agent cannot.
   """
@@ -130,12 +228,33 @@ defmodule SymphonyElixir.Runner.AppServices do
   def start(_socket, [], _pass_id), do: :ok
 
   def start(socket, services, pass_id) do
-    body = %{services: services, pass_id: pass_id}
+    case request(socket, %{services: services, pass_id: pass_id}) do
+      :ok -> :ok
+      {:error, {:refused, status, body}} -> {:error, "the host could not start the app services #{names(services)} (#{status}): #{body}"}
+      {:error, {:unreachable, detail}} -> {:error, "the app services #{names(services)} could not be asked for: #{detail}"}
+    end
+  end
 
+  @typedoc """
+  Why the host started no service: it answered `status` with its words (501 on a host with no
+  container runtime, 422 for an image it may not or could not pull, 400 for a request that names
+  no service, else a service that did not run or get ready), or it could not be asked.
+  """
+  @type refusal :: {:refused, pos_integer(), String.t()} | {:unreachable, String.t()}
+
+  @doc """
+  Asks the host agent at `socket` to start `services` beside the ones the run `pass_id` has
+  running, which keep running: one that runs already with the same image is left as it is. `:ok`
+  once every one is ready.
+  """
+  @spec add(Path.t() | nil, [service()], String.t()) :: :ok | {:error, refusal()}
+  def add(socket, services, pass_id), do: request(socket, %{services: services, pass_id: pass_id, add: true})
+
+  defp request(socket, body) do
     case AgentSocket.request(socket, "POST", @path, body, timeout_ms: @start_timeout_ms) do
       {:ok, 200, _body} -> :ok
-      {:ok, status, body} -> {:error, "the host could not start the app services #{names(services)} (#{status}): #{String.trim(body)}"}
-      {:error, reason} -> {:error, "the app services #{names(services)} could not be asked for: #{describe(reason)}"}
+      {:ok, status, body} -> {:error, {:refused, status, String.trim(body)}}
+      {:error, reason} -> {:error, {:unreachable, describe(reason)}}
     end
   end
 
