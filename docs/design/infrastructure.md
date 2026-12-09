@@ -288,6 +288,12 @@ The VM's folder is locked down to SYSTEM and administrators, and its cloud-init 
 tailnet key) is deleted once the host has reported. A tray icon and a
 read-only status page on 127.0.0.1 show the machine's own view, Symphony unreachable included.
 
+The Mac Symphony runs on is a machine as well, without the pairing step: Symphony enrols it itself at start
+and runs its agent as a launchd job of the person's session. Its host VM is a macOS guest in tart, cloned
+from a macOS image and provisioned through tart's guest agent with the script `POST /agent/host_vm/enrolment`
+answers for `platform` `macos`. It shows in Settings › Infrastructure with the same row, settings, status,
+Restart and Recreate, and Symphony decides its recovery the same way.
+
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and
 starts the runner with only the run token and the secrets the spec and the manifest name in its

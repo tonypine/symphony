@@ -85,7 +85,7 @@ accept the other, the agent's tests decode the one and emit the other.
 
 | Route | Body or answer | Context |
 | --- | --- | --- |
-| `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows machine's agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
+| `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows PC's or a Mac's machine agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
 | `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
@@ -93,7 +93,7 @@ accept the other, the agent's tests decode the one and emit the other.
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
 | `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it; `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
-| `POST /agent/host_vm/enrolment` | `agent_url` (optional), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with, a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
 | `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
@@ -243,6 +243,21 @@ VM's own host row (`machine_id` set) and takes runs like any Linux host. The mac
 (Hyper-V's state, its heartbeat, whether the guest answers) and its own CPU and memory use, which Windows
 answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no `capacity`).
 
+**The Mac Symphony runs on is a machine too**, with no pairing: at every start Symphony enrols it itself
+(`ThisMac`, `kind` `machine`, `created_by` `symphony`, under Owned) when the credential it keeps in
+`<state root>/machine-agent/state/credential.json` no longer authenticates one, writes the channel's loopback
+address beside it, copies the `darwin-arm64` agent there and loads its launchd job (kept alive; started again
+when its identity, address or program changed). It needs tart and the agent built; without either it is
+skipped. Its agent runs the same machine mode with tart in place of Hyper-V (`host_agent/internal/tart`): the
+VM `symphony-host` is cloned from a macOS image (`ghcr.io/cirruslabs/macos-tahoe-xcode`, pulled before the
+enrolment so the first boot window does not time the download), given its cores, memory and disk with
+`tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
+provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
+(`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
+missing, joins the tailnet, downloads the agent and runs it as a launchd daemon. The VM's owner is kept in a
+file beside it in place of Hyper-V's notes. The same row, settings, status, Restart and Recreate show in
+Settings › Infrastructure, and the same recovery decisions apply.
+
 **Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/3`, one transaction with
 the step's event), never the agent:
 
@@ -267,8 +282,9 @@ a `person.action` (`restart_host`, `recreate_host`) on the infrastructure stream
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's
 `agent_digest` (the SHA-256 of its program, read at its start) and `agent_arch`; when the digest is not the
-one `AgentBinary.sha256/1` gives for that architecture (`amd64`, `arm64`, `windows-amd64`: a macOS host has no
-supervisor in this repository to start it again, and is left alone) and the host holds no run (no run spec
+one `AgentBinary.sha256/1` gives for that architecture (`amd64`, `arm64`, `windows-amd64`; `darwin-arm64` only
+for the Mac's own machine and a machine's host VM, whose agents launchd keeps alive under Symphony's job: any
+other macOS host has no supervisor in this repository to start it again, and is left alone) and the host holds no run (no run spec
 placed on it, or on a machine's host VM, and no reported run starting or with its runner alive), Symphony
 sends `agent.update` on the host's command stream, deciding and recording it in one transaction, so a host
 has one update in flight (`agent_update` on the host: `to`, `from`, `sent_at`, `attempts`). It decides after
@@ -411,6 +427,9 @@ the credential.
 - **A machine's agent:** the same binary, built for `windows/amd64`, as the `symphony-agent` Windows service
   with its tray icon (`fyne.io/systray`) and a read-only status page on `127.0.0.1:47100` only, which answers
   while Symphony doesn't. It drives Hyper-V through PowerShell (`host_agent/internal/hyperv`).
+- **The Mac's machine agent:** the same binary, built for `darwin/arm64`, run in machine mode as the launchd
+  job `com.tonypine.symphony.machine-agent` of the person's session, which Symphony writes and loads itself
+  (`this_mac.ex`); it drives tart (`host_agent/internal/tart`).
 - **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
   through the read API and acting through the control API (see "Ways in").
 
