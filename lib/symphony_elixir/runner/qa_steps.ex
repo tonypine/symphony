@@ -59,7 +59,13 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp ended({:ok, _run}), do: {:done, :handed_off}
   defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{inspect(reason, limit: 20)}"}
 
-  defp driver_options(context, job) do
+  @doc """
+  The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
+  its UI sessions, the QA target of the job's playbook, and the base's own pass of sessions for the
+  Gallery's comparison (`open_base`), whose pictures are compared, not kept.
+  """
+  @spec driver_options(map(), map()) :: keyword()
+  def driver_options(context, job) do
     playbook = Enum.find(job.playbooks, %{}, &(Map.get(&1, :kind) not in [nil, "cli"]))
 
     [
@@ -72,8 +78,6 @@ defmodule SymphonyElixir.Runner.QaSteps do
     ]
   end
 
-  # The base's catalog is drawn by a pass of sessions of its own on its checkout, whose pictures
-  # are compared, not kept.
   defp open_base(context, checkout) do
     UiSessions.start_link(
       manifest: context.manifest,
@@ -83,8 +87,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       secrets: Mcp.secret_reader(context.spec),
       toolchain: Prepare.toolchain(context.spec["manifest"]),
       agent_socket: context.agent_socket,
-      pass_id: context.run_id <> @base_suffix,
-      keep_evidence: fn _evidence -> [] end
+      pass_id: context.run_id <> @base_suffix
     )
   end
 

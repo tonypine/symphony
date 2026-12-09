@@ -107,6 +107,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       driver = driver(ctx, %{"ui_start_app" => {:fault, %{"detail" => "no desktop session"}}})
 
       assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", "no desktop session"}}
+      # A fault that names no detail is said whole.
+      other = driver(ctx, %{"ui_start_app" => {:fault, %{"code" => "no_display"}}})
+      assert QaStepDriver.call_tool(other, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", ~s({"code":"no_display"})}}
       assert QaStepDriver.launched_pids(driver) == []
       assert QaStepDriver.running_pids(driver) == []
     end
@@ -296,19 +299,24 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     test "pictures that are not PNGs and differ, or that cannot be read, are changed", ctx do
       head_dir = Path.join(ctx.root, "head-evidence")
       base_dir = Path.join(ctx.root, "base-evidence")
-      list = {:ok, %{"entries" => [%{"component" => "A"}, %{"component" => "B"}]}}
+      list = {:ok, %{"entries" => [%{"component" => "A"}, %{"component" => "B"}, %{"component" => "C"}]}}
 
       checks_out = fn
         "git", ["merge-base" | _], _dir -> {"abc\n", 0}
         "git", ["worktree" | _], _dir -> {"", 0}
       end
 
-      base_draws = drawing(base_dir, [{"a.png", "not a png"}]) ++ [{:ok, %{"pictures" => ["missing.png"]}}]
+      base_draws = drawing(base_dir, [{"a.png", "not a png"}]) ++ [{:ok, %{"pictures" => ["missing.png"]}}] ++ drawing(base_dir, [{"c.png", "same bytes"}])
       open_base = fn _checkout -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
-      head_draws = drawing(head_dir, [{"a.png", "other bytes"}, {"b.png", png(<<1, 2, 3, 255>>)}])
+      head_draws = drawing(head_dir, [{"a.png", "other bytes"}, {"b.png", png(<<1, 2, 3, 255>>)}, {"c.png", "same bytes"}])
       driver = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}, command: checks_out, open_base: open_base)
 
-      assert {:ok, %{"changed" => ["a-default-1.png", "b-default-1.png"], "same" => []}} = QaStepDriver.gallery_changes(driver)
+      assert {:ok, %{"changed" => ["a-default-1.png", "b-default-1.png"], "same" => ["c-default-1.png"]}} = QaStepDriver.gallery_changes(driver)
+    end
+
+    test "git runs in the workspace when no command is given: a workspace with no base fails the comparison", ctx do
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, %{}))
+      assert detail =~ "the merge-base of origin/main and HEAD could not be read"
     end
   end
 end

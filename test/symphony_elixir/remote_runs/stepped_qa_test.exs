@@ -66,6 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
       design: %{status: "fail", checks: ["c1", 2], details: "off grid"},
       at: ~U[2026-12-09 10:00:00Z],
       pair: {:a, 1},
+      keyed: %{1 => "one"},
       step: %Step{id: "x"}
     }
 
