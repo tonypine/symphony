@@ -66,7 +66,8 @@ func TestTheScriptInstallsTheAgentForThePairingAndHoldsNoSecret(t *testing.T) {
 		"SoftwareFreedomConservancy.QEMU",
 		`"$AgentUrl/binary/windows-amd64"`,
 		"(Join-Path $DataDir 'url')",
-		"'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'",
+		"icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null\n" +
+			"  if ($LASTEXITCODE -ne 0) { throw 'icacls could not lock down the agent''s data folder.' }",
 		"New-Service -Name 'symphony-agent'",
 		"restart/10000/restart/10000/restart/10000",
 		"`\"$Agent`\" tray",

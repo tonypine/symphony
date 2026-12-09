@@ -168,10 +168,17 @@ func (v *VM) LockDown(ctx context.Context) error {
 	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
 		return fmt.Errorf("the host VM's folder: %w", err)
 	}
+	return LockDownFolder(ctx, v.Run, v.Dir, "the host VM's folder")
+}
+
+// LockDownFolder makes dir (what names it) readable by SYSTEM and Administrators only, its
+// inherited access removed. They are named by their SIDs, which hold on a Windows in any language
+// (the group is "Administradores" on a Portuguese one); an icacls that fails is an error.
+func LockDownFolder(ctx context.Context, run Runner, dir, what string) error {
 	script := fmt.Sprintf(`icacls %s /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "icacls could not lock down the host VM's folder" }`, quote(v.Dir))
-	if _, err := v.Run.Run(ctx, script); err != nil {
-		return fmt.Errorf("locking down the host VM's folder: %w", err)
+if ($LASTEXITCODE -ne 0) { throw "icacls could not lock down %s" }`, quote(dir), what)
+	if _, err := run.Run(ctx, script); err != nil {
+		return fmt.Errorf("locking down %s: %w", what, err)
 	}
 	return nil
 }

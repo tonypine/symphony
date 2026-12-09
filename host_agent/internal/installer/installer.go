@@ -126,8 +126,11 @@ try {
   $Agent = Join-Path $ProgramDir 'symphony-agent.exe'
   $Setup = Join-Path $ProgramDir '{{SETUP}}'
   New-Item -ItemType Directory -Force -Path $ProgramDir, $DataDir | Out-Null
-  # The data folder holds the agent's credential once it pairs: SYSTEM and administrators only.
-  icacls $DataDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+  # The data folder holds the agent's credential once it pairs: SYSTEM and administrators only,
+  # named by their SIDs, which hold on a Windows in any language. The agent asserts it again at
+  # every start.
+  icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'icacls could not lock down the agent''s data folder.' }
 
   Say doing 'Turning on Hyper-V'
   if ((Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State -ne 'Enabled') {
