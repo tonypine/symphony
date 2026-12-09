@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       the agent works on (`POST /questions`, `SymphonyElixir.RemoteRuns.RunQuestions`), so the
       Director's answer comes back down the control socket to the walk
       (`SymphonyElixir.Runner.Walk`). The agent gets the `question_id` to pause its step on. An
-      option's `unlocks` is not sent: a remote run's question cannot unlock a protected path.
+      option's `unlocks` goes with it, so the Director's pick grants those protected paths to the
+      ticket as it does on the Mac.
     * an event the ledger tool (`ticket_record`) recorded is kept in the report buffer
       (`SymphonyElixir.Runner.ReportBuffer.remember/2`), so the walk reads the agent's end of a step
       as it reads the ledger on the Mac.
@@ -167,7 +168,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       question: decision["question"],
       if_unanswered: arguments["if_unanswered"],
       recommendation_reason: decision["recommendation_reason"],
-      options: Enum.map(List.wrap(decision["options"]), &Map.take(&1, ~w(label effect recommended tradeoffs)))
+      options: Enum.map(List.wrap(decision["options"]), &Map.take(&1, ~w(label effect recommended tradeoffs unlocks)))
     }
   end
 

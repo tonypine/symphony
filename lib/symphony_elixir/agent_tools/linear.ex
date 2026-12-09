@@ -893,7 +893,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
         }
 
         case DecisionRequest.check(request) do
-          :ok -> {:ok, describe_unlocks(request)}
+          :ok -> {:ok, PathUnlock.describe_unlocks(request)}
           {:error, message} -> {:error, {:invalid_human_action, message}}
         end
     end
@@ -971,17 +971,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp put_option_unlocks(option, []), do: option
   defp put_option_unlocks(option, unlocks), do: Map.put(option, :unlocks, unlocks)
-
-  # The Director never reads a path: the Why names what each unlocking option lets the ticket change
-  # by its plain description (`PathUnlock.describe/1`).
-  defp describe_unlocks(%{options: options, why: why} = request) do
-    sentences =
-      for %{unlocks: [_path | _more] = unlocks} = option <- options do
-        "“#{Request.label(option)}” lets this ticket change #{PathUnlock.describe_all(unlocks)}."
-      end
-
-    %{request | why: Enum.join([String.trim(why) | sentences], " ")}
-  end
 
   defp reject_human_action_secrets(request, context, opts) do
     options = Enum.map_join(request.options, "\n", fn option -> Enum.join(["#{option.label}: #{option.effect}" | Enum.map(option.tradeoffs, & &1.text)], "\n") end)
