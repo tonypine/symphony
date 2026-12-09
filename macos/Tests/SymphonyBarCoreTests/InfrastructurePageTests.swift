@@ -498,7 +498,8 @@ final class InfrastructurePageTests: XCTestCase {
         let machine = try XCTUnwrap(settings.page?.hosts.hosts.first { $0.id == "m" })
         XCTAssertEqual(machine.vmSettingsWanted, InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 120))
         XCTAssertEqual(machine.vmSettingsFailed, "Resize-VHD failed")
-        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 4 cores · 16 GB · 120 GB")
+        // The machine line says what the VM has, never the settings that failed.
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 8 cores · 16 GB · 120 GB")
 
         // A machine whose VM has no settings yet starts from the least it allows.
         settings.openVMSettings("n")
@@ -506,9 +507,11 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(fresh.chosen, InfrastructureVMSettings(cpuCores: 1, memoryGB: 4, diskGB: 120))
         XCTAssertNil(fresh.waitReason)
 
+        // The change that failed opens with its settings and why the machine's agent couldn't apply them.
         settings.openVMSettings("m")
         guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
         XCTAssertEqual(draft.chosen.cpuCores, 4)
+        XCTAssertEqual(draft.refusal, "Resize-VHD failed")
         settings.editVMSettings { $0.chosen.cpuCores = 2 }
         await settings.submitVMSettings()
         guard case let .vmSettings(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
@@ -519,6 +522,19 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(answers.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/m/vm_settings"])
         await settings.closeSheet()
         XCTAssertNil(settings.sheet)
+    }
+
+    func testAFailedSettingsChangeShowsWhyOnTheHostVMAndTheMachineKeepsWhatItsVMHas() throws {
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"#
+            + #""vm_settings_change":{"wanted":{"cpu_cores":8,"memory_gb":32,"disk_gb":120},"failed":"Hyper-V refused 32 GB"}},"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","status":"Settings failed"}]}"#
+        let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows[0].vmSettings, "VM 8 cores · 16 GB · 120 GB")
+        XCTAssertEqual(rows[1].trail, "Settings failed: Hyper-V refused 32 GB · No heartbeat")
+        XCTAssertEqual(rows[1].dot, .problem)
     }
 
     func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {

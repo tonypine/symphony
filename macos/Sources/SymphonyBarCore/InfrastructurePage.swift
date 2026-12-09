@@ -81,7 +81,8 @@ public struct InfrastructurePage: Equatable {
         public var status: String? = nil
         /// A machine's host VM: drawn under its machine, with Restart and Recreate.
         public var hostVM: Bool = false
-        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones waiting while a change is, nil before any.
+        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones the VM has (a change waiting or failed
+        /// is the host VM's status), nil before any.
         public var vmSettings: String? = nil
         /// A machine whose host VM settings can be changed here: it said what it has.
         public var vmSettingsEditable: Bool = false
@@ -287,10 +288,18 @@ public struct InfrastructurePage: Equatable {
         return HostRow(
             id: host.id, name: host.name, spec: host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, vm, host.status, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
-            status: host.status, hostVM: host.machineID != nil, vmSettings: (host.vmSettingsWanted ?? host.vmSettings).map { "VM \($0.line)" },
+            trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
+            status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil
         )
+    }
+
+    /// The engine's status as the row reads it: "Settings failed" carries why its machine's agent could not apply them.
+    private func statusValue(_ host: InfrastructureHost) -> String? {
+        guard host.status == Self.settingsFailed,
+            let reason = hosts.hosts.first(where: { $0.id == host.machineID })?.vmSettingsFailed ?? host.vmSettingsFailed
+        else { return host.status }
+        return "\(Self.settingsFailed): \(reason)"
     }
 
     /// The hosts in the read's order, each machine's host VMs right after it (a VM whose machine isn't listed stays in
@@ -723,12 +732,15 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: A machine's host VM settings
 
-    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is), within what it allows.
+    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is, the ones that failed
+    /// with why when the last change failed), within what it allows.
     public func openVMSettings(_ hostID: String) {
         guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
         let chosen = host.vmSettingsWanted ?? host.vmSettings
             ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
-        sheet = .vmSettings(InfrastructureVMSettingsDraft(hostID: hostID, machineName: host.name, current: host.vmSettings, limits: limits, chosen: chosen))
+        var draft = InfrastructureVMSettingsDraft(hostID: hostID, machineName: host.name, current: host.vmSettings, limits: limits, chosen: chosen)
+        if let failure = host.vmSettingsFailed { draft.phase = .refused(failure) }
+        sheet = .vmSettings(draft)
     }
 
     /// Changes the settings draft in place; nothing while it saves.
