@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.SystemSchema
-  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms, Report, StepPrompts, Steps, Verdict}
+  alias SymphonyElixir.QaAgent.{PlanCheck, Report, StepPrompts, Steps, Verdict}
   alias SymphonyElixir.TicketEvents
 
   setup do
@@ -86,7 +86,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
 
       assert {kept, [one, two]} = PlanCheck.briefs(targets, briefs, facts)
       assert Enum.map(kept, & &1.number) == [3, 4, 5]
-      assert one == %{number: 1, target: target(1), needs: ["the QA tool `qa_drag`, which the QA driver does not have"]}
+      assert one == %{number: 1, target: target(1), needs: ["the QA tool `qa_drag`, which the runner does not have"]}
 
       assert two.needs == [
                "the fixture `macos/Tests/Fixtures/absent` (page Queue), which this pass's worktree does not hold",
@@ -189,16 +189,14 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
   end
 
   describe "the playbook's settings keys" do
-    test "are as they were, less the server's two old descriptions (TP-1663): a configuration that loaded before loads the same" do
+    test "are the QA target's: a configuration that sets it loads the same" do
       playbooks = %{
         "macos_app" => %{
           "build" => "make app",
           "app" => "build/App.app",
           "appearance" => "dark",
           "window_width" => 2560,
-          "window_height" => 1440,
-          "dev_server_port" => 8090,
-          "launch_env" => %{"HUB_OWNER_TOKEN" => "abc"}
+          "window_height" => 1440
         }
       }
 
@@ -216,11 +214,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
       assert system.phases.qa.stepped == true
 
       assert Enum.filter(SystemSchema.operator_key_paths(), &String.starts_with?(&1, "auto_review.playbooks.")) ==
-               ~w(auto_review.playbooks.macos_app.appearance auto_review.playbooks.macos_app.dev_server_port
-                  auto_review.playbooks.macos_app.launch_env auto_review.playbooks.macos_app.window_height auto_review.playbooks.macos_app.window_width)
-
-      # The driver's tools the check reads are the driver's own list.
-      assert "qa_launch_app" in PromptTerms.mac_tools()
+               ~w(auto_review.playbooks.macos_app.appearance auto_review.playbooks.macos_app.window_height auto_review.playbooks.macos_app.window_width)
     end
   end
 end

@@ -135,9 +135,8 @@ defmodule SymphonyElixir.QaAgent do
                    (its number and a few words), what you saw, and the environment you proved it in (the committed
                    fixtures or the live server, and the appearance and window size when they matter), with the
                    step's logs and other files as the tool's top-level `artifacts` list, beside `type` and
-                   `payload`: never inside `payload`, which refuses a field its type lacks. A picture a
-                   `qa_screenshot`, `qa_gallery` or `qa_crop` call took is on the ticket's history already (the
-                   tool's `recorded` names its event and artifact): never pass it in `artifacts` or record it again;
+                   `payload`: never inside `payload`, which refuses a field its type lacks. A picture a `ui_look`
+                   call took is on the ticket's history already (the tool's `recorded` names its event and artifact): never pass it in `artifacts` or record it again;
                    name its path in the verdict step's `evidence`. Its `payload` may also
                    name the step (`step`), its answer as `result` (`status`, `expected`, `actual`, and `measures`)
                    and each measured value in `measures`: one object per value, with what was measured (`name`),
@@ -175,7 +174,6 @@ defmodule SymphonyElixir.QaAgent do
                      ],
                      "reason": "<required for blocked>",
                      "needs_person": true | false,
-                     "needs_dev_server": true | false,
                      "covered_by": "<optional: the identifier of an open ticket that already tracks the missing QA tool>"{{scope_field}}
                    }
                    `findings` is required for `fail`: one actionable defect per entry. If the `qa_verdict` tool is
@@ -236,7 +234,7 @@ defmodule SymphonyElixir.QaAgent do
     Set `needs_person` to true only when the block is something only a person can hand over: a
     missing secret or API key, an account, or a real device this QA host lacks. A missing QA tool or
     QA host capability is never `needs_person`, even when a person could check the step by hand:
-    a fake CLI, a stub service, a checkout, a folder or a driver tool the QA setup lacks is a gap in
+    a fake CLI, a stub service, a checkout, a folder or a tool the QA setup lacks is a gap in
     the QA setup, not a hand-over. Leave it false too when the cause is the build or the code.
 
     A step whose real path needs a paid AI service, real credentials or another outside service (a
@@ -248,16 +246,11 @@ defmodule SymphonyElixir.QaAgent do
 
     Never stand in for the system under test: the project's own server, API or CLI, and the
     database it stores in, are what the change runs on, and a stub you write of them judges the
-    stub, not the PR. Run the real one built from this PR head (the dev server below, when Symphony
-    started one), or use only the fixtures the playbook names. When it cannot build or start (a
-    missing toolchain, a database that refuses to start), mark each step that needs it `blocked`
-    with the error in `details`: that is never a reason to write a stub of it. Your sandbox cannot
-    use System V shared memory, so a database such as Postgres cannot start inside it (`initdb`
-    fails with `could not create shared memory segment: Operation not permitted`); do not try. The
-    project's server, when its settings say it runs for this pass, is run by Symphony, with its
-    database, outside your sandbox. When Symphony started no dev server for this pass and a step is blocked
-    because the project's own server or database is not running, set `needs_dev_server` to true:
-    the project then sets up a dev server for the playbook. Leave it false for any other block.
+    stub, not the PR. Servers the app talks to are products of the repository's manifest
+    (`app.needs`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
+    names. When one cannot build or start (a missing toolchain, a database that refuses to start),
+    mark each step that needs it `blocked` with the error in `details`: that is never a reason to
+    write a stub of it.
 
     When a QA tool or capability is missing and an open ticket already tracks adding it (one named
     in the issue, its comments or its relations), put that ticket's identifier in `covered_by`, so
@@ -282,7 +275,7 @@ defmodule SymphonyElixir.QaAgent do
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
   and the files Symphony downloaded), `:servers` (empty since the old QA host's forwarded ports went),
-  `:qa_mode` (what the driver gives the app, and the QA target), `:qa_mode_in_setting` (the same
+  `:qa_mode` (what the runner gives the app, and the QA target), `:qa_mode_in_setting` (the same
   without the QA target, for a session Symphony launched in its step's setting, whose size is that
   setting's) and `:unprovable` (the steps no playbook of the pass can prove).
   """
@@ -319,7 +312,7 @@ defmodule SymphonyElixir.QaAgent do
   # before it (`Conductor.prompt_section/2`'s `for_run:`), never ones written for another run.
   defp conductor_section(job), do: SymphonyElixir.Conductor.prompt_section(Map.get(job.issue, :id), for_run: Map.get(job, :run_id))
 
-  # What the driver gives the app in QA mode, by the driver's own names (TP-1346).
+  # What the runner gives the app in QA mode (TP-1346).
   defp qa_mode_section(job) do
     case QaModeContract.section(job.playbooks) do
       nil -> window_sizes_section(job)
@@ -329,16 +322,15 @@ defmodule SymphonyElixir.QaAgent do
 
   # The one appearance and window size a `macos_app` pass judges the app at (TP-1595), from the
   # playbook's settings; another only when the ticket is about it. Built from the step statuses and
-  # the driver's tools (`PromptTerms`); the target's size and appearance are filled from the settings.
+  # the QA tools (`PromptTerms`); the target's size and appearance are filled from the settings.
   @target_rules PromptTerms.build!(
                   "lib/symphony_elixir/qa_agent.ex: the QA target",
                   """
 
                   The QA target: {{appearance}} appearance, a {{target}} pt window.
-                  - `qa_launch_app` and `qa_gallery` draw the app {{appearance}} when you name no
-                    `appearance`; `qa_launch_app`'s `page` opens the app on a page of its window (`ticket` on a
-                    ticket's page). After each `qa_launch_app` you make, once the window shows and before the
-                    first step, call `qa_resize_window` with no size: it sets the window to {{target}} pt. Every
+                  - `ui_start_app` draws the app {{appearance}} when you name no `appearance`; its launch
+                    settings open a page of its window. After each start, once the window shows and before the
+                    first step, call `ui_resize` with no size: it sets the window to {{target}} pt. Every
                     walkthrough step, screenshot and design check runs there; name the size in each step's
                     `viewport`, and the report names it.
                   - Judge nothing else unless the ticket is about it: only when its ask or plan names
@@ -355,15 +347,13 @@ defmodule SymphonyElixir.QaAgent do
   @page_checks PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent.ex: the page checks",
                  """
-                 - On every page the walkthrough visits, call `qa_check_app` with the page's name: a hang (a
-                   layout loop) or a crash at this size is a {{status:fail}} naming the page and the window size. To
-                   let a page settle first (a wide window can collapse seconds after it opens), call
-                   `qa_wait_check` with the `seconds` and the page: Symphony waits, then checks. Never sleep in
-                   your shell.
-                 - What the app holds is read from the app: the page shown, the selection and the focus from
-                   the `app_state` of `qa_check_app` and `qa_wait_check`, the names of elements from
-                   `qa_elements`, and sizes, gaps and alignments of named elements from `qa_measure_elements`.
-                   A picture is for how a thing looks.
+                 - On every page the walkthrough visits, call `ui_app_status`: a hang (a layout loop) or a
+                   crash at this size is a {{status:fail}} naming the page and the window size. To let a page
+                   settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never
+                   sleep in your shell.
+                 - What the app holds is read from the app: the page shown, the selection and the focus with
+                   `ui_read` and `ui_look` (`app_report`), the names of elements with `ui_find`, and sizes, gaps
+                   and alignments of elements with `ui_measure`. A picture is for how a thing looks.
                  """,
                  PromptTerms.terms()
                )
@@ -406,11 +396,11 @@ defmodule SymphonyElixir.QaAgent do
 
                           Nothing on screen to judge:
                           Symphony's QA policy found that this PR changes none of the paths of the playbooks below and
-                          the ticket has no `## User walkthrough`, so build and launch are the whole check. Build the
-                          app with `qa_build`, launch it with `qa_launch_app`, call `qa_check_app` once it has started,
-                          then `qa_quit_app`. Skip the design check. Answer `pass` with
-                          `"scope": "none"` when the app built, launched and `qa_check_app` found it healthy, with a
-                          `reason` saying so; `fail` when it did not build or start, with what happened in `findings`.
+                          the ticket has no `## User walkthrough`, so starting the app is the whole check. Start the app
+                          with `ui_start_app`, check it shows its first window with `ui_look`, then `ui_stop_app`. Skip
+                          the design check. Answer `pass` with `"scope": "none"` when `ui_start_app` succeeded and the
+                          window showed, with a `reason` saying so; `fail` when it did not build or start, with what
+                          happened in `findings`.
                           """,
                           PromptTerms.terms()
                         )
@@ -421,12 +411,12 @@ defmodule SymphonyElixir.QaAgent do
                       Nothing on screen to judge:
                       When neither the diff nor the ticket names a walkthrough step or a screen (no window, page,
                       panel or menu changes, and no step says `Proved by: QA`), there is nothing to judge by sight.
-                      Then build the app with `qa_build`, launch it with `qa_launch_app`, call `qa_check_app` once it
-                      has started, then `qa_quit_app`, and answer `pass` with `"scope": "none"` and a `reason` such
-                      as "the change touches no screen; the app built and launched; nothing to judge by sight".
-                      Symphony accepts that pass only when the build, the launch and a healthy `qa_check_app` all
-                      ran; without them it reports the pass `inconclusive`. A pass that judged any screen judged it
-                      at the QA target, after `qa_resize_window` set it, and one without that is `inconclusive` too.
+                      Then start the app with `ui_start_app`, check it shows its first window with `ui_look`, then
+                      `ui_stop_app`, and answer `pass` with `"scope": "none"` and a `reason` such as "the change
+                      touches no screen; the app started and showed its window; nothing to judge by sight". Symphony
+                      accepts that pass only when the app started; without it it reports the pass `inconclusive`. A
+                      pass that judged any screen judged it at the QA target, after `ui_resize` set it, and one
+                      without that is `inconclusive` too.
                       """,
                       PromptTerms.terms()
                     )
@@ -463,17 +453,17 @@ defmodule SymphonyElixir.QaAgent do
                  """
                  Never start an emulator, a simulator or a device tool yourself (`emulator`, `qemu-*`,
                  `xcrun simctl boot`, `adb start-server`, or a script that runs them): your sandbox cannot run
-                 them, and each attempt leaves crash reports on the host. A pass on this Mac drives no Android
-                 device: Android QA runs on a host.\
+                 them, and each attempt leaves crash reports on the host.\
                  """,
                  PromptTerms.terms()
                )
 
-  # A pass marks a step that needs an Android device blocked.
-  @device_step_rule ~s( When a step needs an Android device, mark that step `blocked` with ) <>
-                      ~s("Android QA runs on a host, not on this Mac" in `details`, and do not try to run it another way.)
+  # An `android_app` pass drives the emulator its adapter booted.
+  @android_device_rule " The emulator is the `android-appium` adapter's: reach it only through the `ui_*` tools."
 
-  defp device_rule(_job), do: @device_rule <> @device_step_rule
+  defp device_rule(job) do
+    if Enum.any?(job.playbooks, &(Map.get(&1, :kind) == "android_app")), do: @device_rule <> @android_device_rule, else: @device_rule
+  end
 
   # The epic review of a plan parent: the epic has to close itself, so the pass
   # judges the merged result against the epic's own plan, not against a PR.
@@ -597,10 +587,12 @@ defmodule SymphonyElixir.QaAgent do
 
   # Evidence goes where the pass can keep it: on a host the `ui_*` tools keep it (`QaPass`'s host
   # section), here the agent writes it under the worktree and attaches it.
-  defp evidence_and_process_rules(%{on_host: true}) do
+  defp evidence_and_process_rules(%{on_host: true} = job) do
     """
     Stop every process you start before you answer. Symphony stops anything still running in the
-    sandbox when the pass ends.\
+    sandbox when the pass ends.
+
+    #{device_rule(job)}\
     """
   end
 
@@ -700,9 +692,8 @@ defmodule SymphonyElixir.QaAgent do
 
                      Some steps cannot be proved in this pass:
                      {{cases}}
-                     Mark a step that needs one of them {{status:unprovable}}, never {{status:blocked}}, with that reason in `details`,
-                     and do not set `needs_dev_server` for it. Symphony decides the pass from the other steps, the
-                     pre-checks and CI. Never mark {{status:unprovable}} a step one of this pass's playbooks (above) can run,
+                     Mark a step that needs one of them {{status:unprovable}}, never {{status:blocked}}, with that reason in `details`.
+                     Symphony decides the pass from the other steps, the pre-checks and CI. Never mark {{status:unprovable}} a step one of this pass's playbooks (above) can run,
                      or one that fails.\
                      """,
                      PromptTerms.terms(),
@@ -1030,7 +1021,7 @@ defmodule SymphonyElixir.QaAgent do
                 structural check passes: name in `details` and `findings` what differs from which design,
                 with the screenshot that shows it. A change with no UI deliverable has no `Design check` step.
              3. The other checks of the running app the playbooks ask for (for the Mac app, at its QA target:
-                `qa_check_app` on every page the walkthrough visits, for a hang or a crash). A defect is
+                `ui_app_status` on every page the walkthrough visits, for a hang or a crash). A defect is
                 content clipped with no way to reach it, or a mechanism (scroll, collapse, resize) that
                 doesn't work. Horizontal scroll or a collapsed pane at a `functional` viewport is not a defect. A finding names the viewport, the
                 screen, the mechanism expected, the actual, and the evidence file.

@@ -1,6 +1,6 @@
 You walk one step of the ticket's user walkthrough on the command line, in this worktree, as a
 person would, and judge what the commands do, not what the code says. The lead QA agent wrote the
-brief below; follow it. This step needs no app: do not call the `qa_*` app tools.
+brief below; follow it. This step needs no app: do not call the `ui_*` app tools.
 
 How to run it:
 

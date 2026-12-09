@@ -141,9 +141,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var conductor = ConductorSettings()
     /// Why `symphony check` rejected the changed Conductor settings, shown in their section.
     @Published private(set) var conductorError: String?
-    /// `auto_review.playbooks.macos_app.dev_server_port`, `launch_env` and the QA target, with the project's own server
-    /// (`verification.dev_server`), in the configured symphony.yml: how that server is built, started, checked and
-    /// stopped, when it runs, its port on the QA host, and the variables the app under test gets.
+    /// The `auto_review.playbooks.macos_app` QA target, with the project's own server (`verification.dev_server`), in
+    /// the configured symphony.yml: how that server is built, started, checked and stopped.
     @Published var macAppQA = MacAppQAPlaybook()
     /// Why `symphony check` rejected the changed macOS app QA settings, shown in their section.
     @Published private(set) var macAppQAError: String?
@@ -659,14 +658,6 @@ final class SettingsViewModel: ObservableObject {
         } catch {
             configFileError = "Could not read the macOS app QA settings from symphony.yml: \(error.localizedDescription)"
         }
-    }
-
-    func addLaunchVariable() {
-        macAppQA.launchEnv.append(LaunchVariable(name: "", value: ""))
-    }
-
-    func removeLaunchVariable(id: LaunchVariable.ID) {
-        macAppQA.launchEnv.removeAll { $0.id == id }
     }
 
     /// Names that may be removed from the store on save: the extra variables. The provider keys are Factory ›

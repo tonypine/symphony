@@ -63,9 +63,11 @@ defmodule SymphonyElixir.QaVerificationSupport do
 
   # A UI change on the hub: the diff selects the enabled `macos_app` playbook, whose pass runs the
   # project's own server beside the app on the QA host.
+  # A live `macos_app` pass whose app the repository's manifest gives a server (`app.needs`).
   defmodule AppPolicy do
     def decide(_issue, settings, _opts) do
-      {:run, Enum.filter(SymphonyElixir.QaPolicy.enabled_playbooks(settings), &(&1.kind == "macos_app")), "the change delivers or updates a user journey"}
+      playbooks = settings |> SymphonyElixir.QaPolicy.enabled_playbooks(live_server?: true) |> Enum.filter(&(&1.kind == "macos_app"))
+      {:run, Enum.map(playbooks, &Map.put(&1, :live, true)), "the change delivers or updates a user journey"}
     end
   end
 
@@ -196,14 +198,13 @@ defmodule SymphonyElixir.QaVerificationSupport do
     end
   end
 
-  # The hub's setup (TP-1279): its server is configured for the Mac app's pass on the QA host and
-  # switched off on the Symphony host, so a server-only diff, which selects only `cli`, has neither
-  # the app nor the server.
+  # The hub's setup (TP-1279): its server is configured but switched off on the Symphony host, so
+  # a server-only diff, which selects only `cli`, has neither the app nor the server.
   def hub_settings do
     settings!(%{
       "verification" => %{
         "enabled" => false,
-        "dev_server" => %{"start_cmd" => "bin/hub", "health_check_url" => "http://localhost:4000/healthz", "runs" => "every_qa_pass"}
+        "dev_server" => %{"start_cmd" => "bin/hub", "health_check_url" => "http://localhost:4000/healthz"}
       },
       "auto_review" => %{"playbooks" => %{"macos_app" => %{"build" => "make app", "app" => "build/Hub.app"}}}
     })

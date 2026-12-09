@@ -6,23 +6,22 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   **To the runner** (`pass/4`, the run spec's `qa.stepped`): the pass's job, its step list and its
   parent, as `Steps` takes them, with what only Symphony's record holds computed for it: each part
   of the QA prompt (`SymphonyElixir.QaAgent.prompt_parts/3`, written for a host) and the plan's
-  design checks. The job is marked `on_host`, and each step whose prompt is Symphony's own for the
-  Mac takes Symphony's own for a host (`SymphonyElixir.QaAgent.StepPrompts`, kind
-  `<kind>_host`), which drives the app with the runner's `ui_*` tools. The runner runs the same
+  design checks. The job is marked `on_host`; its steps drive the app with the runner's `ui_*`
+  tools (`SymphonyElixir.QaAgent.StepPrompts`). The runner runs the same
   release as Symphony, so the pass travels as Erlang terms (Base64), read back with `[:safe]`:
   Symphony writes it, and only the runner reads it.
 
   **Back to Symphony** (`result/1`, `run.finished`'s `qa.stepped`): the pass's result as JSON in the
   `qa_verdict` tool's own shape (`SymphonyElixir.QaAgent.Verdict.to_map/1`), which `read_result/1`
   reads with the verdict's own reader (`Verdict.from_record/1`), so the result comes back with every
-  field a pass on the Mac has: the verdict and its steps, findings and their details, the design
+  field a pass has: the verdict and its steps, findings and their details, the design
   check's judgment and the steps Symphony marked unprovable; with the tokens the pass spent and the
   review's session; or why the pass could not end.
   """
 
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.{QaAgent, TicketJourney}
-  alias SymphonyElixir.QaAgent.{StepPrompts, Verdict}
+  alias SymphonyElixir.QaAgent.Verdict
 
   # Every part of the QA prompt a step reads (`QaAgent.prompt_parts/3`).
   @prompt_parts [:intro, :issue, :conductor, :design, :servers, :qa_mode, :qa_mode_in_setting, :unprovable]
@@ -44,23 +43,9 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
         design_checks: TicketJourney.design_checks(job.issue)
       })
 
-    kind = job.playbooks |> Enum.map(&Map.get(&1, :kind)) |> Kernel.--(["cli"]) |> List.first()
-    pass = %{job: job, steps: Enum.map(steps, &host_step(&1, kind)), parent: parent}
+    pass = %{job: job, steps: steps, parent: parent}
     %{"pass" => pass |> :erlang.term_to_binary() |> Base.encode64()}
   end
-
-  # A step that takes Symphony's own prompt for the Mac takes Symphony's own for a host, when there
-  # is one; a prompt the repository wrote stays its own.
-  defp host_step(%Step{id: id, prompt: prompt} = step, kind) when is_binary(kind) do
-    with ^prompt when is_binary(prompt) <- StepPrompts.prompt(kind, id),
-         host when is_binary(host) <- StepPrompts.prompt(kind <> "_host", id) do
-      %Step{step | prompt: host}
-    else
-      _own -> step
-    end
-  end
-
-  defp host_step(step, _kind), do: step
 
   @doc "The pass the spec's `qa.stepped` carries (`pass/3`), read on the runner."
   @spec read_pass(term()) :: {:ok, pass()} | {:error, String.t()}

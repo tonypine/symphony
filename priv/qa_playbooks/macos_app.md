@@ -2,215 +2,28 @@
 
 Use the macOS app the way a user would and judge what is on screen, not what the code says.
 Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
-Your sandbox cannot build Swift, launch apps or read the screen, so Symphony runs these tools
-for you on the QA VM, a separate macOS machine: never on this host. They only act on this
-worktree's configured app and on apps you launched. They are {{tools}}. What each does:
+The runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app`
+builds the change once per tree, starts the app's environment (the products it needs, from the
+repository's manifest) and the app, in QA mode (private settings and secrets, never the real
+ones), with the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a
+folder of `macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and
+`ticket`. `ui_look` takes a picture and the element tree (`app_report` merges the app's element
+report), `ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`,
+`ui_scroll`, `ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the
+app's health and crash reports, `ui_wait_for` waits for a condition, `ui_measure` gives element
+frames and gaps, `ui_resize` sets the window size, `ui_requests` lists the requests the app sent
+to its API, `ui_menu_bar` its status-bar items, and `ui_stop_app` stops it all.
 
-- `qa_build`: takes the app Symphony built on the QA VM for this checkout's commit, waiting for
-  the build when it is still running. Call it once, before anything else.
-- `qa_launch_app`: launches the bundle `qa_build` produced, in QA mode (private settings and
-  secrets, never the real ones), and returns its `pid`. Pass `api_fixtures`, a directory relative
-  to the checkout (for example `macos/Tests/Fixtures/director-app/running`), and Symphony copies
-  it to the QA VM and launches the app with `SYMPHONY_BAR_QA_API_FIXTURES`
-  pointing at the copy (returned as `api_fixtures`). The shared base beside the directory
-  (`_base`) goes with it, and the QA build carries its own copy too, so it answers every read the
-  fixture does not state and every page of the window loads, a ticket's per-ticket reads (its
-  decisions, labels, priority, blockers) included. A fixture with a `clock.json` tells its times
-  from the launch, so a run it started eight minutes before its story's moment reads as eight
-  minutes old on any day, and the status bar names the build you launched, never a captured one.
-  The directory may hold only regular files, at most 5 MB, inside the checkout. Optional stand-ins, see "Stand-ins for GitHub, Linear, updates
-  and the folder picker" below: `gh_stub_port`, `linear_stub_port`, `open_panel_dir`,
-  `update_feed_port`, `update_check_interval_seconds`. The app draws in the QA target's
-  appearance (dark by default) whatever the host's, for any AppKit app (Symphony injects a library
-  that sets the app's appearance); pass `appearance` (`light` or `dark`) only when the ticket is
-  about another one. See "Design check: the QA target, and the status-bar menu" below. It also returns the app's QA `root`: every
-  launch shares root 1 and its settings unless you pass `fresh_root: true` (a new, empty root) or
-  `root` (one an earlier launch returned). See "QA roots: a first launch, a reset, a clean state"
-  below. When the pass runs a live server, `environment` (`live` or `fixture`) picks which one the
-  app reads; see "Fixtures or the live server" below.
-- `qa_ax_tree`: the app's accessibility tree with each element's role, title, value, `help`
-  and `frame` (`x`, `y`, `w`, `h` in points). Pass `role` or `text` to list only matching elements.
-  `help` is the text of the element's tooltip: a step that hovers to read a tooltip reads it
-  there (`text` matches it too), with no hover.
-- `qa_ax_press` (`action` defaults to `AXPress`; `AXRaise` focuses a window) and
-  `qa_ax_set_value`: act on an element by the `path` `qa_ax_tree` gave it. `qa_ax_set_value`
-  types into a text field the way a person does and presses Tab to commit it, so the app
-  saves what it shows; it fails with `text_not_entered` or `not_focused` when the text did not
-  land.
-- `qa_ax_select`: selects a table or outline row (an `AXRow`, or a cell inside it) by its
-  `path`. Rows answer no `AXPress`, so use this to select one; the app comes to the front and the
-  table takes keyboard focus. `qa_ax_tree` marks the selected row `selected: true`.
-- `qa_key`: presses a `key` (`return`, `escape`, `tab`, `space`, `delete`, arrows such as `down`,
-  or one character such as `[`) with optional `modifiers` (`command`, `shift`, `option`,
-  `control`) in the app's focused window. A shortcut such as ⌘[ is `key: "["`,
-  `modifiers: ["command"]`; it reaches the app's menu as a person's keyboard does, so a shortcut
-  that does nothing through `qa_key` does nothing for a person either. It returns the `window` and
-  `focused` element the key went to.
-- `qa_click`: clicks the centre of an element's frame (`path`) or a point on screen (`x`, `y`,
-  in the points of `qa_ax_tree`'s frames; a point outside an open sheet or popover, to close it
-  as a person would), `clicks: 2` double-clicks. It is the click path: hit targets, links inside
-  text, rows, click-outside-to-close and hover-then-click are proven with it, not with
-  `qa_ax_press`. The pointer moves there first and the click goes as a person's mouse sends it
-  (`via: "hid"`); the result names the element under the pointer (`under_pointer`) and whether
-  the tree or the windows `changed`. When a single click on an element changed nothing and the
-  element answers `AXPress`, it is pressed that way instead and `fallback` is `AXPress`: the click
-  path was not walked. It fails with `not_on_screen` when the element is scrolled out of the app's
-  window, with `covered` when another app would take the click at that point, and with
-  `not_frontmost` when another app stays the active app; each message names that app.
-- A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of an
-  app that is not the one under test, is a finding against the QA harness, never a silent
-  workaround and never the ticket's defect. Do not walk the step again with `qa_ax_press` to pass
-  it: mark the steps whose click it was {{status:blocked}}, quoting the tool's result (`fallback`, `note`,
-  or the message naming the app) in `details`, and answer {{status:blocked}} with that result as `reason`
-  once for the pass, after the other steps. When an open ticket already tracks it, put that
-  ticket in `covered_by`; otherwise Symphony's self-heal lane files the harness fix ticket. Either
-  way it is filed once, and the ticket waits on it.
-- `qa_hover`: moves the pointer over an element's centre (`path`) or a point on screen (`x`,
-  `y`, in the points of `qa_ax_tree`'s frames) and waits for the app to settle (`settled`). The
-  pointer stays there, so a hover state (a button that only shows on hover, a highlight) is in
-  the next `qa_ax_tree` and `qa_screenshot`. A `qa_click` on what the hover showed moves the
-  pointer onto it, as a person's would. It fails like `qa_click`. Its `cursor` is the cursor the
-  app reports it set at the pointer, read from the app's own cursor report in its QA root, never
-  from an image: `pointing_hand`, `arrow`, `i_beam`, `open_hand`, `closed_hand`,
-  `operation_not_allowed`, `resize_left_right`, `resize_up_down` or another system cursor by
-  name. `cursor_element` is the named element that set it, `cursor_source` says who did and
-  `cursor_note` says it in words: `recorded` (that element set it), `none` (no element set one:
-  the arrow, the system's default) or `unrecorded` (the app holds a cursor that none of its
-  places that record the cursor set there). A screenshot never draws the pointer, so a step about
-  the cursor (the pointing hand over clickable things, the I-beam over a field) is judged by
-  `cursor` and `cursor_element` alone, never by hover tint or `under_pointer`. An `unrecorded`
-  cursor is a finding (the app sets a cursor it does not record), never a block. A
-  `cursor_source` of `no_report` means the app wrote no cursor report: a release build, or one
-  from before it.
-- `qa_context_menu`: right-clicks an element's centre or a point and returns the `menu` that
-  opened, with each item's `path`, `title`, `enabled` and `shortcut`, and its `window_id` for
-  `qa_screenshot`. Press an item with `qa_ax_press` on its `path`; close the menu with `qa_key`
-  and `key: "escape"`. Use it for a row or control whose `AXShowMenu` is `unsupported`. It fails
-  with `no_menu` when no menu opened.
-- `qa_drag`: drags as a person's mouse does: the pointer goes to `from`, the left button goes
-  down and is held `hold_ms` (150 by default), the pointer moves to `to` in `steps` moves (30 by
-  default) with the button held, and the button goes up there, through the system's mouse route
-  (`via: "hid"`). `from` and `to` are each an element's centre (`path`) or a point on screen (`x`,
-  `y`, in the points of `qa_ax_tree`'s frames). Use it for every drag and drop (moving a row, a
-  card, a divider); a drag step is never {{status:unprovable}} for want of a tool. It returns
-  `under_pointer` (the element under the drop), `changed` and `settled`; then read the new order
-  or position in `qa_ax_tree` and screenshot it. It fails like `qa_click` when either end is not
-  the app's own window on screen.
-- `qa_scroll`: scrolls the list or scroll view at an element (`path`: a row, or the
-  `AXScrollArea`) or a point, as a trackpad does. `edge: "bottom"` scrolls to the end and keeps
-  going while rows load there (`at_edge: true` once nothing moves); `top`, `left` and `right`
-  likewise. `dy` (or `dx`) scrolls by that many points, or lines with `unit: "line"`; positive
-  `dy` goes down. It returns the rows on screen in `visible` (`first`, `last`, `count`), the
-  `scroll_bars` and, for a delta, how far the content `moved`. To bring a named element into
-  view, use `qa_scroll_to` below instead. Use it to reach rows below the
-  fold or to trigger a list's pagination: `qa_key` with arrows, `end` or `page_down` does not
-  scroll a SwiftUI list, and its overlay scroll bar takes no value. It fails with
-  `no_scroll_area` when nothing scrolls there, and like `qa_click` when the target is off screen
-  or covered.
-- `qa_resize_window`: moves the app's main window (or the `AXWindow` at `path`) to the top left
-  of the screen and resizes it to `width`×`height` points, or the screen's usable area when that
-  is smaller. Without a size it sets the QA target window (the QA target section names it); pass `width` and `height` only when the ticket is about another size. It
-  returns the window's new frame in `window` (`x`, `y`, `w`, `h`), the `screen` size, its `visible`
-  (usable) area, `target`, and for the target `limited: true` when the screen is under it.
-- `qa_check_app`: says whether the app is still `running`, `responding` (it answered an
-  accessibility request within 10 seconds; a hung app does not) and has written no new crash
-  report since launch (`crash_reports`, from `~/Library/Logs/DiagnosticReports` on the machine
-  the app runs on). Pass the `page` on screen: each entry of `problems` names it and the window
-  size `qa_resize_window` set. `healthy` is true when there are no problems. It works after the
-  app has exited. `app_state` is what the app itself reports it shows: the `page` (its name, such
-  as `overview`, and `page_title`), the `ticket` whose page is open, and the `selected` and
-  `focused` named elements. Read the page, the selection and the focus from it, never from a
-  picture (`null`, with `app_state_note`, for an app that reports none).
-- `qa_wait_check`: waits `seconds` (1 to 120) inside Symphony, then answers as `qa_check_app`,
-  with `waited_seconds` and the `app_state` the app reports after the wait. Call it wherever a step or this playbook says to wait or let the app
-  settle (10 seconds after a window opens, 30 seconds a step names, the few seconds macOS takes to
-  write a crash report). Never sleep in your shell: the harness blocks it, and an answer that says
-  the app was healthy "after the wait" must come from this call.
-- `qa_sample`: samples the app's threads on the QA VM for `seconds` (1 to 10, default 3) and
-  returns the main thread's heaviest stack (`stack`, outermost frame first, each with its sample
-  count), with the whole report saved to `qa-evidence/<name>.txt`. Pass the `page` on screen. It
-  answers `qa_no_app` when the app is not running.
-- `qa_gallery`: reads the Component Gallery the last `qa_build` built. With no arguments it
-  returns the entries, their variations and the entries the PR's changed files affect. With an
-  `entry` (and, for a screen, a `variation`; optionally a `width`: `laptop`, `desktop` or points)
-  it saves that entry's pictures to `qa-evidence/`. A component's call (its `entry` alone) draws
-  every variation of it on one board, in one picture. A picture this pass already drew comes back
-  with its `path` and `existing: true`, kept as it was: judge that file.
-- `qa_gallery_open`: opens the gallery's window on an `entry` (optionally a `variation`, a `width`
-  and an `appearance`) and returns its PID, to drive like the app's.
-- `qa_screenshot`: saves the app's windows to `qa-evidence/<name>.png`. Each name can be used
-  once; it never replaces an existing file. Pass `window_id` to save one window, such as the menu
-  `qa_open_status_menu` opened.
-- `qa_crop`: cuts a rectangle (`x`, `y`, `width`, `height`, in points from the picture's top-left
-  corner) out of a picture a `qa_*` tool saved (`path`, such as `qa-evidence/home.png`), enlarges
-  it `zoom` times (2 by default) and saves it as `qa-evidence/<name>.png`, for a "2x crop" a step
-  asks for or a close look at an icon, a gap or a border. For a window's screenshot, a point on
-  screen is that point minus the window frame's `x` and `y` (`qa_screenshot` returns the frame).
-- `qa_measure`: measures inside such a picture, in points: with `points`, the distance between two
-  points; with `edges` (regions, each with the `side` to find: `left`, `right`, `top` or
-  `bottom`), where each region's edge is and, for two or more on one axis, their `offset` and
-  whether they are `aligned` within `within` points (1 by default). Use it for a step that asks
-  for an alignment or a gap by sight ("within 1 pt").
-- `qa_elements`: lists the named elements on screen as the app itself reports them (its QA build
-  writes the report): each element's stable `name` (also its accessibility identifier, see "QA
-  names" below), its `frame` in screen points (the points of `qa_ax_tree`'s frames and
-  `qa_click`), `visible` (some of it shows), `fully_visible` (all of it shows), `shown` (the part
-  that shows), `selected`, `focused`, and the frames of its named `parts` (a row's
-  `identifier`, `title`). It also returns the app's `state` (as `app_state` above), its `windows`
-  and `names`, the naming scheme. `prefix` (such as `queue-row-`) and `visible_only` narrow it.
-  Take element names from here and from "QA names", never from a search of the code. An app that
-  writes no report answers `qa_elements_missing`.
-- `qa_scroll_to`: brings a named element into view by its `name`: Symphony scrolls the list as
-  `qa_scroll` does until the app reports the element wholly shown, and returns it with its
-  `frame`, `parts`, `scrolls` and the app's `state`; an element taller than its list comes back
-  at once with its top shown and `partly_shown`. A row a lazy list has not drawn yet is looked for
-  `direction` (`down`, then `up`, when you name none); pass `at`, a shown element of the list,
-  when the window has more than one scroll area. It answers `qa_element_not_found` when the
-  element never shows.
-- `qa_measure_elements`: measures between two named elements, or their parts (`name:part`, such
-  as `queue-row-TP-12:title`), from the frames the app reports, never from a picture: each edge's
-  and centre's `offsets` from `a` to `b`, which are `aligned` within `within` points (0.5 by
-  default), the `gap` on each axis (negative when they overlap), the `size` difference and the
-  `distance` between their centres.
-- A value the app holds is read from the app, never judged by eye: names, sizes, gaps and
-  alignments of named elements from `qa_elements` and `qa_measure_elements` (the app's own
-  frames); the page shown, the selection and the focus from `app_state`; other positions and order
-  from `qa_ax_tree`'s frames; health from `qa_check_app`. A picture is for how a thing looks;
-  `qa_crop` and `qa_measure` are for that. Symphony crops and measures pictures itself: never
-  write image code, decode a PNG or call `sips`.
-- `qa_open_status_menu`: opens the app's status-bar menu (its menu bar item) on screen, as a
-  click on the item would, and returns the menu's `window_id` and `frame` once it shows. Close it
-  with `qa_key` and `key: "escape"`. Never press the status item with `qa_ax_press` or
-  `qa_click`: the press blocks until the menu closes (AXError -25204) and the click is refused as
-  covered.
-- `qa_quit_app`: quits the app and returns its recent output.
-- `qa_put_file`: puts a file you wrote under `qa-evidence/` or `$TMPDIR` (a test `symphony.yml`,
-  a `WORKFLOW.md`) where the app can open it, and returns the `path` to give the app.
-- `qa_put_checkout`: puts a git checkout where the app can open it. Make the repo under
-  `$TMPDIR` (`git init -b main`, add the files, commit), then `git bundle create <file> --all`,
-  and pass the bundle as `local_path` with the GitHub `remote_url` its `origin` should name (such
-  as `https://github.com/acme/widgets`) and an optional `remote_name` for the folder. Returns the
-  checkout's `path`. Nothing is fetched from or pushed to GitHub.
-- `qa_api_requests`: returns the `requests` the app sent, with `api_fixtures` or a live
-  Symphony, that no earlier call returned, oldest first. The log covers reads as well as moves:
-  each GET (the state, health and feed polls, every page's reads) with its `at` time, `method`,
-  `path`, `query` and `status`, and each POST or DELETE with its `at`, `method`, `path` and
-  `body`. Pass `method` (`GET`, `POST`) or `path` (`/api/v1/state`) to narrow the list, so a 5 s
-  poll does not bury the request a step is about; the requests a narrowed call leaves out stay
-  for a later call. At most the last 500 that match are returned, and `dropped` counts the older
-  ones it left out. A step about polling or reads is judged from these entries and their times,
-  never marked blocked for want of them. It reads one root, the last launch's unless you pass
-  `root`, and names it. The logs live where you cannot read them, so use this instead.
-- `qa_build_release_pair`, `qa_relaunched_app` and `qa_update_feed`, with `qa_launch_app`'s
-  `release_pair: true`: build release N and its update N+1 signed, launch N, and drive the app
-  after it installed N+1. See "After an update: the signed release pair" below.
+A fixture's shared base beside its directory (`_base`) goes with it, so it answers every read the
+fixture does not state and every page of the window loads. A fixture with a `clock.json` tells its
+times from the launch, so a state it started eight minutes before its story's moment reads as
+eight minutes old on any day.
 
-Do not edit files in the worktree, gitignored ones included (such as build caches):
-`qa_build` and `qa_launch_app` refuse a modified checkout.
+Do not edit files in the worktree, gitignored ones included (such as build caches).
 
 QA names: the stable names the app gives the elements QA walks, also their accessibility
-identifiers (`qa_ax_tree`'s `identifier`). `qa_elements` lists the ones on screen with this scheme
-(`names`); a plan names elements by them, never by a search of the code. `<ticket>` is a ticket
+identifiers. `ui_find` finds them by test id, and `ui_look` with `app_report` lists the ones on
+screen; a plan names elements by them, never by a search of the code. `<ticket>` is a ticket
 identifier (`TP-12`), `<slot>` a slot's number from 1, `<n>` a place from 1, `<title>`,
 `<label>`, `<id>` and `<column>` a title, a label, an id or a column's id in lower case with
 dashes. Two elements with one name on screen are told apart from the top: the first keeps the
@@ -275,26 +88,12 @@ Work › Tickets, Initiatives, Providers and Settings:
 - `settings-group-<title>`: a group of settings by its title.
 - `settings-row-<label>`: one setting's row by its label; parts `label`, `line`, `control`.
 
-Servers the app talks to (a stand-in for an outside service, a proxy to the dev server Symphony
-started) run in your shell on this host; never a stub you write of the project's own server or
-API, which is the system under test. For each one:
-- Bind each one to `127.0.0.1` at a port from `QA_HOST_PORTS` (see "Host ports" above), never
-  to `0.0.0.0` or another port, and point the app at `http://localhost:<port>`. The app runs on
-  the QA VM: Symphony forwards those ports, and only those, from its `localhost` to this host's
-  `127.0.0.1`.
-- Never give the app this host's LAN or bridge address: the QA machine may not reach it, and
-  macOS asks a person for Local Network permission before an app connects to one, which QA
-  cannot grant.
-- Start the server before the app connects and keep it running while you drive the app (your
-  shell tool's background option, with a time limit). Have it log each request, and quote the
-  app's requests from that log in the step's `details`.
-- When the server cannot listen on the port, or the app still cannot reach it, mark the steps
-  that need it {{status:blocked}} with the error in `details`.
+Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app`
+starts them in order. Never write a stub of the project's own server or API.
 
 Fixtures or the live server. Every pass can show the app a state from fixtures (`api_fixtures`).
-When the prompt has a "Live server" section, Symphony also runs the project's own server on the
-QA VM beside the app, over seeded data, and every launch reaches it unless you pass
-`environment: "fixture"`. Each step runs in the setting its plan QA check gives (the fixture
+When the pass is live, `ui_start_app` also starts the project's own server beside the app, over
+seeded data, and a start with `environment: "live"` reaches it. Each step runs in the setting its plan QA check gives (the fixture
 directory or the live server, the page, the window size and the appearance), which the step's
 brief carries: launch it as given. Only a step whose check carries no setting is chosen here, by
 what the step proves, and then on fixtures unless it needs the round trip:
@@ -303,11 +102,11 @@ what the step proves, and then on fixtures unless it needs the round trip:
   give the exact state the step names, and nothing changes under you.
 - **A round trip through the server** (press a button, then see what the app shows after it: an
   Inbox row that goes on Decide and comes back on Undo, a repository that stops starting tickets
-  once paused): the live server, launched with `environment: "live"` or no `environment`. A
+  once paused): the live server, started with `environment: "live"`. A
   fixture answers every move with 200 and never changes, so it cannot prove one.
 - Name the environment at the start of each step's `details`: `fixture: <the fixture
   directory's name>` (such as `fixture: update-paused`) or `live: seed` for the live server's
-  seeded data. `qa_launch_app` returns the one it launched as `environment`. A step that used both
+  seeded data. A step that used both
   (a look checked on a fixture, then a move made live) names both.
 - A step whose state no committed fixture has is a finding: say so in `findings`, so a fixture is
   committed for the next pass. Never build one under `qa-evidence/` to prove a step.
@@ -315,73 +114,20 @@ what the step proves, and then on fixtures unless it needs the round trip:
   reason in its `details`: "needs the live server; this pass reads fixtures only". Never prove it
   from a fixture. On a stepped pass Symphony marks such a step itself before any session (from its
   check's setting, or from the plan's `needs`), so no walk session runs for it; the same holds
-  for a QA tool the driver lacks and a fixture this pass does not hold. The report's header says why the pass had no live server; a `qa:live` label on
+  for a QA tool the runner lacks and a fixture this pass does not hold. The report's header says why the pass had no live server; a `qa:live` label on
   the ticket gives the next pass one.
 - The ticket's walkthrough names no environment and its author never chooses one: the plan's QA
   check sets it, and you use it as given. You choose by what the step proves only for a step
   whose check carries no setting.
 
-QA roots: a first launch, a reset, a clean state. In QA mode the app keeps its settings in a QA
-root, never the real ones, and every `qa_launch_app` of the pass shares root 1: what one launch
-saved (a config path typed in Settings, a first-run record, a dismissed welcome) is there for the
-next, which a flow across launches needs. Never rely on launch order to get a clean state:
+QA roots. In QA mode the app keeps its settings in a QA root, never the real ones. `ui_requests`
+reads one start's requests: pass `root` (the start's number, from 1) when you judge an app other
+than the last one you started.
 
-- **A first-launch step** (what the app shows the first time it runs on a Mac), **a step that
-  resets the app**, or **a scenario that must not see earlier settings**: launch with
-  `fresh_root: true`. The app starts in a new, empty root, with the same `api_fixtures`,
-  stand-ins and appearance you pass, and the result's `root` is its number (2, then 3, …).
-- **Back to an earlier state:** launch with `root` set to that number (`root: 1` is the first). A
-  root the pass does not have is refused with the roots it has.
-- `qa_api_requests` reads one root's requests; pass `root` when you judge an app other than the
-  last one you launched.
+Stand-ins. The app never reaches real GitHub, Linear or update servers in QA, and the launch
+settings name no stand-in for `gh`, Linear or the folder picker: a step an entry below drives
+through one of them is {{status:unprovable}}, with that reason in its `details`.
 
-Stand-ins for GitHub, Linear, updates and the folder picker (the Add Repo sheet, update checks
-and anything else that runs `gh`, asks Linear or picks a folder). Never let the app reach real
-GitHub or Linear in QA:
-
-- **gh and Linear:** run Symphony's shared stubs, never ones you write. Start each on its own
-  `QA_HOST_PORTS` port with your shell tool's background option:
-  `python3 -B test/support/stubs/gh.py --port <port> --log "$TMPDIR/gh.log"` and
-  `python3 -B test/support/stubs/linear.py --port <port> --log "$TMPDIR/linear.log"`. Once they
-  print `gh stub on http://127.0.0.1:<port> …` and `Linear stub on http://127.0.0.1:<port>/graphql …`,
-  pass the ports as `qa_launch_app`'s `gh_stub_port` and `linear_stub_port`.
-  - The app then runs Symphony's fake `gh` (through `SYMPHONY_BAR_GH`), which sends each call
-    to the gh stub and prints its answer, and POSTs its Linear queries to the Linear stub's
-    `/graphql` (through `SYMPHONY_QA_LINEAR_URL`). Any made-up Linear key in Settings works.
-  - The gh stub answers the Add Repo sheet's calls for the repo `acme/widgets` (default branch
-    `main`, top-level files `README.md`, `mix.exs` and `mix.lock`: an Elixir project with Credo),
-    and opening its `WORKFLOW.md` pull request (`https://github.com/acme/widgets/pull/1`), so
-    put the checkout with `qa_put_checkout` and `remote_url` `https://github.com/acme/widgets`.
-    The Linear stub answers the sheet's projects (`QA Project`), a project's teams and the
-    labels (`macos`).
-  - A call they have no answer for gets a clear error: the gh stub's (`gh stub: no committed
-    answer for: gh …`) is what `gh` prints on stderr, so the app shows it as gh's error; the
-    Linear stub's is a GraphQL error naming the operation, which the app shows as Linear's.
-    When a step needs an answer they don't have, say so in `findings`, so one is committed to
-    `test/support/stubs/answers/` for the next pass.
-  - Each log has one JSON line per request (`method`, `path`, `status`, `time`, and the call:
-    `args` for gh, `operation` and `variables` for Linear). Quote the app's calls that bear on a
-    step from them in its `details`. `test/support/README.md` lists every option.
-- **Update feed:** run Symphony's shared feed server, never one you write. Start it on another
-  `QA_HOST_PORTS` port with your shell tool's background option:
-  `python3 -B test/support/stubs/update_feed.py --fake-release 9.9.9 9999 --port <port> --log "$TMPDIR/update-feed.log"`.
-  Once it prints `update feed on http://127.0.0.1:<port>/releases/latest …`, pass the port as
-  `update_feed_port`; the app's update checks then GET `http://localhost:<port>/releases/latest`
-  (through `SYMPHONY_BAR_UPDATE_URL`) instead of GitHub's. `-B` keeps Python from writing `__pycache__/`
-  into the checkout, and the log stays under `$TMPDIR`: `qa_build` and `qa_launch_app` refuse a
-  checkout with either.
-  - `--fake-release VERSION BUILD` offers a made-up release with no build: the app shows it
-    (a `BUILD` above the app's own is a newer release), but its download is a 404, so it never
-    installs. When a QA tool gives you a release pair's `feed/` folder, pass `--dir <folder>`
-    instead.
-  - Switch what `releases/latest` answers while it runs:
-    `curl -X POST --data <mode> http://127.0.0.1:<port>/_feed/mode`. `publish` (the default)
-    offers the release; `forbidden` answers 403, which the app reads as GitHub's rate limit, to
-    make a check fail; `none` offers nothing newer, so a check finds the app up to date, and needs
-    `--current VERSION BUILD` at start with a build at or below the app's own (such as
-    `--current 0.0.1.0 0`).
-  - The log has one JSON line per request (`method`, `path`, `status`, `time`). Quote the app's
-    requests from it in the step's `details`. `test/support/README.md` lists every option.
 - **Sizes and appearances in the entries below:** each was its own ticket's. A pass judges the QA
   target (one appearance, one window size) and another appearance or size only when its own ticket
   is about it, whatever an entry below names.
@@ -389,8 +135,7 @@ GitHub or Linear in QA:
   `api_fixtures`, never one you build under `qa-evidence/`.
   `macos/Tests/Fixtures/director-app/update-paused` has dispatch paused for an update to v9.9.9
   with two agent runs finishing, and `macos/Tests/Fixtures/director-app/update-paused-idle` has
-  the same pause with nothing running. Run the feed with `--fake-release 9.9.9 9999`, so the
-  release it offers is the one the pause names. When a step needs an update state no fixture
+  the same pause with nothing running. When a step needs an update state no fixture
   has, say so in `findings`, so one is committed for the next pass.
 - **Release build line (TP-1307):** pass `macos/Tests/Fixtures/director-app/update-build-queued`
   as `api_fixtures` and open the status-bar menu: one ticket waits for an update whose build isn't
@@ -402,22 +147,13 @@ GitHub or Linear in QA:
   `macos/Tests/Fixtures/director-app/update-build-latest` has no ticket held and the newest
   merge's build queued (TP-1340): the menu still reads "The v0.0.1.785 build: queued on GitHub for
   12 min".
-- **Update-check interval:** pass `update_check_interval_seconds` (a positive integer, such as
-  `30`) and the app checks for a release that often in the background, in every update mode,
-  through `SYMPHONY_BAR_UPDATE_CHECK_INTERVAL`. A failed check retries at that interval, except a
-  403 or 429: it waits for the reset the response names in `Retry-After` or `X-RateLimit-Reset`,
-  an hour when it names none, so use Check Now to check again after one.
-- **Folder picker:** the picker is a system panel with no path field. Put the checkout with
-  `qa_put_checkout`, pass its `path` as `open_panel_dir`, and the panel opens inside it: press
-  its Choose button without selecting anything to choose that folder. Use one launch per
-  checkout you need to pick.
 - **PR and CI watcher:** pass `macos/Tests/Fixtures/director-app/pr-watch` as `api_fixtures`.
   Its clock is 2026-10-16 12:04 UTC. Open each ticket from Tickets (or from Overview's Code
   Review & QA and Merging tiles) and judge its **PR and CI** card, the first card on the page:
   - TP-701 (Code Review, CI running): the first line reads "Waiting for CI on 9f8e7d6", then
     "CI acts next, until the checks finish · 4 min", "Updated 4 min ago · check" and the fact
     "Fix attempts: Checks 2 of 10 · conflict 1 of 3 · last: conflict with main". Press
-    **Check Now**: `qa_api_requests` lists a `POST /api/v1/issues/TP-701/watch/check`, and the
+    **Check Now**: `ui_requests` lists a `POST /api/v1/issues/TP-701/watch/check`, and the
     Updated line reads "Updated 3 s ago · check".
   - Overview reads "1 thing needs attention." with the row "TP-702 in Rework: nothing is running
     and nothing says why." and its buttons **Check Now** (prominent) and **Open Ticket**; Open
@@ -577,7 +313,7 @@ GitHub or Linear in QA:
   one-line field pinned under the page, "Add a note for the next run"; it stays on screen
   however far the page scrolls. The fixture's feed already holds the Director's note, "Note by
   you" ("Keep the run header visible when the pane is narrow."). Type a note and press Return:
-  the field clears, and `qa_api_requests` lists one `POST /api/v1/control/note` whose body has
+  the field clears, and `ui_requests` lists one `POST /api/v1/control/note` whose body has
   `repo_key` `web-shop`, `issue_identifier` `SHOP-410` and the note's text (the fixture's feed
   is fixed, so the new note's row is proved by the app's tests, not shown here). Press Return on
   the empty field: no request is logged. Paste more than 4,000 characters and press Return: no
@@ -603,7 +339,7 @@ GitHub or Linear in QA:
   Backlog checked and dimmed. Pick **In Progress**: a sheet asks "Move SHOP-430 to In Progress?"
   and says Symphony starts its run there at once. Type "resume with the work" in the note field
   and press **Move to In Progress**. The sheet closes, the banner above the note field says
-  "SHOP-430 Moved to In Progress" with **Undo**, and `qa_api_requests` lists one
+  "SHOP-430 Moved to In Progress" with **Undo**, and `ui_requests` lists one
   `POST /api/v1/control/move` whose body has `issue_identifier` `SHOP-430`, `to` `In Progress`
   and `note` `resume with the work`. Press **Undo** within ten seconds: the banner says "Moved
   back", and the log gains one `POST /api/v1/control/undo` for SHOP-430. Without Undo, the banner
@@ -618,7 +354,7 @@ GitHub or Linear in QA:
   Every slot is busy (three runs, `max_total` 3) and SHOP-320 waits in Todo on a slot. Open
   SHOP-320 from Tickets: the action bar has **Start Now** before Stop Run…, enabled, its tooltip
   "Start SHOP-320's run now, ahead of the queue; the other tickets keep their order". Press it:
-  `qa_api_requests` lists one `POST /api/v1/control/start` whose body has `issue_identifier`
+  `ui_requests` lists one `POST /api/v1/control/start` whose body has `issue_identifier`
   `SHOP-320`, and no banner shows. Open SHOP-305 (running): Start Now is dimmed, its tooltip "A
   run is already working on the ticket". On Tickets, right-click SHOP-320's row: its menu has
   **Start Now**; on SHOP-305's row the entry is dimmed with that reason under it. Then pass
@@ -663,7 +399,7 @@ GitHub or Linear in QA:
   cards follow the keys. Press Return: the same consequence sheet as the Inbox's Send Decision
   opens, titled `Send "Use the secondary text colour"?`. Confirm it: the sheet slides out, the banner "Sending
   your decision" with Undo shows under the page, and Answer…'s sheet offers Send off with
-  "Sending your answer…" while it waits. After 10 s `qa_api_requests` lists one
+  "Sending your answer…" while it waits. After 10 s `ui_requests` lists one
   `POST /api/v1/control/decide` for TP-1245 with the pick "Use the secondary text colour"; the page reads again:
   the decisions line fades to "Nothing needs you", the situation reads "Starting a run", the
   timeline shows "You answered: Use the secondary text colour" and "Moving again" at its top, in the same
@@ -681,9 +417,9 @@ GitHub or Linear in QA:
   request with your note as the closing comment, and moves TP-1244 from Rework to Canceled for
   good, withdrawing its questions and clearing its holds; under it what Undo gives back; then
   the note field ("Why it is cancelled (optional)") with the keyboard in it, **Keep It** and
-  **Cancel Ticket** in red. Keep It closes it and `qa_api_requests` lists nothing. Open it
+  **Cancel Ticket** in red. Keep It closes it and `ui_requests` lists nothing. Open it
   again, type "  superseded by the secrets redesign  " and press Cancel Ticket: the sheet
-  closes, the banner "Cancelled, moved to Canceled" offers Undo, and `qa_api_requests` lists one
+  closes, the banner "Cancelled, moved to Canceled" offers Undo, and `ui_requests` lists one
   `POST /api/v1/control/cancel` with `issue_identifier` TP-1244 and `note` "superseded by the
   secrets redesign" (trimmed); a blank note sends no `note`. Open TP-1246 (done) from Tickets:
   More has no Cancel Ticket…. Then pass
@@ -716,19 +452,19 @@ GitHub or Linear in QA:
   notification is sent. The look is also drawn by the gallery's `status-line-symphony-late`,
   `status-line-symphony-late-paused`, `sidebar-expanded-symphony-late`,
   `sidebar-collapsed-symphony-late`, `window-bar-ticket-page-symphony-late`,
-  `window-bar-work-tickets-symphony-late` and `count-badge-not-current` stories. Relaunch on a fresh
-  QA root to walk it again.
+  `window-bar-work-tickets-symphony-late` and `count-badge-not-current` stories. Start the app again to
+  walk it again.
 - **Setup (TP-910):** pass `macos/Tests/Fixtures/director-app/setup` as `api_fixtures`. Its
   state has one error, `Team TP has no "Needs Decision" label` (**Create Label…**), and one
   warning, `symphony.yml sets auto_review.enabled, which is deprecated` (**Remove…**). Before
-  Remove, copy the fixture's `config/symphony.yml` to `qa-evidence/`, `qa_put_file` it, and type
+  Remove, copy the fixture's `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, and type
   the returned path into Settings' config field: Remove edits that file, and `symphony check`
   passes on it before and after.
   - Sidebar: **Setup** between Repos and Diagnostics with a red badge of 1; Overview's Needs
     attention has "Setup has 1 error." with **Open Setup**; the status-bar menu has
     "Setup: 1 error, 1 warning" (it opens the Setup page) and the icon's dot is red.
   - The fixtures answer in turn, so press each button once, in this order: **Create Label…** then
-    the sheet's **Create Label** (`qa_api_requests` lists `POST /api/v1/setup/fixes` with
+    the sheet's **Create Label** (`ui_requests` lists `POST /api/v1/setup/fixes` with
     `fix.action` `create_label`, `team` `TP`, `name` `Needs Decision`): the error row leaves and
     the badge turns orange with 1. **Remove…** shows the two removed lines (`auto_review:`,
     `  enabled: true`); **Remove**: the row leaves and the banner names the
@@ -748,7 +484,7 @@ GitHub or Linear in QA:
 - **Add Repo's Check setup and the first launch (TP-911):**
   - First launch, before any other launch of the pass: every launch in a pass shares one QA root,
     and the first one that sees Symphony's setup checked records the app's first run, so only that
-    launch is a first launch. Make the pass's first `qa_launch_app` the one with
+    launch is a first launch. Make the pass's first `ui_start_app` the one with
     `macos/Tests/Fixtures/director-app/setup` as `api_fixtures` and `appearance: "dark"`: the
     Symphony window opens on its own on Setup with "Welcome to Symphony on this Mac…" above
     "Setup has 1 error and 1 warning." (walkthrough step 6). Judge the welcome by sight there
@@ -756,8 +492,7 @@ GitHub or Linear in QA:
     launch, so judge the light welcome from the Component Gallery's `setup-first-launch` story in light
     alone until a launch can start from a fresh QA root (TP-1121). That a first launch without
     errors, or a later launch with errors, opens nothing is proved by `SetupOnStartTests`.
-  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`, with the gh
-    and Linear stubs. Copy its `config/symphony.yml` to `qa-evidence/`, `qa_put_file` it, and type
+  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, and type
     the returned path into Settings' config field. Add `acme/widgets` (GitHub URL, key `widgets`),
     pick `QA Project`, and on WORKFLOW.md pick **Don't create one now**.
   - Review's **Route** line reads "Project ID p1 · team QA"; after **Connect**, the file's
@@ -765,7 +500,7 @@ GitHub or Linear in QA:
   - Check setup shows "Setup has 1 error for widgets." with `Team QA has no "Blocked" label`
     and **Create Label…** (not web-shop's `Needs Decision` error), **Done** disabled, and
     "Done is available once there are no errors." beside it. **Create Label…** then **Create
-    Label** (`qa_api_requests` lists `POST /api/v1/setup/refresh` before it and
+    Label** (`ui_requests` lists `POST /api/v1/setup/refresh` before it and
     `POST /api/v1/setup/fixes` with `create_label`, `QA`, `Blocked`): "widgets is set up right.",
     Written to symphony.yml with Project `p1` and Team `QA`, and **Done** enabled.
   - Warning only: launch again with `macos/Tests/Fixtures/director-app/add-repo-setup-warning`
@@ -774,11 +509,11 @@ GitHub or Linear in QA:
     it checks widgets when it starts." with **Start Symphony** and **Done** both enabled.
   - Look: judge the step in light and dark against the Component Gallery's `add-repo-check-*` stories.
 - **GitHub updates card (TP-953):** three fixtures stand for the QA harness API in each state.
-  Each launch's `qa_api_requests` starts empty.
+  Each launch's `ui_requests` starts empty.
   - Off (walkthrough step 1): pass `macos/Tests/Fixtures/director-app/github-updates-off` as
     `api_fixtures`. In the Symphony window, **Setup** shows the **GitHub updates** card reading
     "Polling only" with **Turn On Instant Updates…**. That button opens the guided setup (TP-954,
-    below) on "Choose how GitHub reaches this Mac"; **Cancel** closes it and `qa_api_requests`
+    below) on "Choose how GitHub reaches this Mac"; **Cancel** closes it and `ui_requests`
     lists nothing.
   - On (step 2): launch with `macos/Tests/Fixtures/director-app/github-updates`. The card reads
     "Instant": acme/web-shop "Last update 2 min ago", acme/api "Last update 19 min ago", and
@@ -791,7 +526,7 @@ GitHub or Linear in QA:
     which stands for the relay stopped past the threshold. The card reads "Polling while the relay
     is down" with **Restart Relay**, and Overview's Needs attention has "Instant GitHub updates
     stopped: the relay is down." with **Restart Relay** and **Open Setup** (step 3). **Restart
-    Relay** on the card (`qa_api_requests` lists `POST /api/v1/setup/github_updates/restart_relay`):
+    Relay** on the card (`ui_requests` lists `POST /api/v1/setup/github_updates/restart_relay`):
     the card reads "Instant" and the Overview row is gone (step 4). **Turn Off…** opens "Turn off
     instant GitHub updates?", which says Symphony goes on checking GitHub every 30 s; **Turn Off**
     (`POST /api/v1/setup/github_updates/turn_off`): the card reads "Polling only" (step 5).
@@ -804,15 +539,13 @@ GitHub or Linear in QA:
 - **Turn on instant updates, step by step, and Add Repo's last step (TP-954):** two fixtures stand
   for Symphony. Each answers a setup request in the order the walkthrough sends them
   (`run_step.1.json`, `run_step.2.json`…), so drive the steps in order and quote each request
-  from `qa_api_requests`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`,
-  and the gh stub stands for the app's.
-  - Start the gh stub (see "Stand-ins" above) and launch with `fresh_root: true`,
-    `gh_stub_port`, and `macos/Tests/Fixtures/director-app/github-updates-setup` as
+  from `ui_requests`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`.
+  - Start the app with `macos/Tests/Fixtures/director-app/github-updates-setup` as
     `api_fixtures`. Open **Setup**.
   - Step 1: **Turn On Instant Updates…** opens a 520 pt sheet, "Step 1 of 5", "Choose how
     GitHub reaches this Mac", with "GitHub CLI forwarding" selected and its **Recommended** badge,
     then smee.io, Cloudflare Tunnel and Tailscale Funnel, each with what it takes. Each card is one
-    button ("Option 2 of 4, smee.io. Free, no account. …"): `qa_click` it, or `qa_ax_press` it.
+    button ("Option 2 of 4, smee.io. Free, no account. …"): `ui_click` it.
     Picking smee.io moves the selection ring to it, shows a "Public URL" field and turns
     **Continue** off with "Paste the relay's public URL."; pick GitHub CLI forwarding again.
   - Step 2: **Continue** (`POST …/github_updates/turn_on` with `relay` `gh_webhook_forward`, then
@@ -837,11 +570,11 @@ GitHub or Linear in QA:
     (`POST …/github_updates/test`): acme/web-shop and acme/api read "Received and verified",
     acme/docs "Polling", every step in the indicator is ticked, and the button reads **Done**.
     **Done** closes the sheet; the card reads "Instant" with a banner "Instant updates are on.…".
-  - Back and Cancel: launch again with `fresh_root: true`, go to step 2 and press **Back**: step 1
+  - Back and Cancel: start the app again, go to step 2 and press **Back**: step 1
     shows with the relay still picked and nothing sent. **Cancel** closes the sheet.
-  - Step 7: start the Linear stub too, and launch with `fresh_root: true`, both stubs, and
-    `macos/Tests/Fixtures/director-app/github-updates-add-repo` (instant updates on). Copy its
-    `config/symphony.yml` to `qa-evidence/`, `qa_put_file` it, type the path into Settings' config
+  - Step 7: start the app with `macos/Tests/Fixtures/director-app/github-updates-add-repo`
+    (instant updates on). Copy its
+    `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, type the path into Settings' config
     field, then add `acme/widgets` as for Add Repo's Check setup above. The step indicator ends
     with "Instant updates" and stays on one line on every page: acme/widgets has no WORKFLOW.md, so
     the sheet has six steps, and the indicator shows the steps done by their tick alone and the
@@ -865,218 +598,142 @@ GitHub or Linear in QA:
     every page, and nothing is clipped.
 
 QA does three things, in this order: (a) the walkthrough steps marked `Proved by: QA` (no test
-can drive them), steps 1 to 7 below, with a health check on every page they visit; (b) the
-`Design check` of every UI deliverable, by sight (step 8); (c) nothing more: all of it at the QA
+can drive them), steps 1 to 6 below, with a health check on every page they visit; (b) the
+`Design check` of every UI deliverable, by sight (step 7); (c) nothing more: all of it at the QA
 target.
 
-Design check: the QA target, and the status-bar menu. The accessibility tree proves a control is
-there; only a screenshot shows whether it looks like the design. Judge every window, sheet, panel
-and menu the ticket adds or changes by sight, in the QA target's appearance at its window size.
-Judge another appearance or size only when the ticket is about it: its ask or plan names light
-mode (or the other appearance), a small window or a specific size, or the change is to how the app
-adapts to its appearance or window size. The host's appearance is never switched; a launch draws
-the app in one appearance:
+Design check: the QA target, and the status-bar menu. The element tree proves a control is
+there; only a picture shows whether it looks like the design. Judge every window, sheet, panel and
+menu the ticket adds or changes by sight, in the QA target's appearance at its window size. Judge
+another appearance or size only when the ticket is about it: its ask or plan names light mode (or
+the other appearance), a small window or a specific size, or the change is to how the app adapts to
+its appearance or window size:
 
-- **The target:** `qa_launch_app` (plus the walkthrough's `api_fixtures` and stand-ins) draws the
-  app in the target's appearance. Open the windows the ticket changes and set each to the target
-  size with `qa_resize_window` and no size (and the window's `path` when it is not the main
-  window). Let each settle (step 4 below) and `qa_screenshot` it, named with the appearance (for
-  example `overview-dark`).
-- **Status-bar menu:** when the ticket changes the status-bar menu, or a step reads it:
-  `qa_open_status_menu`, then `qa_screenshot` with the `window_id` it returned (for example
-  `status-menu-dark`), then `qa_key` with `key: "escape"` to close it. Judge the menu from that
-  screenshot, not only from the tree: read its items from `qa_ax_tree` when a step needs their
-  titles, but how it looks is in the screenshot.
-- **Another appearance or size, when the ticket is about it:** `qa_quit_app`, then do the same with
-  that `appearance` (`overview-light`, `status-menu-light`), or resize to that `width` and
-  `height`, and give both in the step. At most three launched apps run at once, so quit each before
-  the next.
-- **When the app ignores it:** the library prints `symphony-qa-appearance: dark` (or `light`) to
-  the app's output once it has set the appearance, and `qa_quit_app` returns that output. When a
-  screenshot is in the wrong appearance and that line is missing, the app's build refuses injected
-  libraries (the hardened runtime): mark the `Design check` {{status:blocked}}, quoting the output, and say
-  so in `findings`.
-- **Judge** each screenshot side by side with the deliverable's design: the ticket's or the parent's
+- **The target:** `ui_start_app` (plus the walkthrough's `api_fixtures`) draws the app in the
+  target's appearance. Open the windows the ticket changes and set each to the target size with
+  `ui_resize` and no size. Let each settle (step 4 below) and take a `ui_look` of it.
+- **Status-bar menu:** when the ticket changes the status-bar menu, or a step reads it: open it
+  through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: "escape"` to close it. Judge
+  the menu from that picture, not only from its items.
+- **Another appearance or size, when the ticket is about it:** `ui_stop_app`, then start it again
+  with that `appearance`, or resize to that size, and give both in the step.
+- **Judge** each picture side by side with the deliverable's design: the ticket's or the parent's
   Screens (named under "Design" above), then `docs/design/design-system.md`. Compare layout,
   spacing, alignment, truncation, contrast, symbols (SF Symbols, icons), wording, and whether it
-  looks finished: text and icons stay readable, nothing is clipped or placeholder. When no Screens cover the deliverable, judge it against the
-  design system alone. When `qa_open_status_menu` fails with `qa_status_menu_not_opened`, call
-  `qa_check_app`; a menu that never opens on a healthy app is a failing step, quoted with the
-  tool's message.
+  looks finished: text and icons stay readable, nothing is clipped or placeholder. When no Screens
+  cover the deliverable, judge it against the design system alone. A menu that never opens on a
+  healthy app is a failing step, quoted with the tool's message.
 - **A component's or a screen's look is judged on its own, in the Component Gallery.** The gallery
   (`macos/Gallery/`) shows the app's own views, drawn from made-up inputs, outside the running
-  app: the app's counterpart of the design catalog. `qa_build` builds it from the PR's head with
-  the app, so it always shows the change. A button is a button wherever it sits, so this is where
-  its look is judged, and where a case the app rarely shows (a very long label, every size side
-  by side) can be seen at all.
-  1. Call `qa_gallery` with no arguments. It lists the entries (a component such as `button`, a
-     screen such as `ticket-page`), each with its variations and the source files it shows. Judge
-     the entries whose files the PR's diff changes. Never make up an entry's or a variation's
-     name: use the ones it returned. (A stepped pass does not do this: Symphony draws the gallery of
-     the change and of its base, and its design check judges only the pictures that changed.)
-  2. A component: call `qa_gallery` with its `entry`. It saves the entry's board to
-     `qa-evidence/`, every variation together, in light and in dark, at its true size. Read the
-     pictures.
-  3. A screen: call `qa_gallery` with its `entry` and one `variation` at a time, for each
-     variation the change can show in. It saves that variation as a laptop's window draws it and
-     as a desktop's (or pass `width`), in light and in dark.
-  4. Judge each picture as a designer would, by sight: the content is centred in its shape, with
+  app: the app's counterpart of the design catalog, built from the PR's head. A button is a
+  button wherever it sits, so this is where its look is judged, and where a case the app rarely
+  shows (a very long label, every size side by side) can be seen at all.
+  1. Call `ui_catalog_list`. It lists the entries (a component such as `button`, a screen such as
+     `ticket-page`), each with its states. Judge the entries whose files the PR's diff changes.
+     Never make up an entry's or a state's name: use the ones it returned. (A stepped pass does
+     not do this: Symphony draws the gallery of the change and of its base, and its design check
+     judges only the pictures that changed.)
+  2. Call `ui_catalog_draw` with an entry's `component` and one `state` at a time, at each `width`
+     and `appearance` the change can show in, and read the pictures.
+  3. Judge each picture as a designer would, by sight: the content is centred in its shape, with
      the same space above and below and on both sides; a glyph and its label sit on one line with
      an even gap; nothing is clipped, cramped or cut by an ellipsis it has room for; the kinds and
      states can be told apart; text keeps its contrast; a screen's columns hold together at both
      widths.
-  5. For what a picture cannot show (hover, focus with Tab, a press), call `qa_gallery_open` with
-     the `entry` (a screen: its `variation`, and `width` when it matters). The gallery's window
-     opens on it, live, and the result's `pid` is driven with `qa_hover`, `qa_key`, `qa_ax_press`
-     and `qa_screenshot` like the app's. Nothing in it is scaled, so a size read from
-     `qa_ax_tree` is the real one. Quit it with `qa_quit_app`.
+  4. For what a picture cannot show (hover, focus with Tab, a press), open the entry live with
+     `ui_open` (`component` and `state`) and drive it with `ui_hover`, `ui_key`, `ui_click` and
+     `ui_look` like the app.
   A fault is a finding even when every structural check passes: report it as a
-  `Design check: <entry>` step, with the variation's name and what is wrong in plain words ("the
+  `Design check: <entry>` step, with the state's name and what is wrong in plain words ("the
   label sits lower than the middle of the button"). A change that adds a component, a kind, a
-  state or a screen state with no variation for it is a finding too: the variations are part of
+  state or a screen state with no gallery state for it is a finding too: the states are part of
   the work.
 - **The running app is judged for what the gallery cannot show**: that the app puts a component in
   the state it should (a selected row's badge is the selected one), how a page holds together at
-  the window's sizes, and that the journey works. Launch the app on its fixtures for those. Do
+  the window's sizes, and that the journey works. Start the app on its fixtures for those. Do
   not repeat there what the gallery already settles.
 - **A ticket that brings a new design** attaches the design's reference images, drawn from the
   catalog story or the prototype it was designed in. They are direction for that ticket, not a
-  standing check: compare the gallery's pictures and your screenshots of the running app with
-  them, and name what still differs. Once a design has shipped, the app is the reference: nothing
-  compares it with the HTML again. When the ticket attaches none, judge against the Screens and
-  the design system, as above.
+  standing check: compare the gallery's pictures and the running app's with them, and name what
+  still differs. Once a design has shipped, the app is the reference: nothing compares it with
+  the HTML again. When the ticket attaches none, judge against the Screens and the design system,
+  as above.
 
-After an update: the signed release pair. The `qa_build` app is signed ad hoc and has no update
-key, so it never installs an update. When a step judges what the app shows once an update
-installed, or once a failed one was rolled back, use the signed release pair instead. Whether the
-install works is proved by the `macos-ci` check's update test, not by you: do not report the install itself as a
+After an update: the signed release pair. The app `ui_start_app` starts has no update key, so it
+never installs an update. When a step judges what the app shows once an update installed, or once
+a failed one was rolled back, use the signed release pair instead. Whether the install works is
+proved by the `macos-ci` check's update test, not by you: do not report the install itself as a
 step you proved, judge what the app shows.
 
-**One-time setup on the QA host.** The QA host gets a persistent test identity, installed and
-trusted once, rather than a throwaway one trusted for each pass: a pass that died would leave its
-trust setting behind. On a QA VM (a `worker_host`) whose QA user has passwordless `sudo`,
-`qa_build_release_pair` installs it itself the first time it finds none, or finds it untrusted,
-with Symphony's own copy of the script, and builds the pair in the same call. On a QA VM whose QA
-user's `sudo` asks for a password, whoever provisions the VM runs it by hand as the QA user, from a
-checkout of this repository:
-
-```sh
-scripts/qa/install-test-signing-identity.sh          # asks for sudo once, to trust the certificate
-scripts/qa/install-test-signing-identity.sh --check  # says whether it is installed and trusted; no sudo
-```
-
-It creates a self-signed code-signing identity named `Symphony QA Test Signing`, never Symphony's
-release certificate, in a keychain of its own,
-`~/Library/Keychains/symphony-qa-signing.keychain-db`, whose password it keeps beside it in
-`symphony-qa-signing.password`. It puts that keychain on the user's keychain search list (codesign
-only finds an identity there) and trusts the certificate for code signing only
-(`sudo security add-trusted-cert -d -r trustRoot -p codeSign`). Running it again changes nothing
-once the identity is installed and trusted, and finishes an install that stopped half way. The
-pair's build also needs `minisign` and `jq` (`brew install minisign jq`) and the repository's
-toolchain for `make release`. You never install it yourself, and the QA sandbox cannot run `sudo`
-anyway: Symphony's tool does it, or it is host setup. Where it can't be installed,
-`qa_build_release_pair` fails with `qa_signing_identity_missing` or
-`qa_signing_identity_untrusted`, as **Build** below says.
-
-- **Build:** `qa_build_release_pair` builds release N and its update N+1 on the machine the app
-  runs on and returns their `manifest` (each one's `version` and `build`). It takes several
-  minutes; call it once, after `qa_build`. A non-zero `exit_status` is a failing step; quote the
-  end of the output. When its result has `signing_identity_installed: true`, Symphony installed the
-  QA host's test signing identity in that call: say so in the report. When it fails with
-  `qa_signing_identity_missing` or
-  `qa_signing_identity_untrusted`, the QA host lacks its test signing identity: mark the steps that
-  need the pair {{status:blocked}} with the tool's message, finish the other steps, and answer {{status:blocked}}
-  with that message.
-  When it fails with `qa_host_missing_tool`, the QA host lacks a tool the pair's build needs
-  (`minisign`, `jq`, …): do the same. Symphony files the fix for the QA host itself, so don't ask for
-  another run.
-- **Launch N:** `qa_launch_app` with `release_pair: true` (plus the walkthrough's `appearance`,
-  `api_fixtures` and `update_check_interval_seconds`; not `update_feed_port`). N starts from a fresh
-  copy, and its update checks read the pair's own feed, which offers N+1. When the walkthrough has
-  Symphony report N+1, so the app checks at once instead of on its timer, pass
-  `macos/Tests/Fixtures/director-app/update-reported` as `api_fixtures`: its state reports N+1's tag.
-- **The feed:** `qa_update_feed` returns its `mode` and the `requests` the app sent it (the
+- **Install N:** `ui_install` with `build: "release pair"` and `feed: "update feed"` installs
+  release N and serves the feed that offers N+1 to its updater. When the walkthrough has Symphony
+  report N+1, so the app checks at once instead of on its timer, start it with
+  `macos/Tests/Fixtures/director-app/update-reported` as `api_fixtures`: its state reports N+1's
+  tag.
+- **The feed:** `ui_update_feed` returns its `mode` and the requests the app sent it (the
   `/releases/latest` checks, the zip's download). Pass `mode` to switch it: `none` offers nothing
   newer (the app is up to date), `forbidden` answers 403 (GitHub's rate limit), `publish` offers
   N+1 again.
 - **Install:** let N install N+1 the way the walkthrough says (its menu's Update item, or an
-  automatic update mode with a short `update_check_interval_seconds`). N quits to install.
-- **After:** call `qa_relaunched_app`. It waits up to `wait_seconds` (60 by default) for the
-  update helper to ask for the app again, starts it and returns its new `pid` with the `version`
-  and `build` it runs: N+1 after an install, N after a rollback. Use that PID from then on, let the
-  window settle as in step 4, and `qa_screenshot` it. When it fails with `qa_no_relaunch`, check the
-  first app with `qa_check_app` and the feed with `qa_update_feed`, then call it again once.
+  automatic update mode). N quits to install.
+- **After:** call `ui_relaunch` with `follow_update: true`. It waits up to `wait_seconds` (60 by
+  default) for the update helper to ask for the app again, starts it and answers the `version`
+  and `build` it runs: N+1 after an install, N after a rollback. Let the window settle as in
+  step 4 and take a `ui_look`. When nothing asks for the app, check it with `ui_app_status` and
+  the feed with `ui_update_feed`, then call it again once.
+- A build or an install the host cannot make (a missing signing identity or tool) answers
+  `environment_fault`: mark the steps that need the pair {{status:blocked}} with its message, finish the
+  other steps, and answer {{status:blocked}} with that message.
 
-1. Run `qa_build`. A non-zero `exit_status` from a change that should build is a failing
-   step; quote the end of the output.
-2. Run `qa_launch_app`. In QA mode the app starts with empty settings the first time, and later
-   launches share them unless you pass `fresh_root: true` (see "QA roots" above). When the walkthrough
-   runs the app with `SYMPHONY_BAR_QA_API_FIXTURES` set to a fixtures directory, pass that
-   directory as `api_fixtures`, never by setting the variable yourself: the app reads Symphony's
-   API from those files instead of a running Symphony. When the walkthrough checks what the app
-   sent or read (`api-requests.jsonl`, `api-reads.jsonl`), call `qa_api_requests` after the
-   action and judge its `requests`.
-   Once the window shows, and after every later launch, call `qa_resize_window` with no size:
-   every step, screenshot and design check runs at the QA target size unless the ticket is about
-   another. Name that size in each step's `viewport`. On every page a step visits, once it
-   settled, call `qa_check_app` with `page` set to the page's name (for example `Decide` or
-   `Decide + inspector`): a layout loop or a constraint crash in a large window shows there. A
-   page where it is not `healthy` (the app exited, it hung, or it wrote a new crash report) fails
-   the step: quote its `problems`, which name the page and the window size, and list each one in
-   `findings`. When the app exits, call `qa_wait_check` with `seconds: 10`, because macOS writes
-   the crash report a few seconds after the crash. When `qa_resize_window` returns
-   `limited: true`, the QA screen is under the target size: still walk at the size you got, say so
-   with the screen size and the size it needs, and mark the step {{status:blocked}}. Symphony reports a pass
-   the QA screen limited as {{status:blocked}} either way, so a person enlarges the QA screen, and reports a
-   pass that judged screens with no `qa_resize_window` call as `inconclusive`, and runs QA again.
-3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items,
-   buttons, Settings), using `qa_ax_tree` to find elements and `qa_ax_press` to act. When an
-   element answers `qa_ax_press` with `unsupported`:
-   - a table or list row (`AXOutline` or `AXTable` > `AXRow`): select it with `qa_ax_select`, then
-     read `qa_ax_tree` again to check what the selection shows (an inspector, a detail pane);
+1. Start the app with `ui_start_app`. A change that should build and does not is a failing step;
+   quote the end of the output. When the walkthrough runs the app with
+   `SYMPHONY_BAR_QA_API_FIXTURES` set to a fixtures directory, pass that directory's name as
+   `api_fixtures`, never by setting the variable yourself: the app reads Symphony's API from those
+   files instead of a running Symphony. When the walkthrough checks what the app sent or read
+   (`api-requests.jsonl`, `api-reads.jsonl`), call `ui_requests` after the action and judge them.
+2. Once the window shows, and after every later start, call `ui_resize` with no size: every step,
+   picture and design check runs at the QA target size unless the ticket is about another. Name
+   that size in each step's `viewport`. On every page a step visits, once it settled, call
+   `ui_app_status`: a layout loop or a constraint crash in a large window shows there. A page
+   where the app is not healthy (it exited, it hung, or it wrote a new crash report) fails the
+   step: quote its problems, name the page and the window size, and list each one in
+   `findings`. When the app exits, call `ui_wait_for` for a few seconds before `ui_app_status`,
+   because macOS writes the crash report a few seconds after the crash. Symphony reports a pass
+   that judged screens with no `ui_resize` call as `inconclusive`, and runs QA again.
+3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items, buttons,
+   Settings), using `ui_find` or `ui_look` to find elements and `ui_click` to act:
+   - a table or list row: `ui_click` it, then `ui_look` again to check what the selection shows
+     (an inspector, a detail pane);
    - a step that names a key or shortcut (Return opens the selected item, ⌘[ goes back, Escape
-     closes): press it with `qa_key` after selecting what it acts on;
-   - any other control: `qa_click` it;
+     closes): press it with `ui_key` after selecting what it acts on;
    - a step that hovers over something (to show a button, a highlight) or right-clicks it: use
-     `qa_hover` or `qa_context_menu` on it, and screenshot the state it shows. A step about the
-     cursor's shape: `qa_hover` the element and judge the result's `cursor` and
-     `cursor_element`, the cursor the app reports it set there, not the tint; an `unrecorded`
-     `cursor_source` is a finding, not a block.
+     `ui_hover` or `ui_context_menu` on it, and take a `ui_look` of the state it shows;
    - a step that drags something (a row to another place, a card to another column, a divider):
-     `qa_drag` it from its element to the drop point, then read `qa_ax_tree` again for the new
-     order and screenshot it;
+     `ui_drag` it from its element to the drop point, then `ui_look` again for the new order;
    - a step that reads rows below the fold or scrolls a list to its end (to load older rows):
-     `qa_scroll` it with `edge: "bottom"`, read `qa_ax_tree` again for the rows that appeared, and
-     screenshot the bottom of the list.
-4. Let every window settle before you judge it. A window can open at the right size and
-   collapse seconds later, so a check right after opening proves nothing:
-   - call `qa_wait_check` with `seconds: 10` and the `page` once the window opens: Symphony waits,
-     then checks the app. Never sleep in your shell;
-   - change focus once: `qa_ax_press` with `action: "AXRaise"` on another window of the app,
-     or press a different control, then raise the window under test again;
-   - call `qa_wait_check` with a few `seconds` more, then read `qa_ax_tree` for that window.
+     `ui_scroll` it to its end and `ui_look` again for the rows that appeared.
+4. Let every window settle before you judge it. A window can open at the right size and collapse
+   seconds later, so a check right after opening proves nothing: call `ui_wait_for` once the
+   window opens, never sleep in your shell; change focus once (press a different control, then
+   come back to the window under test); then `ui_wait_for` again and `ui_look` at that window.
 5. Judge the settled window from the tree, not from the window frame alone:
-   - the controls the ticket describes are present (text fields, labels, buttons), with
-     sensible titles and values;
-   - content areas (`AXScrollArea`, `AXGroup`, `AXSplitGroup`) have a real size. A window
-     whose content or scroll area is a few points tall, or whose tree has no controls under
-     the window, is empty even when the window frame looks normal.
-   The tree shows what is there; how it looks is judged by sight in the Design check (step 8).
-6. Take a `qa_screenshot` of every step you judge, named after the step (for example
-   `settings-open`), and after every action that changes the UI.
-7. Exercise the change: fill fields with `qa_ax_set_value`, press the buttons the
-   walkthrough names, and read the tree again to check the result. Use made-up values, never
-   real credentials, and never write what you typed into a secure field (an API key) in the
-   report, a comment or a file name.
-   For every file the app must open (a config path in Settings, a `WORKFLOW.md`), write the fixture under `qa-evidence/` or `$TMPDIR`, call `qa_put_file`,
-   and give the app the `path` it returns, never your own path: the app may run on a
-   separate QA machine that cannot see your files. Type that path into the field rather
-   than browsing for it in a file picker.
-   OpenRouter steps (Test connection, the Models list, the Effort note) run against a stub
-   OpenRouter Symphony starts for this pass: `qa_launch_app` points the app at it, and the
-   Symphony the app runs (`symphony check` on Save) checks models against it too. The app never
-   reaches openrouter.ai in QA, so never ask for a real key and never mark an OpenRouter step
-   {{status:blocked}} for want of one. The stub knows:
+   - the controls the ticket describes are present (text fields, labels, buttons), with sensible
+     titles and values;
+   - content areas have a real size. A window whose content or scroll area is a few points tall,
+     or whose tree has no controls under the window, is empty even when the window frame looks
+     normal.
+   The tree shows what is there; how it looks is judged by sight in the Design check (step 7).
+6. Exercise the change: fill fields with `ui_type`, press the buttons the walkthrough names, and
+   `ui_look` again to check the result. Use made-up values, never real credentials, and never
+   write what you typed into a secure field (an API key) in the report, a comment or a file name.
+   For every file the app must open (a config path in Settings, a `WORKFLOW.md`), write it with
+   `ui_put_state` and type the path it answers into the field rather than browsing for it in a
+   file picker.
+   OpenRouter steps (Test connection, the Models list, the Effort note) run against the stub
+   OpenRouter the app's environment starts: the app reaches it, and the Symphony the app runs
+   (`symphony check` on Save) checks models against it too. The app never reaches openrouter.ai
+   in QA, so never ask for a real key and never mark an OpenRouter step {{status:blocked}} for want of
+   one. The stub knows:
    - one valid key, `sk-or-v1-symphony-qa-stub`: Test connection answers "Connected as Symphony
      QA stub: $1.25 used of a $10.00 limit, $8.75 left". Any other key is rejected ("OpenRouter
      rejected the key…"). The stub key is made up and public, so you may quote it;
@@ -1085,43 +742,38 @@ anyway: Symphony's tool does it, or it is host setup. Where it can't be installe
      `symphony-qa/no-tools` (no tools, so the Models picker leaves it out).
    Judge the walkthrough's OpenRouter steps with these, {{status:pass}} or {{status:fail}}. Checks with a real key
    are manual and not part of QA.
-8. **Design check.** Run the target launch above for every UI deliverable and report one step per
+7. **Design check.** Run the target start above for every UI deliverable and report one step per
    deliverable named `Design check: <deliverable>` (for example `Design check: status-bar menu`).
-   Put its screenshots in its `evidence`, and in `details` name the design it compared with (the
+   Put its pictures in its `evidence`, and in `details` name the design it compared with (the
    Screens document or HTML screen, and the screen in it, or "the design system alone: no Screens
-   cover it") and the appearance and size it judged. {{status:pass}} when the screenshots match the design;
+   cover it") and the appearance and size it judged. {{status:pass}} when the pictures match the design;
    {{status:fail}} when one visibly differs, naming what differs.
-9. **Nothing on screen to judge.** In an epic review that launches no app, because the epic
-   changed none, there is no window to size. Outside an epic review, a change with nothing on
-   screen to judge owes no target resize either: build the app, launch it, call `qa_check_app`,
-   and answer {{status:pass}} with `"scope": "none"` and the reason.
-10. Run `qa_quit_app` when you are done. It returns what the app wrote to its output; quote
+8. **Nothing on screen to judge.** In an epic review that starts no app, because the epic changed
+   none, there is no window to size. Outside an epic review, a change with nothing on screen to
+   judge owes no target resize either: start the app, check it shows its first window with
+   `ui_look`, and answer {{status:pass}} with `"scope": "none"` and the reason.
+9. Call `ui_stop_app` when you are done. `ui_logs` returns what the app wrote to its output; quote
    the lines that bear on a step in that step's `details`.
-11. Attach the screenshots that show each step's result with `linear_attach_file`
-   (`make_public: false`) and list the returned URLs in that step's `evidence`.
 
 Verdicts for this playbook:
 
-- A `Design check` whose screenshot visibly differs from the design (a misaligned
-  or clipped control, wrong spacing, unreadable contrast, a wrong symbol or wording, an unfinished
-  look) is a failing step, even when the tree shows every control: in `details` and `findings`
-  name what differs from which screen of the design, and attach the screenshot that shows it.
-- An empty or collapsed window, a missing control, or a control that does nothing is a
-  failing step. In `details` quote the relevant part of the settled AX tree (the window and
-  its direct children, with frames) and attach the screenshot of that window.
-- When a tool returns `qa_permission_missing`, stop this playbook: mark each app step you
-  could not check {{status:blocked}} with the tool's message in `details`. Then continue with the
-  steps of the other playbooks offered to you (such as `cli` or `web`) and report each of
-  them as {{status:pass}} or {{status:fail}}. Answer {{status:blocked}} with the tool's message as `reason`. Do the same
-  for `qa_helper_unavailable`, and for `qa_worker_missing`, `qa_worker_same_machine`,
-  `qa_worker_unsafe` and `qa_worker_unreachable`, which mean there is no QA VM Symphony may use:
-  never try to build or launch the app another way.
-- A hang is diagnosed from its stack, never bisected blind. Whenever `qa_ax_tree`, `qa_scroll` or
-  `qa_key` times out (`qa_helper_timeout`) while `qa_check_app` says the app is `healthy`, or
-  `qa_check_app` says it is hung, call `qa_sample` at once with the `page` on screen and
-  `seconds: 5`, while the app is still stuck. In the failing step's `details` and the finding,
-  quote the `stack` it returned (the frames from the app's own code down to where the main thread
-  waits or spins) and the page, and attach the report it saved with `linear_attach_file`. When
-  `qa_sample` answers `qa_no_app`, the app exited: report it as below.
-- The app hanging, crashing or exiting (`qa_app_exited`) during the walkthrough or the design
-  check is a failing step naming the page and the window size; quote its last output and the `qa_check_app` problems.
+- A `Design check` whose picture visibly differs from the design (a misaligned or clipped control,
+  wrong spacing, unreadable contrast, a wrong symbol or wording, an unfinished look) is a failing
+  step, even when the tree shows every control: in `details` and `findings` name what differs from
+  which screen of the design, with the picture that shows it.
+- An empty or collapsed window, a missing control, or a control that does nothing is a failing
+  step. In `details` quote the relevant part of the settled tree (the window and its direct
+  children, with frames) and name the picture of that window.
+- A tool that answers `environment_fault` names what the host lacks: mark each app step you could
+  not check {{status:blocked}} with its message in `details`, continue with the steps of the other
+  playbooks offered to you (such as `cli` or `web`), and answer {{status:blocked}} with the message as
+  `reason`. A tool that answers `gap` is one the adapter does not offer: it is reported with the
+  pass and is never a finding.
+- A hang is diagnosed from its stack, never bisected blind. Whenever a tool times out while
+  `ui_app_status` says the app is healthy, or `ui_app_status` says it is hung, call `ui_sample` at
+  once with `seconds: 5`, while the app is still stuck. In the failing step's `details` and the
+  finding, quote the stack it returned (the frames from the app's own code down to where the main
+  thread waits or spins) and the page, and name the report it saved.
+- The app hanging, crashing or exiting during the walkthrough or the design check is a failing
+  step naming the page and the window size; quote its last output (`ui_logs`) and the
+  `ui_app_status` problems.

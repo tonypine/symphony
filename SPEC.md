@@ -1570,19 +1570,16 @@ Fields:
   - Default: `TERM`.
 - `dev_server.stop_timeout_ms` (integer)
   - Default: `10000`.
-- `dev_server.runs` (string)
-  - Default: `symphony_host`. When the project's server runs; `dev_server` is its only
-    description.
-    - `symphony_host`: on the Symphony host, for the agent runs on it (before the first turn), while
-    `enabled` is true; it also turns on the `web` playbook.
-  - `every_qa_pass`, `live_qa_pass`: the server starts nowhere. They named the server on the
-    retired QA VM beside a `macos_app` pass; the `macos_app` playbook (every pass, or a pass the
-    ticket's plan marks live: a QA check QA walks whose setting is the live server, a `qa:live` or
-    `qa:fixture` label overriding) still counts as running it, for the unprovable rule. A pass on
-    a host runs the project's server as a product of its manifest.
-  - With `every_qa_pass` or `live_qa_pass` the server MUST NOT start on the Symphony host, even
-    with `enabled: true`. Nothing else decides a live pass or a server start: no word in a ticket
-    or walkthrough and no changed path.
+- `dev_server` runs on the Symphony host, for the agent runs on it (before the first turn), while
+  `enabled` is true; it also turns on the `web` playbook.
+  - A QA pass runs the project's server as a product of its manifest. A `macos_app` pass the
+    ticket's plan marks live (a QA check QA walks whose setting is the live server, a `qa:live` or
+    `qa:fixture` label overriding) counts as running it, for the unprovable rule, when the
+    manifest's macOS product needs another product (`app.needs`). Nothing else decides a live pass
+    or a server start: no word in a ticket or walkthrough and no changed path.
+  - A file that sets the retired `dev_server.runs` is migrated: the key is removed, and with
+    `every_qa_pass` or `live_qa_pass` so is `verification.dev_server`, since that server never ran
+    on the Symphony host.
 
 Allocation records are durable run-store data so restart reconciliation can preserve ports while a
 previously started dev-server process is still alive and reclaim them once that process is verified
@@ -2414,18 +2411,13 @@ Fields:
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
   manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
   `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
-  `2560` and `1440`), the QA target the pass judges at. It also takes
-  `dev_server_port` (1..65535, default `8090`) and `launch_env` (map of string to string, default
-  `{}`; names MUST match `^[A-Z][A-Z0-9_]*$`, and `PATH`, `HOME`, `DYLD_*` and the QA-mode
-  variables fail validation, naming the key), which a pass on a host does not use beyond the
-  QA-mode contract's text. Values are plain text and MUST NOT be secrets. No kind takes `dev_server` or `live`: a playbook that sets
-  either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the project's server is
-  described once, in verification.dev_server, and its runs rule says when it runs"), and a file
-  that still has them is migrated (the `macos_app` playbook's `live` block becomes
-  `verification.dev_server` with `runs: live_qa_pass`, its `dev_server: true` becomes
-  `runs: every_qa_pass`). The built-in `web` kind is off unless `verification.enabled` is true,
-  `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
-  `symphony_host`. The built-in `android_app` kind also takes `build`, and is off unless it is
+  `2560` and `1440`), the QA target the pass judges at. Its `dev_server_port` and `launch_env` are
+  removed from a file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
+  either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
+  is a product of the repo manifest (app.needs)"), and a file
+  that still has them is migrated (both go, and with the `macos_app` playbook's `live` or
+  `dev_server: true` so does `verification.dev_server`). The built-in `web` kind is off unless
+  `verification.enabled` is true and `verification.dev_server.start_cmd` is set. The built-in `android_app` kind also takes `build`, and is off unless it is
   set; its app is the manifest product's. The `macos_app` kind's `requires` and
   `build_timeout_ms`, which only the retired Mac QA host read, are removed from a `symphony.yml`
   that still sets them (migrated, with a note); a `WORKFLOW.md` that still sets them loads, and
@@ -2912,8 +2904,6 @@ not require recognizing or validating extension fields unless that extension is 
 - `verification.dev_server.health_timeout_ms`: integer, default `30000`
 - `verification.dev_server.stop_signal`: signal name, default `TERM`
 - `verification.dev_server.stop_timeout_ms`: integer, default `10000`
-- `verification.dev_server.runs`: `symphony_host`, `every_qa_pass` or `live_qa_pass`, default
-  `symphony_host`
 - `hooks.after_create`: shell script or null
 - `hooks.before_run`: shell script or null
 - `hooks.after_run`: shell script or null

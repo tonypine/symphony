@@ -40,26 +40,16 @@ defmodule SymphonyElixir.Verification do
   def enabled?(_settings), do: false
 
   @doc """
-  Whether verification is on, `verification.dev_server.start_cmd` is set and its `runs` rule is
-  `symphony_host`: what a dev server on this host needs, for an agent run or a `web` pass.
+  Whether verification is on and `verification.dev_server.start_cmd` is set: what a dev server on
+  this host needs, for an agent run or a `web` pass. A QA pass's server is a product of the
+  repository's manifest (`app.needs`), which the runner starts.
   """
   @spec dev_server_configured?(Schema.t()) :: boolean()
-  def dev_server_configured?(%Schema{} = settings),
-    do: enabled?(settings) and dev_server_command_configured?(settings) and runs(settings) == "symphony_host"
+  def dev_server_configured?(%Schema{} = settings), do: enabled?(settings) and dev_server_command_configured?(settings)
 
   @doc """
-  When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host` (this
-  host, for agent runs, while verification is on, and the rule that turns on the `web` playbook),
-  `every_qa_pass` or `live_qa_pass`. The last two start no server anywhere: QA passes run on hosts,
-  and `SymphonyElixir.QaAgent.Selection` only reads them to flag the `macos_app` playbook
-  (`dev_server: true`, `live_server: true`).
-  """
-  @spec runs(Schema.t()) :: String.t()
-  def runs(%Schema{verification: %{dev_server: %{runs: runs}}}), do: runs
-
-  @doc """
-  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says: all the
-  `macos_app` playbook's `every_qa_pass` and `live_qa_pass` flags need (`selection_opts/1`).
+  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says
+  (`selection_opts/1`).
   """
   @spec dev_server_command_configured?(Schema.t()) :: boolean()
   def dev_server_command_configured?(%Schema{verification: %{dev_server: %{start_cmd: command}}}),
@@ -68,12 +58,7 @@ defmodule SymphonyElixir.Verification do
   @doc "The dev-server flags `SymphonyElixir.QaAgent.Selection` reads to turn playbooks on."
   @spec selection_opts(Schema.t()) :: keyword()
   def selection_opts(%Schema{} = settings),
-    do: [
-      dev_server?: dev_server_configured?(settings),
-      verification_enabled?: enabled?(settings),
-      dev_server_command?: dev_server_command_configured?(settings),
-      dev_server_runs: runs(settings)
-    ]
+    do: [dev_server?: dev_server_configured?(settings), dev_server_command?: dev_server_command_configured?(settings)]
 
   @doc "The dev server's base URL: the health check URL's scheme, host and port."
   @spec dev_server_url(pos_integer(), Schema.t()) :: String.t()
@@ -151,8 +136,7 @@ defmodule SymphonyElixir.Verification do
     settings = Keyword.get(opts, :settings, Config.settings!())
     dev_server = settings.verification.dev_server
 
-    # A server whose `runs` rule puts it on the QA host never starts on this one.
-    case runs(settings) == "symphony_host" and dev_server.start_cmd do
+    case dev_server.start_cmd do
       command when is_binary(command) and command != "" ->
         child_opts = [
           run_id: run_id,

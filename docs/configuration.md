@@ -118,7 +118,7 @@ in neither of these:
   as `runs`, covers everything under it. A Swift test runs every line-editor write
   and fails when one writes a key the manifest doesn't list, or the manifest lists a key no editor
   writes. The task also fails when the manifest lists a key that is not a setting. It may list a
-  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.launch_env`, when
+  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.appearance`, when
   the app edits that one entry; the setting itself still needs its own entry or exemption.
 - **The exemption file**, `config/settings_ui_exempt.yml`: entries with a `key` (a key path, or
   `prefix.*` for every key under the prefix, including later ones) or a `keys` list, a `reason`,
@@ -213,26 +213,24 @@ The `agent` section is moved the same way, by a rewrite of its own
 A build with this change refuses a file that still has `agent`, once loaded:
 `` unknown symphony.yml key `agent` ``. Only the rewrite at start reads it.
 
-The project's own server is moved by a rewrite of its own too
-(`SymphonyElixir.Config.Migration.DevServerMove`, TP-1663): it was described twice, in
-`verification.dev_server` and in the `macos_app` playbook's `live` block, and is now described once,
-in `verification.dev_server`, whose `runs` rule says when it runs (see
-[`verification`](#verification)):
+The server a Mac app QA pass started beside the app is removed by a rewrite of its own
+(`SymphonyElixir.Config.Migration.DevServerMove`, feat/remote-runs). A QA pass runs on a host, and
+the server it starts is a product of the repository's manifest (`app.needs`):
 
-- A `macos_app` playbook with `live` gives its `build_cmd`, `start_cmd`, `health_check_url` (default
-  `http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state`) and `health_timeout_ms` (default
-  `600000`) to `verification.dev_server`, with `runs: live_qa_pass`. They replace the commands
-  `verification.dev_server` held: a file with both recipes keeps the live one, and the comment names
-  the start command it dropped.
-- A `macos_app` playbook with `dev_server: true` gives `runs: every_qa_pass`.
-- Every playbook's `dev_server` and `live` go. `dev_server_port` stays.
+- Every playbook's `dev_server` and `live` go.
+- `verification.dev_server` goes when a `macos_app` playbook had `live` or `dev_server: true`, or
+  its `runs` rule is `every_qa_pass` or `live_qa_pass`. That server never ran on Symphony's host,
+  so it is dropped, not kept on Symphony's host, where it would start on every agent run. A
+  `verification` section left empty goes with it. This runs before the table's rows.
+- The `macos_app` playbook's `dev_server_port` and `launch_env` go.
+- `verification.dev_server.runs` goes: the server it describes runs only on Symphony's host.
 
 A `symphony.yml` is rewritten in place at `symphony start` and `symphony run` (and checked by
 `symphony check --migrate`), with a comment naming TP-1663 where each key was and the file as it
 was kept beside it. A repository's `WORKFLOW.md` is carried over the same way when it loads, in
 memory, so every repository's file and every open ticket's branch keeps working with no edit. Once
 loaded, a playbook that still sets `dev_server` or `live` is refused:
-`` auto_review.playbooks.<kind>.<key> is gone: the project's server is described once, in verification.dev_server, and its runs rule says when it runs ``.
+`` auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts is a product of the repo manifest (app.needs) ``.
 
 A ticket that renames or removes a key adds its row in the same pull request. CI's `build` job loads
 the previous release's `symphony.yml` and `WORKFLOW.md` on the new build, with their migration applied
@@ -1596,7 +1594,7 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | `qa:<kind>` label (for example `qa:cli`) | that playbook runs |
 | only docs, tests or `skip_globs` paths changed | skipped |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
-| web paths changed, `verification.enabled` on and `verification.dev_server` configured with `runs: symphony_host` | `web` playbook runs |
+| web paths changed, `verification.enabled` on and `verification.dev_server` configured | `web` playbook runs |
 | Android paths changed and `android_app` configured | `android_app` playbook runs |
 | a playbook's trigger paths changed | that playbook runs |
 | nothing else | skipped (internal changes rely on tests and Code Review) |
@@ -1873,41 +1871,36 @@ auto_review:
 
 Set `enabled: false` on a kind to turn it off.
 
-The project's own server is described once, in [`verification.dev_server`](#verification), and its
-`runs` rule says which QA passes start it (TP-1663). Only the built-in playbooks run it: a kind of
-your own takes no `dev_server` key, and a playbook that still sets `dev_server` or `live` is refused
-(see [Renamed keys are migrated](#renamed-keys-are-migrated)). A QA pass starts no server from
-this rule: it runs on a host, where the runner starts the app environment of the manifest's products
-(`products[].app`, with its `services`), so a project's own server QA needs is described there.
+A QA pass starts no server from `verification.dev_server`: it runs on a host, where the runner
+starts the app environment of the manifest's products (`products[].app`, with its `services`), so
+a project's own server QA needs is described there. A `macos_app` pass counts as having the server
+when the manifest's macOS product needs another product (`app.needs`). A playbook that still sets
+`dev_server` or `live` is refused (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
-| `verification.dev_server.runs` | What it does now | Needs |
-| --- | --- | --- |
-| `symphony_host` (default) | starts the server for each agent run on the Mac (see [`verification`](#verification)) and turns on the `web` playbook, whose pass runs on a host | `verification.enabled: true` and `verification.dev_server.start_cmd` |
-| `every_qa_pass` | starts nothing: it named the old QA VM's server beside every `macos_app` pass. The `macos_app` playbook still counts as running the server, so its pass never calls the server unprovable | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
-| `live_qa_pass` | starts nothing: it named the old QA VM's server beside a live `macos_app` pass. A pass the ticket's plan marks live still counts as running the server | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
-
+`verification.dev_server` starts the server for each agent run on Symphony's host (see
+[`verification`](#verification)) and, with `verification.enabled: true` and
+`verification.dev_server.start_cmd`, turns on the `web` playbook, whose pass runs on a host.
 Without what it needs the `web` playbook is off, and the `QA selection` log line says which one is
 missing: `` needs `verification.dev_server` `` without a start command, `` needs `verification.enabled` ``
-with verification off, and `` needs `verification.dev_server.runs: symphony_host` `` with
-verification on and another rule.
+with verification off.
 
 The QA agent never stands in for the system under test: a stand-in it serves replaces only an
 outside service (a paid AI service, real credentials, a third-party API). When the project's own
 server cannot build or start, the steps that need it are `blocked`, never judged against a stub
 the agent wrote. When they are blocked because the pass had no dev server at all, the agent says
 so (`needs_dev_server`), and the self-heal fix ticket lands in the project's own repository, asking
-it to set `verification.dev_server` with the `runs` rule its passes need.
+it to add the server to the app product's `app.needs`.
 
-A repository that sets `verification.dev_server` but keeps `verification.enabled: false`, or whose
-`runs` rule is `every_qa_pass` or `live_qa_pass`, has ruled that repair out: its server exists and
+A repository that sets `verification.dev_server` but keeps `verification.enabled: false` has ruled
+that repair out: its server exists and
 must not start on the Symphony host, where every agent run would start it inside its sandbox. On such a repository, a pass none of whose
 playbooks runs the server (a server-only diff that selects only `cli`) files no fix ticket for a
 `needs_dev_server` block and sets no hold: the steps it blocked become `unprovable` with the
 repository's reason, and the
 pass is decided by the rest, as above. A pass whose playbook runs the server itself (a `macos_app`
-pass the rule runs it beside, or `web`) has it: its prompt never calls the server unprovable, and its
+pass the plan marks live whose app the manifest gives a server, or `web`) has it: its prompt never calls the server unprovable, and its
 `needs_dev_server` block gets the fix ticket as before. A repository without
-`verification.dev_server`, or with verification on and `runs: symphony_host`, still gets the fix
+`verification.dev_server`, or with verification on, still gets the fix
 ticket.
 
 A repository's `WORKFLOW.md` can set `auto_review.playbooks` too, for settings that differ per
@@ -1980,7 +1973,7 @@ sets both. See
 #### Web app QA
 
 The built-in `web` playbook tests a web app in a headless browser on a host. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
-and its `runs` rule is `symphony_host`, the default (see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
+(see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
 `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue` and
 `.svelte` files (override with `paths`, or force it with a `qa:web` label).
 
@@ -2034,11 +2027,12 @@ auto_review:
 | `paths` | Swift, `Info.plist`, xib, storyboard, xcassets | the changed paths that select the playbook |
 | `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
 | `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
-| `dev_server_port`, `launch_env` | `8090`, `{}` | still validated, and named in the [QA-mode contract](#the-qa-mode-contract-in-agent-prompts); a pass on a host starts the app with its product's `app.env` and the chosen `launch_settings`, not with these |
 
-The Director's **Settings → macOS app QA** edits `appearance`, `window_width`, `window_height` and
-`launch_env` in `symphony.yml`, and shows the server as one **Project server** group: a control for
-each `verification.dev_server` key, its rule (**When it runs**) and `dev_server_port`.
+The Director's **Settings → macOS app QA** edits `appearance`, `window_width` and `window_height` in
+`symphony.yml`, and shows the server as one **Project server** group: a control for each
+`verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
+chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
+that still sets them.
 `requires` and `build_timeout_ms`, which only the retired Mac QA host read, and
 `wide_pass_width` and `wide_pass_height`, the sizes of the separate wide pass QA ran before
 TP-1595, are removed from a `symphony.yml` that still sets them (see
@@ -2049,9 +2043,7 @@ TP-1595, are removed from a `symphony.yml` that still sets them (see
 A repository whose workflow enables the `macos_app` or `android_app` playbook gets one short
 section in the managed context of its implementation, rework and CI-fix runs, and in its QA
 prompt: "QA mode, what Symphony's driver gives the app". It names the QA-mode variables the app
-reads (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_BAR_QA_API_FIXTURES`, `SYMPHONY_BAR_QA_APPEARANCE`), and,
-when `verification.dev_server.runs` is `every_qa_pass`, the dev server's port and the `launch_env`
-variables that carry its URL. The names come from `SymphonyElixir.QaModeContract`; `symphony
+reads (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_BAR_QA_API_FIXTURES`, `SYMPHONY_BAR_QA_APPEARANCE`). The names come from `SymphonyElixir.QaModeContract`; `symphony
 workflow preview --repo <key>` shows it.
 
 ##### Two environments: fixtures and a live server
@@ -2408,36 +2400,24 @@ verification:
     health_timeout_ms: 30000
     stop_signal: TERM
     stop_timeout_ms: 10000
-    runs: symphony_host         # optional, default symphony_host: when the server runs (below)
 ```
 
-`dev_server` is the one description of the project's own server, and `runs` says when it runs
-(TP-1663):
-
-| `runs` | The server runs |
-| --- | --- |
-| `symphony_host` (default) | on the Symphony host, for the agent runs on the Mac (before the first turn), while `enabled` is true; it also turns on the `web` playbook |
-| `every_qa_pass` | nowhere: it ran the server on the old QA VM beside every `macos_app` pass. The `macos_app` playbook still counts as running it (see [QA passes](#qa-passes)) |
-| `live_qa_pass` | nowhere: it ran the server on the old QA VM beside a live `macos_app` pass. A live pass still counts as running it |
-
-With `every_qa_pass` or `live_qa_pass` the server never starts on the Symphony host, even with
-`enabled: true`. A QA pass on a host runs the project's server as a product of the manifest (see
-[Two environments](#two-environments-fixtures-and-a-live-server)). These replace the `macos_app`
-playbook's `dev_server: true` and its `live` block, which a file that still has them is
-[migrated](#renamed-keys-are-migrated) from.
+`dev_server` is the one description of the project's own server, which runs on the Symphony host.
+A QA pass on a host runs the project's server as a product of the manifest (see
+[Two environments](#two-environments-fixtures-and-a-live-server)). A file that still sets
+`dev_server.runs` loses it, and with `every_qa_pass` or `live_qa_pass` loses its
+`verification.dev_server` too (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
 `WORKFLOW.md` can override `verification.dev_server` per repo while inheriting the operator-owned
 port range.
 
-With `runs: symphony_host`, `enabled: true` starts `dev_server` on the Symphony host before the
+`enabled: true` starts `dev_server` on the Symphony host before the
 first turn of every agent run on the Mac (Code Review, landing, the epic review's agent) on a port
 from `port_allocation.range`, and turns on the QA `web` playbook. A run on a host starts none: the
 manifest's products' app environments stand in for it. With `enabled: false` no agent run starts a
-dev server or takes a port. `every_qa_pass` and `live_qa_pass` start no server anywhere (see
-[QA passes](#qa-passes)).
+dev server or takes a port.
 
-`dev_server` set with `enabled: false`, or with `runs: every_qa_pass` or `live_qa_pass`, is a
-decision Symphony reads: the server must not start on
+`dev_server` set with `enabled: false` is a decision Symphony reads: the server must not start on
 this host. QA's self-heal lane then never files the fix ticket that would turn `enabled` on for a
 pass that has no server; a QA step that needed the server on such a pass is `unprovable` there, with
 that reason, and the pass is decided by its other steps (see [QA passes](#qa-passes)).

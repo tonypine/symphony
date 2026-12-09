@@ -2,25 +2,23 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @moduledoc """
   Builds Symphony's macOS QA prompt texts from their sources and from the one definition of each
   term they state (TP-1686): the step statuses (`SymphonyElixir.QaAgent.Steps.statuses/0`), the QA
-  tools (`mac_tools/0`, beside the ones Symphony serves itself) and the window
+  tools (the runner's `ui_*` tools, beside the ones Symphony serves itself) and the window
   sizes (the QA target in the playbook's settings, and each step's own setting).
 
   A source writes a term as a marker, filled when it is built:
 
   - `{{statuses}}`: the step statuses, as the list a step answers from;
   - `{{status:<word>}}`: one step status, refused when it is not in the list;
-  - `{{tools}}`: the QA tools the driver serves, as the list a session has.
+  - `{{tools}}`: the QA tools the runner serves, as the list a session has.
 
   A marker `build!/4` is told to keep (`keep:`) stays in the text, for the caller to fill at run
   time (the QA target's size, say). Any other marker is refused.
 
   The built text is then checked, and `build!/4` raises with the prompt's name and the word:
 
-  - every `qa_*` name must be a tool the driver serves, a tool Symphony serves itself
-    (`qa_verdict`), or a code a QA tool or Symphony answers with (`codes/0`); a name ending in `*`
-    (`qa_worker_*`) must start at least one of them. Terms for a host's prompts
-    (`tool_prefix: "ui_"`, the runner's `SymphonyElixir.Runner.UiTools` as `tools`) check every
-    `ui_*` name the same way;
+  - every `qa_*` and `ui_*` name must be a tool the runner serves, a tool Symphony serves itself
+    (`qa_verdict`), or an answer a QA tool gives (`codes/0`); a name ending in `*` (`ui_*`) must
+    start at least one of them;
   - no window size (digits × digits) is written by hand: a size a prompt states comes from the QA
     target or the step's setting, which the text around the prompt renders. A quoted text (what the
     app shows, between double quotes) may hold one.
@@ -29,26 +27,17 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   `SymphonyElixir.QaAgent.Selection` the `macos_app` playbook, and `SymphonyElixir.QaAgent`,
   `SymphonyElixir.QaAgent.Steps` and `SymphonyElixir.QaModeContract` every text they add around
   them that names a QA tool or a step status (the verdict rules, QA's jobs, the device rule, the
-  follow-up for a missing verdict, the QA mode the driver gives the app), all at compile time, so a
+  follow-up for a missing verdict, the QA mode the runner gives the app), all at compile time, so a
   prompt that contradicts a definition does not compile.
   """
 
   alias SymphonyElixir.QaAgent.{Steps, Verdict}
+  alias SymphonyElixir.Runner.UiTools
 
-  # The `qa_*` tools of Symphony's retired Mac QA driver. QA runs on a host through the runner's
-  # `ui_*` tools now; the `macos_app` playbook and the texts around it still name these until they
-  # are rewritten for the host, and a name outside this list still fails the build.
-  @mac_tools ~w(qa_build qa_launch_app qa_quit_app qa_screenshot qa_ax_tree qa_ax_press qa_ax_set_value qa_ax_select qa_click qa_key) ++
-               ~w(qa_hover qa_context_menu qa_scroll qa_resize_window qa_check_app qa_put_file qa_put_checkout qa_api_requests qa_open_status_menu) ++
-               ~w(qa_sample qa_build_release_pair qa_relaunched_app qa_update_feed qa_gallery qa_gallery_open) ++
-               ~w(qa_drag qa_crop qa_measure qa_wait_check qa_elements qa_scroll_to qa_measure_elements)
-
-  # The codes the QA tools and Symphony answer with, which the prompts name for what a session does
-  # when it sees one.
-  @codes ~w(qa_app_exited qa_element_not_found qa_elements_missing qa_helper_timeout qa_helper_unavailable) ++
-           ~w(qa_host_missing_tool qa_no_app qa_no_relaunch qa_permission_missing qa_picture_not_recorded) ++
-           ~w(qa_signing_identity_missing qa_signing_identity_untrusted qa_status_menu_not_opened) ++
-           ~w(qa_worker_missing qa_worker_same_machine qa_worker_unreachable qa_worker_unsafe)
+  # The answers a `ui_*` tool gives besides its result, which the prompts name for what a session
+  # does when it sees one: a tool the product's adapter cannot run, and a host that lacks what the
+  # adapter needs.
+  @codes ~w(gap environment_fault)
 
   @marker ~r/\{\{([a-z_]+)(?::([a-z_]+))?\}\}/
   @qa_name ~r/\bqa_[a-z0-9_]*\*?/
@@ -64,26 +53,22 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
         }
 
   @doc """
-  The terms the built-in prompts are built from: the driver's tools, the step statuses, the tools
-  Symphony serves and the codes. `overrides` replaces any of them (`Steps` gives its own statuses
-  while it compiles).
+  The terms the built-in prompts are built from: the runner's `ui_*` tools
+  (`SymphonyElixir.Runner.UiTools`), the step statuses, the tools Symphony serves and the codes.
+  `overrides` replaces any of them (`Steps` gives its own statuses while it compiles).
   """
   @spec terms(keyword()) :: terms()
   def terms(overrides \\ []) do
     %{
-      tools: Keyword.get(overrides, :tools, @mac_tools),
+      tools: Keyword.get_lazy(overrides, :tools, &UiTools.tool_names/0),
       statuses: Keyword.get_lazy(overrides, :statuses, &Steps.statuses/0),
       symphony_tools: Keyword.get_lazy(overrides, :symphony_tools, fn -> [Verdict.tool_name()] end),
       codes: Keyword.get(overrides, :codes, @codes)
     }
-    |> Map.merge(Map.new(Keyword.take(overrides, [:tool_prefix])))
+    |> Map.put(:tool_prefix, Keyword.get(overrides, :tool_prefix, "ui_"))
   end
 
-  @doc "The `qa_*` tools the `macos_app` prompts may name: the retired Mac QA driver's."
-  @spec mac_tools() :: [String.t()]
-  def mac_tools, do: @mac_tools
-
-  @doc "The codes the QA tools and Symphony answer with, which a prompt may name."
+  @doc "The answers a `ui_*` tool gives besides its result, which a prompt may name."
   @spec codes() :: [String.t()]
   def codes, do: @codes
 
@@ -134,7 +119,7 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
 
       [unknown | _] ->
         raise ArgumentError,
-              "#{name} names `#{unknown}`, which is not a QA tool the driver serves (#{Enum.join(terms.tools, ", ")}), " <>
+              "#{name} names `#{unknown}`, which is not a QA tool the runner serves (#{Enum.join(terms.tools, ", ")}), " <>
                 "a tool Symphony serves (#{Enum.join(terms.symphony_tools, ", ")}) or a code a QA tool answers with"
     end
   end

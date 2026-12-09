@@ -154,7 +154,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
 
   defp unmet(%{"kind" => "tool", "name" => name}, facts) do
     name = String.trim(name)
-    if name in facts.tools, do: [], else: ["the QA tool `#{name}`, which the QA driver does not have"]
+    if name in facts.tools, do: [], else: ["the QA tool `#{name}`, which the runner does not have"]
   end
 
   defp unmet(%{"kind" => "fixture_page", "fixture" => fixture} = need, facts), do: missing_fixture(fixture, Map.get(need, "page"), facts)
