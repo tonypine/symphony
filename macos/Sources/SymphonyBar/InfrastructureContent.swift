@@ -3,7 +3,7 @@ import SymphonyBarCore
 import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
-// each time the section shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
+// each time the section shows and again on each notice of an infrastructure write while it shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
 // The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…, the run image's pull credential) open over the window.
 
 /// The page, its sheets, or why there is no page.
@@ -24,7 +24,9 @@ struct InfrastructureContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task { await settings.read() }
+        // Read each time the section shows; while it shows, Symphony's notices of infrastructure writes read it again.
+        .task { await settings.appeared() }
+        .onDisappear { settings.disappeared() }
         .sheet(isPresented: Binding(get: { settings.sheet != nil }, set: { shown in if !shown { close() } })) {
             Group {
                 switch settings.sheet {

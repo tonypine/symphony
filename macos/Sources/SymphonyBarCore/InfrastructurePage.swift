@@ -581,7 +581,10 @@ public enum InfrastructureSheet: Equatable {
 
 /// What the page holds while it shows: the last read of the providers and the hosts, the account picked, the sheet
 /// over it, and the engine's refusal of the last Check again or Remove. Every write is followed by a read, and the page
-/// shows what that read answered: nothing of an earlier read is kept when a read fails.
+/// shows what that read answered: nothing of an earlier read is kept when a read fails. While the page shows, Symphony's
+/// notice of an infrastructure write on the live channel (`EventStream`, the infrastructure stream's `issue_id`) reads
+/// it again at once, as does the channel connecting again: a step the engine finishes on its own (a restart, settings
+/// applied, a machine gone silent) shows without leaving the page.
 @MainActor
 public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var page: InfrastructurePage?
@@ -599,10 +602,22 @@ public final class InfrastructureSettings: ObservableObject {
     /// never the credential.
     public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
 
+    /// The `issue_id` Symphony's live-channel notices carry for a write on the infrastructure stream.
+    nonisolated public static let streamIssueID = "infrastructure"
+
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let copy: (String) -> Void
-    private var reading = false
+    /// The page is on screen: only then does a notice read it again.
+    public private(set) var shown = false
+    /// A read a notice started is on its way; another notice meanwhile reads once more after it.
+    private var refreshing = false
+    private var refreshAgain = false
+    /// Bumped by each read, so a read that answers after a later one changes nothing.
+    private var readGeneration = 0
+    /// The live channel's state, as it was last told.
+    private var channel: EventStreamState = .stopped
+    private var cancellables = Set<AnyCancellable>()
 
     public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
         self.api = api
@@ -610,12 +625,16 @@ public final class InfrastructureSettings: ObservableObject {
         self.copy = copy
     }
 
-    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read.
+    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read. A read that
+    /// answers after one started later changes nothing.
     public func read() async {
+        readGeneration += 1
+        let generation = readGeneration
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
         async let pullCredential = api.read(Self.pullCredentialPath)
         let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
+        guard generation == readGeneration else { return }
         self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
@@ -632,6 +651,62 @@ public final class InfrastructureSettings: ObservableObject {
     private func show(_ page: InfrastructurePage?, error: InfrastructureReadError?) {
         self.page = page
         readError = error
+    }
+
+    // MARK: The live channel
+
+    /// The page came on screen: it reads, and notices read it again until it leaves.
+    public func appeared() async {
+        shown = true
+        await read()
+    }
+
+    /// The page left the screen: notices read nothing until it shows again.
+    public func disappeared() {
+        shown = false
+    }
+
+    /// Listens to `stream`: its notices of infrastructure writes and its reconnects.
+    public func listen(to stream: EventStream) {
+        cancellables.removeAll()
+        stream.notices
+            .sink { [weak self] notice in self?.noticed(notice) }
+            .store(in: &cancellables)
+        stream.$state
+            .removeDuplicates()
+            .sink { [weak self] state in self?.channelChanged(state) }
+            .store(in: &cancellables)
+    }
+
+    /// Symphony wrote on the infrastructure stream: the page reads again, when it shows.
+    public func noticed(_ notice: EventStreamNotice) {
+        guard notice.issueId == Self.streamIssueID else { return }
+        refresh()
+    }
+
+    /// The channel connected again: the page reads what was written while it was down, when it shows.
+    public func channelChanged(_ state: EventStreamState) {
+        let wasConnected = channel == .connected
+        channel = state
+        if state == .connected, !wasConnected { refresh() }
+    }
+
+    /// Reads again while the page shows; notices that come during the read read once more after it.
+    @discardableResult
+    public func refresh() -> Task<Void, Never>? {
+        guard shown else { return nil }
+        guard !refreshing else {
+            refreshAgain = true
+            return nil
+        }
+        refreshing = true
+        return Task {
+            repeat {
+                refreshAgain = false
+                await read()
+            } while refreshAgain && shown
+            refreshing = false
+        }
     }
 
     // MARK: Add…

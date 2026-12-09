@@ -552,6 +552,106 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(idle.waitReason, "Nothing changed")
     }
 
+    // MARK: - The live channel
+
+    private func infrastructureNotice(_ issueID: String = InfrastructureSettings.streamIssueID) -> EventStreamNotice {
+        EventStreamNotice(repoKey: nil, issueId: issueID, issueIdentifier: nil, eventId: "ev-1", type: "infrastructure.host_vm_recovery", at: nil)
+    }
+
+    private var reads: Int { requests.filter { $0.hasPrefix("GET ") }.count }
+
+    /// Waits until the page has made `count` reads (each of three requests), at most a second.
+    private func waitForReads(_ count: Int) async throws {
+        for _ in 0..<200 where reads < count * 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func testANoticeOfAnInfrastructureWriteReadsThePageAgainOnlyWhileItShows() async throws {
+        let settings = settings()
+        // Not shown: a notice reads nothing.
+        XCTAssertNil(settings.refresh())
+        settings.noticed(infrastructureNotice())
+        XCTAssertEqual(reads, 0)
+
+        await settings.appeared()
+        XCTAssertEqual(reads, 3)
+        // A ticket's notice is not the page's.
+        settings.noticed(infrastructureNotice("i-410"))
+        XCTAssertEqual(reads, 3)
+        settings.noticed(infrastructureNotice())
+        try await waitForReads(2)
+        XCTAssertEqual(reads, 3 * 2)
+
+        // The channel connecting again reads what was written while it was down; staying connected reads nothing.
+        settings.channelChanged(.connecting)
+        settings.channelChanged(.connected)
+        try await waitForReads(3)
+        settings.channelChanged(.connected)
+        try await waitForReads(4)
+        XCTAssertEqual(reads, 3 * 3)
+
+        settings.disappeared()
+        settings.noticed(infrastructureNotice())
+        XCTAssertNil(settings.refresh())
+        XCTAssertEqual(reads, 3 * 3)
+    }
+
+    func testNoticesDuringARefreshReadOnceMoreAfterIt() async throws {
+        // The hosts read of the refresh waits until the test lets it answer.
+        var held: CheckedContinuation<Void, Never>?
+        var holding = false
+        var count = 0
+        let fixtures = APIFixtures(
+            directory: Self.fixtures.appendingPathComponent("infrastructure"),
+            requestLog: FileManager.default.temporaryDirectory.appendingPathComponent("infrastructure-\(UUID().uuidString).jsonl"), bundledBase: nil
+        )
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let hold = await MainActor.run { () -> Bool in
+                        count += 1
+                        return holding && request.url?.path.hasSuffix("hosts") == true
+                    }
+                    if hold { await withCheckedContinuation { continuation in Task { @MainActor in held = continuation } } }
+                    return try await fixtures.transport(request)
+                }
+            ),
+            now: { APIFixtures.clockStart }, copy: { _ in }
+        )
+        await settings.appeared()
+        holding = true
+        let first = try XCTUnwrap(settings.refresh())
+        for _ in 0..<200 where held == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        holding = false
+        XCTAssertNil(settings.refresh(), "a refresh on its way takes the next notice")
+        settings.noticed(infrastructureNotice())
+        held?.resume()
+        await first.value
+        XCTAssertEqual(count, 3 * 3, "the first read, the refresh, and once more for both notices that came during it")
+    }
+
+    func testThePageListensToTheLiveChannel() async throws {
+        let settings = settings()
+        await settings.appeared()
+        var body: AsyncThrowingStream<Data, Error>.Continuation?
+        let stream = EventStream(
+            base: { URL(string: "http://127.0.0.1:4000") },
+            connect: { _ in
+                let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+                body = continuation
+                return EventStream.Response(statusCode: 200, body: stream)
+            }
+        )
+        settings.listen(to: stream)
+        stream.start()
+        for _ in 0..<200 where reads < 6 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 6, "connecting reads again")
+        body?.yield(Data(#"event: ticket\#ndata: {"issue_id":"infrastructure","event_id":"ev-2","type":"infrastructure.host_reported"}\#n\#n"#.utf8))
+        for _ in 0..<200 where reads < 9 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 9, "an infrastructure notice reads again")
+        stream.stop()
+    }
+
     func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()
