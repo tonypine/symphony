@@ -340,6 +340,16 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [%{payload: %{run_id: @run_id}}] = events(["run.finished"])
     end
 
+    test "a runner's run.finished that says its start was refused is refused: only Symphony decides that" do
+      for value <- [true, false] do
+        payload = %{"outcome" => "failed", "error" => "step tests failed", "start_refused" => value}
+        assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "run.finished", payload)])
+        assert reason =~ "start_refused"
+      end
+
+      assert events(["run.finished"]) == []
+    end
+
     test "a payload the catalog refuses is refused, with the field" do
       assert [%{seq: 1, reasons: ["payload is invalid: outcome"]}] = refused([report(1, "run.finished", %{"outcome" => "exploded"})])
       assert [%{seq: 1, reasons: ["payload is invalid: text"]}] = refused([report(1, "agent.event", %{"kind" => "m", "text" => String.duplicate("x", 2_001)})])

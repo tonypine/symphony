@@ -94,9 +94,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   the problems of the reports that are not valid.
   """
   @spec validate(String.t(), [map()]) :: {:ok, [map()]} | {:error, [problem()]}
-  def validate(run_id, reports) when is_binary(run_id) and is_list(reports) do
+  def validate(run_id, reports) when is_binary(run_id) and is_list(reports), do: check_batch(run_id, reports, :runner)
+
+  # A batch is the runner's (`apply/2`) or Symphony's own end of the run (`ended/4`): only Symphony
+  # decides that a run's start was refused.
+  defp check_batch(run_id, reports, writer) do
     run_kind = if Enum.any?(reports, &agent_report?/1), do: run_kind(run_id)
-    checked = Enum.map(reports, &check(run_id, run_kind, &1))
+    checked = Enum.map(reports, &check(run_id, run_kind, writer, &1))
 
     case Enum.flat_map(checked, fn
            {:error, problem} -> [problem]
@@ -116,7 +120,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
           | {:error, {:invalid, [problem()]}}
           | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    in_run_lock(run_id, fn -> run_id |> apply_in_lock(reports) |> note_refusal(run_id) end)
+    in_run_lock(run_id, fn -> run_id |> apply_in_lock(reports, :runner) |> note_refusal(run_id) end)
   catch
     # A batch whose apply raised or exited is answered 500, which the runner resends as it does a
     # 503: Symphony refused it all the same.
@@ -140,8 +144,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # One run's reports are applied one batch at a time, Symphony's own ends (`ended/4`) included.
   defp in_run_lock(run_id, fun), do: :global.trans({{__MODULE__, run_id}, self()}, fun)
 
-  defp apply_in_lock(run_id, reports) do
-    with {:ok, checked} <- invalid(validate(run_id, reports)),
+  defp apply_in_lock(run_id, reports, writer) do
+    with {:ok, checked} <- invalid(check_batch(run_id, reports, writer)),
          {:ok, progress} <- progress(run_id) do
       pending = checked |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
       run_id |> advance(progress, pending) |> finished(run_id, pending)
@@ -201,7 +205,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
     report = %{"seq" => seq, "type" => "run.finished", "payload" => payload}
 
-    case apply_in_lock(run_id, [report]) do
+    case apply_in_lock(run_id, [report], :symphony) do
       {:error, :unknown_run} ->
         :ok = Dispatcher.finish(run_id)
         {:error, :unknown_run}
@@ -364,8 +368,9 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp run_kind_name(_kind), do: nil
 
   # A report is checked into what `keep/3` records, or into its problems.
-  defp check(run_id, run_kind, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
+  defp check(run_id, run_kind, writer, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
     with {:ok, actor} <- check_actor(run_id, run_kind, type),
+         :ok <- check_writer(writer, type, report["payload"]),
          {:ok, payload} <- check_payload(run_id, type, report["payload"], actor),
          {:ok, artifact, meta} <- check_artifact(report),
          :ok <- carries_transcript(type, artifact),
@@ -377,11 +382,18 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
   end
 
-  defp check(_run_id, _run_kind, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
+  defp check(_run_id, _run_kind, _writer, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
 
   defp check_actor(_run_id, nil, type) when type in @agent_types, do: {:error, ["#{type} is the agent's, and the run has no spec that names its kind"]}
   defp check_actor(run_id, run_kind, type) when type in @agent_types, do: {:ok, {:agent, run_id, run_kind}}
   defp check_actor(_run_id, _run_kind, _type), do: {:ok, :machine}
+
+  # `start_refused` marks a run whose host's agent declined its start for good, which Symphony
+  # learns from the agent (`ended/4`); a runner never had its start declined.
+  defp check_writer(:runner, "run.finished", %{"start_refused" => _marker}),
+    do: {:error, ["start_refused is Symphony's to record, never a runner's"]}
+
+  defp check_writer(_writer, _type, _payload), do: :ok
 
   defp carries_transcript("step.transcript", nil), do: {:error, ["a step.transcript report carries its transcript as its artifact"]}
   defp carries_transcript(_type, _artifact), do: :ok
