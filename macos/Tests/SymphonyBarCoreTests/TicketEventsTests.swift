@@ -64,7 +64,7 @@ final class TicketEventsTests: XCTestCase {
 
         let implementation = timeline[1]
         XCTAssertEqual(implementation.result, .done)
-        XCTAssertEqual(implementation.resultWord, "handoff")
+        XCTAssertEqual(implementation.resultWord, "handed off")
         XCTAssertEqual(implementation.duration, "18 min")
         // The run's start and end are its header; what happened in it is inside.
         XCTAssertEqual(implementation.children.map(\.title), ["Note added"])
