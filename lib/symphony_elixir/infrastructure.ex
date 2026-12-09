@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{Placement, RunnerLoss, RunSpec}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -80,7 +80,7 @@ defmodule SymphonyElixir.Infrastructure do
     unknown_provider: "Symphony knows no such provider.",
     unknown_owner: "Symphony knows no such account or host.",
     unknown_host: "Symphony knows no such host.",
-    machine_not_environment_host: "A machine runs host VMs, not environments: choose one of its host VMs.",
+    host_is_a_machine: "That host is a machine: put the environment on its host VM.",
     unknown_driver: "Symphony has no driver for that provider.",
     unknown_domain_provider_account: "Symphony knows no such domain account.",
     invalid_kind: "An account is a host account or a domain account.",
@@ -411,6 +411,42 @@ defmodule SymphonyElixir.Infrastructure do
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = AgentUpdate.after_report(host.id, now)
       {:ok, host}
+    end
+  end
+
+  @doc """
+  Records each host (a machine included) silent past Placement's window at `now`
+  (`SymphonyElixir.RemoteRuns.Placement.silent_after_seconds/0`) that was not yet: its `silent_at`
+  and an `infrastructure.host_silent` event, once per silence; its next report clears it. A host
+  that never reported is not silent: it has not started. Runs at each poll with the check of silent
+  hosts' runs (`SymphonyElixir.RemoteRuns.RunnerLoss.start_silence_check/1`).
+  """
+  @spec record_silent_hosts(DateTime.t()) :: :ok | error()
+  def record_silent_hosts(%DateTime{} = now) do
+    fn ->
+      events =
+        for %{last_reported_at: reported_at} = host <- Store.all(Host),
+            is_binary(reported_at),
+            Map.get(host, :silent_at) == nil,
+            silent_past_window?(reported_at, now) do
+          {:ok, _host} = Store.update(Host, host.id, %{silent_at: DateTime.to_iso8601(now)}, now)
+          event("infrastructure.host_silent", %{host_id: host.id, last_reported_at: reported_at}, now)
+        end
+
+      {:ok, :ok, events}
+    end
+    |> Store.write()
+    |> drop_events()
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp silent_past_window?(reported_at, now) do
+    case DateTime.from_iso8601(reported_at) do
+      {:ok, at, _offset} -> DateTime.diff(now, at) > Placement.silent_after_seconds()
+      _unreadable -> false
     end
   end
 
@@ -1569,11 +1605,23 @@ defmodule SymphonyElixir.Infrastructure do
         reported_at = DateTime.to_iso8601(now)
         {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
-        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report}, build) |> Map.merge(recovered)
+        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered)
+        vm_events = host_vm_state_events(host, report.host_vm, now)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
-        {:ok, host, report_events(host_id, report, now) ++ recovery_events}
+        {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events}
     end
   end
+
+  # A machine's host VM that changed state (off, running…) since its last report: an event, so a client
+  # showing it reads it again.
+  defp host_vm_state_events(machine, %{"state" => state}, now) when is_binary(state) do
+    case get_in(Map.get(machine, :last_report) || %{}, ["host_vm", "state"]) do
+      ^state -> []
+      previous -> [event("infrastructure.host_vm_state_changed", put_present(%{machine_id: machine.id, state: state}, :previous_state, previous), now)]
+    end
+  end
+
+  defp host_vm_state_events(_machine, _host_vm, _now), do: []
 
   # A row and an event only when the report says something the last one did not.
   defp report_events(host_id, report, now) do
@@ -1827,7 +1875,7 @@ defmodule SymphonyElixir.Infrastructure do
   # A machine (an owned Windows PC, this Mac) runs its host VMs, not environments: its agent fetches no manifest.
   defp environment_host(host_id) do
     with :ok <- known(Host, host_id, :unknown_host) do
-      if Store.get(Host, host_id).kind == "machine", do: {:error, {:machine_not_environment_host, host_id}}, else: :ok
+      if Store.get(Host, host_id).kind == "machine", do: {:error, {:host_is_a_machine, host_id}}, else: :ok
     end
   end
 

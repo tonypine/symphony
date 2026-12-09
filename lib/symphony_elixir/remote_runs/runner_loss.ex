@@ -165,13 +165,19 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   @doc """
-  Runs `after_silence/2` now, with `opts`, in a task of `SymphonyElixir.TaskSupervisor`, so the poll
-  does not wait on it. A task supervisor that is not up (Symphony stopping) skips this poll's check:
+  Runs `after_silence/2` now, with `opts`, then records the hosts silent past Placement's window
+  (`SymphonyElixir.Infrastructure.record_silent_hosts/1`), in a task of
+  `SymphonyElixir.TaskSupervisor`, so the poll does not wait on it. A task supervisor that is not up (Symphony stopping) skips this poll's check:
   the next poll runs it.
   """
   @spec start_silence_check(keyword()) :: :ok
   def start_silence_check(opts \\ []) do
-    check = fn -> after_silence(DateTime.utc_now(), opts) end
+    check = fn ->
+      now = DateTime.utc_now()
+      :ok = after_silence(now, opts)
+      with {:error, reason} <- Infrastructure.record_silent_hosts(now), do: Logger.warning("Silent hosts were not recorded at this poll reason=#{inspect(reason)}")
+    end
+
     {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, check)
     :ok
   catch

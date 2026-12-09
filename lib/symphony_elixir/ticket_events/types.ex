@@ -1320,6 +1320,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [error: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.host_silent" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, last_reported_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_state_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [machine_id: :string, state: :string],
+      optional: [previous_state: :string] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_recovered" => %{
       writers: [:machine],
       run_kinds: [],

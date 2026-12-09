@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
-  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
   setup do
     :ok = RunStore.clear()
@@ -114,6 +114,51 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.host_vm("hst_none") == nil
     end
   end
+
+  describe "what a page showing machines reads again" do
+    test "every infrastructure write goes out on the live channel, under the infrastructure stream" do
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_events()
+      machine = machine!()
+      assert_receive {:ticket_event, %{issue_id: "infrastructure", type: "infrastructure.host_enrolled", repo_key: nil}}
+      assert machine.kind == "machine"
+    end
+
+    test "a machine whose host VM changes state writes an event, and one that keeps its state writes none" do
+      machine = machine!()
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      assert [%{payload: %{machine_id: machine_id, state: "Running"}}] = state_changes()
+      assert machine_id == machine.id
+
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      assert length(state_changes()) == 1
+
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report(%{"state" => "Off"}))
+      assert [_running, %{payload: %{state: "Off", previous_state: "Running"}}] = state_changes()
+    end
+
+    test "a host silent past the window is recorded silent once, until it reports again; one that never reported is not" do
+      machine = machine!()
+      _never_reported = machine!("lab-pc")
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      reported_at = get(machine).last_reported_at
+      later = DateTime.add(DateTime.utc_now(), Placement.silent_after_seconds() + 1)
+
+      assert Infrastructure.record_silent_hosts(DateTime.utc_now()) == :ok
+      assert silences() == []
+
+      assert Infrastructure.record_silent_hosts(later) == :ok
+      assert Infrastructure.record_silent_hosts(later) == :ok
+      assert [%{payload: %{host_id: host_id, last_reported_at: ^reported_at}}] = silences()
+      assert host_id == machine.id
+      assert get(machine).silent_at == DateTime.to_iso8601(later)
+
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      assert get(machine).silent_at == nil
+    end
+  end
+
+  defp state_changes, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_state_changed"))
+  defp silences, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_silent"))
 
   describe "recovery decisions" do
     defp pair(machine_seconds, host_seconds, recovery \\ nil) do
