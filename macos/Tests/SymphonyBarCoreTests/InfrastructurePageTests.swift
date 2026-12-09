@@ -568,6 +568,16 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(rows[1].dot, .problem)
     }
 
+    func testAMachineTooSmallForAVMHasNoSettingsToChange() throws {
+        let hosts = #"{"hosts":[{"id":"m","name":"small-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":0},"memory_gb":{"min":4,"max":2},"disk_gb":{"min":120,"max":80}}}]}"#
+        let host = try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))?.hosts.first)
+        XCTAssertNil(host.vmSettingsLimits)
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let page = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: now)
+        XCTAssertEqual(try XCTUnwrap(page.detail("pac_owned")).hosts.first?.vmSettingsEditable, false)
+    }
+
     func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {
         let limits = InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480)
         let current = InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100)

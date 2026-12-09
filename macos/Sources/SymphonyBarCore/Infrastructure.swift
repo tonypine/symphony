@@ -345,7 +345,8 @@ public struct InfrastructureHosts: Equatable {
             let min: Int
             let max: Int
 
-            var range: ClosedRange<Int> { min...Swift.max(min, max) }
+            /// Nil when the machine is too small for a VM: the engine answers a least above its most.
+            var range: ClosedRange<Int>? { min <= max ? min...max : nil }
         }
 
         struct Limits: Decodable {
@@ -353,8 +354,10 @@ public struct InfrastructureHosts: Equatable {
             let memoryGb: Limit
             let diskGb: Limit
 
-            var limits: InfrastructureVMSettingsLimits {
-                InfrastructureVMSettingsLimits(cpuCores: cpuCores.range, memoryGB: memoryGb.range, diskGB: diskGb.range)
+            /// Nil when any setting has no value the machine allows: the settings can't be changed.
+            var limits: InfrastructureVMSettingsLimits? {
+                guard let cpu = cpuCores.range, let memory = memoryGb.range, let disk = diskGb.range else { return nil }
+                return InfrastructureVMSettingsLimits(cpuCores: cpu, memoryGB: memory, diskGB: disk)
             }
         }
 
