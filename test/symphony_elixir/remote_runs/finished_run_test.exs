@@ -504,12 +504,30 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert log =~ "Ticket issue-none's review comments were not completed at the end of run run-comments"
     end
 
-    test "that could not start its task logs so" do
+    test "that could not start its task logs so, and tells the run's waiting task its end could not be decided" do
       spec = %{ticket: %{repo_key: "default", issue_id: "issue-progress"}, steps: [%{id: "handoff"}]}
+      {:ok, _owner} = Registry.register(HostRun, "run-no-task", nil)
 
       log = capture_log(fn -> assert FinishedRun.start("run-no-task", spec, %{outcome: "passed"}, task_supervisor: :no_such_supervisor) == :ok end)
 
       assert log =~ "A remote run's decision could not be started"
+      assert_received {HostRun, "run-no-task", {:failed, "The decision on the run's end could not start: " <> _why}}
+    end
+
+    test "that raises tells the run's waiting task its end could not be decided, so the ticket is not held running" do
+      # A QA run whose verdict's apply raises: Linear's read of the ticket raised rather than answered.
+      spec = %{kind: "qa", ticket: %{repo_key: "default", issue_id: "issue-progress"}, qa: %{epic_review: false}}
+      {:ok, _owner} = Registry.register(HostRun, "run-raises", nil)
+      raising = fn _issue_id -> raise "Linear answered 500" end
+
+      log =
+        capture_log(fn ->
+          assert FinishedRun.start("run-raises", spec, %{outcome: "passed"}, fetch_issue: raising) == :ok
+          assert_receive {HostRun, "run-raises", {:failed, "The decision on the run's end failed: " <> error}}, 2_000
+          assert error =~ "Linear answered 500"
+        end)
+
+      assert log =~ "The decision on the end of run run-raises failed"
     end
   end
 

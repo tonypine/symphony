@@ -81,16 +81,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   def start(run_id, spec, payload, opts \\ []) do
     case spec do
       %{subject: %{type: "pull_request"}} ->
-        in_task(fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
+        decide_in_task(run_id, fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
 
       %{kind: kind, ticket: %{repo_key: repo, issue_id: issue}} when kind in @qa_kinds and ticket?(repo, issue) ->
-        in_task(fn -> QaPass.apply_end(run_id, spec, payload, Keyword.take(opts, [:settings, :fetch_issue])) end, opts)
+        decide_in_task(run_id, fn -> QaPass.apply_end(run_id, spec, payload, Keyword.take(opts, [:settings, :fetch_issue])) end, opts)
 
       %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when ticket?(repo_key, issue_id) ->
         handed_off = ends_on_handoff?(spec)
         finished = %{run_id: run_id, repo_key: repo_key, issue_id: issue_id, handed_off: handed_off, payload: payload}
 
-        in_task(fn -> decide_at_run_end(finished, opts) end, opts)
+        decide_in_task(run_id, fn -> decide_at_run_end(finished, opts) end, opts)
 
       _no_ticket ->
         :ok
@@ -166,11 +166,17 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc "Starts `redecide_awaiting/1` in a task of `SymphonyElixir.TaskSupervisor`, so startup does not wait on it."
   @spec start_redecide_awaiting() :: :ok
-  def start_redecide_awaiting, do: in_task(fn -> redecide_awaiting() end)
+  def start_redecide_awaiting do
+    _started = in_task(fn -> redecide_awaiting() end)
+    :ok
+  end
 
   @doc "Starts `redecide_reported/2` for `report` in a task of `SymphonyElixir.TaskSupervisor`, so a webhook does not wait on it."
   @spec start_redecide_reported(github_report()) :: :ok
-  def start_redecide_reported(report), do: in_task(fn -> redecide_reported(report) end)
+  def start_redecide_reported(report) do
+    _started = in_task(fn -> redecide_reported(report) end)
+    :ok
+  end
 
   # SymphonyElixir.TaskSupervisor (`task_supervisor` in `opts`) sets no limit on its children: a
   # start only fails with it down, which leaves the run to the next GitHub report or startup.
@@ -178,7 +184,35 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     {:ok, _task} = Task.Supervisor.start_child(Keyword.get(opts, :task_supervisor, SymphonyElixir.TaskSupervisor), fun)
     :ok
   catch
-    :exit, reason -> Logger.warning("A remote run's decision could not be started reason=#{inspect(reason)}")
+    :exit, reason ->
+      Logger.warning("A remote run's decision could not be started reason=#{inspect(reason)}")
+      {:not_started, reason}
+  end
+
+  # The decision of a run that just ended always tells the run's waiting task its end: a decision
+  # that raised, exited or could not start ends the run as one whose end could not be decided, so its
+  # ticket is retried rather than held running for good. The task registers as the run's decider
+  # (`HostRun.register_decision/1`) while it decides.
+  defp decide_in_task(run_id, decide, opts) do
+    guarded = fn ->
+      :ok = HostRun.register_decision(run_id)
+      end_undecided_on_failure(run_id, decide)
+    end
+
+    with {:not_started, reason} <- in_task(guarded, opts) do
+      :ok = HostRun.notify_end(run_id, {:failed, "The decision on the run's end could not start: #{inspect(reason)}"})
+    end
+
+    :ok
+  end
+
+  defp end_undecided_on_failure(run_id, decide) do
+    decide.()
+  catch
+    kind, reason ->
+      error = Exception.format_banner(kind, reason, __STACKTRACE__)
+      Logger.warning("The decision on the end of run #{run_id} failed: #{error}")
+      :ok = HostRun.notify_end(run_id, {:failed, "The decision on the run's end failed: " <> String.slice(error, 0, 2_000)})
   end
 
   @doc "The runs that wait, each its ticket's newest, as `decide/2` takes them (`awaiting_of/1`)."
@@ -424,6 +458,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp newest(events, type, run_id), do: events |> Enum.filter(&(&1.type == type and field(&1.payload, :run_id) == run_id)) |> List.last()
 
+  # Asked only of a run with a `run.awaiting` among `events`.
   defp waiting_since(events, run_id), do: Enum.find(events, &(&1.type == "run.awaiting" and field(&1.payload, :run_id) == run_id)).at
 
   defp run_head(%{payload: payload}), do: field(field(payload, :workspace) || %{}, :head) || field(payload, :head)

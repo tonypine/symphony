@@ -93,6 +93,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedPullRequestRunTest do
              "https://github.example.com/acme/web/pull/7"
   end
 
+  test "a repository in nested groups has its address, and one that names no owner has none and is not commented on", %{host_id: host_id} do
+    assert FinishedPullRequestRun.pull_request_url(%{repository: "git.example.com/acme/tools/web", number: 7}) ==
+             "https://git.example.com/acme/tools/web/pull/7"
+
+    assert FinishedPullRequestRun.pull_request_url(%{repository: "web", number: 7}) == nil
+
+    spec = put_in(pull_request_run!("pr-default-7-6", host_id), [:subject, :repository], "web")
+    log = capture_log(fn -> assert FinishedPullRequestRun.apply_end(spec, %{outcome: "passed"}) == :ok end)
+
+    assert log =~ "Run pr-default-7-6's pull request has no address Symphony can read"
+    refute_received {:gh, ["pr", "comment" | _rest]}
+    assert_receive {HostRun, "pr-default-7-6", :decided}
+  end
+
   test "a run with no outcome and no head says so, and a sandbox the ledger cannot record the removal of is logged", %{host_id: host_id} do
     spec = pull_request_run!("pr-default-7-4", host_id)
     table = :symphony_run_store_ticket_events

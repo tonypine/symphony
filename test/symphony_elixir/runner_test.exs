@@ -183,8 +183,45 @@ defmodule SymphonyElixir.RunnerTest do
     assert_received {:halt, 1}
 
     write_spec(context.spec)
-    crashing = Keyword.put(options(context), :walk, fn _spec -> exit(:boom) end)
+    crashing = options(context) |> Keyword.put(:walk, fn _spec -> exit(:boom) end) |> Keyword.put(:delivery_wait_ms, 50)
+    capture_log(fn -> assert Runner.run(argv(context), crashing) == {:ended, {:crashed, :boom}} end)
+  end
+
+  test "a walk that crashed reports the run failed, with why, before the runner exits", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, &{&1["type"], &1["payload"]})})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    crashing = Keyword.put(options(context, acknowledging), :walk, fn _spec -> exit(:boom) end)
     assert Runner.run(argv(context), crashing) == {:ended, {:crashed, :boom}}
+
+    assert_received {:reports, [{"run.finished", %{"run_id" => "run-1", "outcome" => "failed", "error" => error}}]}
+    assert error =~ "The runner's walk crashed: :boom"
+  end
+
+  test "a walk that reported its end and then crashed is not reported a second time", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, &{&1["type"], &1["payload"]["outcome"]})})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    walk = fn spec ->
+      ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+      exit(:boom)
+    end
+
+    assert Runner.run(argv(context), Keyword.put(options(context, acknowledging), :walk, walk)) == {:ended, {:crashed, :boom}}
+    assert_received {:reports, [{"run.finished", "passed"}]}
+    refute_received {:reports, _more}
   end
 
   test "a walk that crashes with what it was given prints its reason without the run token", context do

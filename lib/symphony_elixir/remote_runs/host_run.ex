@@ -43,6 +43,11 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   this Mac: an update or a restart does not wait on it (the snapshot's entry carries `host_run`), and
   the run goes on through the restart, its reports applied once Symphony is back. The task ends with
   Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
+
+  A decision that never tells its end (its task killed, or not started) would leave the task
+  waiting for good: every `end_check_ms` (five minutes by default) the task looks for its run, and a
+  run whose spec is gone (its `run.finished` was applied) with no decision of it under way
+  (`register_decision/1`) at two checks in a row ends as one whose end could not be decided.
   """
 
   alias SymphonyElixir.ClaudeCode.AppServer
@@ -53,6 +58,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   alias SymphonyElixir.TicketPullRequest
 
   @registry __MODULE__
+  # How often a waiting task looks for a run whose end nobody decides (see the moduledoc).
+  @end_check_ms 300_000
 
   @typedoc "What Symphony made of a remote run's end, as `notify_end/2` tells the waiting task."
   @type run_end ::
@@ -76,7 +83,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   pass's (see the moduledoc); every other option goes to the prompt
   (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
   `dispatcher/0`. `recipient` is the orchestrator, told of the run's
-  host; the wait ends with it.
+  host; the wait ends with it. `end_check_ms` is how often the wait looks for a run whose end
+  nobody decides (#{@end_check_ms} ms by default).
   """
   @spec run(Issue.t(), pid() | nil, keyword()) :: :ok | {:ok, map()} | {:error, term()}
   def run(%Issue{} = issue, recipient, opts) do
@@ -101,7 +109,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
         host_id = dispatched_host_id(run_id)
         tell_host(recipient, issue.id, run_id, host_id)
-        await_end(run_id, host_id, recipient, issue.id)
+        await_end(run_id, host_id, recipient, issue.id, Keyword.get(opts, :end_check_ms, @end_check_ms))
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
@@ -149,6 +157,17 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   end
 
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+
+  @doc """
+  Registers the calling process as the one deciding run `run_id`'s end, for as long as it lives, so
+  the run's waiting task does not take the run for one nobody decides (see the moduledoc). A second
+  decider of the same run is `:ok` as well.
+  """
+  @spec register_decision(String.t()) :: :ok
+  def register_decision(run_id) when is_binary(run_id) do
+    _registered = Registry.register(@registry, {:deciding, run_id}, nil)
+    :ok
+  end
 
   @doc """
   Whether a task waits on run `run_id`: none does once Symphony restarted while the run was on its
@@ -246,23 +265,37 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   defp tell_host(_recipient, _issue_id, _run_id, _host_id), do: :ok
 
-  defp await_end(run_id, host_id, recipient, issue_id) do
+  defp await_end(run_id, host_id, recipient, issue_id, check_ms) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
-    await_end(run_id, host_id, recipient, issue_id, monitor)
+    wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id}
+    await_end(Map.merge(wait, %{monitor: monitor, check_ms: check_ms}), false)
   end
 
-  defp await_end(run_id, host_id, recipient, issue_id, monitor) do
+  defp await_end(%{run_id: run_id, monitor: monitor} = wait, orphaned_before?) do
     receive do
       {__MODULE__, ^run_id, run_end} ->
-        result(host_id, run_end)
+        result(wait.host_id, run_end)
 
       {__MODULE__, :usage, ^run_id, update} ->
-        if is_pid(recipient), do: send(recipient, {:codex_worker_update, issue_id, update})
-        await_end(run_id, host_id, recipient, issue_id, monitor)
+        if is_pid(wait.recipient), do: send(wait.recipient, {:codex_worker_update, wait.issue_id, update})
+        await_end(wait, orphaned_before?)
 
       {:DOWN, ^monitor, :process, _pid, reason} ->
         {:error, {:orchestrator_down, reason}}
+    after
+      wait.check_ms ->
+        orphaned? = orphaned?(run_id)
+
+        if orphaned? and orphaned_before?,
+          do: result(wait.host_id, {:failed, "Run #{run_id} ended, but nothing decided its end"}),
+          else: await_end(wait, orphaned?)
     end
+  end
+
+  # The run's `run.finished` was applied (its spec is gone) and no decision of it is under way. A
+  # spec that cannot be read says nothing.
+  defp orphaned?(run_id) do
+    RunStore.get_run_spec(run_id) == nil and Registry.lookup(@registry, {:deciding, run_id}) == []
   end
 
   defp result(_host_id, :decided), do: :ok

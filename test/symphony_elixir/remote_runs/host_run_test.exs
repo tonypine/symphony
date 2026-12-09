@@ -230,6 +230,37 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert {:error, {:orchestrator_down, _reason}} = Task.await(task)
     end
 
+    test "ends as undecided once its run ended and nothing decides it, at two checks in a row" do
+      # The spec is gone (the run's run.finished was applied) and no decision is under way.
+      HostDispatchDouble.place_on(nil)
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-orphan", end_check_ms: 20)) end)
+
+      assert {:error, {:host_run_undecided, "Run run-host-orphan ended, but nothing decided its end"}} = Task.await(task)
+    end
+
+    test "keeps waiting while its run is on its host or its end is being decided" do
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-kept", end_check_ms: 20)) end)
+      assert_receive {:host_dispatched, "run-host-kept", _ticket, _kind, _opts}
+      refute Task.yield(task, 100)
+
+      # The decision starts: the spec goes, and the decider registers.
+      test = self()
+
+      decider =
+        spawn(fn ->
+          :ok = HostRun.register_decision("run-host-kept")
+          send(test, :registered)
+          receive do: (:decide -> HostRun.notify_end("run-host-kept", :decided))
+        end)
+
+      assert_receive :registered
+      :ok = RunStore.delete_run_spec("run-host-kept")
+      refute Task.yield(task, 100)
+
+      send(decider, :decide)
+      assert Task.await(task) == :ok
+    end
+
     test "a held or failed dispatch is the run's error" do
       HostDispatchDouble.answer({:held, :no_free_slot})
       assert HostRun.run(@issue, nil, run_opts("run-host-7")) == {:error, {:host_held, :no_free_slot}}

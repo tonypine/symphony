@@ -38,9 +38,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedPullRequestRun do
 
     body = comment(run_id, outcome, field(payload, :head), error)
 
-    with {:error, reason} <- PullRequest.reply_to_comment(url, %{}, body, github_opts()) do
-      Logger.warning("Symphony could not comment on pull request #{url} at the end of run #{run_id} reason=#{inspect(reason)}")
-    end
+    comment_on(url, run_id, body)
 
     with {:error, reason} <- Dispatcher.remove_pull_request_sandbox(spec) do
       Logger.warning("The sandbox of run #{run_id} was not removed reason=#{inspect(reason)}")
@@ -49,14 +47,27 @@ defmodule SymphonyElixir.RemoteRuns.FinishedPullRequestRun do
     HostRun.notify_end(run_id, if(outcome == "passed", do: :decided, else: HostRun.convert_run_finished_to_run_end(payload)))
   end
 
+  defp comment_on(nil, run_id, _body), do: Logger.warning("Run #{run_id}'s pull request has no address Symphony can read; its end is not commented on")
+
+  defp comment_on(url, run_id, body) do
+    with {:error, reason} <- PullRequest.reply_to_comment(url, %{}, body, github_opts()) do
+      Logger.warning("Symphony could not comment on pull request #{url} at the end of run #{run_id} reason=#{inspect(reason)}")
+    end
+  end
+
   defp github_opts, do: [gh_runner: Application.get_env(:symphony_elixir, :pull_request_run_gh_runner)]
 
-  @doc "The address of a pull request's page from its subject: `repository` as `gh` names it, and `number`."
-  @spec pull_request_url(map()) :: String.t()
+  @doc """
+  The address of a pull request's page from its subject: `repository` as `gh` names it (`owner/name`,
+  or `host/owner/name` with a host's nested groups between them), and `number`; nil for a
+  repository that names no owner.
+  """
+  @spec pull_request_url(map()) :: String.t() | nil
   def pull_request_url(%{repository: repository, number: number}) do
-    case String.split(repository, "/") do
+    case String.split(repository, "/", trim: true) do
       [owner, name] -> "https://github.com/#{owner}/#{name}/pull/#{number}"
-      [host, owner, name] -> "https://#{host}/#{owner}/#{name}/pull/#{number}"
+      [host | [_owner, _name | _groups] = path] -> "https://#{host}/#{Enum.join(path, "/")}/pull/#{number}"
+      _no_owner -> nil
     end
   end
 

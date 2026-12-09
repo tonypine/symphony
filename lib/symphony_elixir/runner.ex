@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Runner do
   it (the walk stops at its step and keeps the workspace) or cancels it on the control socket,
   Symphony refuses its reports, or the runner's own processes fail beyond their supervisor's
   restarts. A stopped run reports `run.finished` as `stopped` before it exits, so Symphony frees
-  what the run held on the host. The exit status is 0 for a run handed off, stopped or cancelled, 1
+  what the run held on the host, and a walk that crashed reports it `failed`, with why. The exit status is 0 for a run handed off, stopped or cancelled, 1
   for a run that failed or could not start, and 2 for a wrong command line. A tree that cannot start (a control socket that cannot be bound, a buffer directory that
   cannot be written) is a run that could not start.
   """
@@ -144,6 +144,8 @@ defmodule SymphonyElixir.Runner do
           outcome
 
         {:EXIT, ^walker, reason} ->
+          report_crashed(run_id, reason)
+          await_delivered(reference, waits.delivery_ms, waits)
           {:crashed, reason}
 
         {:EXIT, ^supervisor, reason} ->
@@ -176,6 +178,18 @@ defmodule SymphonyElixir.Runner do
   # The walk may have reported its end just before it was killed: the run's end is reported once.
   defp report_stopped(run_id) do
     unless ReportBuffer.reported?("run.finished"), do: ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "stopped"}, nil)
+    :ok
+  end
+
+  # A walk that crashed reported no end: the runner reports it failed, with why, so Symphony ends the
+  # run now rather than once its host reports the runner gone. The reason is the crash's as the
+  # runner prints it, which never holds the run token (`Runner.main/3`), cut to a bounded length.
+  defp report_crashed(run_id, reason) do
+    unless ReportBuffer.reported?("run.finished") do
+      error = "The runner's walk crashed: " <> String.slice(Exception.format_exit(reason), 0, 2_000)
+      ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "failed", error: error}, nil)
+    end
+
     :ok
   end
 
