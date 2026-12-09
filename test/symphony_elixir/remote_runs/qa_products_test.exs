@@ -29,9 +29,37 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
     assert section =~ "  - Gap: `ui_find` limited: answers within 200000 ms: WebDriverAgentMac snapshots the whole app for every attribute read"
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
-    assert section =~ "  - Gap: `ui_requests` limited: the requests a QA-mode app logs under its QA root"
+    assert section =~ "  - Gap: `ui_requests` limited: only the requests the app itself logs"
+    assert section =~ "  - Gap: `ui_look.app_report` limited: only for an app that writes its own element report"
+    refute section =~ "QA root:"
     assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
-    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) == ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_find ui_logs ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
+
+    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
+             ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_find ui_logs ui_look.app_report ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
+  end
+
+  test "a macOS product that declares a QA root says what its app writes there" do
+    manifest =
+      manifest!("""
+        - name: Mac
+          kind: frontend
+          platform: macos
+          path: macos
+          source: Makefile
+          app: {foreground: true}
+          ui: {target: {bundle_id: dev.app, qa_root: {env: APP_QA_FOLDER, element_report: "r/{pid}.json", request_logs: [moves.jsonl]}}}
+        - name: Reportless
+          kind: frontend
+          platform: macos
+          path: other
+          source: Makefile
+          app: {foreground: true}
+          ui: {target: {bundle_id: dev.other, qa_root: {env: APP_QA_FOLDER}}}
+      """)
+
+    section = QaProducts.prompt_section(manifest)
+    assert section =~ "  - QA root: the app writes its element report (`ui_look` `app_report`) and its request logs (`ui_requests`).\n"
+    assert length(String.split(section, "QA root:")) == 2, "a QA root with nothing in it names nothing"
   end
 
   test "a product with no adapter, a catalog of its own and a product with no app environment" do
