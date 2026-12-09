@@ -419,6 +419,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	sent := a.machine.lastCommand
 	hostVM.LastCommand = sent
 	a.machine.mu.Unlock()
+	a.putBuild(&report)
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
 		a.Log.Printf("report: %v", err)
@@ -427,6 +428,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	a.commitUpdate()
 	a.keepSettings(answer.VMSettings)
 	a.machine.mu.Lock()
 	if a.machine.lastCommand == sent {
@@ -483,7 +485,8 @@ func (a *Agent) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.Host
 
 // HandleVM takes one command of the machine's stream: vm.restart, vm.recreate or vm.reconfigure
 // (with the settings to give the VM), carried out beside the passes, one change at a time, with
-// Symphony's reason on the status page. The command is acked when taken; how it ended goes to
+// Symphony's reason on the status page; or agent.update (Update), declined while a change of the
+// VM is going. The command is acked when taken; how it ended goes to
 // Symphony with the next report. Any other command is refused: a machine takes no run.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	var body struct {
@@ -491,6 +494,9 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		channel.Settings
 	}
 	_ = json.Unmarshal(command.Data, &body)
+	if command.Type == commandAgentUpdate {
+		return a.Update(ctx, command, a.holdMachineForUpdate, a.machine.changing.Unlock)
+	}
 	switch command.Type {
 	case "vm.restart", "vm.recreate", "vm.reconfigure":
 	default:

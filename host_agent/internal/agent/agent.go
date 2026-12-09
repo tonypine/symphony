@@ -2,7 +2,7 @@
 // interval fetch the manifest, converge the machine on it and report, with the host's capacity for
 // runs; beside that loop, report the host whenever the pass has not for an interval (Heartbeat),
 // and hold the host's command stream open and carry out each command on the host's sandboxes
-// (Runs).
+// (Runs), or, for agent.update, on the agent's own program (Update).
 package agent
 
 import (
@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
@@ -26,6 +27,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
@@ -68,6 +70,15 @@ type Agent struct {
 	// StartedAt is when the agent started, sent with every report: Symphony ends a host's recovery
 	// on a report from an agent started after it.
 	StartedAt time.Time
+	// Executable is the agent's own program and Digest its SHA-256, read at start (an update swaps
+	// the file later): Digest goes with every report, and agent.update swaps Executable (Update).
+	// OnTrial says this start runs a new build that has not reported yet (selfupdate.Settle): its
+	// first report Symphony takes ends the trial. Exit ends the process for the supervisor to start
+	// the new build (os.Exit when nil).
+	Executable string
+	Digest     string
+	OnTrial    bool
+	Exit       func(code int)
 
 	client *channel.Client
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
@@ -82,6 +93,10 @@ type Agent struct {
 	reportNow chan struct{}
 	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
 	claudeCode *ClaudeCodeKeeper
+	// updateInstalled: an agent.update put the new build in place; the agent exits once Symphony has
+	// the ack. commitOnce ends a new build's trial once.
+	updateInstalled atomic.Bool
+	commitOnce      sync.Once
 }
 
 // heartbeat is what the host last said of its environments and when it last reported, so a pass
@@ -111,7 +126,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	stream.Add(1)
 	go func() {
 		defer stream.Done()
-		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.runs.Handle(ctx, command) })
+		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.handleHostCommand(ctx, command) })
 	}()
 	defer stream.Wait()
 	var beating sync.WaitGroup
@@ -176,6 +191,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
+	a.commandStream.Answered = a.restartAfterUpdate
 	downloadClaudeCode := a.DownloadClaudeCode
 	if downloadClaudeCode == nil {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
@@ -388,11 +404,13 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
+	a.putBuild(&report)
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
 		a.Log.Printf("report: %v", err)
 		return
 	}
+	a.commitUpdate()
 	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)
 	}
@@ -416,6 +434,14 @@ func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
 		capacity.RunImages = images
 	}
 	capacity.ClaudeCode = a.claudeCode.Status()
+}
+
+// putBuild adds to report the agent's build: its program's SHA-256 and its architecture, when the
+// agent read its program at start.
+func (a *Agent) putBuild(report *manifest.Report) {
+	if a.Digest != "" {
+		report.AgentDigest, report.AgentArch = a.Digest, selfupdate.Arch()
+	}
 }
 
 func readText(path string) (string, error) {

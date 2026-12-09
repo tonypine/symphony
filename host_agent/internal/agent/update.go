@@ -1,0 +1,111 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+)
+
+// commandAgentUpdate is Symphony asking the agent to run another build: the one it serves for the
+// agent's architecture, whose SHA-256 the command carries.
+const commandAgentUpdate = "agent.update"
+
+// updateCommand is what agent.update carries beside its type.
+type updateCommand struct {
+	Arch   string `json:"arch"`
+	SHA256 string `json:"sha256"`
+}
+
+// Update carries out agent.update: it holds the agent's work (hold: no run going, none started
+// from then on; declined when the agent is busy), downloads the build from Symphony, checks its
+// SHA-256 and swaps the agent's program for it (selfupdate.Install). Once Symphony has the ack, the
+// agent exits for its supervisor to start the new build (restartAfterUpdate). A command for another
+// architecture, a download that fails or does not match, is declined, and the hold released; one
+// for the build the agent runs is accepted and changes nothing.
+func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(context.Context) error, release func()) error {
+	var fields updateCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.Arch == "" || fields.SHA256 == "" {
+		return commands.Decline("agent.update carries no architecture or no SHA-256")
+	}
+	if fields.Arch != selfupdate.Arch() {
+		return commands.Decline(fmt.Sprintf("this agent runs on %s, not %s", selfupdate.Arch(), fields.Arch))
+	}
+	if fields.SHA256 == a.Digest || a.updateInstalled.Load() {
+		return nil
+	}
+	if a.Executable == "" {
+		return commands.Decline("the agent does not know its own program's path")
+	}
+	if err := hold(ctx); err != nil {
+		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
+		return err
+	}
+	fetch := func(ctx context.Context, out io.Writer) error { return a.client.AgentBinary(ctx, fields.Arch, out) }
+	if err := selfupdate.Install(ctx, a.Executable, fields.SHA256, fetch); err != nil {
+		release()
+		if ctx.Err() != nil {
+			// The agent's own stop cut it short: refused, it comes again at the next start.
+			return err
+		}
+		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
+		return commands.Decline(err.Error())
+	}
+	a.updateInstalled.Store(true)
+	a.Log.Printf("agent.update from=%s to=%s outcome=installed: the agent exits once Symphony has the ack", a.Digest, fields.SHA256)
+	if a.Board != nil {
+		a.Board.Record("Installed the agent's new build", "It starts once this agent exits.")
+	}
+	return nil
+}
+
+// restartAfterUpdate is the command stream's Answered: once Symphony has the ack of an update the
+// agent installed, the agent exits for its supervisor to start the new build.
+func (a *Agent) restartAfterUpdate(command commands.Command, outcome error) {
+	if command.Type != commandAgentUpdate || outcome != nil || !a.updateInstalled.Load() {
+		return
+	}
+	a.Log.Printf("agent.update: exiting for the new build")
+	exit := a.Exit
+	if exit == nil {
+		exit = os.Exit
+	}
+	exit(selfupdate.ExitCode)
+}
+
+// commitUpdate ends the trial of a new build once Symphony took one of its reports: the old
+// program is not needed to roll back to any more (selfupdate.Commit).
+func (a *Agent) commitUpdate() {
+	if !a.OnTrial {
+		return
+	}
+	a.commitOnce.Do(func() {
+		if err := selfupdate.Commit(a.Executable); err != nil {
+			a.Log.Printf("agent.update: ending the new build's trial: %v", err)
+			return
+		}
+		a.Log.Printf("agent.update outcome=committed build=%s", a.Digest)
+	})
+}
+
+// handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
+// (Runs.HoldForUpdate), or a run's command (Runs.Handle).
+func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
+	if command.Type == commandAgentUpdate {
+		return a.Update(ctx, command, a.runs.HoldForUpdate, a.runs.ReleaseUpdateHold)
+	}
+	return a.runs.Handle(ctx, command)
+}
+
+// holdMachineForUpdate takes the host VM's change lock for the update, declined while a change of
+// the VM (a restart, a recreate, its settings) is going; it stays held until the agent exits.
+func (a *Agent) holdMachineForUpdate(context.Context) error {
+	if !a.machine.changing.TryLock() {
+		return commands.Decline("a change of the host VM is going")
+	}
+	return nil
+}

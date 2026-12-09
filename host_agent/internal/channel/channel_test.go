@@ -280,3 +280,17 @@ func TestRunnerReportsItsOwnCancelAsItIs(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAgentBinaryStreamsTheAgentForTheArchitecture(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent/binary/windows-amd64" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte("MZ-agent"))
+	})
+	var into strings.Builder
+	if err := client.AgentBinary(context.Background(), "windows-amd64", &into); err != nil || into.String() != "MZ-agent" {
+		t.Fatalf("agent = %q, %v", into.String(), err)
+	}
+}

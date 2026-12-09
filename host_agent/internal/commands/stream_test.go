@@ -300,3 +300,31 @@ func TestARefusedCredentialOrAnUnreachableSymphonyIsRetriedWithBackoff(t *testin
 		t.Fatalf("backoff %s..%s", unreachable.MinBackoff, unreachable.MaxBackoff)
 	}
 }
+
+func TestAnsweredIsToldOfEachCommandOnceSymphonyHasTheAnswer(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(8, "agent.update"), event(9, "run.steer"))
+		return true
+	}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	stream := New(server.URL+"/agent/", "agc_1.secret", log.New(io.Discard, "", 0))
+	var mu sync.Mutex
+	var answered []string
+	stream.Answered = func(command Command, outcome error) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, acks := fake.seen()
+		answered = append(answered, fmt.Sprintf("%d %v after %d answers", command.ID, outcome != nil, len(acks)))
+	}
+	handler := &recorder{decline: map[string]string{"run.steer": "no runner"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- stream.Run(ctx, handler.handle) }()
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(answered) == 2 })
+	cancel()
+	<-done
+	if fmt.Sprint(answered) != "[8 false after 1 answers 9 true after 2 answers]" {
+		t.Fatalf("answered %v", answered)
+	}
+}
