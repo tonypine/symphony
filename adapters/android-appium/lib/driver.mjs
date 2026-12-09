@@ -14,8 +14,8 @@
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
 // XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
-// view is replaced (start, open, relaunch, a device change); a handle of an earlier generation is
-// stale, and an element UiAutomator2 no longer finds answers as it reports it.
+// view is replaced (start, open, relaunch, a device or appearance change); a handle of an earlier
+// generation is stale, and so is one whose element UiAutomator2 no longer finds.
 //
 // `stop` and `status` go by the app's process on the emulator, through adb, never through
 // UiAutomator2, so they answer while a call waits on an app that does not respond.
@@ -136,6 +136,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
   // What a source says of the app's windows: each node's key, which names its window by bounds.
   const layoutOf = (root) => flatten(root).map((node) => node.key).join("\n");
+  // Where each node of a source is.
+  const placesOf = (root) => flatten(root).map((node) => `${node.key}@${node.attributes.bounds ?? ""}`).join("\n");
 
   // Waits, after a view change, until two sources a moment apart show the app's windows alike.
   // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
@@ -152,6 +154,37 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       if (layout !== null && layout === before) return;
       before = layout;
     }
+  }
+
+  // A source once two read a moment apart agree, within SETTLED_WITHIN_MS: a swipe's fling may
+  // still be moving the content when its gesture answers.
+  async function stillSource() {
+    const deadline = Date.now() + SETTLED_WITHIN_MS;
+    let root = await source();
+    for (;;) {
+      const next = await source();
+      if (placesOf(next) === placesOf(root) || Date.now() >= deadline) return next;
+      root = next;
+    }
+  }
+
+  // How far the content moved between two sources: the shift most of the texts shown once in both
+  // made, or none (0, 0) when none moved; null when no text shows in both.
+  function movedBetween(before, after) {
+    const once = (root) => {
+      const shown = flatten(root).map(describe).filter((element) => element.text && element.states.includes("visible"));
+      return new Map(shown.filter((each) => shown.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
+    };
+    const earlier = once(before);
+    const shifts = [...once(after)].filter(([text]) => earlier.has(text)).map(([text, frame]) => ({ x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y }));
+    if (shifts.length === 0) return null;
+    const moving = shifts.filter((shift) => shift.x !== 0 || shift.y !== 0);
+    if (moving.length === 0) return { x: 0, y: 0 };
+    const counts = new Map();
+    for (const shift of moving) counts.set(`${shift.x},${shift.y}`, (counts.get(`${shift.x},${shift.y}`) ?? 0) + 1);
+    const [most] = [...counts].sort((first, second) => second[1] - first[1])[0];
+    const [shiftX, shiftY] = most.split(",").map(Number);
+    return { x: shiftX, y: shiftY };
   }
 
   function parseHandle(handle) {
@@ -171,8 +204,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const entry = handles[parseHandle(handle)];
     if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
     if (!entry.elementId) {
-      const id = idOfFound(await bounded((await running()).findElement("xpath", entry.query)));
-      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      const found = await bounded((await running()).findElement("xpath", entry.query)).catch((error) => {
+        if (error.code === "not_found") return null;
+        throw error;
+      });
+      const id = idOfFound(found);
+      if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
       entry.elementId = id;
     }
     return entry.elementId;
@@ -247,7 +284,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const place = await placeAmong(xpathOfElementsAlike(attributes, target.app_package), elementId, rect);
       node = place === -1 ? null : (nodesAlike(root, attributes)[place] ?? null);
     }
-    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -533,19 +570,22 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return {};
     },
 
+    // A swipe of the area by the distance asked, answering how far the content moved: by the texts
+    // the app showed once before and once after, as the view stands once two sources agree.
     async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
       if (reveal) {
         await revealElement(reveal);
-      } else {
-        const where = await located(scrollTarget);
-        const frame = where.elementId ? await rectOf(where.elementId) : null;
-        const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
-        const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
-        if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
-        if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
+        return {};
       }
-      await pause(SETTLE_MS / 3);
-      return {};
+      const where = await located(scrollTarget);
+      const frame = where.elementId ? await rectOf(where.elementId) : null;
+      const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
+      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
+      const before = await source();
+      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
+      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
+      const moved = movedBetween(before, await stillSource());
+      return moved ? { moved } : {};
     },
 
     // A touch drag from one point to another in `steps` moves, injected through Android's input
@@ -581,16 +621,24 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return { items };
     },
 
-    // Rotation, font scale and dark mode are the emulator's own, and every session starts them
-    // over (resetDevice), so a change never reaches the next session.
-    async device({ rotation, font_scale: fontScale, appearance }) {
+    // Rotation and font scale are the emulator's own, and every session starts them over
+    // (resetDevice), so a change never reaches the next session.
+    async device({ rotation, font_scale: fontScale }) {
       await running();
       if (rotation) await bounded(browser.setOrientation(ROTATIONS[rotation]));
       if (fontScale !== undefined) await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", String(fontScale)]);
-      if (appearance) await host.deviceShell(emulator, ["cmd", "uimode", "night", appearance === "dark" ? "yes" : "no"]);
       newView();
       await settled();
       return {};
+    },
+
+    // Light or dark is the emulator's night mode, which every session starts light (resetDevice).
+    async appearance({ mode }) {
+      await running();
+      await host.deviceShell(emulator, ["cmd", "uimode", "night", mode === "dark" ? "yes" : "no"]);
+      newView();
+      await settled();
+      return { mode };
     },
 
     // The build's APKs replace the app (its data with it), and a running app is started again.

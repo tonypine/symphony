@@ -283,7 +283,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       # Gone is no visible match (ui_wait_for absent): a row in the tree, scrolled out of the list's
       # view, is found and not visible.
       refute :visible in find!(session, %{"name" => "Item 30"}).states, "Item 30, below the list's view, was found visible"
-      call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
+      assert_find_and_look_agree(session, items, "Item 1")
+      assert_find_and_look_agree(session, items, "Item 30")
+      scrolled = call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
+      assert get_in(scrolled, ["moved", "y"]) > 0, "a scroll of the list down answered no distance moved: #{inspect(scrolled)}"
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})
       settle!(fn -> :visible in read!(session, last).states end, "Item 30 was not shown after scrolling to it")
@@ -341,9 +344,15 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp exercise_supported(_session, _context, tool) when tool in @flow_tools, do: :ok
   defp exercise_supported(session, context, tool) when tool in @driven_in_group, do: tool_works(session, context, tool)
 
+  # A menu item, once its menu closed, is gone from the same view: stale, as a handle of an earlier
+  # view is, on every platform.
   defp exercise_supported(session, context, "ui_context_menu") do
-    conform(session, context, "ui_context_menu")
+    result = ok!("ui_context_menu", exercise(session, context, "ui_context_menu"))
+    check("ui_context_menu", Capabilities.status(context.capabilities, "ui_context_menu"), result, context)
     close_menu(session)
+    [item | _others] = result["items"]
+    gone = Session.call(session, "read", %{"handle" => item["handle"]}, @call_timeout_ms)
+    assert match?({:error, %{code: :stale}}, gone), "a menu item read after its menu closed was not stale: #{inspect(gone)}"
   end
 
   defp exercise_supported(session, context, "ui_scroll.edge") do
@@ -584,6 +593,17 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp click_test_id!(session, test_id), do: call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => test_id}).handle}})
 
+  # A find and a look of the same view tell the same of an element's visibility.
+  defp assert_find_and_look_agree(session, list, name) do
+    found = :visible in find!(session, %{"name" => name}).states
+    tree = call!(session, "look", %{"within" => list.handle})["tree"]
+    looked = tree |> tree_nodes() |> Enum.find(&(&1["name"] == name || &1["text"] == name))
+    assert looked, "a look of the list showed no #{name}"
+    assert found == "visible" in looked["states"], "find and look disagree on whether #{name} is visible"
+  end
+
+  defp tree_nodes(node), do: [node | Enum.flat_map(Map.get(node, "children", []), &tree_nodes/1)]
+
   @doc "A handle from before a view change is `stale`, never quietly found again."
   def stale_handle(context) do
     with_app(context, fn session ->
@@ -650,7 +670,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp request(session, _context, "ui_context_menu"), do: {"context_menu", %{"target" => save_target(session)}}
   defp request(_session, _context, "ui_resize"), do: {"resize", %{"width" => 800, "height" => 600}}
   defp request(_session, _context, "ui_appearance"), do: {"appearance", %{"mode" => "dark"}}
-  defp request(_session, _context, "ui_device"), do: {"device", %{"appearance" => "dark"}}
+  defp request(_session, _context, "ui_device"), do: {"device", %{"rotation" => "portrait"}}
   defp request(_session, context, "ui_install"), do: {"install", %{"build" => Map.get(context.fixture, "build", "main")}}
   defp request(_session, _context, "ui_look.crop"), do: {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
   defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"app_report" => true}}

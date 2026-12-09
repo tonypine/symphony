@@ -43,7 +43,7 @@
     { "old": "qa_android_type", "new": "ui_type", "retires_with": "android-appium" },
     { "old": "qa_android_key", "new": "ui_key", "retires_with": "android-appium", "note": "back is BrowserBack (or ui_open with back), ime_action NumpadEnter, enter Enter, tab Tab, del Backspace, escape Escape, dpad_* the arrow keys." },
     { "old": "qa_android_rotate", "new": "ui_device", "with": "rotation", "retires_with": "android-appium" },
-    { "old": "qa_android_dark_mode", "new": "ui_device", "with": "appearance", "retires_with": "android-appium" },
+    { "old": "qa_android_dark_mode", "new": "ui_appearance", "retires_with": "android-appium" },
     { "old": "qa_android_font_scale", "new": "ui_device", "with": "font_scale", "retires_with": "android-appium" },
     { "old": "qa_android_put_file", "new": "ui_put_file", "retires_with": "android-appium" },
 

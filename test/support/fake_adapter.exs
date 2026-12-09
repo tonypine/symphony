@@ -214,7 +214,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
       match: Keyword.get(opts, :match, :exact),
       running: false,
-      generation: 1,
+      generation: 0,
       attribute: "data-testid",
       files: 0,
       updater: nil
@@ -374,6 +374,13 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("scroll", %{"lines" => lines} = params, state) do
     with {:ok, _key} <- target_key(params["target"], state) do
       {{:result, %{"moved" => %{"x" => 0, "y" => lines * 16}}}, state}
+    end
+    |> reply(state)
+  end
+
+  defp answer("scroll", %{"target" => target} = params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
+    with {:ok, _key} <- target_key(target, state) do
+      {{:result, %{"moved" => %{"x" => Map.get(params, "x", 0), "y" => Map.get(params, "y", 0)}}}, state}
     end
     |> reply(state)
   end
@@ -571,7 +578,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
           # A broken adapter acts on whatever the old handle once named.
           generation != Integer.to_string(state.generation) -> {:ok, key}
           Enum.any?(flatten(elements(state)), &(&1["handle"] == handle(state, key))) -> {:ok, key}
-          true -> {:error, :not_found, "no element #{key} in this view"}
+          true -> {:error, :stale, "#{key} is no longer in the view"}
         end
 
       _other ->

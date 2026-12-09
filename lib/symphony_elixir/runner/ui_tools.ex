@@ -1426,10 +1426,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_device"),
     do:
-      spec("ui_device", "Rotation, font scale and appearance on a mobile device.", %{
+      spec("ui_device", "Rotation and font scale on a mobile device; light or dark is ui_appearance.", %{
         "rotation" => %{"type" => "string", "enum" => ["portrait", "landscape"]},
-        "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3},
-        "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+        "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3}
       })
 
   defp tool_spec("ui_sample"),

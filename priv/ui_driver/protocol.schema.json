@@ -26,7 +26,7 @@
     "context_menu": { "tool": "ui_context_menu", "group": "pointer", "description": "Open a target's context menu and list its items." },
     "resize": { "tool": "ui_resize", "group": "window", "description": "The window's or viewport's size." },
     "appearance": { "tool": "ui_appearance", "group": "window", "description": "Light or dark, on a desktop or a browser." },
-    "device": { "tool": "ui_device", "group": "device", "description": "Rotation, font scale and appearance on a mobile device." },
+    "device": { "tool": "ui_device", "group": "device", "description": "Rotation and font scale on a mobile device; light or dark is appearance." },
     "catalog_list": { "tool": "ui_catalog_list", "group": "catalog", "description": "The catalog's components and their states." },
     "catalog_draw": { "tool": "ui_catalog_draw", "group": "catalog", "description": "Draw one catalog entry at a width and appearance, with no window, into pictures." },
     "requests": { "tool": "ui_requests", "group": "observe", "description": "The app's network requests to its API that no earlier call returned, narrowed by method and path." },
@@ -54,7 +54,7 @@
     "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
   },
   "errors": {
-    "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
+    "stale": { "number": -32001, "description": "The handle belongs to an earlier view, or its element is no longer in the view (a closed menu's item, a removed row): find it again. Never retried silently." },
     "not_found": { "number": -32002, "description": "Nothing matches the locator, or the location does not exist." },
     "timeout": { "number": -32003, "description": "The app did not answer within the adapter's bound." },
     "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
@@ -455,8 +455,7 @@
       "additionalProperties": false,
       "properties": {
         "rotation": { "enum": ["portrait", "landscape"] },
-        "font_scale": { "type": "number", "minimum": 0.5, "maximum": 3 },
-        "appearance": { "enum": ["light", "dark"] }
+        "font_scale": { "type": "number", "minimum": 0.5, "maximum": 3 }
       }
     },
     "device_result": { "$ref": "#/definitions/acknowledgement" },

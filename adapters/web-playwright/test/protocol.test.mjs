@@ -28,7 +28,7 @@ test("a Playwright error's text reaches the result only as the detail", () => {
   const text = "locator.click: Element is not attached to the DOM\nCall log:\n  - waiting for locator('#save')";
   const error = errorObject(playwrightError("Error", text));
 
-  assert.deepEqual(error, { code: -32603, message: "adapter_fault", data: { detail: text } });
+  assert.deepEqual(error, { code: -32001, message: "stale", data: { detail: text } }, "an element that left the page is stale, as on every platform");
 });
 
 test("Playwright's errors map onto the protocol's codes", () => {

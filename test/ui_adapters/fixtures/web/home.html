@@ -58,10 +58,9 @@
     <!-- The tabs group: a link that opens the other view in a new tab. -->
     <a href="/other" target="_blank" data-cy="other-tab" id="other-tab">Other in a new tab</a>
 
-    <!-- The pointer group: Save's context menu is one the page draws itself. -->
-    <ul id="menu" role="menu" hidden>
-      <li role="menuitem" data-cy="copy">Copy</li>
-    </ul>
+    <!-- The pointer group: Save's context menu is one the page draws itself; its item is made as it
+         opens and removed as it closes (a click, or Escape), as an app's menu item is. -->
+    <ul id="menu" role="menu" hidden></ul>
 
     <script>
       const items = document.getElementById("items");
@@ -107,9 +106,19 @@
         event.preventDefault();
         menu.style.left = `${event.pageX}px`;
         menu.style.top = `${event.pageY}px`;
+        const copy = document.createElement("li");
+        copy.setAttribute("role", "menuitem");
+        copy.dataset.cy = "copy";
+        copy.textContent = "Copy";
+        menu.replaceChildren(copy);
         menu.hidden = false;
       });
-      document.addEventListener("click", () => (menu.hidden = true));
+      const closeMenu = () => {
+        menu.hidden = true;
+        menu.replaceChildren();
+      };
+      document.addEventListener("click", closeMenu);
+      document.addEventListener("keydown", (event) => event.key === "Escape" && closeMenu());
 
       const attached = document.getElementById("attached");
       const showAttached = (files) => {

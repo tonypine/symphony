@@ -274,7 +274,7 @@ test("a find describes the first FIND_LIMIT elements it matched and says more ma
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
-test("an element UiAutomator2 no longer finds is stale, as it reports it; a look's handle is found by its XPath", async () => {
+test("an element UiAutomator2 no longer finds is stale, as it reports it, and so is a look's handle its XPath no longer finds", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
@@ -283,7 +283,7 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it; a look
   assert.equal(status.test_id, "status");
   world.source = world.source.replace(/<android\.widget\.Button [^>]*\/>/, "").replace(":id/status", ":id/state");
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
-  await assert.rejects(driver.read({ handle: status.handle }), (error) => error.code === "not_found");
+  await assert.rejects(driver.read({ handle: status.handle }), (error) => error.code === "stale");
 });
 
 test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
@@ -537,14 +537,37 @@ test("while a menu is open over the app, the app's elements are found, and earli
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }], "the element's id stays its own");
 });
 
-test("device rotates, scales the font and turns dark mode on the emulator, and replaces the view", async () => {
+test("device rotates and scales the font on the emulator, and replaces the view", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  assert.deepEqual(await driver.device({ rotation: "landscape", font_scale: 1.3, appearance: "dark" }), {});
+  assert.deepEqual(await driver.device({ rotation: "landscape", font_scale: 1.3 }), {});
   assert.deepEqual(world.called.at(-1), ["setOrientation", "LANDSCAPE"]);
-  assert.deepEqual(world.shell.slice(-2), ["settings put system font_scale 1.3", "cmd uimode night yes"]);
+  assert.deepEqual(world.shell.slice(-1), ["settings put system font_scale 1.3"]);
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+});
+
+test("appearance turns the emulator's night mode on or off, as ui_appearance does on every platform, and replaces the view", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+  assert.deepEqual(world.shell.at(-1), "cmd uimode night yes");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.deepEqual(world.shell.at(-1), "cmd uimode night no");
+  await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+});
+
+test("a scroll answers how far the content moved: the shift of the texts shown before and after", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [items] = (await driver.find({ test_id: "items" })).elements;
+  world.answers["mobile: scrollGesture"] = () => {
+    world.source = world.source.replace('bounds="[42,400][1038,526]"', 'bounds="[42,300][1038,426]"');
+    return true;
+  };
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 100 } });
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
 });
 
 test("relaunch stops the app and starts its activity again", async () => {

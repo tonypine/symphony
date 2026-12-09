@@ -17,7 +17,7 @@
     "ui_hover": { "status": "unsupported", "reason": "a touch screen has no pointer to hover with" },
     "ui_context_menu": { "status": "supported" },
     "ui_resize": { "status": "unsupported", "reason": "the emulator's screen has one size; rotation is ui_device" },
-    "ui_appearance": { "status": "unsupported", "reason": "a device's appearance is ui_device's appearance" },
+    "ui_appearance": { "status": "supported" },
     "ui_device": { "status": "supported" },
     "ui_catalog_draw": { "status": "unsupported", "reason": "this adapter does not open component catalogs yet" },
     "ui_catalog_list": { "status": "unsupported", "reason": "this adapter does not open component catalogs yet" },
