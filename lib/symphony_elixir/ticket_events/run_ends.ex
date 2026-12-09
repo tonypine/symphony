@@ -180,11 +180,11 @@ defmodule SymphonyElixir.TicketEvents.RunEnds do
   end
 
   @doc """
-  The ids of the runs on hosts that live (`RunStore.list_run_specs/0`, or `read`): runs with no end
+  The ids of the runs on hosts that live, as `read` lists their specs (`RunStore.list_run_specs/0`): runs with no end
   yet, which neither the boot nor the feed may close.
   """
   @spec live_run_ids((-> [map()] | {:error, term()})) :: {:ok, MapSet.t(String.t())} | {:error, term()}
-  def live_run_ids(read \\ &RunStore.list_run_specs/0) do
+  def live_run_ids(read) do
     case read.() do
       specs when is_list(specs) -> {:ok, MapSet.new(for %{run_id: run_id} when is_binary(run_id) <- specs, do: run_id)}
       {:error, reason} -> {:error, reason}
