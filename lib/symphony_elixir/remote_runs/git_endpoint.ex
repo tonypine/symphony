@@ -382,7 +382,11 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     end
   end
 
-  defp describe_refusal({:protected_paths_changed, files}), do: "it changes protected paths (#{Enum.join(files, ", ")})"
+  defp describe_refusal({:protected_paths_changed, files}),
+    do:
+      "it changes protected paths (#{Enum.join(files, ", ")}). Drop those changes, or ask the Director with " <>
+        "linear_request_human_action, an option whose `unlocks` names them; the Director's pick lets the push through"
+
   defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
 
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
