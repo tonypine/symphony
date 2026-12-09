@@ -624,6 +624,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [host_id: :string, image: :string, runner_tree: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A step of a remote run's setup, as it began and as it ended (`SymphonyElixir.RemoteRuns.SetupSteps`):
+    # the host's agent's (pull the run image, create the sandbox…) and the runner's (clone the repository…).
+    "run.setup_step" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, step: {:string, 100}, state: {:enum, ~w(running done cached failed)}, started_at: :string],
+      optional: [ended_at: :string, error: {:string, 2_000}, host_id: :string] ++ @signal,
+      idempotency: {:fields, [:run_id, :step, :started_at, :state]}
+    },
     # A runtime the run's agent added with `runtime_add` (`SymphonyElixir.Runner.Runtimes`), as `tool@version`.
     "runtime.added" => %{
       writers: [:machine],

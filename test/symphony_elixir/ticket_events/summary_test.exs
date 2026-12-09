@@ -91,6 +91,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"run.dispatched", %{run_id: "run-4", host_id: "hst_1", kind: "implementation"}, [], %{title: "Run sent to a host", detail: "implementation"}},
     {"run.removed", %{run_id: "run-4", host_id: "hst_1"}, [], %{title: "Sandbox removed from its host", detail: nil}},
     {"run.prepared", %{run_id: "run-4", image: "ghcr.io/symphony/sandbox:abc"}, [], %{title: "Run prepared", detail: "ghcr.io/symphony/sandbox:abc"}},
+    {"run.setup_step", %{run_id: "run-4", step: "Pull the run image", state: "failed", started_at: "t1", error: "no space"}, [], %{title: "Pull the run image", detail: "failed · no space"}},
     {"runtime.added", %{run_id: "run-4", runtime: "python@3.12"}, [], %{title: "Runtime added", detail: "python@3.12"}},
     {"agent.event", %{run_id: "run-4", kind: "message", text: "Reading the failing test."}, [], %{title: "Agent event", detail: "message · Reading the failing test."}},
     {"run.finished", %{run_id: "run-4", outcome: "failed", error: "The build step failed."}, [], %{title: "Run finished: failed", detail: "The build step failed."}},
@@ -171,6 +172,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   defp event(type, payload, artifacts \\ []), do: %Event{type: type, payload: payload, artifacts: artifacts}
   defp render(type, payload, artifacts \\ []), do: Summary.render(event(type, payload, artifacts))
+
+  test "a setup step with no name still reads as one" do
+    assert %{title: "Setup step", detail: "done"} = render("run.setup_step", %{run_id: "run-4", state: "done", started_at: "t1"})
+  end
 
   test "a fixture per catalog type renders the documented wording" do
     assert @fixtures |> Enum.map(&elem(&1, 0)) |> Enum.sort() == Types.catalog() |> Map.keys() |> Enum.sort()
@@ -752,6 +757,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
       {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},
       {"run.prepared", %{run_id: "run_4", image: "ghcr.io/symphony/sandbox:abc"}},
+      {"run.setup_step", %{run_id: "run_4", step: "Pull the run image", state: "running", started_at: "2026-12-09T10:00:00Z"}},
       {"runtime.added", %{run_id: "run_4", runtime: "python@3.12"}},
       {"agent.event", %{run_id: "run_4", kind: "message", text: "Reading the failing test."}},
       {"run.finished", %{run_id: "run_4", outcome: "failed", error: "The build step failed."}},
