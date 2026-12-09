@@ -13,7 +13,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
-                 ui_device ui_sample ui_keep_file ui_put_file ui_upload ui_dialog ui_select ui_tabs)
+                 ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
@@ -955,16 +955,14 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
 
-  test "ui_put_file and ui_upload send a workspace file's bytes and type; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
+  test "ui_upload sends a workspace file's bytes and type, to a target or else to Downloads; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
        context do
     {fake, state} = started(context)
     File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
     File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
 
-    {%{"path" => "Download/rows.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv"})
-    {%{"path" => "Download/renamed.csv", "size" => 4}, true, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "renamed.csv"})
-    assert {"put_file", %{"name" => "rows.csv", "content_base64" => Base.encode64("a,b\n")}} in FakeAdapter.calls(fake)
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_put_file", %{"from" => "qa-evidence/import/rows.csv", "name" => "../rows.csv"})
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => ["qa-evidence/import/rows.csv"]})
+    assert {"upload", %{"to" => "downloads", "files" => [%{"name" => "rows.csv", "content_base64" => "YSxiCg=="}]}} = FakeAdapter.calls(fake) |> List.last()
 
     {%{"elements" => [attach]}, true, state} = call!(state, "ui_find", %{"test_id" => "attach"})
     upload = fn state, from -> call!(state, "ui_upload", %{"target" => %{"handle" => attach["handle"]}, "from" => from}) end
@@ -986,9 +984,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = upload.(state, ["missing.csv"])
-    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_put_file", %{"from" => "large.bin"})
+    File.write!(Path.join(context.workspace, "bad name.csv"), "a")
+    {%{"error" => %{"code" => "invalid_params", "detail" => named}}, false, state} = call!(state, "ui_upload", %{"from" => ["bad name.csv"]})
+    assert named =~ "is not a file name"
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_upload", %{"from" => ["large.bin"]})
     assert detail =~ "1048577 bytes"
-    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_put_file", %{"from" => "linked/secret.txt"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_upload", %{"from" => ["linked/secret.txt"]})
     refute Enum.any?(FakeAdapter.calls(fake), fn {_method, params} -> inspect(params) =~ Base.encode64("secret") end)
   end
 

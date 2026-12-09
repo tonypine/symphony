@@ -2,13 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/capabilities/1",
   "title": "UI adapter capabilities",
-  "description": "What one UI adapter can do: adapters/<adapter>/capabilities.json, also sent in hello's result. Every tool with a method, and every variant, is declared: supported, limited (with the limit) or unsupported (with the reason), so no gap is found by trying. A supported tool slower than the protocol expects declares its max_ms and why (limit), a gap too. A core tool must be supported. ui_wait_for, ui_measure, ui_put_state and ui_keep_file are built by Symphony and never declared. requires names the host capabilities the adapter needs (a tool with its version, or true): an OS permission grant is one, named <what>-grant, so placement checks it and its absence is an environment_fault naming it, never a hang.",
+  "description": "What one UI adapter can do: adapters/<adapter>/capabilities.json, also sent in hello's result. Every tool with a method, and every variant, is declared: supported, limited (with the limit) or unsupported (with the reason), so no gap is found by trying. A supported tool slower than the protocol expects declares its max_ms and why (limit), a gap too. A core tool must be supported. ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file are built by Symphony and never declared. requires names the host capabilities the adapter needs (a tool with its version, or true): an OS permission grant is one, named <what>-grant, so placement checks it and its absence is an environment_fault naming it, never a hang.",
   "type": "object",
   "required": ["adapter", "protocol", "tools", "requires"],
   "additionalProperties": false,
   "properties": {
     "adapter": { "type": "string", "pattern": "^[a-z]+-[a-z0-9]+$", "description": "<platform>-<tool>, the adapter's folder name." },
-    "protocol": { "enum": [2], "description": "The protocol version the adapter speaks: protocol.schema.json's oldest_protocol to protocol." },
+    "protocol": { "enum": [3], "description": "The protocol version the adapter speaks: protocol.schema.json's oldest_protocol to protocol." },
     "tools": {
       "type": "object",
       "additionalProperties": false,
@@ -17,7 +17,7 @@
         "ui_scroll", "ui_read", "ui_drag", "ui_hover", "ui_context_menu", "ui_resize", "ui_appearance", "ui_device",
         "ui_catalog_list", "ui_catalog_draw", "ui_requests", "ui_logs", "ui_relaunch", "ui_install", "ui_update_feed", "ui_menu_bar",
         "ui_sample", "ui_open.catalog", "ui_look.crop", "ui_look.app_report", "ui_scroll.edge", "ui_scroll.lines",
-        "ui_install.feed", "ui_relaunch.follow_update", "ui_put_file", "ui_upload", "ui_dialog", "ui_select", "ui_tabs",
+        "ui_install.feed", "ui_relaunch.follow_update", "ui_upload", "ui_upload.downloads", "ui_dialog", "ui_select", "ui_tabs",
         "ui_open.back", "ui_appearance.reduced_motion"
       ],
       "properties": {
@@ -54,8 +54,8 @@
         "ui_scroll.lines": { "$ref": "#/definitions/declaration" },
         "ui_install.feed": { "$ref": "#/definitions/declaration" },
         "ui_relaunch.follow_update": { "$ref": "#/definitions/declaration" },
-        "ui_put_file": { "$ref": "#/definitions/declaration" },
         "ui_upload": { "$ref": "#/definitions/declaration" },
+        "ui_upload.downloads": { "$ref": "#/definitions/declaration" },
         "ui_dialog": { "$ref": "#/definitions/declaration" },
         "ui_select": { "$ref": "#/definitions/declaration" },
         "ui_tabs": { "$ref": "#/definitions/declaration" },

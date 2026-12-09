@@ -1,6 +1,6 @@
 {
   "adapter": "android-appium",
-  "protocol": 2,
+  "protocol": 3,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -35,8 +35,8 @@
     "ui_install.feed": {"status": "unsupported", "reason": "an Android app updates through its store, which has no feed to serve"},
     "ui_relaunch.follow_update": {"status": "unsupported", "reason": "an Android app updates through its store; there is no update helper to follow"},
     "ui_look.app_report": { "status": "unsupported", "reason": "an Android app's own element report is not read yet" },
-    "ui_put_file": { "status": "supported" },
-    "ui_upload": { "status": "unsupported", "reason": "an Android app takes a file from the system picker: put it there with ui_put_file, then pick it in the app" },
+    "ui_upload": { "status": "limited", "limit": "only to downloads: an Android app takes a file from the system picker, which lists the device's Downloads; pick it there in the app" },
+    "ui_upload.downloads": { "status": "supported" },
     "ui_dialog": { "status": "unsupported", "reason": "an Android app's dialogs are in its window: find their buttons with ui_find and press them with ui_click" },
     "ui_select": { "status": "unsupported", "reason": "a spinner is opened and chosen with ui_click" },
     "ui_tabs": { "status": "unsupported", "reason": "an Android app has no browser tabs" },

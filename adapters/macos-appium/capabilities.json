@@ -1,6 +1,6 @@
 {
   "adapter": "macos-appium",
-  "protocol": 2,
+  "protocol": 3,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -35,8 +35,8 @@
     "ui_scroll.lines": { "status": "supported" },
     "ui_install.feed": {"status": "supported"},
     "ui_relaunch.follow_update": {"status": "supported"},
-    "ui_put_file": { "status": "unsupported", "reason": "a desktop app opens a file by its path: ui_write_workspace_file puts the file in the workspace" },
-    "ui_upload": { "status": "unsupported", "reason": "a desktop app has no file input; its open panel is driven with ui_click and ui_type" },
+    "ui_upload": { "status": "unsupported", "reason": "a desktop app has no file input; its open panel is driven with ui_click and ui_type, to a file ui_write_workspace_file wrote" },
+    "ui_upload.downloads": { "status": "unsupported", "reason": "a desktop app opens a file by its path: ui_write_workspace_file puts the file in the workspace" },
     "ui_dialog": { "status": "unsupported", "reason": "a desktop app's alerts are its own windows: find their buttons with ui_find and press them with ui_click" },
     "ui_select": { "status": "unsupported", "reason": "a pop-up button's menu is opened and chosen with ui_click" },
     "ui_tabs": { "status": "unsupported", "reason": "a desktop app has no browser tabs" },

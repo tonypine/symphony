@@ -732,26 +732,27 @@ test("a build that installs a package outside the product's app is refused and u
   assert.ok(!calls.includes("uninstall com.kept"));
 });
 
-test("put_file puts the file into the emulator's Downloads, and close removes it", async () => {
+test("upload to downloads puts the files into the emulator's Downloads, and close removes them", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
   const content = Buffer.from("name,amount\nTea,3\n").toString("base64");
 
-  assert.deepEqual(await driver.put_file({ name: "rows.csv", content_base64: content }), { path: "Download/rows.csv", size: 18 });
+  assert.deepEqual(await driver.upload({ to: "downloads", files: [{ name: "rows.csv", content_base64: content }] }), { uploaded: [{ name: "rows.csv", size: 18, path: "Download/rows.csv" }] });
   assert.deepEqual(world.downloads, [["rows.csv", "name,amount\nTea,3\n"]]);
 
   await driver.close();
   assert.deepEqual(world.removedDownloads, ["rows.csv"]);
 });
 
-test("put_file refuses a name outside Downloads' own and a file over 1 MB", async () => {
+test("upload refuses a target, a name outside Downloads' own and a file over 1 MB", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
 
-  await assert.rejects(driver.put_file({ name: "../rows.csv", content_base64: "" }), (error) => error.code === "invalid_params");
-  await assert.rejects(driver.put_file({ name: ".hidden", content_base64: "" }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.upload({ target: { handle: "1.0" }, files: [{ name: "rows.csv", content_base64: "" }] }), (error) => error.code === "invalid_params" && /system picker/.test(error.detail));
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: "../rows.csv", content_base64: "" }] }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: ".hidden", content_base64: "" }] }), (error) => error.code === "invalid_params");
   const large = Buffer.alloc(1024 * 1024 + 1).toString("base64");
-  await assert.rejects(driver.put_file({ name: "large.bin", content_base64: large }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
+  await assert.rejects(driver.upload({ to: "downloads", files: [{ name: "large.bin", content_base64: large }] }), (error) => error.code === "invalid_params" && /1048577 bytes/.test(error.detail));
   assert.deepEqual(world.downloads, []);
 });
 

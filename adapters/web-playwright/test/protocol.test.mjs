@@ -7,7 +7,7 @@ import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, gapReason, serv
 
 const capabilities = {
   adapter: "web-playwright",
-  protocol: 2,
+  protocol: 3,
   tools: {
     ui_look: { status: "supported" },
     ui_device: { status: "unsupported", reason: "no device on a desktop browser" },
@@ -52,7 +52,7 @@ test("a declared gap answers gap with its reason and never reaches the driver", 
 });
 
 test("hello answers the protocol, the adapter and its capabilities", async () => {
-  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 2 } }), { protocol: 2, ...identity });
+  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 3 } }), { protocol: 3, ...identity });
   await assert.rejects(answer({ identity, driver: {} }, { method: "fly", params: {} }), (error) => error.code === "invalid_params");
 });
 

@@ -356,7 +356,7 @@ export async function deviceShell(emulator, args, adbTool = adb) {
 }
 
 // The emulator's shared Downloads, where the system file picker lists files: the only folder
-// put_file writes. A reinstall wipes app data, not Downloads.
+// upload to downloads writes. A reinstall wipes app data, not Downloads.
 export const DOWNLOADS = "/sdcard/Download";
 
 // Puts a file into the emulator's Downloads: pushed from a private temporary folder, handed to the

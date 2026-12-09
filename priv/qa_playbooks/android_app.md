@@ -7,7 +7,7 @@ drive it with `ui_start_app`, `ui_look`, `ui_find`, `ui_click`, `ui_type`. `ui_s
 it; `ui_look` takes a picture with the screen's element tree; `ui_find` asks the app itself for
 elements by role, name, test id or text (the first 20, with `more` when others match); `ui_key`
 presses `back`, the keyboard action and the other keys; `ui_device` rotates and scales fonts;
-`ui_appearance` switches dark mode; `ui_put_file` puts a file you wrote into the emulator's `Download/` folder, where
+`ui_appearance` switches dark mode; `ui_upload` puts a file you wrote into the emulator's `Download/` folder, where
 the system file picker lists it under Downloads. Evidence is what those tools keep: name the paths
 they answer (each `ui_look` picture, a file kept with `ui_keep_file`) in a step's `evidence`,
 never a `qa-evidence/` path or a Linear URL. A tool that answers `environment_fault` names what the host lacks; one that answers `gap` is one the
@@ -26,7 +26,7 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
    criteria and the changed files) and use the controls it adds or changes. Find elements with
    `ui_find` or `ui_look` and act with `ui_click`, `ui_type` and `ui_key`. Use made-up values,
    never real credentials. To test an import, write a synthetic file (a CSV with made-up rows, or
-   a malformed one for the error path) in the worktree, put it in `Download/` with `ui_put_file`,
+   a malformed one for the error path) in the worktree, put it in `Download/` with `ui_upload`,
    then pick it in the app's file picker under Downloads.
 3. Let every screen settle before you judge it. Screens animate in, load data and lay out again,
    so a tree read right after a tap proves nothing: call `ui_wait_for` after each navigation or

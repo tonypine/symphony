@@ -47,7 +47,7 @@ const DRAG_STEPS = 10;
 const DRAG_MS = 300;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
-// A file put_file puts: its name (protocol.schema.json, file_name) and its most bytes.
+// A file upload puts into Downloads: its name (protocol.schema.json, file_name) and its most bytes.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -655,14 +655,23 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
     // A file into the emulator's shared Downloads, where the system file picker lists it, so a
     // step that imports a file picks it there. It stays across a reinstall, until the session closes.
-    async put_file({ name, content_base64: content }) {
+    // Files go into the device's shared Downloads, where the system file picker lists them; an
+    // Android app has no file input to give them to (a target).
+    async upload({ target: uploadTarget, to, files }) {
       session();
-      if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
-      const bytes = Buffer.from(content ?? "", "base64");
-      if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
-      downloads.add(name);
-      const size = await host.pushDownload(emulator, name, bytes);
-      return { path: `Download/${name}`, size };
+      if (uploadTarget || to !== "downloads") throw new AdapterError("invalid_params", "an Android app takes files from the system picker: upload them to downloads, then pick them in the app");
+      const checked = files.map(({ name, content_base64: content }) => {
+        if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+        const bytes = Buffer.from(content ?? "", "base64");
+        if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+        return { name, bytes };
+      });
+      const uploaded = [];
+      for (const { name, bytes } of checked) {
+        downloads.add(name);
+        uploaded.push({ name, size: await host.pushDownload(emulator, name, bytes), path: `Download/${name}` });
+      }
+      return { uploaded };
     },
 
     // The session's installs leave with it: the apps it installed that the emulator did not hold

@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `ui_wait_for`, `ui_measure` and `ui_write_workspace_file` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
   in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
-  picture or a report, by the path it answers. `ui_put_file` and `ui_upload` read the workspace files
+  picture or a report, by the path it answers. `ui_upload` reads the workspace files
   they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
   1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
   their bytes and MIME type, as the adapter may run on another host.
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
-                 ui_device ui_sample ui_keep_file ui_put_file ui_upload ui_dialog ui_select ui_tabs)
+                 ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @install_timeout_ms 180_000
   # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
   @catalog_draw_timeout_ms 125_000
-  # A file ui_put_file and ui_upload hand the app: its most bytes, how many files one upload gives,
+  # A file ui_upload hands the app: its most bytes, how many files one upload gives,
   # and the name it takes on the device (protocol.schema.json, file_name).
   @max_file_bytes 1_048_576
   @max_upload_files 10
@@ -412,24 +412,22 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
-  defp run("ui_put_file", arguments, state) do
-    with {:ok, file} <- workspace_file(state, arguments["from"], "from"),
-         {:ok, name} <- device_file_name(arguments["name"] || file.name) do
-      on_current(state, "ui_put_file", [], &request(&2, &1, "put_file", %{"name" => name, "content_base64" => file.content_base64}))
-    else
-      {:error, code, detail} -> {{:error, code, detail}, state}
-    end
-  end
+  # Files to a target (a file input, a drop zone), else into the device's Downloads.
+  defp run("ui_upload", %{"from" => [_ | _] = paths} = arguments, state) when length(paths) <= @max_upload_files do
+    destination = if is_map(arguments["target"]), do: %{"target" => arguments["target"]}, else: %{"to" => "downloads"}
 
-  defp run("ui_upload", %{"target" => target, "from" => [_ | _] = paths}, state) when length(paths) <= @max_upload_files do
     case Enum.reduce_while(paths, {:ok, []}, &add_upload_file(state, &1, &2)) do
-      {:ok, files} -> on_current(state, "ui_upload", [], &request(&2, &1, "upload", %{"target" => target, "files" => Enum.reverse(files)}))
-      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:ok, files} ->
+        params = Map.put(destination, "files", Enum.reverse(files))
+        on_current(state, "ui_upload", variants_of("upload", params), &act(&2, &1, "upload", params, false))
+
+      {:error, code, detail} ->
+        {{:error, code, detail}, state}
     end
   end
 
   defp run("ui_upload", _arguments, state),
-    do: {{:error, "invalid_params", "ui_upload takes a target and from: 1 to #{@max_upload_files} files in the workspace"}, state}
+    do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
 
   defp act(state, entry, method, arguments, look?) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
@@ -1454,28 +1452,16 @@ defmodule SymphonyElixir.Runner.UiTools do
         ["path"]
       )
 
-  defp tool_spec("ui_put_file"),
-    do:
-      spec(
-        "ui_put_file",
-        "Put a file you wrote in the workspace (a CSV to import, a malformed file) into the device's shared Downloads, where the system file picker lists it, so an import step can pick it there. A regular file of at most 1 MB; it stays until the pass ends, across a reinstall.",
-        %{
-          "from" => %{"type" => "string", "description" => "The file, relative to the workspace, e.g. qa-evidence/import/rows.csv."},
-          "name" => %{"type" => "string", "description" => "Its name in Downloads: letters, digits, `.`, `_`, `-`. Defaults to the file's own name."}
-        },
-        ["from"]
-      )
-
   defp tool_spec("ui_upload"),
     do:
       spec(
         "ui_upload",
-        "Give files you wrote in the workspace to a file input, as a person picks them, or drop them onto an element that takes dropped files (a drop zone). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in the workspace: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
-          "target" => %{"type" => "object", "description" => "{handle}: the file input or the drop zone.", "properties" => %{"handle" => @handle}},
+          "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
           "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}
         },
-        ["target", "from"]
+        ["from"]
       )
 
   defp tool_spec("ui_dialog"),

@@ -444,8 +444,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("install", %{"build" => build}, state), do: {{:result, %{"installed" => build}}, state}
   defp answer("menu_bar", _params, state), do: {{:result, %{"items" => [element(state, "status-item", "menuitem", "Fixture")]}}, state}
 
-  defp answer("put_file", %{"name" => name, "content_base64" => content}, state) do
-    {{:result, %{"path" => "Download/" <> name, "size" => byte_size(Base.decode64!(content))}}, state}
+  defp answer("upload", %{"to" => "downloads", "files" => files}, state) do
+    uploaded = Enum.map(files, &%{"name" => &1["name"], "size" => byte_size(Base.decode64!(&1["content_base64"])), "path" => "Download/" <> &1["name"]})
+    {{:result, %{"uploaded" => uploaded}}, state}
   end
 
   defp answer("upload", %{"target" => target, "files" => files}, state) do

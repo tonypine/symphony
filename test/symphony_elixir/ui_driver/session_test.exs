@@ -19,19 +19,19 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
   describe "open/2" do
     test "says hello and keeps what the adapter said" do
       {fake, session} = open!([])
-      assert %{protocol: 2, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
-      assert [{"hello", %{"protocol" => 2}}] = FakeAdapter.calls(fake)
+      assert %{protocol: 3, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
+      assert [{"hello", %{"protocol" => 3}}] = FakeAdapter.calls(fake)
     end
 
     test "refuses at hello an adapter speaking protocol 1, whose finds have no limit, naming the protocol needed" do
       fake = FakeAdapter.scripted([hello(1)])
-      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 2: update the adapter"}} = Session.open(fake.connect)
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = Session.open(fake.connect)
       assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 
-    test "closes the session when the adapter speaks protocol 3" do
-      fake = FakeAdapter.scripted([hello(3)])
-      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 3; " <> _needed}} = Session.open(fake.connect)
+    test "closes the session when the adapter speaks protocol 4" do
+      fake = FakeAdapter.scripted([hello(4)])
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 4; " <> _needed}} = Session.open(fake.connect)
       assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 

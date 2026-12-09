@@ -45,7 +45,7 @@
     { "old": "qa_android_rotate", "new": "ui_device", "with": "rotation", "retires_with": "android-appium" },
     { "old": "qa_android_dark_mode", "new": "ui_appearance", "retires_with": "android-appium" },
     { "old": "qa_android_font_scale", "new": "ui_device", "with": "font_scale", "retires_with": "android-appium" },
-    { "old": "qa_android_put_file", "new": "ui_put_file", "retires_with": "android-appium" },
+    { "old": "qa_android_put_file", "new": "ui_upload", "with": "ui_upload.downloads", "retires_with": "android-appium" },
 
     { "old": "browser_navigate", "new": "ui_open", "retires_with": "web-playwright" },
     { "old": "browser_snapshot", "new": "ui_look", "retires_with": "web-playwright" },

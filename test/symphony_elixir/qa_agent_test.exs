@@ -191,8 +191,8 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "### Playbook: android_app"
       assert prompt =~ "When a tool answers `environment_fault`, stop this playbook"
       refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
-      # Import steps get their file from ui_put_file.
-      assert prompt =~ "put it in `Download/` with `ui_put_file`"
+      # Import steps get their file from ui_upload.
+      assert prompt =~ "put it in `Download/` with `ui_upload`"
 
       for path <- ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/login.xml", "app/build.gradle.kts", "build.gradle", "lib/src/main/java/Util.java"] do
         assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), [path], config)
@@ -1105,7 +1105,7 @@ defmodule SymphonyElixir.QaAgentTest do
 
       prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
       assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"
-      assert prompt =~ "`ui_put_file` puts a file you wrote into the emulator's `Download/` folder"
+      assert prompt =~ "`ui_upload` puts a file you wrote into the emulator's `Download/` folder"
       assert prompt =~ "never a `qa-evidence/` path or a Linear URL"
     end
 

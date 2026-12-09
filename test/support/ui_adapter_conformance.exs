@@ -376,7 +376,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
     ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
-       ui_put_file ui_upload ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
+       ui_upload ui_upload.downloads ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
   @doc """
@@ -489,10 +489,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
   end
 
+  # An adapter that takes files only to the device's Downloads (limited) refuses a target.
   defp tool_works(session, context, "ui_upload") do
-    files = context.fixture["files"] || flunk("the fixture names no files, so no upload can be shown")
-    upload_shown!(session, files, files["input"], "picked.txt")
-    if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
+    case {context.fixture["files"], Capabilities.status(context.capabilities, "ui_upload")} do
+      {nil, {:limited, _limit}} ->
+        file = %{"name" => "picked.txt", "content_base64" => Base.encode64(@file_content)}
+        refused = Session.call(session, "upload", %{"target" => save_target(session), "files" => [file]}, @call_timeout_ms)
+        assert match?({:error, %{code: :invalid_params}}, refused), "an upload to a target was taken: #{inspect(refused)}"
+
+      {nil, _supported} ->
+        flunk("the fixture names no files, so no upload can be shown")
+
+      {files, _status} ->
+        upload_shown!(session, files, files["input"], "picked.txt")
+        if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
+    end
   end
 
   defp tool_works(session, context, "ui_dialog") do
@@ -702,7 +713,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp request(_session, _context, "ui_look.crop"), do: {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
   defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"app_report" => true}}
   defp request(_session, _context, "ui_sample"), do: {"sample", %{"seconds" => 1}}
-  defp request(_session, _context, "ui_put_file"), do: {"put_file", %{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}}
+
+  defp request(_session, _context, "ui_upload.downloads"),
+    do: {"upload", %{"to" => "downloads", "files" => [%{"name" => "conformance.txt", "content_base64" => Base.encode64(@file_content)}]}}
+
   defp request(_session, _context, "ui_dialog"), do: {"dialog", %{}}
   defp request(_session, _context, "ui_tabs"), do: {"tabs", %{}}
   defp request(_session, _context, "ui_open.back"), do: {"open", %{"back" => true}}
@@ -749,8 +763,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_look.crop", _status, result, context), do: assert_file(context, result["picture"])
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
 
-  defp check("ui_put_file", _status, result, _context) do
-    assert result == %{"path" => "Download/conformance.txt", "size" => byte_size(@file_content)}, "the file put is not the one given: #{inspect(result)}"
+  defp check("ui_upload.downloads", _status, result, _context) do
+    assert result == %{"uploaded" => [%{"name" => "conformance.txt", "size" => byte_size(@file_content), "path" => "Download/conformance.txt"}]},
+           "the file put into Downloads is not the one given: #{inspect(result)}"
   end
 
   defp check("ui_upload", _status, result, _context), do: assert(result == %{"uploaded" => [%{"name" => "conformance.txt", "size" => byte_size(@file_content)}]})
