@@ -77,7 +77,6 @@ defmodule SymphonyElixir.QaAgent do
           optional(:pr_url) => String.t() | nil,
           optional(:token_limit) => pos_integer() | nil,
           optional(:run_profile) => SymphonyElixir.Config.Runs.Run.t(),
-          optional(:host_ports) => [pos_integer()],
           optional(:epic_review) => boolean(),
           optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
           optional(:base_ref) => String.t(),
@@ -217,7 +216,7 @@ defmodule SymphonyElixir.QaAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
-    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}#{host_ports_section(Map.get(job, :host_ports, []))}
+    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}
     #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}
     Playbooks to follow:
 
@@ -282,7 +281,7 @@ defmodule SymphonyElixir.QaAgent do
   (the ticket with its decisions and parent, and the Conductor's instructions written for this pass,
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
-  and the files Symphony downloaded), `:servers` (the dev or live server and the host ports),
+  and the files Symphony downloaded), `:servers` (empty since the old QA host's forwarded ports went),
   `:qa_mode` (what the driver gives the app, and the QA target), `:qa_mode_in_setting` (the same
   without the QA target, for a session Symphony launched in its step's setting, whose size is that
   setting's) and `:unprovable` (the steps no playbook of the pass can prove).
@@ -310,7 +309,8 @@ defmodule SymphonyElixir.QaAgent do
   defp prompt_part(:conductor, job, _parent), do: conductor_section(job)
 
   defp prompt_part(:design, job, parent), do: design_section(job, parent)
-  defp prompt_part(:servers, job, _parent), do: host_ports_section(Map.get(job, :host_ports, []))
+  # The old QA host's forwarded ports were this part's only content; a host's servers need no words here.
+  defp prompt_part(:servers, _job, _parent), do: ""
   defp prompt_part(:qa_mode, job, _parent), do: qa_mode_section(job)
   defp prompt_part(:qa_mode_in_setting, job, _parent), do: setting_qa_mode_section(job)
   defp prompt_part(:unprovable, job, _parent), do: unprovable_rule(job)
@@ -1054,19 +1054,6 @@ defmodule SymphonyElixir.QaAgent do
   defp design_files_text(_files) do
     "\nNo HTML screens or image files are attached to this ticket or its parent: use the documents and the design docs above.\n"
   end
-
-  # The `macos_app` playbook says how to use them.
-  defp host_ports_section([_port | _rest] = ports) do
-    """
-
-    Host ports:
-    QA_HOST_PORTS = #{Enum.join(ports, ",")} (also in your `QA_HOST_PORTS` environment variable).
-    Serve the app's stubs and proxies on `127.0.0.1` at these ports; the app reaches them at
-    `http://localhost:<port>`, even when it runs on a separate QA machine.
-    """
-  end
-
-  defp host_ports_section(_ports), do: ""
 
   @doc "Parses the QA agent's answer."
   @spec parse_response(String.t() | nil) :: {:ok, result()} | {:error, term()}

@@ -1357,7 +1357,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       answers(%{"review" => [{:verdict, @pass}]})
 
       steps = [machine("launch", "symphony:qa_launch", %{"on_fail" => "look"}), orchestrated("look"), machine("quit", "symphony:qa_quit"), review()]
-      assert {:ok, _result} = run(ctx, %{host_ports: [5001]}, [], steps)
+      assert {:ok, _result} = run(ctx, %{}, [], steps)
       assert Enum.map(turns(), & &1.id) == ["review"]
       assert [%{payload: %{reason: "the app did not launch"}}] = Enum.filter(events("step.completed"), &(&1.payload.step_id == "look"))
     end

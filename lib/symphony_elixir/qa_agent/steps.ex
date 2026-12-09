@@ -1386,13 +1386,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
       qa_driver: Keyword.get(state.opts, :qa_driver),
       qa_verdict_sink: if(match?(%Step{id: @review}, step), do: self()),
       agent_tmp_dir: state.tmp_dir,
-      extra_env: Map.merge(AgentTmpDir.env(state.settings.execution.harness, state.tmp_dir), host_ports_env(Map.get(job, :host_ports, []))),
+      extra_env: AgentTmpDir.env(state.settings.execution.harness, state.tmp_dir),
       step_id: step.id
     ] ++ Keyword.get(state.opts, :qa_session_options, [])
   end
-
-  defp host_ports_env([]), do: %{}
-  defp host_ports_env(ports), do: %{"QA_HOST_PORTS" => Enum.join(ports, ",")}
 
   defp resume_opts(opts, nil), do: opts
   defp resume_opts(opts, session_id), do: Keyword.put(opts, :resume_session_id, session_id)
