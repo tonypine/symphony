@@ -138,7 +138,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     # The address first: a run held for it touches no clone.
     with {:ok, symphony_url} <- symphony_url(opts),
          :ok <- claude_token(opts),
-         {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true] ++ Keyword.take(opts, [:subject, :image])),
+         {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true, fetch_base: true] ++ Keyword.take(opts, [:subject, :image])),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
          :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
@@ -503,9 +503,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # orchestrator, so it only reads whether the clone is there.
   defp clone(repo_key, opts) do
     case RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])) do
-      {:ok, clone} -> {:ok, clone}
-      {:error, missing} -> {:held, missing}
+      {:ok, clone} ->
+        if Keyword.get(opts, :fetch_base, false), do: fetch_base(clone, Config.base_branch(repo_key))
+        {:ok, clone}
+
+      {:error, missing} ->
+        {:held, missing}
     end
+  end
+
+  # A run starts from its base branch as origin has it now, as a run on this Mac does: its dispatch
+  # fetches the branch into the clone's remote-tracking ref first. A fetch that fails leaves the
+  # base as the clone last fetched it.
+  defp fetch_base(clone, base_branch) do
+    refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
+    _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
+    :ok
   end
 
   defp given_base_commit(opts, clone, base_branch) do

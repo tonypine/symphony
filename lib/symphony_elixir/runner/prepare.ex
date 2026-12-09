@@ -59,14 +59,27 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp clone_or_fetch(git, repo, workspace) do
     if File.dir?(Path.join(workspace, ".git")) do
       # `origin` is the first run's URL, which is per run: this run's token is refused there.
-      with :ok <- git.(["remote", "set-url", "origin", repo["git_url"]], workspace, "clone") do
-        git.(["fetch", "--prune", "origin"], workspace, "clone")
+      with :ok <- git.(["remote", "set-url", "origin", repo["git_url"]], workspace, "clone"),
+           :ok <- git.(["fetch", "--prune", "origin"], workspace, "clone") do
+        fetch_base(git, repo, workspace)
       end
     else
       :ok = File.mkdir_p(Path.dirname(workspace))
-      git.(["clone", repo["git_url"], workspace], Path.dirname(workspace), "clone")
+
+      with :ok <- git.(["clone", repo["git_url"], workspace], Path.dirname(workspace), "clone"),
+           do: fetch_base(git, repo, workspace)
     end
   end
+
+  # `origin/<base>` is the base as Symphony last fetched it from GitHub (its clone's remote-tracking
+  # ref), not the clone's local branch, which no fetch moves. A clone that has none keeps the local one.
+  defp fetch_base(git, %{"base_branch" => base_branch}, workspace) when is_binary(base_branch) do
+    ref = "refs/remotes/origin/#{base_branch}"
+    _fetched_or_absent = git.(["fetch", "--quiet", "origin", "+#{ref}:#{ref}"], workspace, "clone")
+    :ok
+  end
+
+  defp fetch_base(_git, _repo, _workspace), do: :ok
 
   defp check_out(git, %{"branch" => branch}, qa_head, workspace) when is_binary(qa_head),
     do: git.(["checkout", "--force", "-B", branch, qa_head], workspace, "checkout")

@@ -57,6 +57,24 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert [%{"type" => "run.prepared", "payload" => %{"run_id" => "run-1"}}, %{"type" => "run.prepared"}] = ReportBuffer.journal(server)
   end
 
+  test "origin's base is Symphony's last fetch of it, not its clone's local branch, on the first run and later ones",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, base_commit: base_commit, server: server} do
+    File.write!(Path.join(seed, "README.md"), "fetched\n")
+    commit!(seed, "fetched")
+    fetched = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["push", "-q", origin, "HEAD:refs/remotes/origin/main"])
+    spec = put_in(spec, ["repo", "base_branch"], "main")
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "origin/main"]) |> String.trim() == fetched
+    assert origin |> git!(["rev-parse", "refs/heads/main"]) |> String.trim() == base_commit
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "origin/main"]) |> String.trim() == fetched
+  end
+
   test "a later run fetches from its own git url, set on origin before the fetch", %{spec: spec, workspace: workspace, root: root, origin: origin, server: server} do
     options = [
       workspace: workspace,

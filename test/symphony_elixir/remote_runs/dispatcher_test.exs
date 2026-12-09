@@ -132,6 +132,22 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                RunStore.get_run_spec("run-2").resume
     end
 
+    test "starts the run from its base branch as origin has it now: the dispatch fetches it first", %{root: root, clone: clone} do
+      seed = Path.join(root, "seed")
+      File.write!(Path.join(seed, "README.md"), "moved\n")
+      git!(seed, ["commit", "-q", "-am", "moved"])
+      git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+      moved = rev_parse!(seed, "HEAD")
+      refute rev_parse!(clone, "refs/remotes/origin/main") == moved
+
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      assert {:ok, "run-moved"} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-moved", prompt: "Fix it.")
+
+      assert rev_parse!(clone, "refs/remotes/origin/main") == moved
+      assert %{repo: %{base_commit: ^moved}} = RunStore.get_run_spec("run-moved")
+    end
+
     test "names the image, the limits, the branch and the address it is given" do
       host_id = host!("linux", 2, 0, %{}, run_images: ["ghcr.io/symphony/sandbox:abc"])
 
@@ -607,14 +623,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
 
     test "the base branch the clone fetched comes first, then its local branch, and none is an error", %{clone: clone, base_commit: base_commit} do
-      host_id = host!("linux", 2, 0)
       git!(clone, ["update-ref", "-d", "refs/remotes/origin/main"])
-
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert %{repo: %{base_commit: ^base_commit}, host_id: ^host_id} = RunStore.get_run_spec("run-1")
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
 
       git!(clone, ["update-ref", "-d", "refs/heads/main"])
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:error, {:no_base_commit, "main"}}
+      assert Dispatcher.base_commit("web") == {:error, {:no_base_commit, "main"}}
     end
 
     test "a run the ledger cannot record is taken back: no spec, no token, no slot held" do
