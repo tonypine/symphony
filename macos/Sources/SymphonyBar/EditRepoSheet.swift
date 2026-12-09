@@ -129,8 +129,7 @@ private struct EditSourceForm: View {
                     .qaCursor(.iBeam)
             }
             Section {
-                Toggle(InternetAccess.checkboxTitle, isOn: internetAccess)
-                    .toggleStyle(.checkbox)
+                DirectorToggle(InternetAccess.checkboxTitle, isOn: internetAccess)
                     .accessibilityIdentifier("repo-internet-access")
             }
             EditSaveErrorSection(message: model.saveError)
