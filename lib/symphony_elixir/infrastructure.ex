@@ -423,7 +423,7 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec record_silent_hosts(DateTime.t()) :: :ok | error()
   def record_silent_hosts(%DateTime{} = now) do
-    fn ->
+    write_silences = fn ->
       events =
         for %{last_reported_at: reported_at} = host <- Store.all(Host),
             is_binary(reported_at),
@@ -435,19 +435,14 @@ defmodule SymphonyElixir.Infrastructure do
 
       {:ok, :ok, events}
     end
-    |> Store.write()
-    |> drop_events()
-    |> case do
-      {:ok, :ok} -> :ok
-      {:error, _reason} = error -> error
-    end
+
+    with {:ok, :ok} <- write_silences |> Store.write() |> drop_events(), do: :ok
   end
 
+  # A host's last_reported_at is the time Symphony itself wrote, as Placement reads it.
   defp silent_past_window?(reported_at, now) do
-    case DateTime.from_iso8601(reported_at) do
-      {:ok, at, _offset} -> DateTime.diff(now, at) > Placement.silent_after_seconds()
-      _unreadable -> false
-    end
+    {:ok, at, _offset} = DateTime.from_iso8601(reported_at)
+    DateTime.diff(now, at) > Placement.silent_after_seconds()
   end
 
   @doc """
