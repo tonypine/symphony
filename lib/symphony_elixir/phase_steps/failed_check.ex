@@ -250,6 +250,51 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   end
 
   @doc """
+  What a host run's failed-check step needs of GitHub, read by Symphony before the dispatch, since
+  the host has no GitHub access: `ci_failure`'s head and its failed checks, each with its job as
+  `CiLog.read/3` read it (`job`, `failed_steps`, `annotations` and `log` only) or why it could not
+  be (`error`), and the pull request's `pr_url`. Nil when no check failed. `read` stands in for
+  `CiLog.read/3`.
+  """
+  @spec read_for_host(map() | nil, String.t() | nil, (String.t(), CiLog.target(), keyword() -> {:ok, CiLog.read()} | {:error, term()})) ::
+          map() | nil
+  def read_for_host(ci_failure, pr_url, read \\ &CiLog.read/3) do
+    case failed_checks(%{ci_failure: ci_failure}) do
+      [] ->
+        nil
+
+      checks ->
+        context = %{pr_url: pr_url, changes: %{}, workspace: nil, failed_check_opts: [read: read]}
+        %{commit_sha: field(ci_failure, :commit_sha), pr_url: pr_url, failed_checks: Enum.map(checks, &Map.merge(&1, job_read(read(context, &1))))}
+    end
+  end
+
+  defp job_read({:ok, job}), do: %{job: Map.take(job, [:failed_steps, :annotations, :log])}
+  defp job_read({:error, reason}), do: %{error: inspect(reason)}
+
+  @doc """
+  The step's context options on a host run from `read_for_host/2`'s result as the spec carries it
+  (string keys): its `ci_failure`, `pr_url` and a `read` that answers each job from it.
+  """
+  @spec host_context(map() | nil) :: map()
+  def host_context(%{"failed_checks" => checks} = failure) do
+    jobs = Map.new(checks, &{id(&1["job_id"]), &1})
+
+    %{
+      ci_failure: failure,
+      pr_url: failure["pr_url"],
+      failed_check_opts: [read: fn _repo, {:job, job_id}, _opts -> host_job(Map.fetch!(jobs, job_id)) end]
+    }
+  end
+
+  def host_context(_none), do: %{}
+
+  defp host_job(%{"job" => %{} = job}),
+    do: {:ok, %{jobs: [%{failed_steps: job["failed_steps"] || [], annotations: job["annotations"] || [], log: job["log"] || ""}]}}
+
+  defp host_job(%{"error" => error}), do: {:error, error}
+
+  @doc """
   Runs the step for `context` (a step runner context with `changes`, `ci_failure` and `pr_url`)
   within `timeout_ms`, running shell lines through `shell` (see the moduledoc).
   `context.failed_check_opts` overrides `:read` (`repo, target, opts -> CiLog.read/3`'s result).

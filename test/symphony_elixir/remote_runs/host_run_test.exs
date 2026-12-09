@@ -53,8 +53,20 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: true)) =~ "This run follows a step list"
       assert %{summary: "Export", text: "Add a CSV export"} = opts[:plan]
       assert opts[:plan] == TicketPlan.current(@issue.id)
+      refute Keyword.has_key?(opts, :ci_failure)
 
       :ok = HostRun.notify_end("run-host-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
+      ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
+
+      assert_receive {:host_dispatched, "run-host-ci", _ticket, :ci_fix, opts}
+      assert opts[:ci_failure] == %{commit_sha: "abc1234", pr_url: nil, failed_checks: [%{name: "tests", job_id: nil, error: ":no_job"}]}
+
+      :ok = HostRun.notify_end("run-host-ci", :decided)
       assert Task.await(task) == :ok
     end
 

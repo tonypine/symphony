@@ -719,6 +719,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       caches: caches,
       adapters: adapters(kind, place.manifest),
       qa: opts[:qa],
+      ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
       host_id: place.host_id
     )

@@ -429,4 +429,41 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "no way to run it: Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"
     end
   end
+
+  describe "a host run's step" do
+    test "Symphony reads the failed checks' jobs before the dispatch, and the host's step plans and runs from that read" do
+      checks = [%{name: "format", job_id: 4}, %{name: "lint", job_id: "8"}, %{name: "dialyzer", job_id: "5"}, %{name: "audit"}]
+      jobs = %{"4" => job(%{failed_steps: ["Check formatting"], name: "format"}), "8" => {:error, :gh_down}}
+
+      read = FailedCheck.read_for_host(failure(checks), "https://github.com/acme/app/pull/7", reads(jobs))
+      assert_received {:read, "acme/app", "4", _opts}
+      refute_received {:read, _repo, "5", _opts}
+      assert %{commit_sha: @head, pr_url: "https://github.com/acme/app/pull/7", failed_checks: [format, lint, dialyzer, audit]} = read
+      assert format == %{name: "format", job_id: "4", job: %{failed_steps: ["Check formatting"], annotations: [], log: ""}}
+      assert lint.error == ":gh_down"
+      assert dialyzer.error == ":ci_only"
+      assert audit.error == ":no_job"
+
+      carried = read |> Jason.encode!() |> Jason.decode!()
+      context = Map.merge(context([], %{}), FailedCheck.host_context(carried))
+      test = self()
+
+      ran = fn command, _ms ->
+        send(test, {:ran, command})
+        {:ok, {"ok\n", 0}}
+      end
+
+      assert {:ok, {output, 0}} = FailedCheck.run(context, 60_000, ran)
+      assert_received {:ran, "mix format --check-formatted"}
+      assert output =~ "What failed on GitHub on #{String.slice(@head, 0, 8)}"
+      assert output =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub"
+      assert output =~ "Symphony could not read the result of audit on GitHub (:no_job)"
+    end
+
+    test "with no failed check there is nothing to read or carry" do
+      assert FailedCheck.read_for_host(nil, nil) == nil
+      assert FailedCheck.read_for_host(failure([]), nil, fn _repo, _target, _opts -> flunk("nothing is read") end) == nil
+      assert FailedCheck.host_context(nil) == %{}
+    end
+  end
 end

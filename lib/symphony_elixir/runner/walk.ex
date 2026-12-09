@@ -52,7 +52,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.PhaseSteps
-  alias SymphonyElixir.PhaseSteps.RemoteSink
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
@@ -271,6 +271,7 @@ defmodule SymphonyElixir.Runner.Walk do
       app_services: Keyword.get(options, :app_services, AppServices),
       spec: spec
     }
+    |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
   end
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers

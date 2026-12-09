@@ -45,9 +45,11 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
   """
 
-  alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.PhaseSteps.FailedCheck
   alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.TicketPullRequest
 
   @registry __MODULE__
 
@@ -90,7 +92,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     prompt = Keyword.get_lazy(opts, :host_prompt, fn -> prompt(issue, Keyword.put(opts, :messages, messages)) end)
 
     dispatch_opts =
-      [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile), credentials: [Infrastructure.claude_credential_name()]] ++ subject_opts(issue, opts) ++ qa_opts(opts)
+      [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile), credentials: [Infrastructure.claude_credential_name()]] ++
+        subject_opts(issue, opts) ++ qa_opts(opts) ++ failure_opts(issue, opts)
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
@@ -186,6 +189,17 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   defp qa_opts(opts) do
     if Keyword.has_key?(opts, :qa), do: Keyword.take(opts, [:qa, :qa_steps, :branch]), else: []
+  end
+
+  # A CI Fix run's failed-check step runs again what failed on GitHub, which the host cannot read:
+  # Symphony reads each failed check's job now, and the spec carries it.
+  defp failure_opts(issue, opts) do
+    ci_failure = Keyword.get_lazy(opts, :ci_failure, fn -> PrWatch.pending_ci_failure(issue.id, repo_key: Keyword.fetch!(opts, :repo_key)) end)
+
+    case FailedCheck.read_for_host(ci_failure, TicketPullRequest.current_url(%{issue | repo_key: Keyword.fetch!(opts, :repo_key)})) do
+      nil -> []
+      failure -> [ci_failure: failure]
+    end
   end
 
   # The runner starts its agent as the kind's `runs.<kind>` entry says: harness, model and effort.
