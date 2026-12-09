@@ -76,7 +76,15 @@
           "launch_arguments": [
             "-QaFixturePad",
             "scroll"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         },
         "key": {
           "bundle_id": "com.tonypine.symphony.qa-fixture",
@@ -85,7 +93,15 @@
             "key",
             "-QaFixtureLongPane",
             "none"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         },
         "deep": {
           "bundle_id": "com.tonypine.symphony.qa-fixture",
@@ -94,7 +110,15 @@
             "key",
             "-QaFixtureLongPane",
             "deep"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         },
         "crowd": {
           "bundle_id": "com.tonypine.symphony.qa-fixture",
@@ -103,21 +127,45 @@
             "key",
             "-QaFixtureLongPane",
             "crowd"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         },
         "drag": {
           "bundle_id": "com.tonypine.symphony.qa-fixture",
           "launch_arguments": [
             "-QaFixturePad",
             "drag"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         },
         "appearance": {
           "bundle_id": "com.tonypine.symphony.qa-fixture",
           "launch_arguments": [
             "-QaFixturePad",
             "conformance"
-          ]
+          ],
+          "qa_root": {
+            "env": "SYMPHONY_BAR_QA_ROOT",
+            "element_report": "elements/{pid}.json",
+            "request_logs": [
+              "api-requests.jsonl",
+              "api-reads.jsonl"
+            ]
+          }
         }
       }
     }
