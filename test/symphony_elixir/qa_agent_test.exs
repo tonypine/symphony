@@ -362,17 +362,6 @@ defmodule SymphonyElixir.QaAgentTest do
           [
             {:qa_token_limit, 9, 5},
             {:remote_worker_unsupported, "worker-1"},
-            {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "go: missing module"},
-            {:qa_dev_server_failed, {:dev_server_build_failed, :timeout}, "build_cmd did not finish within 15 minutes"},
-            {:qa_dev_server_failed, {:dev_server_exit, 1}, ""},
-            {:qa_dev_server_failed, :health_timeout, ""},
-            {:qa_dev_server_failed, {:dev_server_unreachable, "ssh: Connection refused"}, ""},
-            {:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""},
-            {:qa_dev_server_failed, {:dev_server_port_busy, 8090, nil, nil}, ""},
-            {:qa_host_tunnel_failed, "ssh exited with status 255"},
-            {:qa_host_missing_tool, ["go", "pg_ctl"]},
-            {:qa_host_tool_check_failed, "exit status 255: Connection refused"},
-            {:qa_host_desktop_busy, "Desktop busy for 30 min"},
             {:malformed_qa_response, :no_json},
             {:changed_files_unlisted, {:git_failed, 128, "fatal: bad object"}},
             {:git_failed, 128}
@@ -383,23 +372,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [
                "the QA agent reached the per-issue token limit (9 of 5 tokens)",
                "QA does not run on remote workers yet (worker-1)",
-               "qa_dev_server_failed: the dev server on the QA host failed its build_cmd (exit 3); its last log lines:\ngo: missing module",
-               "qa_dev_server_failed: the dev server on the QA host did not finish its build_cmd in time; its last log lines:\n" <> _,
-               "qa_dev_server_failed: the dev server on the QA host exited (status 1) before its health check answered 200",
-               "qa_dev_server_failed: the dev server on the QA host did not answer its health check with 200 in time",
-               "qa_dev_server_failed: the dev server on the QA host could not be started over SSH: ssh: Connection refused",
-               "qa_dev_server_port_busy: 8090 held by pid 6557 (TP-1124), so the dev server on the QA host did not start",
-               "qa_dev_server_port_busy: 8090 held by a process lsof could not name (not a QA pass's server), so the dev server on the QA host did not start",
-               "the tunnel that forwards QA_HOST_PORTS" <> _,
-               "qa_host_missing_tool: go, pg_ctl: the QA host has no `go`, `pg_ctl` on the build's PATH" <> missing_tool,
-               "qa_host_tool_check_failed: could not check the QA host" <> _,
-               "qa_host_desktop_busy: the QA host's desktop stayed in use by a coding run's desktop job: Desktop busy for 30 min",
                "the QA agent's answer could not be read: :no_json",
                "could not list the PR's changed files: " <> _,
                "the QA agent could not finish: {:git_failed, 128}"
              ] = reasons
-
-      assert missing_tool =~ "scripts/qa-vm/provision.sh"
     end
   end
 

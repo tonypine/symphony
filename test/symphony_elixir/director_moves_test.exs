@@ -655,7 +655,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       issue = %{pr("QA") | repo_key: "repo-director"}
       put_issues([issue])
       ticket = {:ticket, "repo-director", "pr"}
-      outcome = %{verdict: :blocked, cause: {:qa_worker, "qa_worker_unreachable"}, reason: "the QA host did not answer", needs_person: true}
+      outcome = %{verdict: :blocked, cause: {:remote_worker_unsupported, "qa-vm"}, reason: "the QA host did not answer", needs_person: true}
 
       assert :held = SelfHeal.heal(issue, outcome: outcome, attempts: 2, repo_key: "repo-director")
       {:ok, _pause} = CiWait.pause("repo-director", "pr", "26758a2471558f89fc0411dcf1f81aa82c0e1dc4")

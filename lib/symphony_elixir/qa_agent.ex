@@ -63,7 +63,6 @@ defmodule SymphonyElixir.QaAgent do
           optional(:app_check) => %{built: boolean(), launched: boolean(), checked: boolean()},
           # What a stepped pass's Design check judged of the plan's design checks (`QaAgent.Steps`).
           optional(:design) => %{status: String.t(), checks: [String.t()], details: String.t() | nil},
-          optional(:cause) => {:qa_worker, String.t()} | {:qa_host_missing_tool, [String.t()]},
           optional(:follow_ups) => pos_integer(),
           optional(:verdict_retries) => 1
         }
@@ -1162,12 +1161,6 @@ defmodule SymphonyElixir.QaAgent do
 
   def parent(_issue), do: nil
 
-  defp qa_host_failure({:dev_server_build_failed, :timeout}), do: "did not finish its build_cmd in time"
-  defp qa_host_failure({:dev_server_build_failed, status}), do: "failed its build_cmd (exit #{status})"
-  defp qa_host_failure({:dev_server_exit, status}), do: "exited (status #{status}) before its health check answered 200"
-  defp qa_host_failure(:health_timeout), do: "did not answer its health check with 200 in time"
-  defp qa_host_failure({:dev_server_unreachable, message}), do: "could not be started over SSH: #{message}"
-
   @doc """
   The hold info of a QA pass's error caused by a provider usage limit, or by
   a model API the agent couldn't reach (`source: :api_unreachable`), else nil.
@@ -1187,32 +1180,6 @@ defmodule SymphonyElixir.QaAgent do
     do: "the QA agent reached the per-issue token limit (#{total} of #{limit} tokens)"
 
   def blocked_reason({:remote_worker_unsupported, host}), do: "QA does not run on remote workers yet (#{host})"
-
-  # Something listened on the port before the pass started its server: never a healthy server.
-  def blocked_reason({:qa_dev_server_failed, {:dev_server_port_busy, port, pid, ticket}, _log}) do
-    holder = if pid, do: "pid #{pid}", else: "a process lsof could not name"
-    "qa_dev_server_port_busy: #{port} held by #{holder} (#{ticket || "not a QA pass's server"}), so the dev server on the QA host did not start"
-  end
-
-  def blocked_reason({:qa_dev_server_failed, cause, log}) do
-    tail = if log == "", do: "", else: "; its last log lines:\n" <> log
-    "qa_dev_server_failed: the dev server on the QA host #{qa_host_failure(cause)}#{tail}"
-  end
-
-  def blocked_reason({:qa_host_tunnel_failed, reason}),
-    do: "the tunnel that forwards QA_HOST_PORTS to the QA host could not open, so the app could not reach the host's stubs: #{reason}"
-
-  def blocked_reason({:qa_host_missing_tool, names}),
-    do:
-      "qa_host_missing_tool: #{Enum.join(names, ", ")}: the QA host has no #{Enum.map_join(names, ", ", &"`#{&1}`")} on the build's PATH, " <>
-        "which the macos_app playbook `requires`; provision it with Symphony's scripts/qa-vm/provision.sh"
-
-  def blocked_reason({:qa_host_desktop_busy, reason}),
-    do: "qa_host_desktop_busy: the QA host's desktop stayed in use by a coding run's desktop job: #{reason}"
-
-  def blocked_reason({:qa_host_tool_check_failed, reason}),
-    do: "qa_host_tool_check_failed: could not check the QA host for the tools the macos_app playbook `requires`: #{reason}"
-
   def blocked_reason({:malformed_qa_response, reason}), do: "the QA agent's answer could not be read: #{inspect(reason)}"
   def blocked_reason({:changed_files_unlisted, reason}), do: "could not list the PR's changed files: #{inspect(reason)}"
   def blocked_reason(reason), do: "the QA agent could not finish: #{inspect(reason)}"
