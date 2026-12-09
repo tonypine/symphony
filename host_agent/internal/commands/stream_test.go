@@ -176,10 +176,45 @@ func TestADroppedStreamResumesFromTheLastEventAndEachCommandIsHandledOnce(t *tes
 	}
 }
 
-func TestARefusedCommandIsLoggedAndNotAcked(t *testing.T) {
+func TestARefusedCommandIsHandledAgainAfterABackoffAndLaterCommandsOfItsRunWaitBehindIt(t *testing.T) {
 	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
 		if n == 1 {
-			_, _ = fmt.Fprint(w, event(7, "run.start")+"data: {not json\n\n"+event(8, "run.stop"))
+			// 7 and 9 are run-7's (an answer, then a stop); 8 is another run's.
+			_, _ = fmt.Fprint(w, event(7, "answer")+"data: {not json\n\n"+event(8, "run.stop")+
+				"data: {\"id\":9,\"type\":\"run.stop\",\"run_id\":\"run-7\"}\n\n")
+		}
+		return true
+	}}
+	refusals := 0
+	var mu sync.Mutex
+	handler := func(command Command) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if command.ID == 7 && refusals < 2 {
+			refusals++
+			return errors.New("the control socket did not answer")
+		}
+		return nil
+	}
+	logs, cancel, done := start(t, fake, handler)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 3 })
+	cancel()
+	<-done
+	connections, acks := fake.seen()
+	if fmt.Sprint(acks) != "[8 7 9]" || len(connections) != 1 {
+		t.Fatalf("acks %v connections %q", acks, connections)
+	}
+	if !strings.Contains(logs.String(), "command 7 (answer, run run-7) refused: the control socket did not answer; again in 1ms") ||
+		!strings.Contains(logs.String(), "again in 2ms") || !strings.Contains(logs.String(), "unreadable command") {
+		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+func TestACommandRefusedOverAndOverIsDeclinedSayingWhy(t *testing.T) {
+	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
+		if n == 1 {
+			_, _ = fmt.Fprint(w, event(7, "run.start"))
 		}
 		return true
 	}}
@@ -189,11 +224,68 @@ func TestARefusedCommandIsLoggedAndNotAcked(t *testing.T) {
 	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
 	cancel()
 	<-done
-	if _, acks := fake.seen(); fmt.Sprint(acks) != "[8]" {
-		t.Fatalf("acks %v", acks)
+	want := fmt.Sprintf(`7/decline {"reason":"refused %d times, the last: no driver for it","permanent":false,"agent_started_at":"2026-12-08T10:00:00Z"}`, maxRefusals)
+	if _, acks := fake.seen(); acks[0] != want {
+		t.Fatalf("answers %q", acks)
 	}
-	if !strings.Contains(logs.String(), "command 7 (run.start, run run-7) refused: no driver for it") || !strings.Contains(logs.String(), "unreadable command") {
+	if ids := handler.ids(); len(ids) != maxRefusals {
+		t.Fatalf("handled %v", ids)
+	}
+	if !strings.Contains(logs.String(), "again in 4ms") {
 		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+func TestARefusedCommandIsKeptAcrossAReconnection(t *testing.T) {
+	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
+		if n == 1 {
+			_, _ = fmt.Fprint(w, event(7, "answer"))
+			return false
+		}
+		return true
+	}}
+	var mu sync.Mutex
+	refused := false
+	handler := func(command Command) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !refused {
+			refused = true
+			return errors.New("docker did not answer")
+		}
+		return nil
+	}
+	_, cancel, done := start(t, fake, handler)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
+	cancel()
+	<-done
+	connections, acks := fake.seen()
+	if fmt.Sprint(acks) != "[7]" || len(connections) < 2 || connections[1] != "7" {
+		t.Fatalf("acks %v connections %q", acks, connections)
+	}
+}
+
+func TestConnectedIsToldOnceASessionHeardFromSymphony(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, ": ping\n\n")
+		return true
+	}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	stream := New(server.URL+"/agent/", "agc_1.secret", log.New(io.Discard, "", 0))
+	var mu sync.Mutex
+	connected := 0
+	stream.Connected = func() { mu.Lock(); defer mu.Unlock(); connected++ }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- stream.Run(ctx, (&recorder{}).handle) }()
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return connected == 1 })
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+	if connected != 1 {
+		t.Fatalf("connected %d times", connected)
 	}
 }
 
@@ -246,7 +338,7 @@ func TestAFailedAckReconnectsAndAcksAgainWithoutHandlingTwice(t *testing.T) {
 	cancel()
 	<-done
 	connections, acks := fake.seen()
-	if fmt.Sprint(acks) != "[5 5]" || len(connections) < 2 || connections[1] != "" {
+	if fmt.Sprint(acks) != "[5 5]" || len(connections) < 2 || connections[1] != "5" {
 		t.Fatalf("acks %v connections %q", acks, connections)
 	}
 	if ids := handler.ids(); fmt.Sprint(ids) != "[5]" {

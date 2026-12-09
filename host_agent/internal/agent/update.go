@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -77,19 +78,63 @@ func (a *Agent) restartAfterUpdate(command commands.Command, outcome error) {
 	exit(selfupdate.ExitCode)
 }
 
-// commitUpdate ends the trial of a new build once Symphony took one of its reports: the old
-// program is not needed to roll back to any more (selfupdate.Commit).
+// reportTaken is told that Symphony took one of the agent's reports: one of the two things a new
+// build's trial waits for (commitUpdate).
+func (a *Agent) reportTaken() {
+	a.reportWasTaken.Store(true)
+	a.commitUpdate()
+}
+
+// commandStreamHeard is the command stream's Connected: a session of it heard from Symphony, the
+// other thing a new build's trial waits for (commitUpdate).
+func (a *Agent) commandStreamHeard() {
+	a.commandStreamWasHeard.Store(true)
+	a.commitUpdate()
+}
+
+// commitUpdate ends the trial of a new build once, since it started, Symphony took one of its
+// reports and its command stream heard from Symphony, the only way an agent.update reaches it: the
+// old program is not needed to roll back to any more (selfupdate.Commit). A build whose stream is
+// broken stays on trial, and its supervisor's restarts roll it back.
 func (a *Agent) commitUpdate() {
-	if !a.OnTrial {
+	if !a.OnTrial || !a.reportWasTaken.Load() || !a.commandStreamWasHeard.Load() {
 		return
 	}
 	a.commitOnce.Do(func() {
+		a.trialEnded.Store(true)
 		if err := selfupdate.Commit(a.Executable); err != nil {
 			a.Log.Printf("agent.update: ending the new build's trial: %v", err)
 			return
 		}
 		a.Log.Printf("agent.update outcome=committed build=%s", a.Digest)
 	})
+}
+
+// watchTrial exits a new build whose trial has not ended within its TrialTimeout (a report never
+// taken, a command stream that never heard from Symphony), for its supervisor to start it again:
+// past selfupdate.MaxStarts, that start puts the old program back (selfupdate.Settle).
+func (a *Agent) watchTrial(ctx context.Context) {
+	if !a.OnTrial {
+		return
+	}
+	timeout := a.TrialTimeout
+	if timeout == 0 {
+		timeout = selfupdate.TrialTimeout
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(timeout):
+	}
+	if a.trialEnded.Load() {
+		return
+	}
+	a.Log.Printf("agent.update: the new build's trial did not end within %s: exiting, to be started again", timeout)
+	exit := a.Exit
+	if exit == nil {
+		exit = os.Exit
+	}
+	exit(selfupdate.ExitCode)
 }
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going

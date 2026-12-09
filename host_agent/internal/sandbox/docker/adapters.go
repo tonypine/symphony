@@ -242,24 +242,33 @@ func (p *adapterProcess) Stop() error {
 }
 
 // serveAgentSocket has the ticket's agent socket answer UI sessions, app services and runtime
-// fills (with image, the run's, as Create's fill), once; the
-// services are held to limits, the sandbox's. The limits are taken once per ticket, at its first
+// fills (with the spec's image, as Create's fill), once; the services are held to the spec's
+// limits, the sandbox's, and to the images the spec names, which each of the ticket's runs sets
+// again. The limits are taken once per ticket, at its first
 // Create: a later spec with other limits has Create restore those, but the services are still cut
 // from the first. A ticket's host and slot do not change between its runs; passing the limits with
 // each start would need the services request to carry them.
-func (d *Driver) serveAgentSocket(ticket, image string, limits sandbox.Limits) error {
+func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
 	if d.agentServers == nil {
 		d.agentServers = map[string]*uisession.Server{}
+		d.serviceImages = map[string]*serviceImages{}
 	}
+	images, known := d.serviceImages[ticket]
+	if !known {
+		images = &serviceImages{}
+		d.serviceImages[ticket] = images
+	}
+	images.set(spec.AppServiceImages)
 	if _, serving := d.agentServers[ticket]; serving {
 		return nil
 	}
+	image, limits := spec.Image, spec.Limits
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
-		Services: appServices{ticket: ticket, limits: limits},
+		Services: appServices{ticket: ticket, limits: limits, images: images},
 		Runtimes: runtimeFiller{driver: d, image: image},
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
@@ -276,6 +285,7 @@ func (d *Driver) closeAgentSocket(ticket string) {
 	if server, serving := d.agentServers[ticket]; serving {
 		_ = server.Close()
 		delete(d.agentServers, ticket)
+		delete(d.serviceImages, ticket)
 	}
 }
 

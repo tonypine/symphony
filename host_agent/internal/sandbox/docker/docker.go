@@ -87,6 +87,7 @@ type Driver struct {
 	agentMu        sync.Mutex
 	androidReason  string
 	agentServers   map[string]*uisession.Server
+	serviceImages  map[string]*serviceImages
 	adapterFetcher *adapterFetcher
 }
 
@@ -201,7 +202,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, fmt.Errorf("container %s has no address on %s", containerName(ticket), networkName(ticket))
 	}
 	d.Proxy.Allow(address, spec.Allowlist())
-	if err := d.serveAgentSocket(ticket, spec.Image, spec.Limits); err != nil {
+	if err := d.serveAgentSocket(ticket, spec); err != nil {
 		return box, err
 	}
 	return box, nil
@@ -474,8 +475,7 @@ func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandb
 func (d *Driver) dialControl(ctx context.Context, ticket string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, "unix", filepath.Join(d.ControlRoot, ticket, controlSocket))
+	return sandbox.DialControl(ctx, filepath.Join(d.ControlRoot, ticket, controlSocket))
 }
 
 func write(connection net.Conn, message sandbox.ControlMessage) error {

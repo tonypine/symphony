@@ -143,7 +143,7 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 		return errors.New("this host has no sandbox driver")
 	}
 	if r.updating && command.Type == commandRunStart {
-		// Refused, not declined: Symphony sends it again to the new build's stream.
+		// Refused, not declined: tried again, it reaches the new build once this agent exits.
 		return errors.New("the agent is updating itself: the run starts on its new build")
 	}
 	switch command.Type {
@@ -436,7 +436,7 @@ func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 // steer delivers the Conductor's guidance to its run's runner once, which gives it to the agent at
 // its next turn. A steer no runner will take (a run the agent does not know, one its ticket moved on
 // from, a sandbox with no runner) is declined, saying why: Symphony records it as undelivered and
-// does not send it again. One that failed to reach a running runner is refused, and sent again.
+// does not send it again. One that failed to reach a running runner is refused, and tried again.
 func (r *Runs) steer(ctx context.Context, command commands.Command) error {
 	var fields steerCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.SteerID == "" || fields.Text == "" {

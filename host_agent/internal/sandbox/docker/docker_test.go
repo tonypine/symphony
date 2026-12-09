@@ -242,6 +242,7 @@ const specJSON = `{
   "credentials": ["CLAUDE_CODE_OAUTH_TOKEN"],
   "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1",
   "caches": [{"path": "pnpm-lock.yaml", "sha256": "abc123"}],
+  "app_service_images": ["postgres:16", "redis:latest"],
   "manifest": {"version": 5, "toolchain": {"runtimes": {"node": "24"}, "secrets": ["DATABASE_URL"], "network": ["registry.example.com"]}}
 }`
 

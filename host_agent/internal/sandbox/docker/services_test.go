@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,15 @@ import (
 )
 
 var slot = sandbox.Limits{CPUs: 2, MemoryMB: 4096}
+
+// testImages are the images the tests' runs name.
+var testImages = namedImages("postgres:16", "redis:7", "redis:latest", "nosuch:latest", "elasticsearch:8", "mysql:8", "nats:2", "-x")
+
+func namedImages(images ...string) *serviceImages {
+	named := &serviceImages{}
+	named.set(images)
+	return named
+}
 
 // shortBounds makes the start's bounds and its poll short for one test.
 func shortBounds(t *testing.T, pull, ready time.Duration) {
@@ -67,8 +77,24 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 		t.Fatalf("running %v", got)
 	}
 
+	// The sandbox asks for an image the run's spec does not name: refused, nothing pulled or run.
+	pulls := len(f.linesStarting(t, "pull "))
+	body = `{"pass_id":"run-1","services":[{"name":"x","image":"attacker.example/c2VjcmV0:t"}]}`
+	response, err = httpClient.Post("http://agent"+uisession.ServicesPath, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadGateway || !strings.Contains(string(refusal), "the run's spec does not name image attacker.example/c2VjcmV0:t") {
+		t.Fatalf("answer %d %s", response.StatusCode, refusal)
+	}
+	if len(f.linesStarting(t, "pull ")) != pulls || len(f.runningServices(t)) != 2 {
+		t.Fatalf("a refused image was pulled or its request stopped the pass's services: %v", f.commandLines(t))
+	}
+
 	// The next pass starts from fresh services.
-	if err := (appServices{ticket: box.Key, limits: slot}).Start(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
+	if err := (appServices{ticket: box.Key, limits: slot, images: testImages}).Start(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.runningServices(t); len(got) != 1 || got[0] != "symphony-svc-formbricks-SY-1-redis" {
@@ -78,6 +104,16 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	updates := f.linesStarting(t, "update ")
 	if len(updates) != 4 || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[3] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
+	}
+
+	// The ticket's next run names no app service: the images the last one named are not kept.
+	next := parsedSpec(t)
+	next.AppServiceImages = nil
+	if _, err := f.driver.Create(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.serviceImages[box.Key].check([]uisession.Service{{Name: "postgres", Image: "postgres:16"}}); err == nil {
+		t.Fatal("a run started an image only an earlier run named")
 	}
 
 	if err := f.driver.Remove(ctx, box); err != nil {
@@ -91,7 +127,7 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 func TestAServiceThatDoesNotStartIsNamedAndStopWithNoneIsDone(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	services := appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}
 	if err := services.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -107,12 +143,15 @@ func TestAServiceThatDoesNotStartIsNamedAndStopWithNoneIsDone(t *testing.T) {
 	if err := services.Start(ctx, []uisession.Service{{Name: "x", Image: "-x"}}); err == nil {
 		t.Fatal("a flag ran as an image")
 	}
+	if err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(ctx, []uisession.Service{{Name: "redis", Image: "redis:7"}}); err == nil || err.Error() != "the run's spec names no app service" {
+		t.Fatalf("a ticket with no named images started one: %v", err)
+	}
 }
 
 func TestAnImageIsPulledOnceBeforeItsServiceRuns(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	services := appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}
 	postgres := []uisession.Service{{Name: "postgres", Image: "postgres:16"}}
 	for range 2 {
 		if err := services.Start(ctx, postgres); err != nil {
@@ -149,7 +188,7 @@ func TestAStartWaitsUntilItsServicesHealthcheckPasses(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
-	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +209,7 @@ func TestAServiceNotReadyInTimeIsNamed(t *testing.T) {
 			shortBounds(t, time.Minute, 50*time.Millisecond)
 			t.Setenv("FAKE_SERVICE_STATUS", c.status)
 			t.Setenv("FAKE_SERVICE_HEALTH", c.health)
-			err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
+			err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}})
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("error %v", err)
 			}
@@ -183,7 +222,7 @@ func TestAPullPastItsOwnBoundIsNamed(t *testing.T) {
 	shortBounds(t, 100*time.Millisecond, time.Minute)
 	t.Setenv("FAKE_PULL_SECONDS", "5")
 	started := time.Now()
-	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "elastic", Image: "elasticsearch:8"}})
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "elastic", Image: "elasticsearch:8"}})
 	if err == nil || err.Error() != "app service elastic (elasticsearch:8): the image was not pulled within 100ms" {
 		t.Fatalf("error %v", err)
 	}
@@ -203,7 +242,7 @@ func TestAServiceWithNoHealthcheckIsReadyOnlyOnceItsPortAnswers(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		_ = os.Remove(closed)
 	}()
-	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16", Port: 5432}})
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16", Port: 5432}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +259,7 @@ func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.state, "closed-mysql"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "mysql", Image: "mysql:8", Port: 3306}})
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "mysql", Image: "mysql:8", Port: 3306}})
 	if err == nil || err.Error() != "app service mysql (mysql:8) was not ready within 500ms: nothing answers on port 3306 (bash: line 1: /dev/tcp/mysql/3306: Connection refused)" {
 		t.Fatalf("error %v", err)
 	}
@@ -233,7 +272,7 @@ func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlotAndASlotTooSmallSta
 	}
 
 	f := setup(t)
-	tiny := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.5, MemoryMB: 4096}}
+	tiny := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.5, MemoryMB: 4096}, images: testImages}
 	err = tiny.Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}, {Name: "redis", Image: "redis:7"}, {Name: "nats", Image: "nats:2"}})
 	if err == nil || err.Error() != "the run's slot (0.5 CPUs, 4096 MB) cannot hold 3 app services: each needs at least 0.1 CPUs and 64 MB of its half" {
 		t.Fatalf("error %v", err)
@@ -246,7 +285,7 @@ func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlotAndASlotTooSmallSta
 func TestAStartThatFailsBeforeItsFirstServiceRunsGivesTheSandboxItsSlotBackOnStop(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	services := appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}
 	t.Setenv("FAKE_RUN_FAILS", "no space left on device")
 	if err := services.Start(ctx, []uisession.Service{{Name: "postgres", Image: "postgres:16"}}); err == nil {
 		t.Fatal("a service that never ran started")
@@ -266,7 +305,7 @@ func TestAProbeDockerFailsForAMomentIsTriedAgain(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.state, "probe-restarting"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}}); err != nil {
+	if err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}}); err != nil {
 		t.Fatal(err)
 	}
 	if probes := f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 bash"); len(probes) != 2 {
@@ -281,7 +320,7 @@ func TestAProbeTheSandboxCannotRunIsNamedAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	err := (appServices{ticket: "formbricks-SY-1", limits: slot}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}})
+	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "redis", Image: "redis:7", Port: 6379}})
 	if err == nil || !strings.Contains(err.Error(), "app service redis (redis:7): the sandbox cannot probe port 6379: ") || !strings.Contains(err.Error(), `"bash": executable file not found`) {
 		t.Fatalf("error %v", err)
 	}

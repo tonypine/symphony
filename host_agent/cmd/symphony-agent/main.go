@@ -141,6 +141,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		output = file
 	}
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
+	lockDownAgentFolders(ctx, logger, configDir, stateDir)
 	executable, digest, onTrial := ownProgram(logger)
 	a := &agent.Agent{
 		ConfigDir:  configDir,
@@ -166,9 +167,23 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 	return a.Run(ctx)
 }
 
+// lockDownAgentFolders asserts, at every start of a Windows machine's agent, what the installer
+// set: its config and state folders (its credential) readable by SYSTEM and Administrators only.
+// One that fails is logged, and the agent goes on: it stays reachable to be mended.
+func lockDownAgentFolders(ctx context.Context, logger *log.Logger, folders ...string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	for _, folder := range folders {
+		if err := hyperv.LockDownFolder(ctx, hyperv.PowerShell{Path: "powershell.exe"}, folder, "the agent's folder"); err != nil {
+			logger.Printf("%s: %v", folder, err)
+		}
+	}
+}
+
 // ownProgram is the agent's own program and its SHA-256, read at start: an agent.update swaps the
 // file later. A new build on trial counts this start (selfupdate.Settle); one that started
-// selfupdate.MaxStarts times without reporting is rolled back, and the agent exits for its
+// selfupdate.MaxStarts times without ending its trial is rolled back, and the agent exits for its
 // supervisor to start the old program again.
 func ownProgram(logger *log.Logger) (executable, digest string, onTrial bool) {
 	executable, err := os.Executable()
@@ -186,7 +201,7 @@ func ownProgram(logger *log.Logger) (executable, digest string, onTrial bool) {
 		logger.Printf("agent.update outcome=rolled_back: the new build started %d times without reporting; the old program is back", selfupdate.MaxStarts)
 		os.Exit(selfupdate.ExitCode)
 	case selfupdate.Trial:
-		logger.Printf("agent.update: build %s on trial until Symphony takes its report", digest)
+		logger.Printf("agent.update: build %s on trial until Symphony takes its report and its command stream hears Symphony", digest)
 	}
 	return executable, digest, start == selfupdate.Trial
 }

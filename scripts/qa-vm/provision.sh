@@ -123,14 +123,18 @@ desktop_user() {
     note_skipped "user $user" "present, logged in automatically"
   else
     password=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24)
-    if id "$user" >/dev/null 2>&1; then
-      sudo -n sysadminctl -resetPasswordFor "$user" -newPassword "$password" >/dev/null 2>&1
-    else
-      # Not -admin: a standard user.
-      sudo -n sysadminctl -addUser "$user" -fullName "Symphony desktop" -password "$password" -home "/Users/$user" >/dev/null 2>&1
+    if ! id "$user" >/dev/null 2>&1; then
+      # Not -admin: a standard user. Its password is set below, not on this command line.
+      sudo -n sysadminctl -addUser "$user" -fullName "Symphony desktop" -home "/Users/$user" >/dev/null 2>&1
       sudo -n createhomedir -c -u "$user" >/dev/null 2>&1 || true
     fi
     id "$user" >/dev/null 2>&1 || { echo "error: could not create the user $user" >&2; exit 1; }
+    # dscl reads the password from standard input (printf is the shell's own), so it is never on a
+    # command line that ps shows.
+    # In this mode dscl says a failure only in its output (a "DS Error").
+    dscl_said=$(printf 'passwd /Users/%s %s\nquit\n' "$user" "$password" | sudo -n dscl . 2>&1) &&
+      ! printf '%s' "$dscl_said" | grep -qi 'error' ||
+      { echo "error: could not set the password of $user" >&2; exit 1; }
     # /etc/kcpassword: the password XORed with the loginwindow key, padded to a multiple of 12.
     printf '%s' "$password" | sudo -n perl -e '
       my @key = (0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F);

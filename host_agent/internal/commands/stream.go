@@ -8,10 +8,13 @@
 // declining agent started (AgentStartedAt), on which Symphony keys a permanent decline.
 //
 // The stream is held open and reconnected with backoff when it drops, resuming with
-// Last-Event-ID after the last command handled. A command handled but whose ack or decline failed
-// is answered again on the next connection without being handled twice. A command the handler
-// refuses (any other error) is logged and not acked: Symphony keeps it, and sends it again to a
-// stream that connects without Last-Event-ID (the agent's next start).
+// Last-Event-ID after the last command the agent took. The agent keeps each command it took until
+// Symphony has its answer: one handled but whose ack or decline failed is answered again on the
+// next connection without being handled twice. A command the handler refuses (any other error, a
+// failure that may pass) is logged and handled again after a backoff, on this connection or the
+// next; after maxRefusals it is declined, saying why. A later command of the same run (or, for the
+// host's own commands, of the host) waits behind it, so a run's commands are carried out in the
+// order they were sent; other runs' go on.
 package commands
 
 import (
@@ -56,12 +59,30 @@ type Stream struct {
 	// exits there, once Symphony knows.
 	Answered func(command Command, outcome error)
 
-	// lastEventID is the last command handled, or refused; acceptedID one handled whose answer
-	// failed, and outcome what the handler said of it (nil, or a *Declined).
+	// Connected, when set, is told each time a session heard from Symphony: its first keep-alive or
+	// command after Symphony answered the connection.
+	Connected func()
+
+	// lastEventID is the last command the agent took from the stream; queue the ones taken that
+	// Symphony does not have the answer to yet, in the order they came.
 	lastEventID int64
-	acceptedID  int64
-	outcome     error
+	queue       []*queuedCommand
 }
+
+// queuedCommand is a command taken from the stream that Symphony does not have the answer to yet:
+// not handled yet, refused (refusals times, due again at due), or handled (outcome) with an answer
+// that failed.
+type queuedCommand struct {
+	command  Command
+	refusals int
+	due      time.Time
+	handled  bool
+	outcome  error
+}
+
+// maxRefusals is how many times a command is refused before it is declined: one the handler keeps
+// refusing (an unknown type, a runner that never answers its control socket) does not wait forever.
+const maxRefusals = 12
 
 // Declined is a handler's answer to a command no runner on the host will take: Symphony is told
 // why, and does not send the command again. Permanent says the same command cannot succeed on this
@@ -104,8 +125,8 @@ func New(baseURL, credential string, logger *log.Logger) *Stream {
 
 var errStreamEnded = errors.New("the stream ended")
 
-// Run hands each command to handler, in order and once, and acks the ones it accepts (a nil
-// error), until ctx ends.
+// Run hands each command to handler, in order per run, until it accepts or declines it, and
+// answers Symphony once for each, until ctx ends.
 func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
 	backoff := s.MinBackoff
 	for {
@@ -130,6 +151,8 @@ func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
 
 // session holds one connection until it drops: whether Symphony answered it, and why it ended.
 func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.BaseURL+"/commands", nil)
 	if err != nil {
 		return false, err
@@ -147,22 +170,80 @@ func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool
 	if response.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("GET /commands: %d", response.StatusCode)
 	}
-	reader := bufio.NewReader(response.Body)
+	events := make(chan streamEvent)
+	go readEvents(ctx, response.Body, events)
+	// The commands kept from an earlier session (refused, or whose answer failed) are tried again
+	// at once.
+	retry := time.NewTimer(0)
+	defer retry.Stop()
+	heard := false
+	for {
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case event := <-events:
+			if event.err != nil {
+				return true, event.err
+			}
+			if !heard {
+				heard = true
+				if s.Connected != nil {
+					s.Connected()
+				}
+			}
+			if event.data != "" {
+				s.keep(event.data)
+			}
+		case <-retry.C:
+		}
+		next, err := s.carryOut(ctx, handler)
+		if err != nil {
+			return true, err
+		}
+		retry.Stop()
+		select {
+		case <-retry.C:
+		default:
+		}
+		if !next.IsZero() {
+			retry.Reset(time.Until(next))
+		}
+	}
+}
+
+// streamEvent is one event read from the stream: a command's data, a keep-alive (no data), or
+// why the stream ended.
+type streamEvent struct {
+	data string
+	err  error
+}
+
+// readEvents reads the stream's events until it ends or ctx does.
+func readEvents(ctx context.Context, body io.Reader, events chan<- streamEvent) {
+	send := func(event streamEvent) bool {
+		select {
+		case events <- event:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	reader := bufio.NewReader(body)
 	var data []string
 	for {
 		line, err := reader.ReadString('\n')
 		if errors.Is(err, io.EOF) {
-			return true, errStreamEnded
+			send(streamEvent{err: errStreamEnded})
+			return
 		}
 		if err != nil {
-			return true, err
+			send(streamEvent{err: err})
+			return
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
-			if len(data) > 0 {
-				if err := s.dispatch(ctx, strings.Join(data, "\n"), handler); err != nil {
-					return true, err
-				}
+			if !send(streamEvent{data: strings.Join(data, "\n")}) {
+				return
 			}
 			data = nil
 			continue
@@ -175,34 +256,102 @@ func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool
 	}
 }
 
-func (s *Stream) dispatch(ctx context.Context, data string, handler func(Command) error) error {
+// keep queues a command Symphony sent, unless the agent has it already.
+func (s *Stream) keep(data string) {
 	var command Command
 	if err := json.Unmarshal([]byte(data), &command); err != nil {
 		s.Log.Printf("command stream: unreadable command: %v", err)
-		return nil
+		return
 	}
 	command.Data = json.RawMessage(data)
 	if command.ID <= s.lastEventID {
-		return nil
+		return
 	}
-	if command.ID != s.acceptedID {
+	s.lastEventID = command.ID
+	s.queue = append(s.queue, &queuedCommand{command: command})
+}
+
+// carryOut hands the queued commands that are due to handler, and answers Symphony for each one
+// handled: in order, a command waiting behind an earlier one of the same run (or, for the host's
+// own, of the host) until that one was answered. It returns when the next queued command is due
+// (zero when none waits), or why an answer failed.
+func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (time.Time, error) {
+	now := time.Now()
+	var next time.Time
+	dueAt := func(due time.Time) {
+		if next.IsZero() || due.Before(next) {
+			next = due
+		}
+	}
+	waiting := map[string]bool{}
+	kept := s.queue[:0]
+	var failed error
+	for _, queued := range s.queue {
+		key := queued.command.RunID
+		switch {
+		case failed != nil || waiting[key]:
+		case queued.due.After(now):
+			dueAt(queued.due)
+		default:
+			err := s.carryOutOne(ctx, queued, handler)
+			if err == nil {
+				continue
+			}
+			if queued.handled {
+				failed = err
+			} else {
+				dueAt(queued.due)
+			}
+		}
+		waiting[key] = true
+		kept = append(kept, queued)
+	}
+	clear(s.queue[len(kept):])
+	s.queue = kept
+	return next, failed
+}
+
+// carryOutOne hands one queued command to handler, unless it was handled already, and answers
+// Symphony: nil once answered. A refusal keeps it queued, due again after a backoff that doubles
+// up to MaxBackoff; after maxRefusals it is declined. An answer that failed keeps it queued as
+// handled, answered again without being handled twice.
+func (s *Stream) carryOutOne(ctx context.Context, queued *queuedCommand, handler func(Command) error) error {
+	command := queued.command
+	if !queued.handled {
 		err := handler(command)
 		var declined *Declined
 		if err != nil && !errors.As(err, &declined) {
-			s.Log.Printf("command %d (%s, run %s) refused: %v", command.ID, command.Type, command.RunID, err)
-			s.lastEventID = command.ID
-			return nil
+			queued.refusals++
+			if queued.refusals < maxRefusals {
+				wait := s.refusalBackoff(queued.refusals)
+				queued.due = time.Now().Add(wait)
+				s.Log.Printf("command %d (%s, run %s) refused: %v; again in %s", command.ID, command.Type, command.RunID, err, wait)
+				return err
+			}
+			s.Log.Printf("command %d (%s, run %s) refused %d times, declined: %v", command.ID, command.Type, command.RunID, queued.refusals, err)
+			err = Decline(fmt.Sprintf("refused %d times, the last: %v", queued.refusals, err))
 		}
-		s.acceptedID, s.outcome = command.ID, err
+		queued.handled, queued.outcome = true, err
 	}
-	if err := s.answer(ctx, command.ID, s.outcome); err != nil {
+	if err := s.answer(ctx, command.ID, queued.outcome); err != nil {
 		return fmt.Errorf("answer %d: %w", command.ID, err)
 	}
-	s.lastEventID = command.ID
 	if s.Answered != nil {
-		s.Answered(command, s.outcome)
+		s.Answered(command, queued.outcome)
 	}
 	return nil
+}
+
+// refusalBackoff is the wait before a command refused refusals times is handled again.
+func (s *Stream) refusalBackoff(refusals int) time.Duration {
+	wait := s.MinBackoff
+	for range refusals - 1 {
+		if wait >= s.MaxBackoff {
+			break
+		}
+		wait *= 2
+	}
+	return min(wait, s.MaxBackoff)
 }
 
 // answer tells Symphony the command was accepted (a nil outcome) or declined, and why. One

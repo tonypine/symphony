@@ -4,10 +4,11 @@
 // old one aside. The agent then exits with ExitCode, and its supervisor (systemd on a Linux host,
 // the Windows service manager on a machine) starts the new build.
 //
-// The new build is on trial until it reports to Symphony once: each start calls Settle, which
-// counts the starts; past MaxStarts without a Commit (the new build keeps failing before it
-// reports) it puts the old program back and the agent exits, so the supervisor starts the old one
-// again. Commit, after the first report the new build made, forgets the old one.
+// The new build is on trial until Symphony took one of its reports and its command stream heard
+// from Symphony (the agent's commitUpdate): each start calls Settle, which counts the starts; past
+// MaxStarts without a Commit (the new build keeps failing, or exits at TrialTimeout with its trial
+// not ended) it puts the old program back and the agent exits, so the supervisor starts the old one
+// again. Commit forgets the old one.
 package selfupdate
 
 import (
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"time"
@@ -33,6 +35,11 @@ const ExitCode = 75
 // MaxStarts is how many times a new build may start before it reports once; at the next start the
 // old program is put back.
 const MaxStarts = 3
+
+// TrialTimeout is how long a new build runs without ending its trial before it exits, for its
+// supervisor to start it again: a build that runs but cannot hear Symphony's commands is rolled
+// back MaxStarts starts later.
+const TrialTimeout = 10 * time.Minute
 
 // ErrDigestMismatch is a download whose SHA-256 is not the one agent.update carries: nothing is
 // installed.
@@ -101,7 +108,19 @@ func Install(ctx context.Context, executable, want string, fetch Fetch) error {
 		_ = os.Rename(aside, executable)
 		return fmt.Errorf("recording the update: %w", err)
 	}
+	syncFolder(filepath.Dir(executable))
 	return nil
+}
+
+// syncFolder flushes the folder's entries (the renames) to disk, so a power loss soon after leaves
+// the program and its trial as they were renamed. Best effort: Windows opens no folder to sync.
+func syncFolder(path string) {
+	folder, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	_ = folder.Sync()
+	_ = folder.Close()
 }
 
 func download(ctx context.Context, path, want string, fetch Fetch) error {
@@ -111,6 +130,10 @@ func download(ctx context.Context, path, want string, fetch Fetch) error {
 	}
 	hash := sha256.New()
 	err = fetch(ctx, io.MultiWriter(file, hash))
+	if err == nil {
+		// On disk before it is renamed into place: a rename is not a flush of the file's data.
+		err = file.Sync()
+	}
 	if closed := file.Close(); err == nil {
 		err = closed
 	}
@@ -197,5 +220,16 @@ func writeTrial(executable string, current trial) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(trialPath(executable), data, 0o600)
+	file, err := os.OpenFile(trialPath(executable), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	return err
 }

@@ -593,3 +593,44 @@ func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 		t.Fatalf("capacity %+v", last.Capacity)
 	}
 }
+
+func TestTheHostReportsWhileItsSandboxesAreSetUpAgain(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	d := &sandboxes{creating: make(chan string), release: make(chan struct{})}
+	a.Sandboxes = d
+	a.Runners = cachedRunner(t)
+	held := filepath.Join(a.StateDir, "runs")
+	for dir, content := range map[string]string{"tickets": "run-1", "specs": runSpec} {
+		if err := os.MkdirAll(filepath.Join(held, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(held, dir, "formbricks-SY-1"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	// The sandbox's Create hangs (a slow docker): the heartbeat reports the host meanwhile.
+	<-d.creating
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fake.mu.Lock()
+		reported := len(fake.reports)
+		fake.mu.Unlock()
+		if reported > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the host was silent while its sandboxes were set up again")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(d.release)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
