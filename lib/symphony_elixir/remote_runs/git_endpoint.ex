@@ -190,7 +190,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # A worktree of the clone with the branch checked out (the Mac's Code Review workspace of the
   # ticket) makes `git receive-pack` refuse to move it. That workspace only reads the head, so it is
   # detached at the same commit, its files untouched, and the push moves the branch.
-  defp detach_worktrees(clone, "refs/heads/" <> _branch = ref) do
+  defp detach_worktrees(clone, ref) do
     {listing, _status} = Workspace.safe_git(["worktree", "list", "--porcelain"], cd: clone, stderr_to_stdout: true)
 
     listing
@@ -200,8 +200,6 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     |> Enum.reject(&(Path.expand(&1) == Path.expand(clone)))
     |> Enum.each(&Workspace.safe_git(["switch", "--detach", "--quiet"], cd: &1, stderr_to_stdout: true))
   end
-
-  defp detach_worktrees(_clone, _ref), do: :ok
 
   defp guard(%{spec: spec}, updates, capabilities) do
     with {:refused, reason} <- check_push(spec, updates), do: {:refused, updates, capabilities, reason}

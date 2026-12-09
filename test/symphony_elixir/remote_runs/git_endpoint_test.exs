@@ -108,6 +108,18 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert payload.branch == @branch and payload.head == head and payload.run_id == "run-1"
     end
 
+    test "pushes its branch while a worktree of the clone has it checked out, detaching that worktree", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      main = rev!(clone, "refs/heads/main")
+      review = Path.join(root, "review")
+      git!(clone, ["worktree", "add", "-q", "-b", @branch, review, "main"])
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      assert {_output, 1} = System.cmd("git", ["-C", review, "symbolic-ref", "-q", "HEAD"], env: @git_env)
+      assert rev!(review, "HEAD") == main
+    end
+
     test "a large push arrives in chunks and is pushed too", %{root: root, url: url, token: token, clone: clone} do
       work = clone_and_commit!(root, url, token)
       File.write!(Path.join(work, "noise.bin"), :crypto.strong_rand_bytes(300_000))
