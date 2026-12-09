@@ -101,7 +101,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -137,7 +137,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, previousAppearanceFile, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, previousAppearanceFile, crashReports });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -541,6 +541,28 @@ test("a scroll by points or lines answers how far the content moved; an edge scr
   assert.deepEqual([top.at_edge, top.visible.first], [true, "Row 1"]);
 
   await assert.rejects(driver.scroll({ target: { point: { x: 5, y: 5 } }, to: "top" }), (error) => error.code === "not_found");
+});
+
+// On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.
+test("an edge scroll whose content never stops answers what it reached once the call's budget is spent", async () => {
+  const { driver, world } = await fixture({ callBudgetMs: 50 });
+  await driver.start({ target });
+  let offset = 0;
+  const render = () => {
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1><XCUIElementTypeStaticText identifier="" value="Row" enabled="true" x="120" y="${220 - offset}" width="200" height="20"/></XCUIElementTypeScrollView>`);
+  };
+  render();
+  world.answers["macos: scroll"] = async () => {
+    offset += 1;
+    render();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  const started = Date.now();
+  const answer = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.equal(answer.at_edge, false);
+  assert.ok(answer.rounds >= 1);
+  assert.ok(Date.now() - started < 500, "it stopped at the budget");
+  assert.ok(!world.executed.some(([method, args]) => method === "macos: scroll" && Math.abs(args.deltaY) < 300), "a round scrolls several pages of the area");
 });
 
 test("a drag to a point off the app's windows is refused and sends nothing", async () => {

@@ -39,6 +39,8 @@ const MAX_REQUESTS = 500;
 // A file upload gives: its name (protocol.schema.json, file_name) and its most bytes.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
+// How long a context menu has to show its items after the right click.
+const MENU_WAIT_MS = 1_000;
 
 // A URL's path, without its query.
 export function pathOf(url) {
@@ -515,12 +517,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     // The menu the page draws itself on a right click; the browser's own menu is not in the page.
+    // The menu's items as soon as the page shows them, within MENU_WAIT_MS of the click.
     async context_menu({ target: menuTarget }) {
       const point = await center(menuTarget);
       await running().mouse.click(point.x, point.y, { button: "right" });
-      await pause(100);
-      const { elements } = await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null);
-      return { items: elements.filter((item) => item.states.includes("visible")) };
+      const until = Date.now() + MENU_WAIT_MS;
+      const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
+      let items = await shown();
+      while (items.length === 0 && Date.now() < until) items = await shown();
+      return { items };
     },
 
     async resize({ width, height }) {

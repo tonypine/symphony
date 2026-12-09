@@ -58,7 +58,10 @@ to `registry.yml`.
   `{state}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
   `{appearance}` and `{out}`), for `open {component, state}`, `catalog_list` and `catalog_draw`. On
   the catalog's own product when it names one (`catalog.product`).
-- Every call is bounded by Symphony. The adapter answers each one, once, in order.
+- Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
+  that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once
+  `CALL_BUDGET_MS` (`lib/protocol.mjs`, the schema's `call_budget_ms`) has passed and answers what
+  it reached; no round sleeps a fixed time, each waits on what it reads.
 
 ## What it answers
 

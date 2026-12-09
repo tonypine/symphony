@@ -23,7 +23,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
-import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -34,10 +34,12 @@ const SETTLE_MS = 300;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
-// goes on making them: half of a call's 30 s, so the click that follows still has time.
+// goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
 const REVEAL_PERCENT = 0.75;
-const REVEAL_WITHIN_MS = 15_000;
+const REVEAL_WITHIN_MS = CALL_BUDGET_MS - 5_000;
+// How long a context menu has to show its items after the long press.
+const MENU_WAIT_MS = 2_000;
 // What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
 const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
 // A drag's moves when the call names none, and how long they take together.
@@ -569,10 +571,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return { via: "hid", moves: steps };
     },
 
+    // The menu's items as soon as a find shows them, within MENU_WAIT_MS of the long press.
     async context_menu({ target: menuTarget }) {
       await execute("mobile: longClickGesture", await located(menuTarget));
-      await pause(SETTLE_MS);
-      const items = (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
+      const until = Date.now() + MENU_WAIT_MS;
+      const shown = async () => (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
+      let items = await shown();
+      while (items.length === 0 && Date.now() < until) items = await shown();
       return { items };
     },
 

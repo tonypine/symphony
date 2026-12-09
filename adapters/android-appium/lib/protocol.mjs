@@ -18,6 +18,11 @@ export const CANCEL = "$/cancel";
 // platform's query matched.
 export const FIND_LIMIT = 20;
 
+// How long a call that loops (an edge scroll, a reveal, a wait for a menu) goes on starting native
+// calls (protocol.schema.json, call_budget_ms): Symphony bounds every call at 30 s, and the rest is
+// for the last native call and the answer. Past it the call answers what it reached.
+export const CALL_BUDGET_MS = 20_000;
+
 // A find's answer: the elements described, and more when the query matched others too.
 export function findResult(elements, matched) {
   return matched > elements.length ? { elements, more: true } : { elements };

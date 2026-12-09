@@ -42,7 +42,7 @@ import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
 import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
-import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
@@ -80,9 +80,13 @@ const SHORTEST_MOVE_MS = 2;
 // ms, so the next move starts at exactly that end, which floating point can put just past it
 // (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
 const MOVE_GAP = { type: "pause", duration: 1 };
-// An edge scroll scrolls a page at a time until the content stays where it is twice running.
-const EDGE_ROUNDS = 40;
+// An edge scroll scrolls EDGE_PAGES of its area at a time until the content stays where it is twice
+// running, or the call's budget is spent: a round is a scroll and a page source, each answered once
+// the app is idle again, so no round waits a fixed time.
+const EDGE_PAGES = 3;
 const EDGE_STILL = 2;
+// How long a context menu has to show its items after the right click.
+const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
 const FOLLOW_WAIT_SECONDS = 60;
 const QUIT_WAIT_MS = 10_000;
@@ -116,7 +120,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   let pid = null;
@@ -452,10 +456,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   const signature = (look) => JSON.stringify(look.texts.map((each) => [each.text, Math.round(each.frame.x), Math.round(each.frame.y)]));
 
+  // XCTest answers a scroll once the app is idle again, so the page source read next shows it.
   async function scrollBy(where, area, x, y) {
     const at = where.point ? where.point : center(area.frame);
     await execute("macos: scroll", { x: at.x, y: at.y, deltaX: -x, deltaY: -y });
-    await pause(SETTLE_MS / 3);
   }
 
   async function scrollDelta(where, x, y) {
@@ -465,14 +469,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return moved ? { moved } : {};
   }
 
-  async function scrollToEdge(where, edge) {
+  async function scrollToEdge(where, edge, deadline) {
     let look = await areaNow(where);
-    const step = Math.max(look.frame.height * 0.9, 50) * (edge === "bottom" ? 1 : -1);
+    const step = Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1);
     let still = 0;
     let rounds = 0;
-    while (still < EDGE_STILL && rounds < EDGE_ROUNDS) {
+    while (still < EDGE_STILL && Date.now() < deadline) {
       await scrollBy(where, look, 0, step);
-      await pause(SETTLE_MS);
       rounds += 1;
       const next = await areaNow(where, look.path);
       still = signature(next) === signature(look) ? still + 1 : 0;
@@ -517,7 +520,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   // XCTest has no scroll into view on macOS: the element's scroll area, as a page source shows it
   // (XCTest answers no element's parent), is scrolled toward it until the source shows it.
-  async function revealElement(handle) {
+  async function revealElement(handle, deadline) {
     for (let tries = 0; ; tries += 1) {
       const node = nodeOf(handle, await source());
       if (isVisible(node)) return;
@@ -525,10 +528,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
       const frame = frameOf(area);
       const distance = center(frameOf(node)).y - center(frame).y;
-      if (tries >= REVEAL_TRIES || distance === 0) throw new AdapterError("timeout", `${handle} did not show after ${tries} scrolls`);
+      if (tries >= REVEAL_TRIES || distance === 0 || Date.now() >= deadline) throw new AdapterError("timeout", `${handle} did not show after ${tries} scrolls`);
       const step = Math.sign(distance) * Math.min(Math.abs(distance), frame.height * 0.8);
       await execute("macos: scroll", { ...center(frame), deltaX: 0, deltaY: -step });
-      await pause(SETTLE_MS / 3);
     }
   }
 
@@ -694,12 +696,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
     // scrolls a page at a time until the content stops moving, past every page the area loads.
     async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
+      const deadline = Date.now() + callBudgetMs;
       if (reveal) {
-        await revealElement(reveal);
-        await pause(SETTLE_MS / 3);
+        await revealElement(reveal, deadline);
         return {};
       }
-      if (to) return scrollToEdge(scrollTarget, to);
+      if (to) return scrollToEdge(scrollTarget, to, deadline);
       return lines === undefined ? scrollDelta(scrollTarget, x, y) : scrollDelta(scrollTarget, 0, lines * LINE_POINTS);
     },
 
@@ -732,10 +734,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return {};
     },
 
+    // The menu's items as soon as a page source shows them, within MENU_WAIT_MS of the click.
     async context_menu({ target: menuTarget }) {
       await execute("macos: rightClick", await located(menuTarget));
-      await pause(SETTLE_MS);
-      return { items: await visibleOfTypes(MENU_TYPES) };
+      const until = Date.now() + MENU_WAIT_MS;
+      let items = await visibleOfTypes(MENU_TYPES);
+      while (items.length === 0 && Date.now() < until) items = await visibleOfTypes(MENU_TYPES);
+      return { items };
     },
 
     async menu_bar() {
