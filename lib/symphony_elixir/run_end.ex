@@ -156,6 +156,11 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
+  # GitHub runs no pull_request CI on a head that conflicts with its base, so no report ends that
+  # wait: the conflict fix the ticket's phase dispatches does.
+  defp pr_wait_cause({:ok, %{commit_sha: head} = ci_status}, head) when is_map_key(ci_status, :mergeable) and ci_status.mergeable == "CONFLICTING",
+    do: {:next_run, "The pull request conflicts with its base; CI does not run on it"}
+
   defp pr_wait_cause({:ok, %{commit_sha: head, checks: [_ | _]} = ci_status}, head) do
     case CiPoller.ci_action(ci_status) do
       :pending -> {:continue, "CI runs on the run's head"}

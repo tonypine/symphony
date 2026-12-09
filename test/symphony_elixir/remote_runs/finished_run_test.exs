@@ -1008,11 +1008,12 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         assert finish_remote_run!("In Progress", start_head: "sha-same", handed_off: false) == :decided
         assert idle_parked?()
 
-        # A red head and a closed PR are ended by the ticket's next run; the others by GitHub's next report.
+        # A red head, a closed PR and a conflicting one end at the next run; the rest at GitHub's next report.
         for {pr_head_result, reason, ends_on} <- [
               {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks}}, "CI failed on the run's head", "next_run"},
               {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks, state: "CLOSED"}}, "The ticket's pull request is closed", "next_run"},
               {{:ok, %{commit_sha: "sha-fixed", checks: []}}, "No CI check has reported on the run's head yet", "github"},
+              {{:ok, %{commit_sha: "sha-fixed", checks: [], mergeable: "CONFLICTING"}}, "The pull request conflicts with its base; CI does not run on it", "next_run"},
               {{:ok, %{commit_sha: "sha-dirty", checks: @green_checks}}, "GitHub has not attached the run's head to its pull request yet", "github"},
               {{:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}}, "GitHub has not attached the run's head to its pull request yet", "github"},
               {{:error, :gh_unavailable}, "GitHub could not be read for the ticket's pull request", "github"}
