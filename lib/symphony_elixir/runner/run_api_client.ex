@@ -20,6 +20,8 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       protocol Symphony no longer speaks), `401`/`403` and any other `4xx`: flushing stops for good
       and `on_stop` is called once with why (`t:stop_reason/0`), so the runner ends the run with a
       visible failure.
+    * `401`/`403` once a batch carrying `run.finished` got no answer (a timeout, a `5xx`): Symphony
+      applied that end and revoked the run's token with it, so the batch is acknowledged as delivered.
 
   `await_delivered/2` blocks until every report appended so far is acknowledged, or the client
   stopped for good: the run pushes only once Symphony holds the checks that passed at its head,
@@ -124,6 +126,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       req_options: Keyword.get(options, :req_options, []),
       backoff: %{first: first, most: most, next: first},
       retry: nil,
+      finished_unanswered: false,
       stopped: nil,
       waiting: []
     }
@@ -182,15 +185,27 @@ defmodule SymphonyElixir.Runner.RunApiClient do
         stop(state, {:too_large, Enum.map(batch, & &1["seq"])})
 
       {:ok, %{status: status}} when status >= 500 ->
-        retry_later(state, "the Run API answered #{status}")
+        batch |> unanswered(state) |> retry_later("the Run API answered #{status}")
 
       {:ok, %{status: status, body: body}} ->
-        stop(state, stop_reason(status, body))
+        refused(status, body, last_seq, state)
 
       {:error, exception} ->
-        retry_later(state, "the Run API could not be reached: #{Exception.message(exception)}")
+        batch |> unanswered(state) |> retry_later("the Run API could not be reached: #{Exception.message(exception)}")
     end
   end
+
+  defp refused(status, _body, last_seq, %{finished_unanswered: true} = state) when status in [401, 403] do
+    Logger.info("Symphony applied the run's end it was sent before: its token is revoked")
+    :ok = ReportBuffer.ack(last_seq, state.buffer)
+    deliver(state)
+  end
+
+  defp refused(status, body, _last_seq, state), do: stop(state, stop_reason(status, body))
+
+  # A batch carrying the run's end that got no answer may have been applied: Symphony then revoked
+  # the run's token, and refuses the batch sent again.
+  defp unanswered(batch, state), do: %{state | finished_unanswered: state.finished_unanswered or Enum.any?(batch, &(&1["type"] == "run.finished"))}
 
   defp acknowledge(%{"applied_through" => applied}, state) when is_integer(applied), do: ReportBuffer.ack(applied, state.buffer)
   defp acknowledge(_body, _state), do: :ok

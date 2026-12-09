@@ -207,6 +207,21 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     end
   end
 
+  test "a run's end sent again after its answer was lost, and refused because the end revoked the token, is delivered", context do
+    context = answer_with(context, [:refused, {401, %{"error" => %{}}}])
+    start_buffer(context)
+    append(context)
+    ReportBuffer.append("run.finished", %{outcome: "succeeded"}, nil, server: context.buffer)
+    start_client(context)
+
+    capture_log(fn ->
+      assert RunApiClient.await_delivered(context.client) == :ok
+    end)
+
+    assert ReportBuffer.unacked(context.buffer) == []
+    refute_received {:stopped, _reason}
+  end
+
   test "waiting for delivery answers once Symphony acknowledged every report, or why the client stopped", context do
     context = answer_with(context, [:refused, {200, %{"applied_through" => 1}}])
     start_buffer(context)
