@@ -225,6 +225,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
+  defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
@@ -891,6 +892,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   # A payload validated on write has atom keys; a legacy record may have kept them as strings.
   defp field(payload, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
+
+  # Who asked for a run's service (`service.started`).
+  defp started_by(by), do: Map.get(%{"manifest" => "named by the manifest", "agent" => "started by the agent", "conductor" => "attached by the Conductor"}, by)
 
   defp text(payload, key) do
     case field(payload, key) do

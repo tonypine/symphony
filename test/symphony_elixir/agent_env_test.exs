@@ -249,4 +249,20 @@ defmodule SymphonyElixir.AgentEnvTest do
       end
     end
   end
+
+  describe "pass_through/1" do
+    test "a variable Symphony named reaches agent children beside the ones that always do" do
+      name = "SYMPHONY_TEST_SERVICE_URL_#{System.unique_integer([:positive])}"
+      on_exit(fn -> :persistent_term.erase(AgentEnv) end)
+
+      assert {String.to_charlist(name), false} in AgentEnv.build(%{name => "redis://redis:6379"})
+
+      assert AgentEnv.pass_through([]) == :ok
+      assert AgentEnv.pass_through([name]) == :ok
+      assert AgentEnv.pass_through([name]) == :ok
+
+      assert {String.to_charlist(name), ~c"redis://redis:6379"} in AgentEnv.build(%{name => "redis://redis:6379", "GH_TOKEN" => "secret"})
+      assert {~c"GH_TOKEN", false} in AgentEnv.build(%{name => "redis://redis:6379", "GH_TOKEN" => "secret"})
+    end
+  end
 end

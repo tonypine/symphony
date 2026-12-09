@@ -641,6 +641,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A service started beside the run's sandbox (`SymphonyElixir.Runner.RunServices`): its name, its
+    # image and who asked for it (`manifest`: the repository's manifest declares it; `agent`: the
+    # run's agent, with `start_service`).
+    "service.started" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, service: {:string, 100}, image: {:string, 255}, by: {:string, 20}],
+      optional: @signal,
+      idempotency: {:fields, [:run_id, :service]}
+    },
     "agent.event" => %{
       writers: [:machine],
       run_kinds: [],

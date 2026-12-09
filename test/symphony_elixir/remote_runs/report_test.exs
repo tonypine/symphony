@@ -374,7 +374,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       end
 
       assert Report.reportable_types() ==
-               ~w(step.started step.completed note run.prepared run.setup_step runtime.added agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
+               ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do
