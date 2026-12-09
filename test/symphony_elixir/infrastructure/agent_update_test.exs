@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
       RunStore.clear()
     end)
 
-    Application.put_env(:symphony_elixir, :host_agent, binary_dir: tmp_dir)
+    Application.put_env(:symphony_elixir, :host_agent, binary_dir: tmp_dir, url: "http://symphony.test:4100")
     File.write!(Path.join(tmp_dir, "symphony-agent-linux-amd64"), "the served build")
     File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ the served build")
     File.write!(Path.join(tmp_dir, "symphony-agent-darwin-arm64"), "Mach-O the served build")
