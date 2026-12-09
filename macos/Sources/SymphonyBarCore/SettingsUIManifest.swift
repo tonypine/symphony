@@ -21,8 +21,6 @@ public enum SettingsUIManifest {
         "auto_review.acceptance_gate.escalate.ticket_patterns_builtin",
         "auto_review.acceptance_gate.mode",
         "auto_review.playbooks.macos_app.appearance",
-        "auto_review.playbooks.macos_app.dev_server_port",
-        "auto_review.playbooks.macos_app.launch_env",
         "auto_review.playbooks.macos_app.window_height",
         "auto_review.playbooks.macos_app.window_width",
         "conductor.enabled",

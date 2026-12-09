@@ -142,10 +142,8 @@ final class SettingsUIManifestTests: XCTestCase {
         let macAppQA = MacAppQAPlaybook(
             projectServer: ProjectServerSettings(
                 buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",
-                healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000, runs: .liveQAPass
+                healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000
             ),
-            devServerPort: 8091,
-            launchEnv: [LaunchVariable(name: "HUB_OWNER_TOKEN", value: "abc")],
             windowWidth: 1440,
             windowHeight: 900,
             appearance: "light"
@@ -173,7 +171,8 @@ final class SettingsUIManifestTests: XCTestCase {
 
         // The acceptance gate's retired mode keys still load, with a deprecation warning, until the schema drops
         // them after the deprecation window; no control writes them any more (TP-827).
-        let retired: Set = ["auto_review.acceptance_gate.mode", "repositories[].acceptance_gate.mode"]
+        // `verification.dev_server.runs` has one value since the QA host's rules were retired, so no edit changes it.
+        let retired: Set = ["auto_review.acceptance_gate.mode", "repositories[].acceptance_gate.mode", "verification.dev_server.runs"]
         // Setup's GitHub updates card changes these through Symphony, which writes them (TP-953).
         XCTAssertTrue(SettingsUIManifest.writtenBySymphony.isSubset(of: SettingsUIManifest.keyPaths))
         for key in SettingsUIManifest.keyPaths

@@ -1,13 +1,10 @@
 import Foundation
 
-/// When Symphony runs the project's own server: `verification.dev_server.runs`, a closed set.
+/// When Symphony runs the project's own server: `verification.dev_server.runs`, a closed set. The server a QA pass
+/// starts beside an app is a product of the repo manifest (`app.needs`), not a rule here.
 public enum ProjectServerRuns: String, CaseIterable, Identifiable, Equatable, Sendable {
     /// On Symphony's host, for agent runs and web QA passes, while `verification.enabled` is on.
     case symphonyHost = "symphony_host"
-    /// Every macOS app QA pass, on the QA host.
-    case everyQAPass = "every_qa_pass"
-    /// Only a macOS app QA pass the ticket's plan marks live, on the QA host.
-    case liveQAPass = "live_qa_pass"
 
     public var id: String { rawValue }
 
@@ -15,8 +12,6 @@ public enum ProjectServerRuns: String, CaseIterable, Identifiable, Equatable, Se
     public var title: String {
         switch self {
         case .symphonyHost: "On Symphony's host"
-        case .everyQAPass: "Every QA pass"
-        case .liveQAPass: "Live QA passes"
         }
     }
 }
