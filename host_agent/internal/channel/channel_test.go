@@ -106,8 +106,10 @@ func TestAMachineEnrolsAsOneAndAsksForItsHostVM(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"host_id":"hst_m","agent_credential":"agc_1.secret"}`))
 		case "/agent/host_vm/enrolment":
-			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer agc_1.secret" {
-				t.Errorf("request = %s %q", r.Method, r.Header.Get("Authorization"))
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer agc_1.secret" || body["platform"] != "macos" {
+				t.Errorf("request = %s %q %v", r.Method, r.Header.Get("Authorization"), body)
 			}
 			_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
 		case "/agent/report":
@@ -118,7 +120,7 @@ func TestAMachineEnrolsAsOneAndAsksForItsHostVM(t *testing.T) {
 	if enrolment, err := client.Enrol(ctx, "sec_t.x", "tony-pc", "0.3.0", "machine"); err != nil || enrolment.HostID != "hst_m" {
 		t.Fatalf("enrolment = %+v, %v", enrolment, err)
 	}
-	vm, err := client.HostVMEnrolment(ctx)
+	vm, err := client.HostVMEnrolment(ctx, "macos")
 	if err != nil || vm != (HostVMEnrolment{HostID: "hst_vm", UserData: "#cloud-config\n"}) {
 		t.Fatalf("host VM enrolment = %+v, %v", vm, err)
 	}

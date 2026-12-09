@@ -372,6 +372,14 @@ again on every poll so it finds a restarted Symphony on its new port; press `q` 
 ./bin/symphony dashboard --url http://127.0.0.1:4000
 ```
 
+On a Mac with tart, Symphony keeps the Mac it runs on as a machine in Settings › Infrastructure: it
+enrols it at start and loads its agent's launchd job, which owns a macOS host VM in tart. To run a
+Symphony that touches neither launchd nor tart, start it with `SYMPHONY_THIS_MAC=off`:
+
+```bash
+SYMPHONY_THIS_MAC=off ./bin/symphony
+```
+
 Symphony draws the terminal dashboard itself only when its output is a terminal, so a Symphony whose
 output goes to a file (as under the menu bar app) logs no dashboard frames.
 

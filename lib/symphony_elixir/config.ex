@@ -370,6 +370,16 @@ defmodule SymphonyElixir.Config do
   end
 
   @doc """
+  Whether Symphony keeps the Mac it runs on as a machine (`SymphonyElixir.Infrastructure.ThisMac`):
+  yes unless `SYMPHONY_THIS_MAC` in `env` (Symphony's own environment by default) is `off`, `false`
+  or `0`, any case. Off, Symphony touches neither launchd nor tart.
+  """
+  @spec this_mac_enabled?(%{optional(String.t()) => String.t()}) :: boolean()
+  def this_mac_enabled?(env \\ System.get_env()) do
+    String.downcase(String.trim(Map.get(env, "SYMPHONY_THIS_MAC", ""))) not in ["off", "false", "0"]
+  end
+
+  @doc """
   `provider`'s API key from Symphony's own environment, wrapped so `inspect/2` hides it, or nil
   when the provider needs none, or it is unset or blank. It reaches the agent only through the
   subprocess env.

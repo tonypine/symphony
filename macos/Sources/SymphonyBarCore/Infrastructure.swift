@@ -222,13 +222,13 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var diskUsedGB: Double?
     /// Each service's health in the last report (`healthy`, `running`, `unhealthy`), by service.
     public var services: [String: String]
-    /// `machine` for a Windows PC whose agent owns a host VM; `host` for a host (a host VM among them).
+    /// `machine` for a Windows PC or a Mac whose agent owns a host VM; `host` for a host (a host VM among them).
     public var kind: String
     /// The machine a host VM runs on; nil for any other host.
     public var machineID: String?
     /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline"; nil when none.
     public var status: String?
-    /// A machine's host VM as Hyper-V showed it in the machine's last report ("Running", "Off", "Missing").
+    /// A machine's host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
     public var hostVMState: String?
     /// A machine's host VM settings: the ones it has, a change waiting or being applied, why the last change failed, and
     /// what each may be on the machine (nil before the machine said what it has).
@@ -268,7 +268,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsLimits = vmSettingsLimits
     }
 
-    /// A Windows PC whose agent owns a host VM.
+    /// A Windows PC or a Mac whose agent owns a host VM.
     public var isMachine: Bool { kind == "machine" }
 
     /// Memory and disk in use, in percent of the machine, when its report says both.

@@ -30,6 +30,12 @@ type fakeVM struct {
 	fail  map[string]error
 	// hold, when set, keeps a restart going until it is closed.
 	hold chan struct{}
+	// platform is what the VM runs: empty as a Windows machine's tests leave it, macos as a Mac's.
+	platform string
+	// address is the guest's address the VM reports.
+	address string
+	// imageDisk is the least disk a VM made now has, which the driver reports.
+	imageDisk int
 }
 
 func (f *fakeVM) call(name string) error {
@@ -49,6 +55,8 @@ func (f *fakeVM) LockDown(context.Context) error        { return f.call("lockdow
 func (f *fakeVM) RemoveSeed(context.Context) error      { return f.call("seed") }
 func (f *fakeVM) EnsureNetwork(context.Context) error   { return f.call("network") }
 func (f *fakeVM) EnsureAutoStart(context.Context) error { return f.call("autostart") }
+func (f *fakeVM) FetchImage(context.Context) error      { return f.call("image") }
+func (f *fakeVM) GuestPlatform() string                 { return f.platform }
 func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 	if err := f.call("inspect"); err != nil {
 		return hyperv.State{}, err
@@ -56,11 +64,11 @@ func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.exists {
-		return hyperv.State{}, nil
+		return hyperv.State{ImageDiskGB: f.imageDisk}, nil
 	}
 	return hyperv.State{
-		Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true,
-		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner,
+		Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: f.address,
+		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner, ImageDiskGB: f.imageDisk,
 	}, nil
 }
 func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
@@ -130,7 +138,7 @@ const restartCommand = "id: 41\ndata: {\"id\":41,\"type\":\"vm.restart\",\"host_
 
 func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t *testing.T) {
 	fake := &symphony{commands: restartCommand, hostVM: `{"host_id":"hst_vm","name":"symphony-host","status":"Restarting host","last_reported_at":null,"slots_used":0}`}
-	vm := &fakeVM{}
+	vm := &fakeVM{address: hyperv.GuestAddress}
 	a := machineAgent(t, fake, vm)
 	a.Kind = ""
 	ctx, cancel := context.WithCancel(context.Background())
@@ -150,6 +158,11 @@ func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t
 		}
 		return false
 	})
+	// Read before the cancel: a report the cancel cuts short leaves Symphony unreachable on the board.
+	eventually(t, "the board says Symphony and the VM", func() bool {
+		snapshot := a.Board.Snapshot()
+		return snapshot.SymphonyReachable && snapshot.HostVM != nil && snapshot.HostVM.Status == "Restarting host" && snapshot.VM.State == "Running"
+	})
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -158,7 +171,7 @@ func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t
 	if fake.kind != "machine" || fake.vmEnrolments != 1 || vm.userData != "#cloud-config\n" || vm.settings != hyperv.Settings(chosen) {
 		t.Fatalf("kind %q, enrolments %d, user data %q, settings %+v", fake.kind, fake.vmEnrolments, vm.userData, vm.settings)
 	}
-	if !strings.HasPrefix(vm.seen(), "lockdown network inspect create") {
+	if !strings.HasPrefix(vm.seen(), "lockdown network inspect image create") {
 		t.Fatalf("calls = %s", vm.seen())
 	}
 	fake.mu.Lock()
@@ -166,10 +179,6 @@ func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t
 	fake.mu.Unlock()
 	if report.HostVM == nil || report.HostVM.State != "Running" || !report.HostVM.GuestReachable || report.HostVM.Address != hyperv.GuestAddress || report.Capacity != nil || report.AgentStartedAt == "" {
 		t.Fatalf("report = %+v, host VM %+v", report, report.HostVM)
-	}
-	snapshot := a.Board.Snapshot()
-	if !snapshot.SymphonyReachable || snapshot.HostVM.Status != "Restarting host" || snapshot.VM.State != "Running" {
-		t.Fatalf("board = %+v", snapshot)
 	}
 }
 
@@ -794,7 +803,7 @@ func TestAVMMadeForAnotherEnrolmentIsReplacedAtStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.PrepareVM(context.Background())
-			if vm.seen() != "lockdown network inspect recreate" || fake.vmEnrolments != 1 {
+			if vm.seen() != "lockdown network inspect image recreate" || fake.vmEnrolments != 1 {
 				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 			}
 			if vm.owner != madeForThisMachine || vm.userData != "#cloud-config\n" || vm.settings != hyperv.Settings(chosen) {
@@ -815,7 +824,7 @@ func TestAVMMadeForAnotherEnrolmentIsReplacedAtStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			again.PrepareVM(context.Background())
-			if vm.seen() != "lockdown network inspect recreate lockdown network inspect autostart" || fake.vmEnrolments != 1 {
+			if vm.seen() != "lockdown network inspect image recreate lockdown network inspect autostart" || fake.vmEnrolments != 1 {
 				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 			}
 		})
@@ -903,5 +912,72 @@ func TestALeftoverHyperVVMIsRecreatedForThisEnrolment(t *testing.T) {
 	a.PrepareVM(context.Background())
 	if all := run.all(); fake.vmEnrolments != 1 || strings.Contains(all, "Remove-VM") || !strings.Contains(all, "-AutomaticStartAction Start") {
 		t.Fatalf("enrolments %d, scripts:\n%s", fake.vmEnrolments, all)
+	}
+}
+
+// The VM's image is fetched before its enrolment is asked for, so the host's first boot is not
+// timed while it downloads: an image that cannot be fetched asks for no enrolment, is reported and
+// tried again. The enrolment names the platform the VM runs (a Mac's: macos), on a creation and on
+// a recreate alike.
+func TestTheImageIsFetchedBeforeTheEnrolmentWhichNamesTheVMsPlatform(t *testing.T) {
+	defer func(previous time.Duration) { PrepareRetry = previous }(PrepareRetry)
+	fake := &symphony{}
+	vm := &fakeVM{platform: "macos", fail: map[string]error{"image": errors.New("tart pull: offline")}}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	PrepareRetry = 0
+	a.PrepareVM(context.Background())
+	a.MachinePass(context.Background())
+	if fake.vmEnrolments != 0 || strings.Contains(vm.seen(), "create") || !strings.Contains(fake.reports[len(fake.reports)-1].Error, "tart pull: offline") {
+		t.Fatalf("calls = %s, enrolments %d, report %+v", vm.seen(), fake.vmEnrolments, fake.reports[len(fake.reports)-1])
+	}
+
+	vm.fail = nil
+	a.PrepareVM(context.Background())
+	if fake.vmEnrolments != 1 || fake.vmPlatform != "macos" || !strings.HasSuffix(vm.seen(), "image create") {
+		t.Fatalf("calls = %s, enrolments %d, platform %q", vm.seen(), fake.vmEnrolments, fake.vmPlatform)
+	}
+
+	vm.fail = map[string]error{"image": errors.New("tart pull: offline")}
+	if err := a.recreate(context.Background()); err == nil || fake.vmEnrolments != 1 {
+		t.Fatalf("err = %v, enrolments %d", err, fake.vmEnrolments)
+	}
+	vm.fail = nil
+	fake.vmPlatform = ""
+	if err := a.recreate(context.Background()); err != nil || fake.vmEnrolments != 2 || fake.vmPlatform != "macos" {
+		t.Fatalf("err = %v, enrolments %d, platform %q", err, fake.vmEnrolments, fake.vmPlatform)
+	}
+}
+
+// The report carries the guest's address as the driver says it: a Mac's VM has the one its NAT
+// gave it.
+func TestTheReportCarriesTheAddressTheDriverSays(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{exists: true, owner: madeForThisMachine, state: "running", address: "192.168.64.7"}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.MachinePass(context.Background())
+	if got := fake.reports[len(fake.reports)-1].HostVM.Address; got != "192.168.64.7" {
+		t.Fatalf("address %q", got)
+	}
+}
+
+// A Mac's image sets the least disk its VM has: the report carries it whether the VM is made or
+// not, so Symphony never offers a smaller disk.
+func TestTheReportCarriesTheImagesDisk(t *testing.T) {
+	for _, vm := range []*fakeVM{{imageDisk: 120}, {exists: true, owner: madeForThisMachine, state: "Running", imageDisk: 120}} {
+		fake := &symphony{}
+		a := machineAgent(t, fake, vm)
+		if err := a.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		a.MachinePass(context.Background())
+		if got := fake.reports[len(fake.reports)-1].HostVM.ImageDiskGB; got != 120 {
+			t.Fatalf("image disk %d (VM exists %v)", got, vm.exists)
+		}
 	}
 }

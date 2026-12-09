@@ -15,7 +15,9 @@ defmodule SymphonyElixir.Infrastructure.Host do
   (`wanted`, `by`, `at`, `sent_at` once sent, `failed` with the reason when it failed). A host whose
   agent declined a run's start permanently keeps `start_refusal` (`reason`, the `runner_tree` and
   `agent_started_at` it holds for, the `run_id` declined, `at`; `SymphonyElixir.Infrastructure.run_start_refusal/1`). A host knows no repository: the repositories on a
-  host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`).
+  host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`). A
+  machine Symphony enrolled itself (its own Mac) keeps the hardware it runs on (`machine_identity`),
+  so enrolling it again finds it rather than making a second one.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -29,7 +31,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal machine_identity)a
 
   @impl true
   def append_only?, do: false

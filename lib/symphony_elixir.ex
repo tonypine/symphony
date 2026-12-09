@@ -144,6 +144,8 @@ defmodule SymphonyElixir.Application do
              report_scheduler_child_spec(),
              SymphonyElixir.Setup,
              SymphonyElixir.HttpServer,
+             # After the HTTP server: the Mac's machine agent reaches the port it listens on.
+             this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.
              SymphonyElixir.GitHub.RelaySupervisor,
              # After the relays: the GitHub updates section reads the port and each relay's status.
@@ -272,6 +274,13 @@ defmodule SymphonyElixir.Application do
   # tests start it on a fake checkout.
   defp runner_build_child_spec do
     if Application.get_env(:symphony_elixir, :runner_build, true), do: SymphonyElixir.Infrastructure.RunnerBuild
+  end
+
+  # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its
+  # agent's launchd job. Off too where `SYMPHONY_THIS_MAC=off`, without a build.
+  defp this_mac_child_spec do
+    if Application.get_env(:symphony_elixir, :this_mac, true) and SymphonyElixir.Config.this_mac_enabled?(),
+      do: SymphonyElixir.Infrastructure.ThisMac
   end
 
   # Off in tests (`config/config.exs`): its events would join the ones each test asserts.

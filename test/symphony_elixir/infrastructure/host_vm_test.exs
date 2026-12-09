@@ -45,6 +45,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     }
   end
 
+  defp token_in(script) do
+    [_, token] = Regex.run(~r{printf '%s' '([^']+)' > /etc/symphony-agent/enrolment-token}, script)
+    token
+  end
+
   defp event_types, do: Enum.map(Infrastructure.events(), & &1.type)
 
   describe "a machine and its host VM" do
@@ -69,6 +74,35 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert Enum.count(Infrastructure.list_hosts()) == 2
       assert HostVm.host_vm(machine.id).id == host.id
       assert "infrastructure.host_vm_added" in event_types()
+    end
+
+    # A Mac's host VM is a macOS guest of tart, with no cloud-init: its machine asks for the script
+    # that provisions it, run as root in the guest, which carries the same single-use token.
+    test "a Mac's host VM gets the script that provisions a macOS guest, with a token of its own" do
+      machine = machine!("tony-mac")
+
+      assert {:ok, %{host: host, user_data: script}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
+      assert %{name: "symphony-host", kind: "host", created_by: "symphony"} = host
+      assert script == Infrastructure.macos_enrolment_script(token_in(script), %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
+      assert String.starts_with?(script, "#!/bin/sh\n")
+      assert script =~ "printf '%s' 'https://symphony.test/agent' > /etc/symphony-agent/url\n"
+      assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
+      assert script =~ "\"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\""
+      assert script =~ "<key>KeepAlive</key>\n\t<true/>"
+      assert script =~ "launchctl bootstrap system /Library/LaunchDaemons/com.tonypine.symphony.agent.plist\n"
+      refute script =~ "tailscale"
+
+      assert {:ok, %{host: enrolled}} = Infrastructure.enrol_host(token_in(script), %{name: "symphony-host", agent_version: "0.3.0"})
+      assert enrolled.id == host.id
+    end
+
+    test "the macOS script quotes what it writes, and joins the tailnet with a key it then forgets" do
+      script = Infrastructure.macos_enrolment_script("sec_1.it's", %{agent_url: "https://mac.ts.net/agent", tailnet_auth_key: "tskey-auth-1"})
+
+      assert script =~ ~s[(umask 077 && printf '%s' 'sec_1.it'\\''s' > /etc/symphony-agent/enrolment-token)]
+      assert script =~ "printf '%s' 'tskey-auth-1' > /etc/symphony-agent/tailnet-auth-key"
+      assert script =~ "/opt/homebrew/bin/tailscale up --auth-key="
+      assert script =~ "rm -f /etc/symphony-agent/tailnet-auth-key\n"
     end
 
     test "only a machine has a host VM" do
@@ -328,6 +362,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert %{"cpu_cores" => 4} = reported.last_report["host_vm"]
       refute Map.has_key?(reported.last_report["host_vm"], "memory_gb")
       refute Map.has_key?(reported.last_report["host_vm"], "disk_gb")
+
+      # A Mac's image's disk, the least its VM has: a whole number too.
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"image_disk_gb" => 120}))
+      assert %{"image_disk_gb" => 120} = reported.last_report["host_vm"]
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"image_disk_gb" => "120"}))
+      refute Map.has_key?(reported.last_report["host_vm"], "image_disk_gb")
 
       {:ok, reported} = Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vm", "nonsense"))
       refute Map.has_key?(reported.last_report, "host_vm")

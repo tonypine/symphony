@@ -12,22 +12,29 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
-	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
-// VM is the host VM a machine's agent owns: hyperv.VM on a Windows machine.
+// VM is the host VM a machine's agent owns: hostvm.VM on a Windows machine, tart.VM on a Mac. The
+// agent decides the same for both; each driver only translates the steps into its hypervisor's.
 type VM interface {
+	// GuestPlatform is the platform the VM runs (hostvm.PlatformLinux, hostvm.PlatformMacOS), which
+	// the VM's enrolment is asked for.
+	GuestPlatform() string
 	LockDown(ctx context.Context) error
 	EnsureNetwork(ctx context.Context) error
 	EnsureAutoStart(ctx context.Context) error
-	Inspect(ctx context.Context) (hyperv.State, error)
-	Create(ctx context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error
+	// FetchImage downloads the image the VM is made from, once; it runs before the VM's enrolment is
+	// asked for, so the host's first boot is not timed while it downloads.
+	FetchImage(ctx context.Context) error
+	Inspect(ctx context.Context) (hostvm.State, error)
+	Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
 	Restart(ctx context.Context) error
-	Recreate(ctx context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error
-	Reconfigure(ctx context.Context, settings hyperv.Settings) error
+	Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
+	Reconfigure(ctx context.Context, settings hostvm.Settings) error
 	RemoveSeed(ctx context.Context) error
 }
 
@@ -208,13 +215,13 @@ func (a *Agent) keepSettings(settings *channel.VMSettings) {
 }
 
 // currentSettings are the settings the host VM has (or is made with).
-func (a *Agent) currentSettings() (hyperv.Settings, error) {
+func (a *Agent) currentSettings() (hostvm.Settings, error) {
 	a.machine.mu.Lock()
 	defer a.machine.mu.Unlock()
 	if a.machine.settings == nil || a.machine.settings.Current == nil {
-		return hyperv.Settings{}, errNoSettingsYet
+		return hostvm.Settings{}, errNoSettingsYet
 	}
-	return hyperv.Settings(*a.machine.settings.Current), nil
+	return hostvm.Settings(*a.machine.settings.Current), nil
 }
 
 func (a *Agent) pairedSignal() chan struct{} {
@@ -329,13 +336,16 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	} else {
 		a.Board.Doing("Creating VM")
 	}
-	a.Board.AtVMStage(hyperv.StagePrepare, 0, 0)
 	defer a.Board.Doing("")
-	enrolment, err := a.client.HostVMEnrolment(ctx)
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return err
+	}
+	a.Board.AtVMStage(hostvm.StagePrepare, 0, 0)
+	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
-	owner := hyperv.Owner{MachineID: machineID, HostID: enrolment.HostID}
+	owner := hostvm.Owner{MachineID: machineID, HostID: enrolment.HostID}
 	if !state.Exists {
 		if err := a.VM.Create(ctx, enrolment.UserData, settings, owner); err != nil {
 			return err
@@ -397,12 +407,15 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	case state.Exists && (ownerID == "" || state.Owner.MachineID != ownerID):
 		// Not this pairing's VM: it is replaced, and none of its figures are this machine's host VM's.
 		hostVM.State = status.ForeignVM
-		state = hyperv.State{Exists: true, State: status.ForeignVM}
+		state = hostvm.State{Exists: true, State: status.ForeignVM}
 	case state.Exists:
 		hostVM = manifest.HostVM{
-			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: hyperv.GuestAddress,
+			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: state.Address,
 			CPUCores: state.CPUCores, MemoryGB: state.MemoryGB, DiskGB: state.DiskGB,
 		}
+	}
+	if err == nil {
+		hostVM.ImageDiskGB = state.ImageDiskGB
 	}
 	a.Board.SawVM(status.VM{Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
 
@@ -576,11 +589,14 @@ func (a *Agent) recreate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	enrolment, err := a.client.HostVMEnrolment(ctx)
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return err
+	}
+	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
-	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hyperv.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {
+	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hostvm.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {
 		return err
 	}
 	a.madeVM()
@@ -595,8 +611,8 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 		return err
 	}
 	// A VM that has the settings already (the command sent again after a restart) is left running.
-	if state.Exists && state.Settings() != hyperv.Settings(settings) {
-		if err := a.VM.Reconfigure(ctx, hyperv.Settings(settings)); err != nil {
+	if state.Exists && state.Settings() != hostvm.Settings(settings) {
+		if err := a.VM.Reconfigure(ctx, hostvm.Settings(settings)); err != nil {
 			return err
 		}
 	}

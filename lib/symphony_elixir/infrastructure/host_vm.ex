@@ -62,8 +62,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   # How long a machine has to say how a vm.reconfigure went (stop, set, grow the disk, start) before
   # the change is recorded failed, so recovery and later changes go on.
   @settings_deadline_seconds 900
-  @host_vm_fields ~w(state heartbeat guest_reachable address cpu_cores memory_gb disk_gb)
+  @host_vm_fields ~w(state heartbeat guest_reachable address cpu_cores memory_gb disk_gb image_disk_gb)
   @settings_fields ~w(cpu_cores memory_gb disk_gb)
+  # The figures a report gives as whole numbers: the VM's settings now and, on a Mac, the least disk
+  # a VM made now has (its image's, `image_disk_gb`).
+  @whole_fields ["image_disk_gb" | @settings_fields]
 
   @type step :: :restart | :recreate
   @typedoc "How the last command a machine's agent was sent ended (`read_command/1`)."
@@ -76,8 +79,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   The host VM of machine `machine_id`, made the first time, with the cloud-init user-data its new
-  disk boots with to enrol as that host (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`,
-  `opts` as there). Asked again for a recreate: the same host, a new token.
+  disk boots with to enrol as that host, or for a Mac's VM (`opts`' `platform` `macos`) the script
+  that provisions it (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`, `opts` as there).
+  Asked again for a recreate: the same host, a new token.
   """
   @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t()}} | {:error, term()}
   def enrol(machine_id, opts) when is_binary(machine_id) do
@@ -573,7 +577,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
 
   defp kept?("guest_reachable", value), do: is_boolean(value)
-  defp kept?(field, value) when field in @settings_fields, do: is_integer(value) and value > 0
+  defp kept?(field, value) when field in @whole_fields, do: is_integer(value) and value > 0
   defp kept?(_field, value), do: is_binary(value)
 
   defp reason(:restart, host, now),
