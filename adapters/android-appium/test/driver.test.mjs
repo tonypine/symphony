@@ -350,9 +350,9 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   await driver.start({ target });
   const [items] = (await driver.find({ test_id: "items" })).elements;
   await driver.scroll({ target: { handle: items.handle }, y: 200 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630, speed: 1000 }]);
   await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1, speed: 1000 }]);
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));

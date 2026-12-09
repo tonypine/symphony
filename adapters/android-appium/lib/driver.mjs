@@ -31,6 +31,10 @@ const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
+// A distance scroll's swipe speed, in pixels a second: slow enough that the list does not fling on
+// past the distance asked once the finger lifts (UiAutomator2's default flings it several times
+// further).
+const SWIPE_SPEED = 1_000;
 // How long a swipe's content has to start moving before the scroll answers it moved nothing.
 const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
@@ -181,7 +185,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return new Map(shown.filter((each) => shown.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
     };
     const earlier = once(before);
-    const shifts = [...once(after)].filter(([text]) => earlier.has(text)).map(([text, frame]) => ({ x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y }));
+    // A row the scroll area clips has its frame cut to what shows, so only rows shown whole in both
+    // (the same size) tell how far the content moved.
+    const whole = (text, frame) => earlier.has(text) && earlier.get(text).width === frame.width && earlier.get(text).height === frame.height;
+    const shifts = [...once(after)].filter(([text, frame]) => whole(text, frame)).map(([text, frame]) => ({ x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y }));
     if (shifts.length === 0) return null;
     const moving = shifts.filter((shift) => shift.x !== 0 || shift.y !== 0);
     if (moving.length === 0) return { x: 0, y: 0 };
@@ -587,8 +594,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
       const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
       const before = await source();
-      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
-      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
+      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height), speed: SWIPE_SPEED });
+      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width), speed: SWIPE_SPEED });
       const moved = movedBetween(before, await stillSource(before));
       return moved ? { moved } : {};
     },
