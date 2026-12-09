@@ -4,8 +4,8 @@ import UserNotifications
 
 /// Posts the Inbox's notifications (D14, C22): one per new item or problem, grouped by kind, with Open, and no
 /// sound; a pull request whose checks are green also gets Approve and Merge…, which opens the app on its sheet and
-/// approves nothing itself. Permission is asked the first time one is due. In scripted QA mode they are recorded
-/// instead. It also posts the notification an update Automatically when released posts as it starts (S4c), with
+/// approves nothing itself. Permission is asked the first time one is due. QA mode records them in its
+/// `QANotificationReport` instead. It also posts the notification an update Automatically when released posts as it starts (S4c), with
 /// Cancel Update, as the app's one notification delegate.
 @MainActor
 final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
@@ -27,7 +27,7 @@ final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
 
     private let defaults: KeyValueStore
     private var notifier: InboxNotifier
-    /// The update's start notification scripted QA mode recorded and the app hasn't withdrawn yet.
+    /// The update's start notification QA mode recorded and the app hasn't withdrawn yet.
     private var recordedUpdateStarted: String?
 
     init(defaults: KeyValueStore) {
@@ -35,10 +35,10 @@ final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
         notifier = InboxNotifier.load(from: defaults)
     }
 
-    /// Takes Open on notifications, from earlier runs too, so call it before launch finishes. A scripted QA run and
+    /// Takes Open on notifications, from earlier runs too, so call it before launch finishes. A QA-mode launch and
     /// `swift run` post none.
     func start() {
-        if AppStores.current.qaMode?.scripted == true { return }
+        if QANotificationRecorder.shared != nil { return }
         // UNUserNotificationCenter needs an app bundle; `swift run` has none.
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
@@ -67,10 +67,8 @@ final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
     }
 
     private func post(_ notice: InboxNotice) {
-        if let script = QAScriptDriver.shared {
-            // The actions it would offer besides Open, so a script can check them.
-            let message = notice.offersApproveAndMerge ? "\(notice.body) · \(InboxNotice.approveAndMergeTitle)" : notice.body
-            script.record(alertTitle: notice.title, message: message)
+        if let recorder = QANotificationRecorder.shared {
+            recorder.recordPosted(title: notice.title, body: notice.body)
             return
         }
         // UNUserNotificationCenter needs an app bundle; `swift run` has none.
@@ -92,10 +90,10 @@ final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
     }
 
     /// Posts the update's start notification, with Cancel Update and no sound. Nothing shows in its place when
-    /// notifications aren't allowed. Scripted QA mode records it, with its action.
+    /// notifications aren't allowed. QA mode records it.
     func postUpdateStarted(_ notice: UpdateNotice) {
-        if let script = QAScriptDriver.shared {
-            script.record(alertTitle: notice.title, message: notice.messageWithCancelUpdate)
+        if let recorder = QANotificationRecorder.shared {
+            recorder.recordPosted(title: notice.title, body: notice.body)
             recordedUpdateStarted = notice.title
             return
         }
@@ -114,11 +112,11 @@ final class InboxNotificationCenter: NSObject, UNUserNotificationCenterDelegate 
         }
     }
 
-    /// Removes the update's start notification from Notification Center, as when the update ends. Scripted QA mode
-    /// records the withdrawal of the one it recorded.
+    /// Removes the update's start notification from Notification Center, as when the update ends. QA mode records the
+    /// withdrawal of the one it recorded.
     func withdrawUpdateStarted() {
-        if let script = QAScriptDriver.shared {
-            if let title = recordedUpdateStarted { script.record(withdrawn: title) }
+        if let recorder = QANotificationRecorder.shared {
+            if let title = recordedUpdateStarted { recorder.recordWithdrawn(title: title) }
             recordedUpdateStarted = nil
             return
         }

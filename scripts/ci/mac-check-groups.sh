@@ -38,6 +38,7 @@ while IFS= read -r path; do
   esac
   case "$path" in
     macos/Resources/update-helper.sh | macos/Sources/*/Update* | macos/Sources/*/AutoUpdate* | macos/Sources/*Updater* | macos/Tests/e2e/* | macos/Info.plist | macos/Makefile | rel/* | mix.exs | mix.lock | \
+      macos/UITests/SymphonyWindowTests/UpdateRestartTests.swift | macos/UITests/project.yml | macos/Sources/*/QANotification* | \
       scripts/release/* | test/support/macos_release/* | test/support/stubs/* | lib/symphony_elixir/tracker/memory.ex | .xcode-version) update=true ;;
   esac
   case "$path" in

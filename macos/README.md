@@ -1486,20 +1486,11 @@ Ten more variables, read only in QA mode:
 - `SYMPHONY_BAR_QA_OPEN_VIEW=audit` opens the Symphony window on that page at launch, named by its name or its
   title, whatever the case (`audit`, `Home`, `Tickets`…); `Inbox` opens Home with the Inbox's drawer. QA's
   `qa_launch_app` sets both from its `page` and `ticket`.
-- `SYMPHONY_BAR_QA_SCRIPTED=1` lets a script drive the app without Accessibility access. The app presses the
-  menu item whose title the first line of a file in `commands/` holds (files are taken in name order and
-  deleted; a name starting with `.` is skipped, so write one and rename it). As a click would, it presses
-  only a visible, enabled item; an item in a visible item's submenu, such as Developer's Open Logs, counts.
-  It keeps `status.json` current: its pid, version, build and bundle path, the pid of the Symphony it runs,
-  every visible menu item (submenu items right after the item they open from) with whether it is enabled,
-  the presses it handled (`pressed`, `disabled` or `missing`) and the alerts it would have shown. It shows
-  no alerts: it records them there, and answers confirmations (Update, Quit) yes. Notifications and the
-  release notes window are recorded the same way, the window as its heading ("Symphony 0.0.1.43") and the
-  text above the notes, then the notes. A recorded notification the app withdraws, such as "Updating Symphony
-  to vX" once its update ends or is cancelled, is listed by its title under `withdrawn`. A prompt is answered
-  with the rest of the command file and cancelled when there is none. Pause Dispatch…, which opens the
-  Symphony window's sheet otherwise, is answered the same way: `Pause Dispatch…` with a second line pauses
-  with that reason, and without one pauses with the menu's.
+In QA mode the app posts no notifications to Notification Center, which is outside the QA root and asks the
+Mac for permission: it records them in `notifications/<pid>.json` under the QA root, named after its own process
+ID, rewritten at each change. `posted` lists each notification it would have posted, with its `title` and
+`body`, and `withdrawn` the title of each one it took back, such as "Updating Symphony to vX" once its update
+ends or is cancelled. Inbox notifications are recorded too, and QA mode never asks for the permission.
 
 In QA mode the app also opens its status-bar menu on screen when asked, so QA can screenshot it: an empty
 file `status-menu/open-<pid>` under the QA root, named after the app's own process ID, makes the app delete it
@@ -1507,8 +1498,9 @@ and open the menu as a click on the menu bar item would (`qa_open_status_menu` w
 through Accessibility can't do this, because the menu holds the press until it closes. A request that comes
 while the menu is open is dropped. Outside QA mode the app watches for no such file.
 
-The [end-to-end test](Tests/e2e/README.md) uses all of this to test Update, Restart and rollback without
-touching the installed app.
+The [end-to-end test](Tests/e2e/README.md) runs the app in QA mode to test Update, Restart and rollback without
+touching the installed app: its XCUITests click the app's real menu and alerts, and it reads the notifications
+from that report.
 
 ## Troubleshooting
 

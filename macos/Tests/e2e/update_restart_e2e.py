@@ -2,8 +2,11 @@
 """End-to-end test of the menu bar app's Update, Restart and rollback.
 
 Builds releases N and N+1 of Symphony.app from this checkout, installs N in a
-temporary folder, runs it in scripted QA mode against a fake Linear (the memory
+temporary folder, runs it in QA mode against a fake Linear (the memory
 tracker) and a stub agent, and checks the three things only a real install can prove.
+It is the harness: it builds, serves the feed, launches the app and checks processes,
+files and logs; the XCUITests of UpdateRestartTests (macos/UITests, run one phase at a
+time by ui_phases.py) click the app's real menu items and read and answer its real alerts.
 The stub ticket sits in Merging, so its runs are landing runs, which run in the app: a
 coding run goes to a host's sandbox, and a host run across a restart is the host
 runs' own tests' to prove.
@@ -63,6 +66,9 @@ sys.path.insert(0, str(REPO / "test" / "support"))
 from macos_release import minisign_keys, release_pair, signing  # noqa: E402
 from macos_release._run import BuildError  # noqa: E402
 from stubs.update_feed import UpdateFeed  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ui_phases import PhaseFailure, UITests  # noqa: E402
 
 BUILD_N = int(os.environ.get("SYMPHONY_E2E_BUILD_N", "90001"))
 BUILD_N1 = BUILD_N + 1
@@ -218,7 +224,7 @@ class Instance:
         self.feed = feed
         self.app_process = None
         self.launches = 0
-        self.command_count = 0
+        self.ui = None
         for folder in (self.qa, self.applications, work / "bin", work / "config", work / "logs", work / "home", work / "repo"):
             folder.mkdir(parents=True, exist_ok=True)
         self._write_fake_linear_and_stub()
@@ -373,7 +379,6 @@ class Instance:
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "SYMPHONY_BAR_QA_ROOT": str(self.qa),
-            "SYMPHONY_BAR_QA_SCRIPTED": "1",
             "SYMPHONY_BAR_UPDATE_URL": feed.latest_url,
             # Symphony's release node name is fixed, so it gets its own epmd.
             "ERL_EPMD_PORT": str(self.epmd_port),
@@ -385,48 +390,46 @@ class Instance:
     # -- the app ------------------------------------------------------------
 
     def launch(self):
+        """Launches the installed app as a person would open it, in this instance's QA mode; returns its pid."""
         self.launches += 1
         out = open(self.work / "logs" / f"app-{self.launches}.log", "w")
-        status = self.qa / "status.json"
-        if status.exists():
-            status.unlink()
         self.app_process = subprocess.Popen(
             [self.app / "Contents" / "MacOS" / "SymphonyBar"],
             env=self.env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
         )
-        return wait_for("the app to write status.json", lambda: self.status(), 60)
+        pid = self.app_process.pid
+        # Still running a moment later: it finished launching rather than failing at once.
+        time.sleep(2)
+        if not alive(pid):
+            raise Failure(f"the app {self.app} exited at launch (log in {out.name})")
+        return pid
 
-    def status(self):
+    def app_pids(self):
+        """The running apps of this instance: every SymphonyBar run from the installed Symphony.app."""
+        executable = str(self.app / "Contents" / "MacOS" / "SymphonyBar")
+        return [pid for pid, cmd in processes() if cmd.split(" ", 1)[0] == executable and alive(pid)]
+
+    def running_app(self):
+        """The one running app's pid and its build, from the bundle it runs from; None while none, or more, run."""
+        pids = self.app_pids()
+        return (pids[0], self.app_build(self.app)) if len(pids) == 1 else None
+
+    def notifications(self, pid):
+        """The notifications the app with `pid` posted, from its QA notification report: [{'title', 'body'}]."""
         try:
-            return json.loads((self.qa / "status.json").read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            return None
+            return json.loads((self.qa / "notifications" / f"{pid}.json").read_text())["posted"]
+        except (FileNotFoundError, json.JSONDecodeError, KeyError):
+            return []
 
-    def menu(self):
-        status = self.status() or {}
-        return {item["title"]: item["enabled"] for item in status.get("menu", [])}
-
-    def press(self, title, timeout=30, answer=None):
-        """Presses a menu item as a click would, after waiting for it to be enabled. `answer` answers the prompt the
-        press shows, such as Pause Dispatch…'s reason."""
-        wait_for(f"'{title}' to be enabled (menu: {list(self.menu())})", lambda: self.menu().get(title), timeout)
-        self.command_count += 1
-        name = f"{self.command_count:04d}"
-        commands = self.qa / "commands"
-        (commands / f".{name}").write_text(title if answer is None else f"{title}\n{answer}")
-        (commands / f".{name}").rename(commands / name)
-
-        def handled():
-            status = self.status() or {}
-            return next((p for p in status.get("presses", []) if p["command"] == name), None)
-
-        press = wait_for(f"the app to handle '{title}'", handled, 15)
-        if press["result"] != "pressed":
-            raise Failure(f"'{title}' was {press['result']}")
-        log(f"pressed '{title}'")
-
-    def alerts(self):
-        return (self.status() or {}).get("alerts", [])
+    def press(self, test, **expected):
+        """Runs the UI phase `test` against the running app."""
+        app = self.running_app()
+        if not app:
+            raise Failure(f"no single app of this instance runs for the UI phase {test}: {self.app_pids()}")
+        try:
+            self.ui.run(test, self.app, app[0], **expected)
+        except PhaseFailure as failure:
+            raise Failure(str(failure)) from None
 
     def wait_for_handoff(self, app_pid):
         """Waits for the app this script launched to quit for the update helper.
@@ -438,11 +441,10 @@ class Instance:
 
     def quit(self):
         """Chooses Quit Symphony and waits for the app and its Symphony to exit."""
-        status = self.status()
-        app_pid, symphony = status["pid"], status["symphony_pid"]
-        self.press("Quit Symphony")
+        app_pid, symphony = self.running_app()[0], self.symphony_pids()
+        self.press("testQuit")
         wait_for("the app to quit", lambda: not alive(app_pid), 120)
-        wait_for("Symphony to stop", lambda: not alive(symphony), 60)
+        wait_for("Symphony to stop", lambda: not any(alive(pid) for pid in symphony), 60)
         self.app_process = None
 
     # -- Symphony -----------------------------------------------------------
@@ -455,8 +457,12 @@ class Instance:
         except (OSError, ValueError):
             return None
 
-    def symphony_pid(self):
-        return (self.status() or {}).get("symphony_pid")
+    def symphony_pids(self):
+        """The Symphony BEAMs of this instance, whichever build runs them."""
+        return [
+            pid for pid, cmd in processes()
+            if str(self.applications) in cmd and "/bin/beam.smp" in cmd and alive(pid)
+        ]
 
     def active_sessions(self):
         state = self.symphony_state() or {}
@@ -543,8 +549,7 @@ class Instance:
                 self.app_process.wait(60)
             except subprocess.TimeoutExpired:
                 self.app_process.kill()
-        status = self.status() or {}
-        for pid in (status.get("pid"), status.get("symphony_pid")):
+        for pid in self.app_pids() + self.symphony_pids():
             if alive(pid):
                 os.kill(pid, signal.SIGTERM)
         wait_for_quiet = time.monotonic() + 30
@@ -567,11 +572,9 @@ class Instance:
 
     def diagnostics(self):
         lines = ["--- diagnostics ---"]
-        status = self.status()
-        if status:
-            lines.append("status.json: " + json.dumps(
-                {k: status.get(k) for k in ("pid", "build", "symphony_pid", "alerts", "presses", "withdrawn")}))
-            lines.append("menu: " + json.dumps([m["title"] for m in status["menu"]]))
+        lines.append(f"apps running: {self.app_pids()}, Symphony BEAMs: {self.symphony_pids()}")
+        for report in sorted((self.qa / "notifications").glob("*.json")):
+            lines.append(f"notifications of {report.stem}: {self._read(report)}")
         lines.append(f"Symphony state: {json.dumps(self.symphony_state())[:600]}")
         lines.append(f"update checks the feed answered: {self.feed.latest_requests}")
         logs = [
@@ -580,6 +583,7 @@ class Instance:
             self.stub_log,
             self.runs_log,
             *sorted((self.work / "logs").glob("app-*.log")),
+            *sorted((self.work / "logs").glob("ui-*.log")),
         ]
         for path in logs:
             text = self._read(path)
@@ -596,13 +600,11 @@ class Instance:
 
 
 class Tracker(threading.Thread):
-    """Watches processes and folders during an update or restart, every 100ms."""
+    """Notes when each of some processes ends, during an update or restart, every 100ms."""
 
-    def __init__(self, instance, pids):
+    def __init__(self, pids):
         super().__init__(daemon=True)
-        self.instance = instance
         self.pids = dict.fromkeys(pids)
-        self.lines = set()
         self.running = True
 
     def run(self):
@@ -611,8 +613,6 @@ class Tracker(threading.Thread):
             for pid, gone in self.pids.items():
                 if gone is None and not alive(pid):
                     self.pids[pid] = now
-            for item in (self.instance.status() or {}).get("menu", []):
-                self.lines.add(item["title"])
             time.sleep(0.1)
 
     def gone_at(self, pid):
@@ -623,21 +623,22 @@ class Tracker(threading.Thread):
         self.join(2)
 
 
-def check_drained(instance, session, symphony_pid, tracker):
+def check_drained(instance, session, symphony_pids, tracker):
     events = instance.stub_events(session)
     if "killed" in events or "end" not in events:
         raise Failure(f"the run {session} that was active didn't finish on its own: {events}")
-    stopped = tracker.gone_at(symphony_pid)
-    if stopped is None or events["end"] > stopped + 1:
-        raise Failure(f"Symphony {symphony_pid} stopped (at {stopped}) before the run {session} ended ({events['end']})")
-    log(f"the active run {session} finished before Symphony {symphony_pid} stopped")
+    for pid in symphony_pids:
+        stopped = tracker.gone_at(pid)
+        if stopped is None or events["end"] > stopped + 1:
+            raise Failure(f"Symphony {pid} stopped (at {stopped}) before the run {session} ended ({events['end']})")
+    log(f"the active run {session} finished before Symphony {symphony_pids} stopped")
 
 
 def scenario_update(instance):
     log("scenario 1: Update N -> N+1 while a run is active")
     # The run is held until the test has seen the update wait for it.
     instance.hold_runs()
-    instance.press("Start Symphony", timeout=60)
+    instance.press("testStartSymphony")
     sessions = instance.wait_for_active_run()
     instance.wait_for_new_run(0, BUILD_N)
     instance.check_runs_from_bundle(instance.app, BUILD_N)
@@ -645,39 +646,32 @@ def scenario_update(instance):
     # config, so this checks the new build's migration.
     good_config = instance.config.read_text()
     instance.config.write_text(good_config + "pre_push_review:\n  enabled: false\n")
-    instance.press("Check for Updates…")
-    update_title = f"Update to v{version(BUILD_N1)}"
-    wait_for(f"'{update_title}'", lambda: instance.menu().get(update_title), 60)
 
-    old_app = instance.status()["pid"]
-    old_symphony = instance.symphony_pid()
+    old_app = instance.running_app()[0]
+    old_symphony = instance.symphony_pids()
     runs_before = len(instance.runs())
-    tracker = Tracker(instance, [old_app, old_symphony])
+    tracker = Tracker([old_app, *old_symphony])
     tracker.start()
     try:
-        instance.press(update_title)
-        wait_for(
-            "the update to show it waits for the agent run",
-            # "Updating to vN+1: waiting for 1 agent run…" while the update drains (or the drain's "Waiting for …").
-            lambda: any("waiting for 1 agent run" in line.lower() for line in tracker.lines),
-            120,
-        )
+        # Check for Updates…, Update to vN+1, confirmed: the update downloads, verifies and shows it waits for the run.
+        instance.press("testUpdateWaitsForTheActiveRun", update_title=f"Update to v{version(BUILD_N1)}")
         # Downloaded, verified and draining: the run goes on, under the old Symphony, until the test lets it end.
         events = instance.stub_events(sessions[0])
-        if events.keys() & {"end", "killed", "expired"} or not alive(old_symphony) or not alive(old_app):
+        symphony_alive = all(alive(pid) for pid in old_symphony)
+        if events.keys() & {"end", "killed", "expired"} or not symphony_alive or not alive(old_app):
             raise Failure(f"the update didn't wait for the run {sessions[0]}: {events}, "
-                          f"Symphony {old_symphony} alive {alive(old_symphony)}, app {old_app} alive {alive(old_app)}")
+                          f"Symphony {old_symphony} alive {symphony_alive}, app {old_app} alive {alive(old_app)}")
         log(f"the update waits for the run {sessions[0]}; releasing it")
         instance.release_runs()
         wait_for("the old app to quit", lambda: tracker.gone_at(old_app), 180)
         new = wait_for(
             f"build {BUILD_N1} to relaunch",
-            lambda: (s := instance.status()) and s["pid"] != old_app and s["build"] == BUILD_N1 and s,
+            lambda: (app := instance.running_app()) and app[0] != old_app and app[1] == BUILD_N1 and app,
             120,
         )
-        log(f"build {BUILD_N1} relaunched as pid {new['pid']}")
+        log(f"build {BUILD_N1} relaunched as pid {new[0]}")
         instance.app_process = None
-        wait_for("the new app to start Symphony", lambda: instance.symphony_pid(), 120)
+        wait_for("the new app to start Symphony", lambda: instance.beam_pids(BUILD_N1), 120)
         secret = instance.wait_for_new_run(runs_before, BUILD_N1, timeout=180)
         wait_for("dispatch to be resumed", lambda: (s := instance.symphony_state()) and not s["pause"]["paused"], 60)
     finally:
@@ -686,13 +680,13 @@ def scenario_update(instance):
     if secret != instance.secret:
         raise Failure(f"N+1's Symphony didn't give its run the secret stored in Settings (got {secret!r})")
 
-    if alive(old_symphony) or instance.beam_pids(BUILD_N):
+    if any(alive(pid) for pid in old_symphony) or instance.beam_pids(BUILD_N):
         raise Failure(f"build {BUILD_N}'s Symphony is still running: {instance.beam_pids(BUILD_N)}")
     instance.check_runs_from_bundle(instance.app, BUILD_N1)
     if instance.app_build(instance.app) != BUILD_N1 or instance.app_build(instance.previous) != BUILD_N:
         raise Failure("the app folder doesn't hold N+1 as Symphony.app and N as Symphony (previous).app")
-    if instance.alerts():
-        raise Failure(f"the updated app showed alerts: {instance.alerts()}")
+    if instance.notifications(new[0]):
+        raise Failure(f"the updated app posted notifications: {instance.notifications(new[0])}")
     migrated = instance.config.read_text()
     backup = instance.config.with_name(f"{instance.config.name}.before-v{version(BUILD_N1)}")
     if "pre_push_review:\n" in migrated or "\ncode_review:\n  enabled: false\n" not in migrated or "(TP-1203)" not in migrated:
@@ -703,14 +697,9 @@ def scenario_update(instance):
     # The rest of the run starts from the file as it was.
     instance.config.write_text(good_config)
     backup.unlink()
-    # The release the old build installed, carried across the relaunch: the line opens its notes.
-    updated_line = f"Updated to v{version(BUILD_N1)}"
-    # The line replaces "Checking v...", which stays until the new build's health check has finished.
-    wait_for(
-        f"the menu's '{updated_line}' line",
-        lambda: any(title.startswith(updated_line) and enabled for title, enabled in instance.menu().items()),
-        120,
-    )
+    # The release the old build installed, carried across the relaunch: the line opens its notes. It replaces
+    # "Checking v...", which stays until the new build's health check has finished; the updated app shows no alert.
+    instance.press("testUpdatedLine", updated_line=f"Updated to v{version(BUILD_N1)}")
     log("scenario 1 passed")
 
 
@@ -724,27 +713,33 @@ def change_count(notes):
     return "1 change" if count == 1 else f"{count} changes"
 
 
-def new_alert(instance, title, timeout):
-    """Waits for the alert or notification titled `title` and returns it."""
-    return wait_for(
-        f"'{title}' (alerts: {[a['title'] for a in instance.alerts()]})",
-        lambda: next((a for a in instance.alerts() if a["title"] == title), None),
-        timeout,
+def pinned_line(version_n1, notes):
+    """The menu line of a release an update rolled back, as the restored app's update check shows it."""
+    changes = change_count(notes)
+    return f"Update rolled back: v{version_n1}" + (f" ({changes})" if changes else "")
+
+
+def rollback_reason(body, version_n1):
+    """The failed check the rollback notification's body names, or None when the body isn't the rollback's."""
+    match = re.fullmatch(
+        rf"v{re.escape(version_n1)} failed its health check \((.+)\)\. It won't be installed by itself again; "
+        rf"choose Retry v{re.escape(version_n1)} in the menu to install it\.",
+        body,
+        re.DOTALL,
     )
+    return match.group(1) if match else None
 
 
-def check_notes(instance, line, build, message=None):
-    """Chooses the menu line `line` and checks it opens build's release notes, with `message` above them."""
-    before = len(instance.alerts())
-    instance.press(line)
-    window = wait_for(f"the notes '{line}' opens", lambda: instance.alerts()[before:][:1], 15)[0]
-    expected = {
-        "title": f"Symphony {version(build)}",
-        "message": "\n\n".join(text for text in (message, instance.release_notes) if text),
-    }
-    if window != expected:
-        raise Failure(f"'{line}' opened {json.dumps(window)[:600]}, not {json.dumps(expected)[:600]}")
-    log(f"'{line}' opened the notes of {version(build)}")
+def wait_for_restored(instance, first_pid, title, timeout):
+    """Waits for build N to run again as a new app that notified `title`; returns its pid and that notification."""
+    def restored():
+        app = instance.running_app()
+        if not app or app[0] == first_pid or app[1] != BUILD_N:
+            return None
+        notice = next((n for n in instance.notifications(app[0]) if n["title"] == title), None)
+        return notice and (app[0], notice)
+
+    return wait_for(f"build {BUILD_N} to be put back and notify '{title}'", restored, timeout)
 
 
 def scenario_automatic_rollback(instance):
@@ -765,9 +760,9 @@ def scenario_automatic_rollback(instance):
     update_log = instance.qa / "logs" / "update.log"
     log_before = len(instance._read(update_log).splitlines()) if update_log.exists() else 0
     log(f"installed N again; symphony.yml's workspaces.repo is {repo}")
+    if instance.app_build(instance.app) != BUILD_N:
+        raise Failure(f"the app is build {instance.app_build(instance.app)}, not {BUILD_N}")
     first = instance.launch()
-    if first["build"] != BUILD_N:
-        raise Failure(f"the app is build {first['build']}, not {BUILD_N}")
 
     # N installs N+1 by itself. The repo goes once N+1's check has passed, before the relaunched N+1 checks again;
     # that check fails, and the helper puts N back and opens it.
@@ -777,50 +772,40 @@ def scenario_automatic_rollback(instance):
         180,
     )
     shutil.rmtree(repo)
-    instance.wait_for_handoff(first["pid"])
+    instance.wait_for_handoff(first)
     v, v1 = version(BUILD_N), version(BUILD_N1)
     title = f"Symphony rolled back to v{v}"
-    restored = wait_for(
-        f"build {BUILD_N} to be put back and say '{title}'",
-        lambda: (s := instance.status()) and s["pid"] != first["pid"] and s["build"] == BUILD_N
-        and any(a["title"] == title for a in s["alerts"]) and s,
-        300,
-    )
+    restored, notice = wait_for_restored(instance, first, title, 300)
     instance.app_process = None
-    log(f"build {BUILD_N} was put back as pid {restored['pid']}")
+    log(f"build {BUILD_N} was put back as pid {restored}")
     if instance.app_build(instance.app) != BUILD_N or instance.app_build(rolled_back) != BUILD_N1:
         raise Failure("the app folder doesn't hold N as Symphony.app and N+1 as Symphony (rolled back).app")
 
-    line = next((t for t, enabled in instance.menu().items() if t.startswith(f"v{v1} was rolled back: ") and enabled),
-                None)
-    if not line:
-        raise Failure(f"the restored app's menu has no enabled 'v{v1} was rolled back: …' line: {instance.menu()}")
-    reason = line.removeprefix(f"v{v1} was rolled back: ")
+    reason = rollback_reason(notice["body"], v1)
+    if reason is None:
+        raise Failure(f"the rollback notification says {notice['body']!r}, not that v{v1} failed its health check")
     if not reason.startswith("symphony check failed: ") or "workspaces.repo does not exist" not in reason:
         raise Failure(f"the rollback's reason isn't the failed config check: {reason!r}")
-    notice = new_alert(instance, title, 0)
-    body = (f"v{v1} failed its health check ({reason}). It won't be installed by itself again; "
-            f"choose Retry v{v1} in the menu to install it.")
-    if notice["message"] != body:
-        raise Failure(f"the rollback notification says {notice['message']!r}, not {body!r}")
-    log(f"notified: {notice['title']}: {notice['message']}")
-    if instance.alerts() != [notice]:
-        raise Failure(f"the restored app showed other alerts: {instance.alerts()}")
+    log(f"notified: {notice['title']}: {notice['body']}")
+    if instance.notifications(restored) != [notice]:
+        raise Failure(f"the restored app posted other notifications: {instance.notifications(restored)}")
 
-    check_notes(
-        instance, line, BUILD_N1,
-        message=f"{line}. To roll back by hand, or to keep the app from installing a version again, "
+    # The menu line names the same check and opens N+1's notes with the rollback steps; the restored app's update
+    # check finds N+1 rolled back, offers Retry, and doesn't install it again.
+    line = f"v{v1} was rolled back: {reason}"
+    instance.press(
+        "testRolledBackLineOpensTheNotes",
+        rolled_back_line=line,
+        notes_title=f"Symphony {v1}",
+        notes_message=f"{line}. To roll back by hand, or to keep the app from installing a version again, "
         "choose Open Rollback Steps.",
+        notes=instance.release_notes,
+        pinned_line=pinned_line(v1, instance.release_notes),
+        retry_title=f"Retry v{v1}",
     )
-    # Pinned: the restored app's update check finds N+1 rolled back, offers Retry, and doesn't install it again.
-    changes = change_count(instance.release_notes)
-    pinned = f"Update rolled back: v{v1}" + (f" ({changes})" if changes else "")
-    wait_for(f"'{pinned}' (menu: {list(instance.menu())})", lambda: pinned in instance.menu(), 60)
-    if f"Retry v{v1}" not in instance.menu():
-        raise Failure(f"the restored app's menu has no 'Retry v{v1}': {instance.menu()}")
-    status = instance.status()
-    if status["pid"] != restored["pid"] or status["build"] != BUILD_N:
-        raise Failure(f"the restored app didn't stay: now pid {status['pid']}, build {status['build']}")
+    app = instance.running_app()
+    if not app or app[0] != restored or app[1] != BUILD_N:
+        raise Failure(f"the restored app didn't stay: now {app}")
     # The next scenario's install checks symphony.yml again: it needs a repo that exists.
     instance.write_config("clone", instance.work / "repo")
     log("scenario 2 passed")
@@ -857,45 +842,31 @@ def scenario_unlaunchable_update(instance):
     instance.env[LAUNCH_SECONDS_KEY] = str(LAUNCH_SECONDS)
     update_log = instance.qa / "logs" / "update.log"
     log_before = len(instance._read(update_log).splitlines()) if update_log.exists() else 0
+    if instance.app_build(instance.app) != BUILD_N:
+        raise Failure(f"the app is build {instance.app_build(instance.app)}, not {BUILD_N}")
     first = instance.launch()
-    if first["build"] != BUILD_N:
-        raise Failure(f"the app is build {first['build']}, not {BUILD_N}")
 
     # Scenario 2 pinned N+1; Retry installs it by hand.
-    instance.press(f"Retry v{v1}", timeout=60)
-    instance.wait_for_handoff(first["pid"])
+    instance.press("testRetry", retry_title=f"Retry v{v1}")
+    instance.wait_for_handoff(first)
     handed_over = time.monotonic()
-    title = f"Symphony rolled back to v{v}"
-    restored = wait_for(
-        f"build {BUILD_N} to be put back and running, saying '{title}'",
-        lambda: (s := instance.status()) and s["pid"] != first["pid"] and s["build"] == BUILD_N
-        and any(a["title"] == title for a in s["alerts"]) and s,
-        RESTORED_WITHIN,
-    )
+    restored, _ = wait_for_restored(instance, first, f"Symphony rolled back to v{v}", RESTORED_WITHIN)
     took = time.monotonic() - handed_over
-    log(f"build {BUILD_N} was put back as pid {restored['pid']} {took:.0f}s after the hand-over")
-    if not alive(restored["pid"]):
-        raise Failure(f"the restored app {restored['pid']} isn't running")
+    log(f"build {BUILD_N} was put back as pid {restored} {took:.0f}s after the hand-over")
     if instance.app_build(instance.app) != BUILD_N or instance.app_build(rolled_back) != BUILD_N1:
         raise Failure("the app folder doesn't hold N as Symphony.app and N+1 as Symphony (rolled back).app")
     if os.access(rolled_back / "Contents" / "MacOS" / "SymphonyBar", os.X_OK):
         raise Failure("N+1's binary is still executable: the scenario didn't make it unlaunchable")
 
-    reason_start = f"the app didn't start within {LAUNCH_SECONDS} seconds of the update; see "
-    line = wait_for(
-        f"an enabled 'v{v1} was rolled back: …' line (menu: {list(instance.menu())})",
-        lambda: next((t for t, enabled in instance.menu().items()
-                      if t.startswith(f"v{v1} was rolled back: {reason_start}") and enabled), None),
-        30,
+    # The menu says why, naming the update log, and shows N+1 skipped with Retry: not installed again.
+    instance.press(
+        "testRolledBackAfterAnUnlaunchableUpdate",
+        rolled_back_prefix=(
+            f"v{v1} was rolled back: the app didn't start within {LAUNCH_SECONDS} seconds of the update; see "
+        ),
+        pinned_line=pinned_line(v1, instance.release_notes),
+        retry_title=f"Retry v{v1}",
     )
-    if not line.endswith("/logs/update.log"):
-        raise Failure(f"the rollback's reason doesn't name the update log: {line!r}")
-    # Skipped: the restored app pinned N+1, offers Retry and doesn't install it again.
-    changes = change_count(instance.release_notes)
-    pinned = f"Update rolled back: v{v1}" + (f" ({changes})" if changes else "")
-    wait_for(f"'{pinned}' (menu: {list(instance.menu())})", lambda: pinned in instance.menu(), 60)
-    if f"Retry v{v1}" not in instance.menu():
-        raise Failure(f"the restored app's menu has no 'Retry v{v1}': {instance.menu()}")
 
     steps = instance._read(update_log).splitlines()[log_before:]
     expected = (
@@ -917,9 +888,9 @@ def scenario_unlaunchable_update(instance):
         raise Failure("an update log line has no timestamp:\n" + "\n".join(steps))
     log(f"the update log names every step ({len(steps)} lines)")
 
-    status = instance.status()
-    if status["pid"] != restored["pid"] or status["build"] != BUILD_N:
-        raise Failure(f"the restored app didn't stay: now pid {status['pid']}, build {status['build']}")
+    app = instance.running_app()
+    if not app or app[0] != restored or app[1] != BUILD_N:
+        raise Failure(f"the restored app didn't stay: now {app}")
     log("scenario 3 passed")
 
 
@@ -941,7 +912,7 @@ def main():
     if sys.platform != "darwin" or os.uname().machine != "arm64":
         print("The end-to-end test runs on Apple silicon Macs only.", file=sys.stderr)
         return 2
-    missing = [tool for tool in (*release_pair.TOOLS, "lsof") if not shutil.which(tool)]
+    missing = [tool for tool in (*release_pair.TOOLS, "lsof", "xcodebuild") if not shutil.which(tool)]
     if missing:
         print(f"Missing tools: {', '.join(missing)}", file=sys.stderr)
         return 2
@@ -956,20 +927,22 @@ def main():
     identity = feed = instance = None
     failed = True
     try:
+        (work / "logs").mkdir()
+        ui = UITests.prepare(work, work / "logs", log)
         identity = signing.select(work / "signing")
         pair = release_pair.Layout(work / "release-pair")
         keys = minisign_keys.generate(pair.minisign)
         release_pair.build(pair.root, identity, keys, BUILD_N, BUILD_N1)
-        (work / "logs").mkdir()
         feed = UpdateFeed(pair.feed, current=(version(BUILD_N), BUILD_N), log=work / "logs" / "feed.log").start()
         log(f"the update feed {feed.latest_url} publishes v{version(BUILD_N1)} (requests in logs/feed.log)")
         instance = Instance(work, pair.app_n, feed)
+        instance.ui = ui
         log(f"launching build {BUILD_N} from {instance.app} (QA root {instance.qa}, epmd port {instance.epmd_port})")
         instance.launch()
         for scenario in SCENARIOS:
             scenario(instance)
         failed = False
-    except (Failure, BuildError) as error:
+    except (Failure, BuildError, PhaseFailure) as error:
         log(f"FAILED: {error}")
         if instance:
             print(instance.diagnostics(), flush=True)

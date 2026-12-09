@@ -11,8 +11,9 @@
 #   a QA host (`-D SYMPHONY_QA_SSH`), and the appearance library built with build-appearance.sh, into
 #   the build products folder.
 # - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeDragTests.
-# - SymphonyWindowTests: one UI testing bundle: HomeDragTests, the end-to-end suite, and the QA
-#   driver's classes. CI runs only QaAppearanceTests: the others need an Accessibility grant a CI
+# - SymphonyWindowTests: one UI testing bundle: HomeDragTests, the end-to-end suite;
+#   UpdateRestartTests, the UI half of the update, restart and rollback test, which only its harness
+#   runs (macos/Tests/e2e/README.md); and the QA driver's classes. CI runs only QaAppearanceTests: the others need an Accessibility grant a CI
 #   runner cannot give its UI test runner, and run as Mac2 conformance cases in ui-adapters-ci.
 name: SymphonyWindowTests
 options:
@@ -93,7 +94,11 @@ aggregateTargets:
           set -- HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8
           if [ -n "${DEVELOPER_DIR:-}" ]; then set -- "$@" DEVELOPER_DIR="$DEVELOPER_DIR"; fi
           if [ -n "${CFFIXED_USER_HOME:-}" ]; then set -- "$@" CFFIXED_USER_HOME="$CFFIXED_USER_HOME"; fi
-          exec env -i "$@" make -C "$SRCROOT/.." app \
+          # PREBUILT_EXECUTABLE, when the build's environment has it, is a SymphonyBar built already
+          # (the update test's in CI, from the build store): copied instead of built again.
+          prebuilt=""
+          if [ -n "${PREBUILT_EXECUTABLE:-}" ]; then prebuilt="PREBUILT_EXECUTABLE=$PREBUILT_EXECUTABLE"; fi
+          exec env -i "$@" make -C "$SRCROOT/.." app ${prebuilt:+"$prebuilt"} \
             SWIFT_FLAGS="--disable-sandbox --cache-path $cache/cache --config-path $cache/config --security-path $cache/security"
 schemes:
   SymphonyWindowTests:
