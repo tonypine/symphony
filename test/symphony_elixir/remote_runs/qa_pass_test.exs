@@ -198,16 +198,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
       assert run_on_host([fetch_origin: fetch_origin] ++ nothing) == unreachable
     end
-
-    test "ask the dispatcher whether the pass goes to a host, making the clone first; a ticket with no repository stays here" do
-      refute QaPass.on_host?(issue(), [])
-      # The pass's own task may wait on git: a clone not made yet is made before it is read.
-      assert_received {:qa_on_host_asked, [clone_if_missing: true]}
-      HostDispatchDouble.qa_on_host(true)
-      assert QaPass.on_host?(issue(), [])
-      refute QaPass.on_host?(issue("QA", %{repo_key: nil}), [])
-      refute QaPass.on_host?(issue(), qa_on_host: false)
-    end
   end
 
   describe "a verdict from a host" do
@@ -430,7 +420,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     defp epic_spec, do: %{kind: "qa", ticket: %{repo_key: @repo_key, issue_id: @issue_id}, qa: Map.put(pass("a"), :epic_review, true)}
 
     defp await_epic(answer) do
-      HostDispatchDouble.qa_on_host(true)
       task = Task.async(fn -> review_epic() end)
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
       :ok = HostRun.notify_end(run_id, answer)
@@ -477,7 +466,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     end
 
     test "a base head that does not build comes back, from the run's end, as a fail whose finding the review files, never a block" do
-      HostDispatchDouble.qa_on_host(true)
       task = Task.async(fn -> review_epic() end)
       assert_receive {:host_dispatched, run_id, _ticket, :qa, _opts}, 10_000
 
@@ -502,18 +490,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert {{:error, ^held, _tokens}, _opts} = await_epic({:held, held})
     end
 
-    test "stays here when its repository has no app environment" do
-      HostDispatchDouble.qa_on_host(true)
-      agent_job = Map.put(epic_job(), :workspace_path, Path.join(System.tmp_dir!(), "no-such-epic-workspace"))
-
-      refused_git = fn _args, _cwd -> {"no", 1} end
-      opts = [run_profile: @profile, qa_on_host: false, git: refused_git]
-      capture_log(fn -> QaPass.review_epic(agent_job, settings!(), opts) end)
-      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
-    end
-
     test "a pass that ended while no review waited is left undecided, and the review that starts again takes it rather than running it again" do
-      HostDispatchDouble.qa_on_host(true)
       qa = %{verdict: @passed, gaps: [], evidence: [], app_started: true}
       {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.dispatched", %{run_id: "run-epic", host_id: "host-1", kind: "qa"}, run_id: "run-epic")
       {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.finished", %{run_id: "run-epic", outcome: "passed", qa: qa}, run_id: "run-epic")
@@ -533,7 +510,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     end
 
     test "a review whose last run was lost, or held on a usage limit, runs its pass again" do
-      HostDispatchDouble.qa_on_host(true)
       {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.finished", %{run_id: "run-epic", outcome: "lost"}, run_id: "run-epic")
 
       task = Task.async(fn -> review_epic() end)

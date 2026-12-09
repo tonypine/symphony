@@ -41,7 +41,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   is held while Claude is not connected (`:claude_not_connected`) or its connection has expired
   (`:claude_connection_expired`): Connect Claude on Settings › Infrastructure stores it.
 
-  A QA run goes to a host whenever its repository has a manifest (`qa_on_host?/2`); its spec carries
+  A QA run always goes to a host (a repository with no manifest holds it on `:no_manifest`); its spec carries
   the UI adapters of the manifest's products that have an app environment (none when no product has
   one: the agent then checks the change from the host's shell), a prompt that ends
   with those products, their adapters' gaps and their catalogs (`QaProducts.prompt_section/1`), and
@@ -193,37 +193,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
   (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
-  default); a QA run that does not go to a host (`qa_on_host?/2`) is held by nothing here.
+  default).
   """
   @spec hold(ticket(), keyword()) :: hold() | nil
   def hold(ticket, opts \\ []) do
-    if Keyword.get(opts, :kind) == :qa and not qa_on_host?(ticket, opts) do
-      nil
-    else
-      case place(ticket, opts) do
-        {:held, reason} -> reason
-        {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url)) || claude_token_hold()
-        _unreadable -> nil
-      end
-    end
-  end
-
-  @doc """
-  Whether `ticket`'s QA pass goes to a host: its repository's manifest can be read at the base
-  commit, whatever its products. A repository with no manifest, or one that cannot be read, keeps QA
-  on the Mac. Option `base_commit`, as `hold/2`'s.
-  Option `clone_if_missing` (`RepoClone.path/2`): the pass's own task makes Symphony's clone first
-  when it is missing (`SymphonyElixir.RemoteRuns.QaPass.on_host?/2`), so the pass does not stay on
-  the Mac only because the clone is not made yet; the gate (`hold/2`) only reads it.
-  """
-  @spec qa_on_host?(ticket(), keyword()) :: boolean()
-  def qa_on_host?(%{repo_key: repo_key}, opts \\ []) do
-    with {:ok, clone} <- RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])),
-         {:ok, base_commit} <- given_base_commit(opts, clone, Config.base_branch(repo_key)),
-         {:ok, %RepoManifest{}} <- manifest(clone, base_commit) do
-      true
-    else
-      _none -> false
+    case place(ticket, opts) do
+      {:held, reason} -> reason
+      {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url)) || claude_token_hold()
+      _unreadable -> nil
     end
   end
 

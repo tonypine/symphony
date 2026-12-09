@@ -1192,18 +1192,6 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   end
 
   describe "a run's handoff to Code Review" do
-    test "asks the QA pre-build for the head the ticket enters Code Review with" do
-      # Stands in for the builder: the request is a cast to its name.
-      Process.register(self(), SymphonyElixir.QaBuild)
-      pr_head("sha-rework")
-
-      assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-rework", handoff: "sha-rework") == :decided
-
-      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
-      # With the ticket's issue: the builder builds only a head whose QA pass selects the app.
-      assert_received {:"$gen_cast", {:request, "default", "sha-rework", %{identifier: "TP-337", issue_id: "issue-progress", issue: %Issue{id: "issue-progress"}}}}
-    end
-
     test "of a ticket a person moved to another phase while the run ran leaves it there" do
       pr_head("sha-new")
 

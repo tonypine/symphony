@@ -10,17 +10,25 @@ defmodule SymphonyElixir.UiAdapters.WindowTestMappingTest do
   @mapping_file Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
   @tool_mapping_file Path.expand("../../priv/ui_driver/tool_mapping.json", __DIR__)
 
-  test "every window test of the Qa window test classes maps to one case the window checks run" do
-    tests =
-      for file <- Path.wildcard(Path.join(@window_tests, "Qa{Scroll,Key,Drag,Appearance}Tests.swift")),
-          class = Path.basename(file, ".swift"),
-          [_whole, function] <- Regex.scan(~r/func (test\w+)\(/, File.read!(file)),
-          do: "#{class}.#{function}"
+  # The four classes of the old QA driver (QaScrollTests, QaKeyTests, QaDragTests,
+  # QaAppearanceTests) are deleted: the mapping is their record, and each of their checks is a case
+  # the macOS adapter (Mac2) runs on its window pads.
+  @retired_classes ~w(QaScrollTests QaKeyTests QaDragTests QaAppearanceTests)
+  @macos_adapter_conformance Path.expand("../../adapters/macos-appium/conformance.json", __DIR__)
+
+  test "every check of the four deleted window test classes has a named case the macOS adapter runs" do
+    for class <- @retired_classes, do: refute(File.exists?(Path.join(@window_tests, class <> ".swift")), "#{class} is not deleted")
 
     mapping = WindowChecks.mapping()
-    assert length(tests) == 18
-    assert Enum.sort(Enum.map(mapping, & &1["window_test"])) == Enum.sort(tests)
+    window_tests = Enum.map(mapping, & &1["window_test"])
+
+    assert length(window_tests) == 18
+    assert Enum.uniq(window_tests) == window_tests
+    assert window_tests |> Enum.map(&(&1 |> String.split(".") |> hd())) |> Enum.uniq() |> Enum.sort() == Enum.sort(@retired_classes)
     assert Enum.map(mapping, & &1["conformance_case"]) == WindowChecks.names()
+
+    macos_pads = macos_adapter_window_pads()
+    for %{"window_test" => test, "pad" => pad} <- mapping, do: assert(pad in macos_pads, "#{test}: the macOS adapter has no #{pad} pad")
   end
 
   test "every conformance tool case is named once, with old QA tools tool_mapping.json maps" do
@@ -40,5 +48,10 @@ defmodule SymphonyElixir.UiAdapters.WindowTestMappingTest do
     context = %{fixture: %{}, connect: fn -> flunk("no session opens") end}
     for name <- WindowChecks.names(), do: assert(:ok = WindowChecks.run(context, name))
     assert_raise ArgumentError, fn -> WindowChecks.run(context, "no such case") end
+  end
+
+  defp macos_adapter_window_pads do
+    %{"fixtures" => fixtures} = @macos_adapter_conformance |> File.read!() |> Jason.decode!()
+    Enum.flat_map(fixtures, fn {_name, fixture} -> fixture |> Map.get("window_pads", %{}) |> Map.keys() end)
   end
 end

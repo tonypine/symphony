@@ -10,8 +10,7 @@ defmodule SymphonyElixir.PlaybookSettings do
 
   - `dev_server_port` (1..65535, default 8090): the port the project's server
     (`verification.dev_server`) listens on on the QA host, as `SYMPHONY_VERIFICATION_PORT`, when
-    its `runs` rule runs it beside a `macos_app` pass (`every_qa_pass` or `live_qa_pass`, see
-    `SymphonyElixir.QaDriver.DevServer`);
+    its `runs` rule runs it beside a `macos_app` pass (`every_qa_pass` or `live_qa_pass`);
   - `launch_env` (string to string, default `{}`): extra variables `qa_launch_app` sets on the app
     after Symphony's own, with `$SYMPHONY_VERIFICATION_PORT` replaced by that port. Names match
     `^[A-Z][A-Z0-9_]*$`, and the ones Symphony sets itself, `PATH`, `HOME` and `DYLD_*` are refused.
@@ -39,7 +38,7 @@ defmodule SymphonyElixir.PlaybookSettings do
   @size_keys ~w(window_width window_height)
   @env_name ~r/\A[A-Z][A-Z0-9_]*\z/
 
-  # The variables `SymphonyElixir.QaDriver` sets on the app itself: QA mode, the OpenRouter stub,
+  # The variables QA sets on the app itself: QA mode, the OpenRouter stub,
   # API fixtures and the stand-ins `qa_launch_app` takes.
   @symphony_env ~w(
     SYMPHONY_BAR_QA_ROOT

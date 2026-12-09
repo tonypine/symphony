@@ -1,122 +1,41 @@
 defmodule SymphonyElixir.QaAgent do
   @moduledoc """
-  Runs the QA agent against a PR head (the `QA` state's run, `SymphonyElixir.QaVerification`) or
-  the head of the base branch (the epic review, `SymphonyElixir.EpicReview`) and parses its verdict.
+  The QA agent's prompt and what a pass's answer means: the prompt of a pass on a PR head (the `QA`
+  state's run, `SymphonyElixir.QaVerification`) or on the head of the base branch (the epic review,
+  `SymphonyElixir.EpicReview`), which runs on a host through the runner's `ui_*` tools
+  (`SymphonyElixir.RemoteRuns.QaPass`), and the readings of its end: the verdict
+  (`parse_response/1`), the findings a failed pass hands back, the `blocked` reason and usage-limit
+  hold of an error, and the artifact an evidence entry names (`evidence_artifact/2`).
 
-  Each pass gets a fresh detached git worktree at the PR head SHA, created from the
-  issue workspace under `<workspace.root>/.qa/<repo>/` and removed afterwards, so the
-  agent cannot touch the executor's checkout. The agent session uses the `:qa` tool
-  scope: read-only Linear and GitHub tools plus `linear_attach_file` for evidence. It
-  cannot move the issue, comment, push, or write to GitHub; Symphony applies the
-  verdict.
-
-  The agent follows the selected playbooks (see `SymphonyElixir.QaAgent.Selection`),
-  writes evidence under `qa-evidence/`, and records its verdict with the `qa_verdict` tool
-  (`SymphonyElixir.QaAgent.Verdict`) as its last act, the call recorded the moment it arrives and
-  winning over whatever the turn then says (the same object as its final message's JSON is the
-  fallback for one release): `pass | fail | blocked` with per-step results and findings, and
-  `needs_person` when only a person can do what is left (`SymphonyElixir.SelfHeal` then keeps the
-  ticket on an access hold a person lifts), `needs_dev_server` when the project's own server was
+  The agent follows the selected playbooks (see `SymphonyElixir.QaAgent.Selection`), writes
+  evidence under `qa-evidence/`, and records its verdict with the `qa_verdict` tool
+  (`SymphonyElixir.QaAgent.Verdict`): `pass | fail | blocked` with per-step results and findings,
+  and `needs_person` when only a person can do what is left (`SymphonyElixir.SelfHeal` then keeps
+  the ticket on an access hold a person lifts), `needs_dev_server` when the project's own server was
   not running for the pass (self-heal then files the fix in the project's repo), or `covered_by`
   naming an open ticket that already tracks a missing QA tool (self-heal then holds the ticket on
-  that one instead of filing a fix ticket). A turn that ends without a verdict gets one follow-up
-  turn in the same session asking for the `qa_verdict` call; a follow-up that comes back empty (the
-  agent process exited, or the turn was finalised with no answer) runs the pass again once in the
-  same run, as the same attempt, logged as `qa_verdict_missing`. A pass that runs the `macos_app`
-  playbook also gets the host-side `qa_*` tools of a `SymphonyElixir.QaDriver`,
-  stopped (quitting every app it launched) when the pass ends, and its `pass` is
-  `inconclusive` when no `qa_resize_window` call set the app's window to the playbook's QA target
-  (in an epic review it is `blocked`, and only when the pass launched an app). A `pass` with
-  `scope: none` (the change has nothing to judge on screen, by the agent's answer or by
-  `SymphonyElixir.QaPolicy`, which marks the playbook `scope: :none`) owes no target resize: it carries `app_check`, whether the pass built,
-  launched and checked the app (`SymphonyElixir.QaDriver.app_check/1`), for
-  `SymphonyElixir.QaVerification` to accept it on. A pass whose QA host Symphony refused or could not
-  reach is `blocked` with the cause `{:qa_worker, code}`. It also gets its host ports
-  (`QA_HOST_PORTS` in the prompt and the session's environment) for the stubs and
-  proxies it serves the app; a pass whose host-port tunnel to the QA host cannot
-  open is `blocked` with the reason before the agent starts, and so is one whose QA host lacks an
-  executable the playbook `requires` (`qa_host_missing_tool: <name>`). A pass that selects the
-  `web` or the `android_app` playbook does not run them here: they run on a host, through the
-  `ui_*` tools the `web-playwright` and `android-appium` adapters serve, once the product's `app`
-  is in `.symphony/manifest.yml` (`SymphonyElixir.RemoteRuns.QaPass`). On this Mac a pass whose
-  only playbooks are those is `blocked` before any agent starts, with that reason, and a pass with
-  others runs those and leaves them out (`here_only/1`). A `macos_app` pass runs
-  the project's server (`verification.dev_server`) on the QA host when the server's `runs` rule
-  says so (`every_qa_pass`, or `live_qa_pass` for a pass the
-  plan marks live), beside the app, before the agent starts
-  (`SymphonyElixir.QaDriver.start_dev_server/3`), and needs only `verification.dev_server`, not
-  `verification.enabled`. It never runs it on this host: without a `worker_host` no server starts
-  and the QA driver's tools say why. One that fails makes the pass `blocked` with
-  `qa_dev_server_failed` and its log, and a port already taken with `qa_dev_server_port_busy`.
-  Such a pass first waits for the QA host port's lease while another pass's server holds it
-  (`SymphonyElixir.QaDriver.DevServerLease`). A `macos_app` pass `SymphonyElixir.QaPolicy` marked
-  `live` runs the project's server (its `runs` rule `live_qa_pass`) the same way, with a control token of its own: the
-  server gets it as `SYMPHONY_QA_CONTROL_TOKEN`, and every app the pass launches gets the server's
-  URL and the token as `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN`; the agent is
-  told it may prove each step on the live server or on the fixtures, and to name which.
-  Each pass also gets a private temp folder of its own (see `tmp_dirs/2`), which a Claude
-  session gets as `CLAUDE_CODE_TMPDIR` and a Codex session as `TMPDIR`, so the agent's
-  `$TMPDIR` is in it rather than in the `/tmp/claude-<uid>` every Claude session shares or
-  Symphony's own temp folder. The HTML screens and images attached to the ticket and its parent,
-  which Symphony kept on each ticket's record when it filed it (`SymphonyElixir.DesignAttachments`),
-  are copied into that folder before the agent starts and named in the prompt
-  (`SymphonyElixir.QaAgent.Design`), and the `:qa` scope's `linear_get_document` reads the
-  parent's documents too, so the agent judges a UI against the plan's Screens design. A
-  sub-ticket's parent (its asks, plan and checks) is read from Symphony's record (`parent/1`). Processes
-  the agent left running under the
-  worktree or that folder, even detached ones, are stopped before both are removed (see
-  `SymphonyElixir.LeftoverProcesses`).
-
-  Before the worktree is removed, the pass's files are copied into the artifact store
-  (`SymphonyElixir.Artifacts`) and named on its result (`:artifacts`): every regular file under
-  `qa-evidence/` (a `screenshot` for PNG and JPEG, else a `log`, `report` or `file`), each file the
-  agent uploaded with `linear_attach_file` (its Linear URL kept as the artifact's `linear_url`
-  projection), and a Claude session's transcript (`SymphonyElixir.Artifacts.Transcript`). A file the
-  store refuses (a symlink, a file outside `qa-evidence/`, one over the size cap) is skipped and
-  logged; keeping the files never changes the verdict. `evidence_artifact/2` reads which artifact an
-  evidence entry (a `qa-evidence/` path or a Linear URL) names. A picture a qa_* tool took is
-  already on the record (`SymphonyElixir.AgentTools.QaPictures`): its bytes are the same artifact,
-  and a step's evidence names it without attaching it again (`SymphonyElixir.QaVerification`).
+  that one instead of filing a fix ticket). The HTML screens and images attached to the ticket and
+  its parent are named in the prompt (`SymphonyElixir.QaAgent.Design`), and a sub-ticket's parent
+  (its asks, plan and checks) is read from Symphony's record (`parent/1`).
   """
 
   require Logger
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, Artifacts, LeftoverProcesses, RunStore, TicketChecks, TicketPlan}
-  alias SymphonyElixir.Artifacts.Transcript
-  alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.{AgentTelemetry, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.GitHub.PullRequest
-  alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{Messages, PathSafety, PromptSafety, QaDriver, QaModeContract, ReviewAgent}
+  alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
   alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.Design
   alias SymphonyElixir.QaAgent.PromptTerms
-  alias SymphonyElixir.QaAgent.Steps
   alias SymphonyElixir.QaAgent.Verdict
-  alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketJourney
-  alias SymphonyElixir.Verification
   alias SymphonyElixir.Walkthrough
-  alias SymphonyElixir.Workspace
 
   @evidence_dir "qa-evidence"
-  @screenshot_exts ~w(.png .jpg .jpeg)
-  @log_exts ~w(.log .txt)
-  @report_exts ~w(.md .html .json)
-  @worktree_dir ".qa"
-  @tmp_dir_prefix "symphony-qa-"
   @token_keys [:uncached_input, :cached_input, :cache_creation_input, :output, :total]
-  @max_follow_ups 1
-  # The parse errors of a turn that ended without any verdict, as against one that gave a bad one.
-  @missing_verdict [:no_verdict_object, :empty_response]
-  @target_missing_reason PromptTerms.build!(
-                           "lib/symphony_elixir/qa_agent.ex: the reason a pass missed the QA target",
-                           "the app was not judged at the QA target: no `qa_resize_window` call set its window to the " <>
-                             "target size, so the screens were not checked at the size QA judges them",
-                           PromptTerms.terms()
-                         )
 
   @type verdict :: :pass | :fail | :blocked | :inconclusive
   @type step :: %{
@@ -159,8 +78,6 @@ defmodule SymphonyElixir.QaAgent do
           optional(:pr_url) => String.t() | nil,
           optional(:token_limit) => pos_integer() | nil,
           optional(:run_profile) => SymphonyElixir.Config.Runs.Run.t(),
-          optional(:qa_host_dev_server_url) => String.t(),
-          optional(:live_server_url) => String.t(),
           optional(:host_ports) => [pos_integer()],
           optional(:epic_review) => boolean(),
           optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
@@ -183,11 +100,9 @@ defmodule SymphonyElixir.QaAgent do
   What a pass cannot give a step (`SymphonyElixir.QaVerification`): the enabled playbooks the diff
   did not select (`SymphonyElixir.QaPolicy.unselected_playbooks/2`), and why the repo's setup rules
   a dev server out of this pass, none of whose playbooks runs it
-  (`SymphonyElixir.SelfHeal.dev_server_ruled_out/2`), or `nil`; and the playbooks that run only on
-  a host, which a pass on this Mac leaves out (`on_a_host`, `here_only/1`).
+  (`SymphonyElixir.SelfHeal.dev_server_ruled_out/2`), or `nil`.
   """
   @type unprovable :: %{
-          optional(:on_a_host) => [String.t()],
           unselected: [String.t()],
           dev_server_ruled_out: String.t() | nil
         }
@@ -198,106 +113,6 @@ defmodule SymphonyElixir.QaAgent do
   was uploaded under) to its artifact id; `transcript` is the session transcript's id.
   """
   @type artifacts :: %{files: %{String.t() => String.t()}, transcript: String.t() | nil}
-
-  @doc """
-  Runs one QA pass. Returns the parsed verdict and the session's token usage, or an
-  error with the tokens spent before it. Runtime errors (no worktree, agent crash,
-  malformed answer, token limit) come back as `{:error, reason, tokens}` and the
-  caller reports them as `blocked`.
-  """
-  @spec run(job(), Schema.t(), keyword()) :: {:ok, run_result()} | {:error, term(), map()}
-  def run(job, %Schema{} = settings, opts \\ []) do
-    cond do
-      is_binary(Map.get(job, :worker_host)) ->
-        {:error, {:remote_worker_unsupported, job.worker_host}, empty_tokens()}
-
-      host_only?(job) ->
-        {:ok, %{result: nothing_here(job), tokens: empty_tokens(), session_id: nil}}
-
-      true ->
-        job |> here_only() |> run_in_new_worktree(settings, opts)
-    end
-  end
-
-  # The playbooks that run only on a host: the `web-playwright` and `android-appium` adapters drive
-  # the product's `app` there through the `ui_*` tools. This Mac starts no browser, no emulator and
-  # no dev server for them.
-  @host_only_kinds ~w(web android_app)
-
-  defp host_only?(job) do
-    playbooks = Map.get(job, :playbooks, [])
-    playbooks != [] and Enum.all?(playbooks, &(Map.get(&1, :kind) in @host_only_kinds))
-  end
-
-  @doc """
-  `job` as a pass on this Mac runs it: the `web` and `android_app` playbooks, which run only on a
-  host, left out and named in `unprovable.on_a_host`, so the pass runs its other playbooks and a
-  step only their app could show is `unprovable` (`SymphonyElixir.QaVerification`), not a block for
-  a person.
-  """
-  @spec here_only(job()) :: job()
-  def here_only(job) do
-    case Enum.split_with(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) in @host_only_kinds)) do
-      {[], _here} ->
-        job
-
-      {elsewhere, here} ->
-        unprovable = Map.get(job, :unprovable) || %{unselected: [], dev_server_ruled_out: nil}
-        kinds = elsewhere |> Enum.map(& &1.kind) |> Enum.uniq()
-        %{job | playbooks: here} |> Map.put(:unprovable, Map.put(unprovable, :on_a_host, kinds))
-    end
-  end
-
-  # Why a playbook that runs only on a host proves nothing here.
-  defp on_a_host_reason(kind) do
-    "the `#{kind}` playbook runs on a host through the `ui_*` tools, once the product's `app` is " <>
-      "declared in `.symphony/manifest.yml` (which sends QA there); this Mac runs no #{device(kind)} for it"
-  end
-
-  defp device("web"), do: "browser"
-  defp device("android_app"), do: "emulator"
-
-  defp app_name("web"), do: "The web app"
-  defp app_name("android_app"), do: "The Android app"
-
-  # A pass whose only playbooks run on a host proves nothing here: one unprovable step per
-  # playbook, naming what sends it to a host.
-  defp nothing_here(job) do
-    kinds = job.playbooks |> Enum.map(& &1.kind) |> Enum.uniq()
-    reason = Enum.map_join(kinds, "; ", &on_a_host_reason/1)
-
-    %{
-      verdict: :blocked,
-      reason: reason,
-      summary: "QA did not run here: " <> reason <> ".",
-      steps: Enum.map(kinds, &unprovable_here/1),
-      findings: []
-    }
-  end
-
-  defp unprovable_here(kind), do: %{name: app_name(kind) <> "'s steps", status: "unprovable", details: on_a_host_reason(kind), evidence: []}
-
-  defp run_in_new_worktree(job, settings, opts) do
-    git = Keyword.get(opts, :git, &default_git/2)
-
-    case create_worktree(job, settings, git) do
-      {:ok, worktree} ->
-        tmp_dirs = tmp_dirs(worktree, Keyword.get_lazy(opts, :tmp_bases, &AgentTmpDir.default_bases/0))
-
-        try do
-          job
-          |> run_with_tmp_dir(worktree, tmp_dirs, settings, opts)
-          |> keep_artifacts(job, worktree, settings)
-        after
-          stop_leftover_processes(job, [worktree | tmp_dirs], opts)
-          Enum.each(tmp_dirs, &File.rm_rf/1)
-          remove_worktree(job.workspace_path, worktree, git)
-        end
-
-      {:error, reason} ->
-        {:error, reason, empty_tokens()}
-    end
-  end
 
   @doc """
   The artifact id `entry`, an evidence entry of a step or finding, names in a pass's `artifacts`:
@@ -311,35 +126,6 @@ defmodule SymphonyElixir.QaAgent do
   end
 
   def evidence_artifact(_artifacts, _entry), do: nil
-
-  @doc "The worktree path a QA pass for `identifier` at `sha` uses."
-  @spec worktree_path(Schema.t(), String.t() | nil, String.t() | nil, String.t()) :: Path.t()
-  def worktree_path(%Schema{} = settings, repo_key, identifier, sha) do
-    Path.join([
-      Path.expand(settings.workspace.root),
-      @worktree_dir,
-      Workspace.safe_identifier(repo_key || "default"),
-      "#{Workspace.safe_identifier(identifier || "issue")}-#{String.slice(sha, 0, 12)}"
-    ])
-  end
-
-  @doc """
-  The temp folders a QA pass in `worktree` may use, one under each of `bases`: the pass takes
-  the first one it can create. Named after a short hash of the worktree, so the path stays
-  short (Claude Code keeps sockets under it). `/tmp` comes first; a sandboxed Symphony that can't
-  write there falls back to its own temp folder.
-  """
-  @spec tmp_dirs(Path.t(), [Path.t()]) :: [Path.t()]
-  def tmp_dirs(worktree, bases) do
-    AgentTmpDir.paths(@tmp_dir_prefix, worktree, bases)
-  end
-
-  @doc "The settings for a QA session: the `qa` run's harness and command, with `auto_review`'s turns and timeout."
-  @spec qa_settings(Schema.t()) :: Schema.t()
-  def qa_settings(%Schema{auto_review: config} = settings) do
-    %Schema{execution: execution} = settings = SymphonyElixir.Config.for_run(settings, SymphonyElixir.Config.run(settings, :qa))
-    %{settings | execution: %{execution | max_turns: config.max_turns, turn_timeout_ms: config.timeout_ms}}
-  end
 
   # How a pass records its evidence and its verdict, and the verdict's shape. Built from the QA
   # tools (`PromptTerms`); the fields a pass adds to the shape are filled per pass.
@@ -432,7 +218,7 @@ defmodule SymphonyElixir.QaAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
-    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}#{dev_server_section(job)}#{host_ports_section(Map.get(job, :host_ports, []))}
+    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}#{host_ports_section(Map.get(job, :host_ports, []))}
     #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}
     Playbooks to follow:
 
@@ -525,7 +311,7 @@ defmodule SymphonyElixir.QaAgent do
   defp prompt_part(:conductor, job, _parent), do: conductor_section(job)
 
   defp prompt_part(:design, job, parent), do: design_section(job, parent)
-  defp prompt_part(:servers, job, _parent), do: dev_server_section(job) <> host_ports_section(Map.get(job, :host_ports, []))
+  defp prompt_part(:servers, job, _parent), do: host_ports_section(Map.get(job, :host_ports, []))
   defp prompt_part(:qa_mode, job, _parent), do: qa_mode_section(job)
   defp prompt_part(:qa_mode_in_setting, job, _parent), do: setting_qa_mode_section(job)
   defp prompt_part(:unprovable, job, _parent), do: unprovable_rule(job)
@@ -672,8 +458,7 @@ defmodule SymphonyElixir.QaAgent do
   defp policy_scope_none?(job), do: Enum.any?(job.playbooks, &(Map.get(&1, :scope) == :none))
 
   # The sandbox denies the hypervisor and Mach ports, so an emulator the agent boots dies with
-  # SIGILL and leaves crash reports on the host (TP-497). A pass on this Mac drives no Android device:
-  # the `android_app` playbook runs on a host (`here_only/1`). Built from the QA tools (`PromptTerms`).
+  # SIGILL and leaves crash reports on the host (TP-497). Built from the QA tools (`PromptTerms`).
   @device_rule PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent.ex: the device rule",
                  """
@@ -682,17 +467,12 @@ defmodule SymphonyElixir.QaAgent do
                  them, and each attempt leaves crash reports on the host. A pass on this Mac drives no Android
                  device: Android QA runs on a host.\
                  """,
-                 PromptTerms.terms(tools: QaDriver.tools())
+                 PromptTerms.terms()
                )
 
-  # A pass that left the `android_app` playbook to a host says so where it lists what it cannot
-  # prove (`unprovable_cases/1`); any other marks a device step blocked.
+  # A pass marks a step that needs an Android device blocked.
   @device_step_rule ~s( When a step needs an Android device, mark that step `blocked` with ) <>
                       ~s("Android QA runs on a host, not on this Mac" in `details`, and do not try to run it another way.)
-
-  defp device_rule(%{unprovable: %{on_a_host: kinds}} = job) when is_list(kinds) do
-    if "android_app" in kinds, do: @device_rule, else: device_rule(Map.delete(job, :unprovable))
-  end
 
   defp device_rule(_job), do: @device_rule <> @device_step_rule
 
@@ -984,9 +764,7 @@ defmodule SymphonyElixir.QaAgent do
         _none -> []
       end
 
-    on_a_host = for kind <- Map.get(unprovable, :on_a_host, []), do: app_name(kind) <> ": " <> on_a_host_reason(kind) <> "."
-
-    playbooks ++ on_a_host ++ dev_server
+    playbooks ++ dev_server
   end
 
   # A PR that adds a QA tool, or a QA host setup it lists under `After release`, cannot have its
@@ -1278,33 +1056,6 @@ defmodule SymphonyElixir.QaAgent do
     "\nNo HTML screens or image files are attached to this ticket or its parent: use the documents and the design docs above.\n"
   end
 
-  defp dev_server_section(%{qa_host_dev_server_url: url}) when is_binary(url) do
-    """
-
-    Dev server:
-    Symphony started the project's dev server for this PR head on the QA host, beside the app
-    under test, at #{url}, and stops it when the pass ends. The app reaches it there; it is not on
-    this machine, so your shell cannot. It is the real server built from this PR: do not start a
-    second one, and do not serve a stand-in for it.
-    """
-  end
-
-  defp dev_server_section(%{live_server_url: url}) when is_binary(url) do
-    """
-
-    Live server:
-    Symphony started the project's own server for this PR head on the QA host, beside the app
-    under test, at #{url}, over a memory tracker with seeded tickets, and stops it when the pass
-    ends. Every app you launch gets its URL and control token, so the app's moves reach it. Your
-    shell cannot reach it. Two environments are open to you: the live server, for a step whose
-    point is the round trip through the server (a move, then what the app shows after it), and
-    the app's state fixtures, for how the app draws a state. Pick per step, and start each step's
-    `details` with the one that proves it: `live: seed` or `fixture: <the fixture's name>`.
-    """
-  end
-
-  defp dev_server_section(_job), do: ""
-
   # The `macos_app` playbook says how to use them.
   defp host_ports_section([_port | _rest] = ports) do
     """
@@ -1353,470 +1104,6 @@ defmodule SymphonyElixir.QaAgent do
     for %{status: "fail"} = step <- steps, do: String.trim("#{step.name}: #{step.details}")
   end
 
-  defp run_with_tmp_dir(job, worktree, tmp_dirs, settings, opts) do
-    case AgentTmpDir.create(tmp_dirs) do
-      {:ok, tmp_dir} -> run_in_worktree(job, worktree, settings, Keyword.put(opts, :qa_tmp_dir, tmp_dir))
-      :error -> {:error, {:qa_tmp_dir_failed, tmp_dirs}, empty_tokens()}
-    end
-  end
-
-  defp run_in_worktree(job, worktree, settings, opts) do
-    File.mkdir_p!(Path.join(worktree, @evidence_dir))
-    qa_settings = qa_settings(settings)
-
-    agent_module = Keyword.get_lazy(opts, :qa_agent_module, fn -> Launcher.module!(qa_settings.execution.harness) end)
-    run_with_tools(agent_module, job, worktree, settings, qa_settings, opts)
-  end
-
-  defp run_with_tools(agent_module, job, worktree, settings, qa_settings, opts) do
-    driver = start_driver(job, worktree, settings, opts)
-    opts = Keyword.put(opts, :qa_driver, driver)
-
-    try do
-      with :ok <- QaDriver.host_check(driver),
-           :ok <- QaDriver.take_vm(driver, vm_lease_opts(job, opts)),
-           {:ok, host_ports} <- host_ports(driver),
-           {:ok, job} <- start_qa_host_dev_server(driver, job, settings, opts) do
-        job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, opts)})
-        parent = parent(job.issue)
-
-        agent_module
-        |> run_pass(job, worktree, qa_settings, parent, opts)
-        |> unavailable_host(driver)
-        |> environment_fault(driver)
-        |> limit_target(driver, QaDriver.target_resize(driver), job)
-      else
-        {:error, cause} -> {:error, cause, empty_tokens()}
-      end
-    after
-      QaDriver.stop(driver)
-    end
-  end
-
-  # A pass whose playbook has a step list to walk, with `phases.qa.stepped` on, walks it
-  # (`SymphonyElixir.QaAgent.Steps`); any other is one agent session, as before.
-  defp run_pass(agent_module, job, worktree, qa_settings, parent, opts) do
-    case Steps.list(job, opts) do
-      [_ | _] = steps -> Steps.run(agent_module, job, worktree, qa_settings, steps, Keyword.put(opts, :qa_parent, parent))
-      [] -> run_tracked_session(agent_module, job, worktree, qa_settings, prompt(job, parent), opts)
-    end
-  end
-
-  defp host_ports(driver) do
-    case QaDriver.host_ports(driver) do
-      {:ok, host_ports} -> {:ok, host_ports}
-      {:error, reason} -> {:error, {:qa_host_tunnel_failed, reason}}
-    end
-  end
-
-  # A `macos_app` pass whose server's `runs` rule is `every_qa_pass` (the playbook carries
-  # `dev_server: true`), or a live pass with `live_qa_pass`, runs the project's server on the QA host,
-  # beside the app, before the agent starts (TP-1111), and never on this host: without a
-  # `worker_host` the driver starts none, and its tools say why (TP-1080). A server that does not
-  # build, exits or fails its health check makes the pass `blocked` with its log, and costs no
-  # tokens. It needs only `verification.dev_server`: `verification.enabled` turns on this host's
-  # dev server, for agent runs, which a Mac app repo's server must not start
-  # (TP-1115). A pass waits while another pass's server holds the QA host's port (TP-1125), with a
-  # heartbeat to the orchestrator so its first-turn stall check does not stop it.
-  defp start_qa_host_dev_server(driver, job, settings, opts) do
-    lease_opts = Keyword.merge([issue_id: job.issue.id, heartbeat: lease_heartbeat(opts)], Keyword.get(opts, :dev_server_lease_opts, []))
-
-    with {key, spec} <- qa_host_server(job, settings),
-         {:ok, %{url: url}} <- QaDriver.start_dev_server(driver, spec, lease_opts) do
-      {:ok, Map.put(job, key, url)}
-    else
-      {:error, cause, log} -> {:error, {:qa_dev_server_failed, cause, log}}
-      _none -> {:ok, job}
-    end
-  end
-
-  # The project's server (`verification.dev_server`) runs beside the app as its `runs` rule says: a
-  # live pass, with a control token of its own, for `live_qa_pass`; every pass for `every_qa_pass`.
-  defp qa_host_server(job, settings) do
-    case Enum.find(job.playbooks, &(Map.get(&1, :kind) == "macos_app" and Map.get(&1, :live) == true and Map.get(&1, :live_server) == true)) do
-      %{} = playbook ->
-        {:live_server_url, live_server_spec(playbook, settings, job)}
-
-      nil ->
-        with %{} = playbook <- qa_host_dev_server_playbook(job, settings),
-             do: {:qa_host_dev_server_url, qa_host_dev_server_spec(playbook, settings, job)}
-    end
-  end
-
-  # The live server's control token is fresh for each pass: only this pass's app and server know it.
-  defp live_server_spec(playbook, settings, job) do
-    port = Map.get(playbook, :dev_server_port) || PlaybookSettings.default_port()
-    url = "http://127.0.0.1:#{port}"
-    token = 24 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
-
-    playbook
-    |> qa_host_dev_server_spec(settings, job)
-    |> Map.merge(%{
-      url: url,
-      env: [{"SYMPHONY_QA_CONTROL_TOKEN", token}],
-      launch_env: [{"SYMPHONY_BAR_CONTROL_URL", url}, {"SYMPHONY_BAR_CONTROL_TOKEN", token}]
-    })
-  end
-
-  # The pass holds the QA VM while it runs, so a run's End-to-end tests step waits for it (TP-1554).
-  defp vm_lease_opts(job, opts) do
-    Keyword.merge([issue_id: job.issue.id, ticket: job.issue.identifier, heartbeat: lease_heartbeat(opts)], Keyword.get(opts, :dev_server_lease_opts, []))
-  end
-
-  defp lease_heartbeat(opts) do
-    on_message = Keyword.get(opts, :on_message) || fn _message -> :ok end
-    fn -> on_message.(%{event: :tool_progress, timestamp: DateTime.utc_now()}) end
-  end
-
-  defp qa_host_dev_server_playbook(job, settings) do
-    if Verification.dev_server_command_configured?(settings),
-      do: Enum.find(job.playbooks, &qa_host_dev_server?/1)
-  end
-
-  defp qa_host_dev_server?(playbook) do
-    Map.get(playbook, :kind) == "macos_app" and Map.get(playbook, :dev_server) == true
-  end
-
-  defp qa_host_dev_server_spec(playbook, settings, job) do
-    dev_server = settings.verification.dev_server
-    port = Map.get(playbook, :dev_server_port) || PlaybookSettings.default_port()
-
-    %{
-      build_cmd: dev_server.build_cmd,
-      start_cmd: dev_server.start_cmd,
-      health_check_url: Verification.interpolate_port(dev_server.health_check_url, port),
-      health_timeout_ms: dev_server.health_timeout_ms,
-      stop_signal: dev_server.stop_signal,
-      stop_timeout_ms: dev_server.stop_timeout_ms,
-      port: port,
-      url: Verification.dev_server_url(port, settings),
-      ticket: job.issue.identifier
-    }
-  end
-
-  # A QA host Symphony refused or could not reach answers every `qa_*` tool with the same
-  # `qa_worker_*` error, so no app part of the pass ran: a `pass` or a `blocked` there is the QA
-  # host's block, raised by the QA tools themselves, and carries their code as its cause for the
-  # self-heal lane (`SymphonyElixir.SelfHeal`). A `fail` stays: another playbook found a defect.
-  defp unavailable_host({:ok, %{result: %{verdict: verdict} = result} = run} = outcome, driver) when verdict in [:pass, :blocked] do
-    case QaDriver.unavailable(driver) do
-      {code, message} -> {:ok, %{run | result: Map.merge(result, %{verdict: :blocked, cause: {:qa_worker, code}, reason: Map.get(result, :reason) || message})}}
-      nil -> outcome
-    end
-  end
-
-  defp unavailable_host(run, _driver), do: run
-
-  # A `qa_*` tool that found a broken part of the QA environment mid-pass (a tool the release
-  # pair's build needs, missing on the QA host) told the agent to answer `blocked`: that block
-  # carries the tool's cause, so the self-heal lane files the QA host's fix ticket instead of
-  # asking a person to run QA again (TP-1437). A block that already names its own cause keeps it.
-  defp environment_fault({:ok, %{result: %{verdict: :blocked} = result} = run} = outcome, driver) do
-    case {Map.has_key?(result, :cause), QaDriver.environment_fault(driver)} do
-      {false, {:qa_host_missing_tool, _names} = cause} -> {:ok, %{run | result: Map.put(result, :cause, cause)}}
-      _none -> outcome
-    end
-  end
-
-  defp environment_fault(run, _driver), do: run
-
-  # A `macos_app` pass judges the app at its QA target (TP-1595), whose window size also catches
-  # the layout crashes that only happen in wide windows (TP-701). A `pass` that never set a window
-  # to the target judged nothing there, so it is not a pass. In the QA state that is the QA run's
-  # omission, not its environment's, so it is `inconclusive`: Symphony reruns it once, then asks a
-  # person (TP-1119). The epic review keeps it `blocked`, and gets every enabled playbook whatever
-  # the epic shipped, so one that launched no app (a backend-only epic) owes none (TP-1014). A `pass`
-  # with `scope: none` has nothing on screen to judge and owes none either: it carries what the pass
-  # did with the app, which is its whole check. On a QA screen too small for the target the pass
-  # proves nothing about the target, so a `pass` there is `blocked`, and that or the `blocked` the
-  # playbook asks for goes to a person, since only one can enlarge the screen.
-  defp limit_target(run, nil = _driver, _target, _job), do: run
-
-  defp limit_target({:ok, %{result: %{verdict: :pass} = result} = run} = outcome, driver, target, job) do
-    cond do
-      scope_none?(result, job) ->
-        {:ok, %{run | result: scope_none(result, job, driver)}}
-
-      is_nil(target) and target_owed?(job, driver) ->
-        {:ok, %{run | result: Map.merge(result, %{verdict: missing_target_verdict(job), reason: @target_missing_reason})}}
-
-      match?(%{limited: true}, target) ->
-        {:ok, %{run | result: Map.merge(result, %{verdict: :blocked, reason: limited_reason(target), needs_person: true})}}
-
-      true ->
-        outcome
-    end
-  end
-
-  defp limit_target({:ok, %{result: %{verdict: :blocked, reason: reason} = result} = run}, _driver, %{limited: true} = target, _job) do
-    {:ok, %{run | result: Map.merge(result, %{reason: reason <> "; " <> limited_reason(target), needs_person: true})}}
-  end
-
-  defp limit_target(run, _driver, _target, _job), do: run
-
-  defp target_owed?(%{epic_review: true}, driver), do: QaDriver.launched_app?(driver)
-  defp target_owed?(_job, _driver), do: true
-
-  defp missing_target_verdict(%{epic_review: true}), do: :blocked
-  defp missing_target_verdict(_job), do: :inconclusive
-
-  defp scope_none?(_result, %{epic_review: true}), do: false
-  defp scope_none?(result, job), do: Map.get(result, :scope) == :none or policy_scope_none?(job)
-
-  defp scope_none(result, job, driver) do
-    result
-    |> Map.merge(%{scope: :none, app_check: QaDriver.app_check(driver)})
-    |> Map.put_new(:reason, scope_none_reason(job))
-  end
-
-  defp scope_none_reason(job) do
-    if policy_scope_none?(job),
-      do: "Symphony's QA policy found nothing on screen to judge: the PR changes none of the playbooks' paths and the ticket has no `## User walkthrough`",
-      else: "the QA agent found nothing on screen to judge"
-  end
-
-  defp limited_reason(target) do
-    {sw, sh} = target.screen
-    {vw, vh} = target.visible
-    {ww, wh} = target.window
-    {nw, nh} = target.needed
-
-    "the pass was limited: the QA screen is #{sw}×#{sh} pt (#{vw}×#{vh} pt usable), under the #{nw}×#{nh} pt QA target " <>
-      "window, so the app's window reached only #{ww}×#{wh} pt and layouts wider than that were not checked. " <>
-      "An operator enlarges the QA machine's display (for the tart VM, `tart set <vm> --display #{nw}x#{nh}pt`, then restart it) " <>
-      "and QA runs again"
-  end
-
-  # A pass whose follow-up came back empty (the agent process exited, or its turn was finalised
-  # with no answer) never reached a verdict through no fault of the change or the environment, so it
-  # is run again once in the same run, as the same attempt: no blocked verdict is recorded for the
-  # first one. A second miss ends the run with the error as before.
-  defp run_tracked_session(agent_module, job, worktree, qa_settings, prompt, opts) do
-    case run_tracked_pass(agent_module, job, worktree, qa_settings, prompt, opts, empty_tokens()) do
-      {:error, {:qa_verdict_missing, reason}, tokens} ->
-        Logger.warning(
-          "qa_verdict_missing: the QA agent for #{job.issue.identifier} ended without a verdict (#{missing_verdict_text(reason)}); " <>
-            "retrying the pass as the same attempt"
-        )
-
-        case run_tracked_pass(agent_module, job, worktree, qa_settings, prompt, opts, tokens) do
-          {:ok, run} -> {:ok, %{run | result: Map.put(run.result, :verdict_retries, 1)}}
-          {:error, {:qa_verdict_missing, reason}, tokens} -> {:error, missing_verdict_error(reason), tokens}
-          {:error, _reason, _tokens} = error -> error
-        end
-
-      outcome ->
-        outcome
-    end
-  end
-
-  defp missing_verdict_text(:empty_response), do: "the follow-up asking for it came back empty"
-  defp missing_verdict_text({:agent_exited, reason}), do: "the agent process exited during the follow-up asking for it: #{inspect(reason)}"
-
-  defp missing_verdict_error(:empty_response), do: {:malformed_qa_response, :empty_response}
-  defp missing_verdict_error({:agent_exited, reason}), do: {:qa_agent_failed, reason}
-
-  defp run_tracked_pass(agent_module, job, worktree, qa_settings, prompt, opts, spent) do
-    {:ok, tracker} = Agent.start_link(fn -> %{tokens: empty_tokens(), messages: [], session_id: nil} end)
-
-    try do
-      result = run_session(agent_module, job, worktree, qa_settings, prompt, {tracker, spent}, opts)
-      %{tokens: session_tokens, session_id: session_id} = Agent.get(tracker, & &1)
-      tokens = add_tokens(spent, session_tokens)
-
-      case result do
-        {:ok, parsed} -> {:ok, %{result: parsed, tokens: tokens, session_id: session_id}}
-        {:error, reason} -> {:error, reason, tokens}
-      end
-    after
-      Agent.stop(tracker)
-    end
-  end
-
-  defp add_tokens(spent, tokens), do: Map.merge(spent, tokens, fn _key, left, right -> left + right end)
-
-  defp run_session(agent_module, job, worktree, qa_settings, prompt, {tracker, spent}, opts) do
-    tmp_dir = Keyword.fetch!(opts, :qa_tmp_dir)
-    qa_settings = AgentTmpDir.allow_write(qa_settings, tmp_dir)
-
-    session_opts = [
-      worker_host: nil,
-      settings: qa_settings,
-      issue: job.issue,
-      repo_key: Map.get(job, :repo_key),
-      run_id: Map.get(job, :run_id),
-      run_profile: Map.get_lazy(job, :run_profile, fn -> qa_settings.execution.run end),
-      tool_scope: :qa,
-      qa_driver: Keyword.get(opts, :qa_driver),
-      qa_verdict_sink: self(),
-      agent_tmp_dir: tmp_dir,
-      extra_env: Map.merge(AgentTmpDir.env(qa_settings.execution.harness, tmp_dir), host_ports_env(Map.get(job, :host_ports, [])))
-    ]
-
-    case agent_module.start_session(worktree, session_opts) do
-      {:ok, session} ->
-        on_message = on_message(tracker, Map.get(job, :token_limit), spent.total_tokens, self(), Keyword.get(opts, :on_message))
-        run_turn(agent_module, session, prompt, job.issue, Keyword.put(session_opts, :on_message, on_message), tracker)
-
-      {:error, reason} ->
-        {:error, {:qa_agent_failed, reason}}
-    end
-  end
-
-  defp host_ports_env([]), do: %{}
-  defp host_ports_env(ports), do: %{"QA_HOST_PORTS" => Enum.join(ports, ",")}
-
-  # A verdict the agent recorded with `qa_verdict` before the token limit stopped it still stands.
-  defp run_turn(agent_module, session, prompt, issue, turn_opts, tracker) do
-    run_turns(agent_module, session, prompt, issue, turn_opts, tracker, 0)
-  catch
-    :throw, {:qa_token_limit, total, limit} ->
-      case recorded_verdict(nil) do
-        %{} = result -> {:ok, result}
-        nil -> {:error, {:qa_token_limit, total, limit}}
-      end
-  after
-    agent_module.stop_session(session)
-    # A verdict recorded after the last read must not reach a retried pass or a later run here.
-    recorded_verdict(nil)
-  end
-
-  # The verdict the agent recorded with the `qa_verdict` tool during the turn wins, even over a
-  # turn that then failed or ended without a word; without one, the verdict is read from the turn's
-  # text. An agent that ends its turn without a verdict (for example while waiting on something it
-  # left running) is asked for the `qa_verdict` call in a follow-up turn of the same session.
-  defp run_turns(agent_module, session, prompt, issue, turn_opts, tracker, follow_ups) do
-    turn_result = agent_module.run_turn(session, prompt, issue, turn_opts)
-    messages = Agent.get_and_update(tracker, &{Enum.reverse(&1.messages), %{&1 | messages: []}})
-
-    case recorded_verdict(nil) do
-      %{} = result ->
-        {:ok, put_follow_ups(result, follow_ups)}
-
-      nil ->
-        case read_turn(turn_result, messages, follow_ups) do
-          {:follow_up, reason} ->
-            Logger.info("QA agent answered without a verdict for #{issue.identifier}; asking for the qa_verdict call (follow-up #{follow_ups + 1})")
-            turn_opts = Keyword.put(turn_opts, :resume_session_id, session_id(messages) || turn_opts[:resume_session_id])
-            run_turns(agent_module, session, follow_up_prompt(reason), issue, turn_opts, tracker, follow_ups + 1)
-
-          {:ok, result} ->
-            {:ok, put_follow_ups(result, follow_ups)}
-
-          {:error, _reason} = error ->
-            error
-        end
-    end
-  end
-
-  defp read_turn({:ok, turn_result}, messages, follow_ups) do
-    case parse_turn(turn_result, messages) do
-      {:error, {:malformed_qa_response, reason}} when reason in @missing_verdict and follow_ups < @max_follow_ups ->
-        {:follow_up, reason}
-
-      {:error, {:malformed_qa_response, :empty_response}} when follow_ups > 0 ->
-        {:error, {:qa_verdict_missing, :empty_response}}
-
-      parsed ->
-        parsed
-    end
-  end
-
-  defp read_turn({:error, reason}, _messages, follow_ups) when follow_ups > 0 do
-    if process_exit?(reason),
-      do: {:error, {:qa_verdict_missing, {:agent_exited, reason}}},
-      else: {:error, {:qa_agent_failed, reason}}
-  end
-
-  defp read_turn({:error, reason}, _messages, _follow_ups), do: {:error, {:qa_agent_failed, reason}}
-
-  # The agent process ended without a turn: Claude's `claude -p` exit, Codex's app-server exit.
-  defp process_exit?(reason) when is_tuple(reason), do: elem(reason, 0) in [:exit_status, :port_exit]
-  defp process_exit?(_reason), do: false
-
-  # The last verdict the session's `qa_verdict` calls recorded (`Verdict.record/2`), or `last`.
-  defp recorded_verdict(last) do
-    receive do
-      {:qa_verdict, result} -> recorded_verdict(result)
-    after
-      0 -> last
-    end
-  end
-
-  defp put_follow_ups(result, 0), do: result
-  defp put_follow_ups(result, follow_ups), do: Map.put(result, :follow_ups, follow_ups)
-
-  # The Claude runtime starts a new `claude -p` per turn, so the follow-up resumes the
-  # conversation by id. Codex keeps its thread and ignores the option.
-  defp session_id(messages) do
-    Enum.find_value(Enum.reverse(messages), fn
-      {:session_started, session_id} when is_binary(session_id) -> session_id
-      _message -> nil
-    end)
-  end
-
-  # Built from the QA tools (`PromptTerms`); the error is filled per turn.
-  @follow_up PromptTerms.build!(
-               "lib/symphony_elixir/qa_agent.ex: the follow-up for a missing verdict",
-               """
-               Symphony did not get your verdict: {{error}} Ending your turn ends the
-               session. Finish now: do not start new work or wait for anything still running. Call the
-               `qa_verdict` tool once with your verdict for what you have tested so far, in the shape from the
-               first message, then end your turn. Mark each step you could not finish `skipped` and say why.
-               If the `qa_verdict` tool is not available, your final message must be only the JSON verdict
-               object, with no prose before or after it.
-               """,
-               PromptTerms.terms(),
-               keep: ~w(error)
-             )
-
-  @doc "The follow-up prompt for a turn that ended without a verdict, with why it is missing."
-  @spec follow_up_prompt(term()) :: String.t()
-  def follow_up_prompt(reason), do: String.replace(@follow_up, "{{error}}", Verdict.describe_error(reason))
-
-  defp parse_turn(turn_result, messages) do
-    turn_result
-    |> ReviewAgent.response_candidates(Enum.reverse(messages))
-    |> Enum.reduce_while({:error, {:malformed_qa_response, :empty_response}}, fn text, fallback ->
-      case parse_response(text) do
-        {:ok, _result} = ok -> {:halt, ok}
-        {:error, _reason} = error -> {:cont, prefer_error(fallback, error)}
-      end
-    end)
-  end
-
-  defp prefer_error({:error, {:malformed_qa_response, :empty_response}}, error), do: error
-  defp prefer_error(fallback, _error), do: fallback
-
-  # Records the session's cumulative token usage and stops the turn once the run's tokens (`spent`
-  # by an earlier pass of the same run, plus this session's) reach the per-issue limit. The stop is
-  # a throw, so it only fires in the process that runs the turn.
-  defp on_message(tracker, token_limit, spent, owner, forward) do
-    fn message ->
-      usage = AgentTelemetry.extract_token_usage(message)
-
-      tokens =
-        Agent.get_and_update(tracker, fn state ->
-          tokens = merge_usage(state.tokens, usage)
-          session_id = started_session(message) || state.session_id
-          {tokens, %{state | tokens: tokens, messages: [message | state.messages], session_id: session_id}}
-        end)
-
-      if is_function(forward, 1), do: forward.(message)
-
-      total = spent + tokens.total_tokens
-
-      if is_integer(token_limit) and total >= token_limit and self() == owner do
-        throw({:qa_token_limit, total, token_limit})
-      end
-
-      :ok
-    end
-  end
-
-  defp started_session({:session_started, session_id}) when is_binary(session_id), do: session_id
-  defp started_session(_message), do: nil
-
   @doc false
   @spec merge_usage(map(), map() | nil) :: map()
   def merge_usage(tokens, usage) do
@@ -1848,34 +1135,6 @@ defmodule SymphonyElixir.QaAgent do
       output_tokens: 0,
       total_tokens: 0
     }
-  end
-
-  # The `qa_*` host tools exist only for a pass that runs the `macos_app` playbook.
-  defp start_driver(job, worktree, settings, opts) do
-    case Enum.find(job.playbooks, &(Map.get(&1, :kind) == "macos_app")) do
-      nil ->
-        nil
-
-      playbook ->
-        driver_opts = [
-          worktree: worktree,
-          playbook: playbook,
-          tmp_dir: Keyword.get(opts, :qa_tmp_dir),
-          worker_host: settings.auto_review.worker_host,
-          repo_key: Map.get(job, :repo_key),
-          log_context: "issue_id=#{job.issue.id} issue_identifier=#{job.issue.identifier}",
-          ticket: %{identifier: job.issue.identifier, issue_id: job.issue.id},
-          heartbeat: lease_heartbeat(opts),
-          git: Keyword.get(opts, :git, &default_git/2)
-        ]
-
-        {:ok, driver} = QaDriver.start_link(Keyword.merge(driver_opts, Keyword.get(opts, :qa_driver_opts, [])))
-        driver
-    end
-  end
-
-  defp fetch_design(job, opts) do
-    Design.fetch(job.issue, Keyword.fetch!(opts, :qa_tmp_dir))
   end
 
   @doc """
@@ -1910,7 +1169,7 @@ defmodule SymphonyElixir.QaAgent do
   defp qa_host_failure({:dev_server_unreachable, message}), do: "could not be started over SSH: #{message}"
 
   @doc """
-  The hold info of a `SymphonyElixir.QaAgent.run/3` error caused by a provider usage limit, or by
+  The hold info of a QA pass's error caused by a provider usage limit, or by
   a model API the agent couldn't reach (`source: :api_unreachable`), else nil.
   """
   @spec usage_limit(term()) :: map() | nil
@@ -1920,7 +1179,7 @@ defmodule SymphonyElixir.QaAgent do
   def usage_limit(_reason), do: nil
 
   @doc """
-  The `blocked` reason the QA report gives for a `SymphonyElixir.QaAgent.run/3` error, or for the
+  The `blocked` reason the QA report gives for a QA pass's error, or for the
   PR's changed files that git could not list (`{:changed_files_unlisted, reason}`).
   """
   @spec blocked_reason(term()) :: String.t()
@@ -1957,192 +1216,4 @@ defmodule SymphonyElixir.QaAgent do
   def blocked_reason({:malformed_qa_response, reason}), do: "the QA agent's answer could not be read: #{inspect(reason)}"
   def blocked_reason({:changed_files_unlisted, reason}), do: "could not list the PR's changed files: #{inspect(reason)}"
   def blocked_reason(reason), do: "the QA agent could not finish: #{inspect(reason)}"
-
-  defp create_worktree(job, settings, git) do
-    add_worktree(job, worktree_path(settings, Map.get(job, :repo_key), job.issue.identifier, job.sha), git)
-  end
-
-  defp add_worktree(job, worktree, git) do
-    workspace = job.workspace_path
-
-    # A leftover worktree from an interrupted pass would make `worktree add` fail.
-    remove_worktree(workspace, worktree, git)
-    File.mkdir_p!(Path.dirname(worktree))
-
-    with :ok <- ensure_commit(workspace, job.sha, git),
-         {_output, 0} <- Fetcher.with_lock(workspace, fn -> git.(["worktree", "add", "--detach", worktree, job.sha], workspace) end) do
-      {:ok, worktree}
-    else
-      {:error, reason} -> {:error, reason}
-      {output, status} -> {:error, {:qa_worktree_failed, status, String.trim(output)}}
-    end
-  end
-
-  defp stop_leftover_processes(job, roots, opts) do
-    context = "issue_id=#{job.issue.id} issue_identifier=#{job.issue.identifier}"
-    LeftoverProcesses.stop_under(roots, Keyword.put(Keyword.get(opts, :leftover_processes, []), :log_context, context))
-  end
-
-  # The fetch runs under the per-repo fetch lock: the workspace shares its `.git`
-  # with the source checkout and every other worktree of it.
-  defp ensure_commit(workspace, sha, git) do
-    with {_output, status} when status != 0 <- git.(["cat-file", "-e", sha <> "^{commit}"], workspace),
-         {output, status} when status != 0 <- Fetcher.fetch(workspace, fn -> git.(["fetch", "--quiet", "origin", sha], workspace) end) do
-      {:error, {:qa_commit_unavailable, sha, status, String.trim(output)}}
-    else
-      {_output, 0} -> :ok
-    end
-  end
-
-  # The pass's files, kept before its worktree and temp folders are removed and put on its result.
-  # The uploads `linear_attach_file` reported are drained whatever the outcome, so none reaches a
-  # later pass in this process. A job without a repo key has no ticket to keep them for.
-  defp keep_artifacts(outcome, job, worktree, settings) do
-    uploads = drain_uploads([])
-
-    case outcome do
-      {:ok, %{result: result} = run} ->
-        {session_id, run} = Map.pop(run, :session_id)
-
-        case Map.get(job, :repo_key) do
-          repo_key when is_binary(repo_key) and repo_key != "" ->
-            {:ok, %{run | result: Map.put(result, :artifacts, ingest_artifacts(job, repo_key, worktree, uploads, session_id, settings))}}
-
-          _none ->
-            {:ok, run}
-        end
-
-      error ->
-        error
-    end
-  end
-
-  defp drain_uploads(acc) do
-    receive do
-      {:qa_upload, path, urls} -> drain_uploads([{path, urls} | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
-  end
-
-  # The walk starts from the worktree's resolved path, so each kept file's path is the one
-  # `linear_attach_file` reports for it.
-  defp ingest_artifacts(job, repo_key, worktree, uploads, session_id, settings) do
-    meta = %{repo_key: repo_key, issue_id: job.issue.id, run_id: Map.get(job, :run_id)}
-    {:ok, root} = PathSafety.canonicalize(worktree)
-    evidence_dir = Path.join(root, @evidence_dir)
-    where = %{root: root, worktree: worktree, meta: meta, identifier: job.issue.identifier}
-
-    kept =
-      evidence_dir
-      |> evidence_files()
-      |> Enum.flat_map(&keep_file(&1, [evidence_dir], where))
-      |> keep_uploads(uploads, where)
-
-    %{
-      files: kept |> Enum.flat_map(fn file -> Enum.map(file.keys, &{&1, file.id}) end) |> Map.new(),
-      transcript: keep_transcript(worktree, session_id, settings, where)
-    }
-  end
-
-  # Every entry under `dir` but its folders, which are walked; a symlink is never followed and is
-  # left to the store, which refuses it.
-  defp evidence_files(dir) do
-    case File.ls(dir) do
-      {:ok, names} -> names |> Enum.sort() |> Enum.flat_map(&evidence_entry(Path.join(dir, &1)))
-      {:error, _reason} -> []
-    end
-  end
-
-  defp evidence_entry(path) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :directory}} -> evidence_files(path)
-      _file -> [path]
-    end
-  end
-
-  # A kept file is named by its path relative to the worktree and by its absolute path, resolved or
-  # as the worktree was given.
-  defp keep_file(path, roots, where) do
-    relative = Path.relative_to(path, where.root)
-
-    case ingest_file(path, Map.merge(where.meta, %{label: relative, kind: file_kind(path)}), roots) do
-      {:ok, id} ->
-        [%{id: id, path: path, keys: Enum.uniq([relative, path, Path.join(where.worktree, relative)])}]
-
-      error ->
-        warn_unless_ok(error, "the QA evidence file #{relative}", where)
-        []
-    end
-  end
-
-  # A `.png` or `.jpg` that is neither is kept as a plain `file`.
-  defp ingest_file(path, meta, roots) do
-    case Artifacts.ingest(path, meta, roots: roots) do
-      {:ok, %{id: id}} -> {:ok, id}
-      {:error, :unsupported_mime} when meta.kind == "screenshot" -> ingest_file(path, %{meta | kind: "file"}, roots)
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp file_kind(path) do
-    ext = path |> Path.extname() |> String.downcase()
-
-    cond do
-      ext in @screenshot_exts -> "screenshot"
-      ext in @log_exts -> "log"
-      ext in @report_exts -> "report"
-      true -> "file"
-    end
-  end
-
-  # An uploaded file is the evidence file of its path, or, uploaded from elsewhere in the worktree,
-  # kept on its own; its URLs then name it, and the first is its `linear_url` projection.
-  defp keep_uploads(kept, uploads, where) do
-    Enum.reduce(uploads, kept, fn {path, urls}, kept ->
-      case Enum.split_with(kept, &(&1.path == path)) do
-        {[file], rest} -> [project(file, urls, where) | rest]
-        {[], _none} -> Enum.map(keep_file(path, [where.root], where), &project(&1, urls, where)) ++ kept
-      end
-    end)
-  end
-
-  defp project(file, urls, where) do
-    for url <- Enum.take(urls, 1) do
-      file.id |> Artifacts.put_projection(:linear_url, url) |> warn_unless_ok("the Linear URL of artifact #{file.id}", where)
-    end
-
-    %{file | keys: Enum.uniq(file.keys ++ urls)}
-  end
-
-  defp keep_transcript(worktree, session_id, settings, where) do
-    runtime = if qa_settings(settings).execution.harness == "claude", do: :claude, else: :codex
-    meta = Map.merge(where.meta, %{kind: "transcript", label: "QA session transcript"})
-
-    with {:ok, path} <- Transcript.locate(runtime, worktree, session_id, nil),
-         {:ok, %{id: id}} <- Artifacts.ingest(path, meta, roots: [Transcript.root(:claude)]) do
-      id
-    else
-      :none ->
-        nil
-
-      error ->
-        warn_unless_ok(error, "the QA session transcript", where)
-        nil
-    end
-  end
-
-  defp warn_unless_ok({:ok, _value}, _what, _where), do: :ok
-  defp warn_unless_ok({:error, reason}, what, where), do: Logger.warning("Could not keep #{what} for #{where.identifier}: #{inspect(reason)}")
-
-  # The add and the remove run under the per-repo fetch lock: they write the
-  # `.git/worktrees` the workspace shares with the source checkout and every
-  # other worktree of it.
-  defp remove_worktree(workspace, worktree, git) do
-    Fetcher.with_lock(workspace, fn -> git.(["worktree", "remove", "--force", worktree], workspace) end)
-    File.rm_rf(worktree)
-    :ok
-  end
-
-  defp default_git(args, cwd), do: Workspace.safe_git(["-C", cwd | args], stderr_to_stdout: true)
 end

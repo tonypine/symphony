@@ -21,7 +21,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
 
   The built-in `macos_app` playbook is on only when its config names the `build`
   command and the `app` bundle (relative to the repo root) that the host-side
-  `qa_*` tools of `SymphonyElixir.QaDriver` build and launch. The built-in `web`
+  QA tools build and launch. The built-in `web`
   playbook is on only when `verification.enabled` is on and `verification.dev_server`
   is configured (`dev_server?: true`). Its pass runs on a host, where the product's `app` in
   `.symphony/manifest.yml` starts the server and the `web-playwright` adapter drives it through the
@@ -45,8 +45,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   `android-appium` adapter drives it through the `ui_*` tools, never on this Mac.
 
   Any playbook may list `requires`, the executables its pass needs on the QA host
-  (default none). `SymphonyElixir.QaDriver` checks the `macos_app` playbook's with
-  `command -v` when the pass starts.
+  (default none).
   """
 
   alias SymphonyElixir.Linear.Issue

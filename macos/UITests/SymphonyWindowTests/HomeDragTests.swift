@@ -47,7 +47,7 @@ final class HomeDragTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
-        try QaDriver().requireAccessibility()
+        try WindowDriver().requireAccessibility()
     }
 
     // MARK: - Queue rows
@@ -641,7 +641,7 @@ struct Row: CustomStringConvertible {
     var description: String { "\(ticket) #\(number) \(frame)" }
 }
 
-/// One launch of the app on a fixture, read and driven through the QA driver and mouse events posted
+/// One launch of the app on a fixture, read and driven through the window driver and mouse events posted
 /// from the test.
 final class Home {
     enum Fixture: String {
@@ -663,7 +663,7 @@ final class Home {
     let shots: URL
     let app: XCUIApplication
     let pid: pid_t
-    private let driver = QaDriver()
+    private let driver = WindowDriver()
 
     init(fixture: Fixture, name: String, shots: URL) throws {
         self.name = name

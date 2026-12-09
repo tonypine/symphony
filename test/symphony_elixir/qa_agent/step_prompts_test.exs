@@ -2,7 +2,6 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.QaAgent.{PromptTerms, Selection, StepPrompts, Steps}
-  alias SymphonyElixir.QaDriver
 
   # Made-up definitions, so a test of the mechanism never depends on today's lists.
   @terms PromptTerms.terms(tools: ~w(qa_launch_app qa_click), statuses: ~w(pass fail unprovable), symphony_tools: ~w(qa_verdict), codes: ~w(qa_app_exited qa_worker_missing))
@@ -63,13 +62,13 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
 
     test "the built-in terms are the driver's tools and the step statuses" do
       assert %{tools: tools, statuses: statuses, codes: codes} = PromptTerms.terms()
-      assert tools == QaDriver.tools()
+      assert tools == PromptTerms.mac_tools()
       assert statuses == Steps.statuses()
       assert codes == PromptTerms.codes()
     end
 
     test "the macOS step prompts and playbook are built: every tool the driver serves is listed, and no marker is left" do
-      listed = Enum.map_join(QaDriver.tools(), ", ", &"`#{&1}`")
+      listed = Enum.map_join(PromptTerms.mac_tools(), ", ", &"`#{&1}`")
       playbook = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}) |> Enum.find(&(&1.kind == "macos_app"))
 
       for {name, text} <- [{"walk", StepPrompts.prompt("macos_app", "walk")}, {"design_check", StepPrompts.prompt("macos_app", "design_check")}, {"playbook", playbook.prompt}] do

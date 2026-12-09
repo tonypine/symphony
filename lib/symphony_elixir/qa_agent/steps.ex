@@ -29,13 +29,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
     start; an app that is not healthy fails the step, and the agent steps between it
     and the quit step are skipped. It is the pass's health check of the app: each session that
     drives the app gets its own launch (below). It always runs: a pass with nothing on screen to
-    judge rests on the app building, starting and checking healthy (`QaDriver.app_check/1`). When the plan answered
+    judge rests on the app building, starting and checking healthy (the driver's app check). When the plan answered
     `needs_app: false` and no walkthrough step is walked, the agent steps between the launch and the
     quit (the design check) are skipped, saying the plan found nothing on screen to
     judge, and the review's `pass` is a pass with `scope: none`, which `SymphonyElixir.QaVerification`
     accepts on the app check;
   - `symphony:qa_gallery`: the Component Gallery pictures the change changed
-    (`QaDriver.gallery_changes/1`): the gallery of the change's app and the gallery of its base's
+    (the driver's gallery changes): the gallery of the change's app and the gallery of its base's
     app each draw every entry in one run, at the QA target, and the pictures are compared by their
     pixels. The changed and new ones are copied into `qa-evidence/`, put on the ticket's history as
     one `evidence` event, and handed to the design check's session, named in its prompt; a removed
@@ -87,17 +87,17 @@ defmodule SymphonyElixir.QaAgent.Steps do
   own doing. A walk step whose plan check has a `setting` (for a group, its first step's: the group
   shares one screen and state) is launched in it: `environment: live`, or `environment: fixture`
   with the fixture as `api_fixtures`; its `appearance`; its `page`, the start place as data
-  (`SymphonyElixir.QaDriver.Pages.start/1`: a page of the window as `page`, a ticket as `ticket`,
+  (`SymphonyElixir.QaPages.start/1`: a page of the window as `page`, a ticket as `ticket`,
   both for a ticket's page over a page), opened at launch, and a plan's free text from before it
   read into it, else said not opened;
   then `qa_resize_window` to its window size. Any other session gets the default launch at the QA
   target, and its prompt says to relaunch with its brief's `launch` when that names another state. Then `qa_check_app`, and the session's prompt names the app's PID only when the driver
-  reports it running at that moment (`QaDriver.running_pids/1`), with the setting it is in; a launch
+  reports it running at that moment, with the setting it is in; a launch
   that failed, or an app that is not running, is said with why, and no PID is given. A session in
   a setting is told that setting's window size alone, never the QA target's
   (`QaAgent.prompt_parts/3`'s `:qa_mode_in_setting`). The step prompts and the text Symphony adds
   around them take their statuses from `statuses/0` and their QA tools from
-  `SymphonyElixir.QaDriver.tools/0`, built by `SymphonyElixir.QaAgent.PromptTerms`.
+  `SymphonyElixir.QaAgent.PromptTerms.mac_tools/0`, built by `SymphonyElixir.QaAgent.PromptTerms`.
 
   **Symphony's own check of the plan** (`SymphonyElixir.QaAgent.PlanCheck`): before the plan
   session, a walked step whose plan check's setting is the live server on a pass that does not run
@@ -136,15 +136,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     AgentTmpDir,
     PhaseSteps,
     PromptSafety,
-    QaAgent,
-    QaDriver
+    QaAgent
   }
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
-  alias SymphonyElixir.QaAgent.{PassServices, PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
+  alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
   alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.Walkthrough
@@ -295,43 +294,18 @@ defmodule SymphonyElixir.QaAgent.Steps do
   def statuses, do: @statuses
 
   @doc """
-  What a pass of ticket `issue_id` asks at each boundary between two steps (`opts[:qa_boundary]`):
-  the orchestrator `recipient` answers at once, unless an update holds dispatch for its restart,
-  which then comes at this boundary (TP-1590). It answers `:ok` once the next step may begin, or
-  `{:error, {:orchestrator_down, reason}}`. Nil, so the pass goes on unasked, with no orchestrator.
-  """
-  @spec boundary(pid() | nil, String.t() | nil) :: (map() -> :ok | {:error, term()}) | nil
-  def boundary(recipient, issue_id) when is_pid(recipient) and is_binary(issue_id) do
-    fn step ->
-      monitor = Process.monitor(recipient)
-      send(recipient, {:run_step, issue_id, {:qa_boundary, self(), step}})
-
-      receive do
-        {:run_step_turn, ^issue_id} ->
-          Process.demonitor(monitor, [:flush])
-          :ok
-
-        {:DOWN, ^monitor, :process, _pid, reason} ->
-          {:error, {:orchestrator_down, reason}}
-      end
-    end
-  end
-
-  def boundary(_recipient, _issue_id), do: nil
-
-  @doc """
   Walks `steps` for `job`'s pass in `worktree` with the QA agent `agent_module` and the QA session
   settings `qa_settings`, and returns what a pass that is one session returns
   (`QaAgent.run_result/0`): the review's verdict, `inconclusive` past the recheck rounds, `blocked`
   on a machine step that failed with nowhere to go, or `{:error, reason, tokens}` when a turn could
   not run, the token limit stopped it, or the pass ended with no verdict.
 
-  `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver`, `:qa_parent` (the parent as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent message, as the
-  pass forwards them), `:qa_driver_module` (default `SymphonyElixir.QaDriver`),
-  `:qa_launch_settle_ms`, and for a pass that runs elsewhere than the Mac (a host's sandbox,
-  `SymphonyElixir.Runner.QaSteps`): `:qa_tools` (the driver's tool names the plan checks needs
-  against), `:qa_pass_services` (`SymphonyElixir.QaAgent.PassServices`, `PassServices.Local` by
-  default), `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
+  `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver` and `:qa_driver_module`
+  (the pass's driver and its module, `SymphonyElixir.Runner.QaStepDriver` in a host's sandbox,
+  `SymphonyElixir.Runner.QaSteps`), `:qa_tools` (the driver's tool names the plan checks needs
+  against), `:qa_pass_services` (`SymphonyElixir.QaAgent.PassServices`), `:qa_parent` (the parent
+  as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent
+  message, as the pass forwards them), `:qa_launch_settle_ms`, `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
   its context needs besides the pass's) and `:qa_session_options` (added to every agent session's
   options, which name the step as `step_id`).
   """
@@ -375,7 +349,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     %{
       agent_module: agent_module,
-      services: Keyword.get(opts, :qa_pass_services, PassServices.Local),
+      services: Keyword.fetch!(opts, :qa_pass_services),
       job: job,
       worktree: worktree,
       opts: opts,
@@ -419,7 +393,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     app = Enum.find(job.playbooks, &(Map.get(&1, :kind) == "macos_app")) || %{}
 
     %{
-      tools: Keyword.get_lazy(opts, :qa_tools, &QaDriver.tools/0),
+      tools: Keyword.fetch!(opts, :qa_tools),
       live: Map.get(app, :live) == true,
       live_reason: Map.get(app, :live_reason),
       worktree: worktree
@@ -520,17 +494,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # -- the step boundary ----------------------------------------------------------
   #
-  # Between two steps the pass keeps where it stands (`PassServices.put_pass/2`), then asks to begin
-  # its next step (`opts[:qa_boundary]`, the orchestrator's answer): while an update waits for its
-  # moment, a pass between steps counts as no active run, and once the update holds dispatch its next
-  # step waits, so Symphony restarts at that boundary rather than after the rest of the pass
-  # (TP-1590). A recheck round (the launch again, the rechecks, the quit and the evidence) is one
-  # piece: the boundary comes before it and after it.
+  # Between two steps the pass keeps where it stands (`PassServices.put_pass/2`), so a run that goes
+  # on after an interruption begins at the next step. A recheck round (the launch again, the
+  # rechecks, the quit and the evidence) is one piece: the pass is kept before it and after it.
   defp step_ended(state, next) do
-    if goes_on?(state, next) do
-      keep_pass(state, next)
-      await_boundary(state, next)
-    end
+    if goes_on?(state, next), do: keep_pass(state, next)
 
     state
   end
@@ -538,16 +506,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp goes_on?(%{verdict: nil, error: nil}, %Step{}), do: true
   defp goes_on?(%{verdict: nil, error: nil}, {:recheck, _briefs, _review}), do: true
   defp goes_on?(_state, _next), do: false
-
-  defp await_boundary(state, next) do
-    case Keyword.get(state.opts, :qa_boundary) do
-      boundary when is_function(boundary, 1) -> boundary.(boundary_step(next))
-      nil -> :ok
-    end
-  end
-
-  defp boundary_step({:recheck, _briefs, review}), do: boundary_step(review)
-  defp boundary_step(%Step{} = step), do: %{id: step.id, title: step.title, mode: step.mode}
 
   # What a pass that goes on after a restart needs: its list as walked so far (rechecks included),
   # the step it goes on at, and each finished step's result, answer and session.
@@ -951,7 +909,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp tool(state, name, args), do: driver_module(state).call_tool(Keyword.get(state.opts, :qa_driver), name, args)
 
-  defp driver_module(state), do: Keyword.get(state.opts, :qa_driver_module, QaDriver)
+  defp driver_module(state), do: Keyword.fetch!(state.opts, :qa_driver_module)
 
   defp tool_error({:qa_tool, code, message}), do: "#{code}: #{message}\n"
   defp tool_error(other), do: "#{inspect(other)}\n"

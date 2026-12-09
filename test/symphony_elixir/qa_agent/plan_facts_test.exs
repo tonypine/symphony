@@ -3,7 +3,7 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.QaAgent.PlanFacts
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
 
   setup do
     worktree = Path.join(System.tmp_dir!(), "plan-facts-#{System.unique_integer([:positive])}")
@@ -56,7 +56,7 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
   end
 
   test "lists the pages the app opens on, and the ticket page" do
-    assert PlanFacts.pages() =~ Pages.listing()
+    assert PlanFacts.pages() =~ QaPages.listing()
     assert PlanFacts.pages() =~ "a ticket's page, by its identifier"
   end
 

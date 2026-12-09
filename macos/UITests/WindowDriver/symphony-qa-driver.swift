@@ -1,12 +1,9 @@
-// Symphony QA driver helper.
-//
-// It runs on the QA VM for the QA tools (`SymphonyElixir.QaDriver`). Symphony
-// copies this file to the QA host, compiles it there (`-D SYMPHONY_QA_SSH`, see
-// `SymphonyElixir.QaDriver.Remote`) and runs one command per SSH call. The helper
-// holds no grant of its own: the commands use the Screen Recording and
-// Accessibility grants on the QA host's sshd-keygen-wrapper. Each command prints
-// one JSON object on stdout and exits 0, or prints `{"error": {"code",
-// "message"}}` and exits 1.
+// The window driver of the window tests (macos/UITests/SymphonyWindowTests, HomeDragTests): it
+// reads and drives a running app's windows, one command per run. It was the QA driver's helper
+// before QA moved to hosts and their UI adapters; Symphony no longer runs it. The scheme builds it
+// (project.yml, WindowDriver) and the tests run it as the desktop user, with that user's
+// Accessibility and Screen Recording grants. Each command prints one JSON object on stdout and
+// exits 0, or prints `{"error": {"code", "message"}}` and exits 1.
 //
 //   permissions
 //   windows <pid>

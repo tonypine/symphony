@@ -4,8 +4,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.SystemSchema
-  alias SymphonyElixir.QaAgent.{PlanCheck, Report, StepPrompts, Steps, Verdict}
-  alias SymphonyElixir.QaDriver
+  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms, Report, StepPrompts, Steps, Verdict}
   alias SymphonyElixir.TicketEvents
 
   setup do
@@ -221,7 +220,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
                   auto_review.playbooks.macos_app.launch_env auto_review.playbooks.macos_app.window_height auto_review.playbooks.macos_app.window_width)
 
       # The driver's tools the check reads are the driver's own list.
-      assert "qa_launch_app" in QaDriver.tools()
+      assert "qa_launch_app" in PromptTerms.mac_tools()
     end
   end
 end

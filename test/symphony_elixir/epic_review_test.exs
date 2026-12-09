@@ -1554,7 +1554,6 @@ defmodule SymphonyElixir.EpicReviewTest do
 
     test "with no stand-in the pass goes to a host when the products have an app environment, and its end is the review's" do
       HostDispatchDouble.install()
-      HostDispatchDouble.qa_on_host(true)
       profile = %{kind: :epic_review, harness: "claude", model: "claude-test", effort: nil}
       opts = Keyword.delete(default_opts(), :qa_agent) ++ [run_profile: profile]
       task = Task.async(fn -> EpicReview.run(epic(), @workspace, opts) end)

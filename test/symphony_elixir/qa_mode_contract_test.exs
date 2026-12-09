@@ -2,7 +2,7 @@ defmodule SymphonyElixir.QaModeContractTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{QaDriver, QaModeContract, QaPolicy, Verification, WorkflowPreview}
+  alias SymphonyElixir.{QaModeContract, QaPolicy, Verification, WorkflowPreview}
 
   @heading "QA mode, what Symphony's driver gives the app:"
   @macos_app %{"build" => "make app", "app" => "build/App.app"}
@@ -30,7 +30,7 @@ defmodule SymphonyElixir.QaModeContractTest do
 
   test "the preview of a macos_app repo names the QA root, the fixtures copy and the appearance by the driver's names" do
     prompt = preview!(%{playbooks: %{macos_app: @macos_app}})
-    contract = QaDriver.app_contract()
+    contract = QaModeContract.app_contract()
 
     assert prompt =~ @heading
     assert contract.qa_root_env == "SYMPHONY_BAR_QA_ROOT"

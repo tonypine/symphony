@@ -693,7 +693,6 @@ defmodule SymphonyElixir.SituationTest do
       {:sub_tickets, "waiting on its sub-tickets", "waiting_on_sub_tickets", "Waiting on its sub-tickets"},
       {:instructions_hold, "Holding for the build of d1dffa9: the instructions on main need it", "waiting_for_build", "Waiting for a build"},
       {:update_hold, "Waiting for a Symphony update that includes MT-5's fix", "waiting_for_build", "Waiting for a build"},
-      {:qa_build, "Holding for the build of cedfe01", "waiting_for_build", "Waiting for a build"},
       {:merging_ci, "held in Merging until CI settles on abc1234", "waiting_for_ci", "Waiting for CI"},
       {:watch, "the PR watcher (R27): The head is not green", "waiting_for_ci", "Reading the PR"},
       {:running, "already running", "working", "Working"},

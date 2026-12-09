@@ -28,7 +28,7 @@ defmodule SymphonyElixir.TicketJourney do
 
   alias SymphonyElixir.{PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
   alias SymphonyElixir.QaAgent.PlanCheck
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
 
   @screen_layers ["screen", "gallery"]
@@ -595,7 +595,7 @@ defmodule SymphonyElixir.TicketJourney do
   defp setting(_none), do: nil
 
   defp start_page(page) do
-    case Pages.start(page) do
+    case QaPages.start(page) do
       nil when is_binary(page) -> page
       start -> start
     end

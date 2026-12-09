@@ -530,7 +530,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       # The gate, as the orchestrator reads it, runs no git: the clone stays missing.
       assert Dispatcher.hold(@ticket) == cloning
-      refute Dispatcher.qa_on_host?(@ticket)
+      assert Dispatcher.hold(@ticket, kind: :qa) == cloning
       refute File.exists?(clone)
 
       assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
@@ -543,16 +543,6 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       # So does a dispatch, which runs in the run's own task.
       File.rm_rf!(clone)
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert File.dir?(Path.join(clone, ".git"))
-    end
-
-    test "a QA pass's own task makes the clone before it reads where the pass goes; the gate does not", %{clone: clone} do
-      File.rm_rf!(clone)
-
-      refute Dispatcher.qa_on_host?(@ticket)
-      refute File.exists?(clone)
-
-      Dispatcher.qa_on_host?(@ticket, clone_if_missing: true)
       assert File.dir?(Path.join(clone, ".git"))
     end
 
@@ -903,7 +893,6 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "goes to a host when a product has an app environment: its spec carries the adapters, the pass and its steps, and the clone keeps its head",
          %{clone: clone, base_commit: base_commit} do
       host_id = host!("linux", 2, 0)
-      assert Dispatcher.qa_on_host?(@ticket)
 
       unprovable = %{unselected: [], dev_server_ruled_out: nil}
       qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
@@ -958,11 +947,9 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
 
     @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
-    test "goes to a host when no product has an app environment, with no UI adapter; a repository with no clone keeps it on the Mac",
+    test "goes to a host when no product has an app environment, with no UI adapter",
          %{base_commit: base_commit} do
       assert Dispatcher.hold(@ticket, kind: :qa) == {:no_host, :linux}
-      assert Dispatcher.qa_on_host?(@ticket)
-      refute Dispatcher.qa_on_host?(%{@ticket | repo_key: "nope"})
 
       _host_id = host!("linux", 2, 0)
       qa = %{head: base_commit}

@@ -57,10 +57,6 @@ on:
         description: The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).
         type: boolean
         default: false
-      driver:
-        description: The QA appearance library's test. The QA driver's scrolling and key tests need an Accessibility grant a CI runner cannot give its UI test runner; their checks run as Mac2 conformance cases in ui-adapters-ci.
-        type: boolean
-        default: false
       update:
         description: Update, restart and rollback end to end, on releases N and N+1.
         type: boolean
@@ -350,10 +346,10 @@ jobs:
           bash scripts/ci/build-store.sh space "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
   # The Swift tests and the builds beside the app's: the debug build, the gallery on it, the
-  # agent-sandbox build, and the QA appearance library's test.
+  # agent-sandbox build.
   tests:
     name: macos checks (tests)
-    if: ${{ inputs.unit || inputs.build || inputs.sandbox || inputs.driver }}
+    if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
     runs-on: [self-hosted, macOS, tahoe]
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 75
@@ -442,28 +438,6 @@ jobs:
           time sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$build"
           time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
           $store save "$SYMPHONY_CI_REF" sandbox
-
-      # The XCUITest classes in UITests/ (Symphony.app's end-to-end suite, the manifest's
-      # products[].e2e, and the QA driver's classes, of which CI runs only QaAppearanceTests: the
-      # others need an Accessibility grant the runner cannot give its UI test runner); XcodeGen
-      # makes their project, which is generated, never committed. Homebrew's bin goes last on this
-      # step's PATH only (the runner's service has none of it), so its Python never shadows Xcode's.
-      - name: Make the window tests' project
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        run: |
-          export PATH="$PATH:/opt/homebrew/bin"
-          command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
-          xcodegen generate --spec UITests/project.yml --quiet
-
-      # QA's `appearance` launch: the library Symphony injects turns an ordinary AppKit app
-      # dark or light whatever this runner's appearance.
-      - name: Test the QA appearance library
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaAppearanceTests
 
       - name: Tidy the build cache
         if: ${{ always() }}

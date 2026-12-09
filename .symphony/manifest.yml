@@ -471,12 +471,12 @@ ci:
     boxes: [tests]
     source: ".github/workflows/macos-checks.yml scripts"
   - name: checks / macos checks (app)
-    trigger: "paths: macos/Sources/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, macos/Info.plist, macos/Resources/*, priv/qa_driver/*, scripts/ci/*, scripts/qa/*, test/support/*, rel/*, mix.exs, mix.lock, scripts/release/*, scripts/install-macos.sh, .xcode-version"
+    trigger: "paths: macos/Sources/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, macos/Info.plist, macos/Resources/*, scripts/ci/*, scripts/qa/*, test/support/*, rel/*, mix.exs, mix.lock, scripts/release/*, scripts/install-macos.sh, .xcode-version"
     boxes: [types, lint, tests, app, unmapped]
     products: [Symphony.app]
     source: ".github/workflows/macos-checks.yml app"
   - name: checks / macos checks (tests)
-    trigger: "paths: macos/Sources/*, macos/Tests/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, priv/qa_driver/*, test/fixtures/api/*, docs/design/catalog/*, .xcode-version"
+    trigger: "paths: macos/Sources/*, macos/Tests/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, test/fixtures/api/*, docs/design/catalog/*, .xcode-version"
     boxes: [types, tests]
     products: [Symphony.app, SymphonyGallery]
     source: ".github/workflows/macos-checks.yml tests"
@@ -532,9 +532,6 @@ ci:
     source: ".github/workflows/release.yml release"
 
 unmapped:
-  - what: "The QA driver's XCUITest classes (QaScrollTests, QaKeyTests, QaDragTests, QaAppearanceTests in macos/UITests) and the QA driver they cover (priv/qa_driver)"
-    source: "macos/UITests/project.yml (scheme SymphonyWindowTests)"
-    reason: "They test the QA driver, not Symphony.app, so the app's end-to-end suite leaves them out; the Mac CI build runs three of them until the QA driver retires."
   - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)
     source: ".github/workflows/backend-ci.yml build Load the previous release's symphony.yml"
     reason: Fetches the newest v* tag from origin and writes a git ref; needs the network and the remote, so it stays in CI.

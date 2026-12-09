@@ -74,8 +74,6 @@ defmodule SymphonyElixir.Application do
           # Before the task supervisor, so it stops after the agent runners and
           # can stop the agent processes they leave behind.
           SymphonyElixir.AgentProcesses,
-          # Before the task supervisor too: the QA passes it runs wait on its leases.
-          SymphonyElixir.QaDriver.DevServerLease,
           # Before the task supervisor too: the Conductor turns its tasks run enter and leave it.
           SymphonyElixir.ConductorGate,
           # Before the task supervisor too: the agent tasks waiting on a run on a host register in it.
@@ -124,7 +122,6 @@ defmodule SymphonyElixir.Application do
              qa_seed_child_spec(),
              # After the run store, where it keeps its records, and before the orchestrator, which
              # asks it for builds.
-             qa_build_child_spec(),
              # Before the orchestrator, whose dispatch gate asks it for a missing runner; its build's
              # end asks the orchestrator for a cycle.
              runner_build_child_spec()
@@ -262,11 +259,6 @@ defmodule SymphonyElixir.Application do
     if Enum.any?(repos, &pr_review_enabled_for_repo?/1) do
       SymphonyElixir.PrReviewPoller
     end
-  end
-
-  # Off in tests (`config/config.exs`): a test that moves a ticket would start a build.
-  defp qa_build_child_spec do
-    if Application.get_env(:symphony_elixir, :qa_build, true), do: SymphonyElixir.QaBuild
   end
 
   # Off in tests (`config/config.exs`): no test runs the real `scripts/build-runner.sh`; its own

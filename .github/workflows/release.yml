@@ -79,7 +79,6 @@ jobs:
       unit: true
       sandbox: true
       helpers: true
-      driver: true
       update: true
       smoke: true
       installer: true

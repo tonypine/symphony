@@ -9,9 +9,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
-  alias SymphonyElixir.{QaAgent, TicketEvents}
-  alias SymphonyElixir.QaAgent.{PlanCheck, StepPrompts, Steps}
-  alias SymphonyElixir.QaDriver.{Pages, Picture}
+  alias SymphonyElixir.{PngFixture, QaPages, StorePassServices, TicketEvents}
+  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms, StepPrompts, Steps}
 
   @issue_id "issue-qa-steps"
   @answers :qa_steps_test_answers
@@ -158,7 +157,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     tmp_dir = Path.join(root, "tmp")
     File.mkdir_p!(Path.join(worktree, "qa-evidence"))
     # The picture the Gallery step's comparison (`FakeDriver.gallery_changes/1`) saved.
-    File.write!(Path.join(worktree, "qa-evidence/button-1-dark.png"), Picture.encode(1, 1, <<0, 0, 0, 255>>, 2))
+    File.write!(Path.join(worktree, "qa-evidence/button-1-dark.png"), PngFixture.encode(1, 1, <<0, 0, 0, 255>>, 2))
     File.mkdir_p!(tmp_dir)
 
     Application.put_env(:symphony_elixir, @tools, %{
@@ -202,6 +201,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           qa_tmp_dir: ctx.tmp_dir,
           qa_driver: self(),
           qa_driver_module: FakeDriver,
+          qa_tools: PromptTerms.mac_tools(),
+          qa_pass_services: StorePassServices,
           qa_step_runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end,
           qa_launch_settle_ms: 0,
           qa_parent: nil
@@ -210,7 +211,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       )
 
     steps = Enum.map(steps, &step/1)
-    {result, _log} = with_log(fn -> Steps.run(FakeAgent, job(attrs), ctx.worktree, QaAgent.qa_settings(Config.settings!()), steps, opts) end)
+    {result, _log} = with_log(fn -> Steps.run(FakeAgent, job(attrs), ctx.worktree, Config.settings!(), steps, opts) end)
     result
   end
 
@@ -527,7 +528,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "draws and compares by a machine step, puts the pictures on the ticket's history and names them to the design check", ctx do
       gallery({:ok, FakeDriver.gallery_changed(%{"new" => ["badge-1-dark.png"], "removed" => ["old-1-dark.png"], "files" => ["qa-evidence/button-1-dark.png", "qa-evidence/badge-1-dark.png"]})})
-      File.write!(Path.join(ctx.worktree, "qa-evidence/badge-1-dark.png"), Picture.encode(1, 1, <<9, 9, 9, 255>>, 2))
+      File.write!(Path.join(ctx.worktree, "qa-evidence/badge-1-dark.png"), PngFixture.encode(1, 1, <<9, 9, 9, 255>>, 2))
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
@@ -706,7 +707,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert plan_turn.prompt =~ "  - director-app/home: api/v1/: home.json, state.json"
       assert plan_turn.prompt =~ "  - facts-rail: blockers.json"
-      assert plan_turn.prompt =~ Pages.listing()
+      assert plan_turn.prompt =~ QaPages.listing()
       assert plan_turn.prompt =~ "(widths: laptop 1440 pt):\n  - button (component): button-primary"
       assert plan_turn.prompt =~ "QA names: the names.\n- `queue-row-<ticket>`: a row."
       # The plan is told to use them as given, and never sent to the code or the playbook for them.
@@ -1276,6 +1277,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                events("step.started")
     end
 
+    test "a step that names its own model runs on it", ctx do
+      answers(%{"look" => [{:raw, "{}"}], "review" => [{:verdict, @pass}]})
+      profile = %Run{kind: :qa, harness: "claude", command: "claude", provider: "anthropic", model: "claude-big"}
+
+      assert {:ok, _result} = run(ctx, %{run_profile: profile}, [], [orchestrated("look", %{"model" => "claude-other"}), review()])
+      [look | _rest] = turns()
+      assert look.session[:run_profile].model == "claude-other"
+    end
+
     test "a pass with no run profile runs on the settings' own", ctx do
       answers(%{"review" => [{:verdict, @pass}]})
       assert {:ok, _result} = run(ctx, %{run_profile: nil}, [], [orchestrated("look", %{"model" => "x"}), review()])
@@ -1292,8 +1302,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       {result, _log} =
         with_log(fn ->
-          Steps.run(NoStart, job(), ctx.worktree, QaAgent.qa_settings(Config.settings!()), [review()],
+          Steps.run(NoStart, job(), ctx.worktree, Config.settings!(), [review()],
             qa_tmp_dir: ctx.tmp_dir,
+            qa_driver_module: FakeDriver,
+            qa_tools: PromptTerms.mac_tools(),
+            qa_pass_services: StorePassServices,
             qa_step_runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end
           )
         end)
@@ -1361,13 +1374,16 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a pass whose settings resolve no run profile runs without one", ctx do
       answers(%{"look" => [{:raw, "{}"}], "review" => [{:verdict, @pass}]})
-      settings = QaAgent.qa_settings(Config.settings!())
+      settings = Config.settings!()
       settings = %{settings | execution: %{settings.execution | run: nil}}
 
       {result, _log} =
         with_log(fn ->
           Steps.run(FakeAgent, job(%{run_profile: nil}), ctx.worktree, settings, [orchestrated("look", %{"model" => "x"}), review()],
             qa_tmp_dir: ctx.tmp_dir,
+            qa_driver_module: FakeDriver,
+            qa_tools: PromptTerms.mac_tools(),
+            qa_pass_services: StorePassServices,
             qa_step_runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end
           )
         end)
@@ -1462,6 +1478,92 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       review_turn = List.last(turns())
       assert review_turn.prompt =~ "- `build` (build): passed"
+    end
+  end
+
+  describe "a pass Symphony's restart stopped (TP-1590)" do
+    # Symphony's start ends the run its restart stopped with the restart's error.
+    defp restart_stopped(run_id) do
+      :ok =
+        RunStore.put_run(%{
+          run_id: run_id,
+          repo_key: "default",
+          issue_id: @issue_id,
+          issue_identifier: "TP-77",
+          state: "QA",
+          status: "running"
+        })
+
+      {:ok, _count} = RunStore.interrupt_running_runs("default", RunStore.restart_error())
+    end
+
+    test "a pass the restart stopped mid-step goes on at that step with the finished steps' results, and walks none of them again", ctx do
+      answers(%{
+        "plan" => [{:write, plan([1, 2])}],
+        "walk" => [{:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}],
+        "design_check" => [{:messages, [:update_now_anyway], {:write, FakeAgent.pass_answer()}}, {:write, FakeAgent.pass_answer()}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      File.write!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"]), "png")
+      # Update Now Anyway stops Symphony while the design check's turn is under way.
+      stop = fn
+        :update_now_anyway -> throw(:symphony_stopped)
+        _message -> :ok
+      end
+
+      assert catch_throw(run(ctx, %{}, on_message: stop)) == :symphony_stopped
+      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check"]
+      flush_tools()
+
+      # The restart: the run is ended with the restart's error, and the worktree is made again.
+      restart_stopped("qa-steps-run")
+      File.rm_rf!(Path.join(ctx.worktree, "qa-evidence"))
+      File.mkdir_p!(Path.join(ctx.worktree, "qa-evidence"))
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "qa-steps-run-2"})
+
+      # Only the step the restart stopped runs again; no finished step is walked again.
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["design_check", "review"]
+
+      # The app is built and launched again on the new QA session: that walks no step.
+      assert_received {:tool, _driver, "qa_build", _args}
+      assert_received {:tool, _driver, "qa_launch_app", %{}}
+
+      resumed = events("step.completed") |> Enum.filter(&(&1.run_id == "qa-steps-run-2")) |> Enum.map(& &1.payload.step_id)
+      assert resumed == ["build", "launch", "design_check", "quit", "attach", "review"]
+
+      # The steps after it are given what they would have had: the plan, the walk results and the evidence.
+      [design, review] = turns
+      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
+      assert design.prompt =~ ~s("screen": "Home")
+      assert design.prompt =~ "Symphony launched it for this session as PID 4242"
+      assert review.prompt =~ "Page shows its title"
+      assert review.prompt =~ "- `walk_1` (Walk a step 1): passed"
+      assert review.turn[:resume_session_id] == "session-plan"
+      assert File.read!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"])) == "png"
+      assert RunStore.get_qa_pass("default", @issue_id) == nil
+    end
+
+    test "a pass that can't keep where it stands still walks its list", ctx do
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{result: %{verdict: :pass}}} =
+                   Steps.run(FakeAgent, job(%{repo_key: " "}), ctx.worktree, Config.settings!(), Enum.map(Phases.default_qa_steps("macos_app"), &step/1),
+                     qa_tmp_dir: ctx.tmp_dir,
+                     qa_driver: self(),
+                     qa_driver_module: FakeDriver,
+                     qa_tools: PromptTerms.mac_tools(),
+                     qa_pass_services: StorePassServices,
+                     qa_step_runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end,
+                     qa_launch_settle_ms: 0
+                   )
+        end)
+
+      assert log =~ "could not keep where it stands"
     end
   end
 
@@ -1871,169 +1973,6 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the ticket", text: "1.", steps: walkthrough([1])}})
       assert walks(turns()) == ["walk_1"]
       assert [%{payload: %{result: %{status: "unprovable"}}}] = Enum.filter(events("step.completed"), &(&1.payload.step_id == "walk_1"))
-    end
-  end
-
-  describe "an update's restart at a step boundary (TP-1590)" do
-    # Symphony's start ends the run its restart stopped with the restart's error.
-    defp restart_stopped(run_id) do
-      :ok =
-        RunStore.put_run(%{
-          run_id: run_id,
-          repo_key: "default",
-          issue_id: @issue_id,
-          issue_identifier: "TP-77",
-          state: "QA",
-          status: "running"
-        })
-
-      {:ok, _count} = RunStore.interrupt_running_runs("default", RunStore.restart_error())
-    end
-
-    defp boundaries do
-      receive do
-        {:boundary, id} -> [id | boundaries()]
-      after
-        0 -> []
-      end
-    end
-
-    test "a pass asks to begin each next step at the boundary before it, and forgets where it stood once it ends", ctx do
-      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
-      test = self()
-      boundary = fn step -> send(test, {:boundary, step.id}) && :ok end
-
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{}, qa_boundary: boundary)
-      assert boundaries() == ~w(build plan launch walk_1 walk_2 gallery design_check quit attach review)
-      assert RunStore.get_qa_pass("default", @issue_id) == nil
-    end
-
-    test "a pass the restart stopped mid-step goes on at that step with the finished steps' results, and walks none of them again", ctx do
-      answers(%{
-        "plan" => [{:write, plan([1, 2])}],
-        "walk" => [{:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}],
-        "design_check" => [{:messages, [:update_now_anyway], {:write, FakeAgent.pass_answer()}}, {:write, FakeAgent.pass_answer()}],
-        "review" => [{:verdict, @pass}]
-      })
-
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"]), "png")
-      # Update Now Anyway stops Symphony while the design check's turn is under way.
-      stop = fn
-        :update_now_anyway -> throw(:symphony_stopped)
-        _message -> :ok
-      end
-
-      assert catch_throw(run(ctx, %{}, on_message: stop)) == :symphony_stopped
-      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check"]
-      flush_tools()
-
-      # The restart: the run is ended with the restart's error, and the worktree is made again.
-      restart_stopped("qa-steps-run")
-      File.rm_rf!(Path.join(ctx.worktree, "qa-evidence"))
-      File.mkdir_p!(Path.join(ctx.worktree, "qa-evidence"))
-
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "qa-steps-run-2"})
-
-      # Only the step the restart stopped runs again; no finished step is walked again.
-      turns = turns()
-      assert Enum.map(turns, & &1.id) == ["design_check", "review"]
-
-      # The app is built and launched again on the new QA session: that walks no step.
-      assert_received {:tool, _driver, "qa_build", _args}
-      assert_received {:tool, _driver, "qa_launch_app", %{}}
-
-      resumed = events("step.completed") |> Enum.filter(&(&1.run_id == "qa-steps-run-2")) |> Enum.map(& &1.payload.step_id)
-      assert resumed == ["build", "launch", "design_check", "quit", "attach", "review"]
-
-      # The steps after it are given what they would have had: the plan, the walk results and the evidence.
-      [design, review] = turns
-      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
-      assert design.prompt =~ ~s("screen": "Home")
-      assert design.prompt =~ "Symphony launched it for this session as PID 4242"
-      assert review.prompt =~ "Page shows its title"
-      assert review.prompt =~ "- `walk_1` (Walk a step 1): passed"
-      assert review.turn[:resume_session_id] == "session-plan"
-      assert File.read!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"])) == "png"
-      assert RunStore.get_qa_pass("default", @issue_id) == nil
-    end
-
-    test "a pass that can't keep where it stands still walks its list", ctx do
-      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass}}} =
-                   Steps.run(FakeAgent, job(%{repo_key: " "}), ctx.worktree, QaAgent.qa_settings(Config.settings!()), Enum.map(Phases.default_qa_steps("macos_app"), &step/1),
-                     qa_tmp_dir: ctx.tmp_dir,
-                     qa_driver: self(),
-                     qa_driver_module: FakeDriver,
-                     qa_step_runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end,
-                     qa_launch_settle_ms: 0
-                   )
-        end)
-
-      assert log =~ "could not keep where it stands"
-    end
-
-    test "a pass whose last run was not stopped by a restart starts its list from the top", ctx do
-      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
-      stop = fn step -> if step.id == "walk_1", do: throw(:symphony_stopped), else: :ok end
-
-      assert catch_throw(run(ctx, %{}, qa_boundary: stop)) == :symphony_stopped
-      assert %{next: "walk_1"} = RunStore.get_qa_pass("default", @issue_id)
-      _ = turns()
-
-      # The run ended some other way: nothing is taken from it.
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "qa-steps-run-2"})
-      assert Enum.map(turns(), & &1.id) |> List.first() == "plan"
-    end
-
-    test "a pass stopped between the review's recheck and the recheck round goes on with the round", ctx do
-      answers(%{
-        "plan" => [{:write, plan([1])}],
-        "review" => [{:write, %{recheck: [%{step: 1, where: "Page 1", do: "Open it", expect: "It shows"}]}}, {:verdict, @pass}]
-      })
-
-      # The second boundary before the review is the one after its recheck, before the round.
-      stop = fn step ->
-        reviews = if step.id == "review", do: Process.put(:reviews, Process.get(:reviews, 0) + 1) || 0, else: 0
-        if reviews == 1, do: throw(:symphony_stopped), else: :ok
-      end
-
-      assert catch_throw(run(ctx, %{}, qa_boundary: stop)) == :symphony_stopped
-      assert List.last(Enum.map(turns(), & &1.id)) == "review"
-      flush_tools()
-      restart_stopped("qa-steps-run")
-
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "qa-steps-run-2"})
-      assert Enum.map(turns(), & &1.id) == ["recheck_1_1", "review"]
-    end
-  end
-
-  describe "boundary/2" do
-    test "asks the orchestrator to begin the next step and waits for its answer" do
-      test = self()
-
-      orchestrator =
-        spawn(fn ->
-          receive do
-            {:run_step, "issue-1", {:qa_boundary, pass, %{id: "walk_1"}}} ->
-              send(test, :asked)
-              send(pass, {:run_step_turn, "issue-1"})
-          end
-        end)
-
-      assert Steps.boundary(orchestrator, "issue-1").(%{id: "walk_1"}) == :ok
-      assert_received :asked
-    end
-
-    test "goes on when the orchestrator is gone, and is nil with no orchestrator" do
-      gone = spawn(fn -> :ok end)
-      ref = Process.monitor(gone)
-      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
-
-      assert {:error, {:orchestrator_down, _reason}} = Steps.boundary(gone, "issue-1").(%{id: "walk_1"})
-      assert Steps.boundary(nil, "issue-1") == nil
     end
   end
 

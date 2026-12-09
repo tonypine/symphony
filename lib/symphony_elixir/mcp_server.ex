@@ -5,7 +5,6 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.QaPictures
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -28,7 +27,7 @@ defmodule SymphonyElixir.McpServer do
   # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
   # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
   # coding run's session does not have.
-  @local_tool_names ["run_checks", "run_tests" | QaPictures.tools()]
+  @local_tool_names ["run_checks", "run_tests"]
   @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
   # hold: a run fetches and pushes through Symphony's git endpoint
@@ -1002,8 +1001,6 @@ defmodule SymphonyElixir.McpServer do
   # How long one of Symphony's own tools (`linear_*`, `github_*`) may run before the call returns
   # an error: `Config.mcp_tool_timeout_ms/0`. A connection serves one request at a time, so a call
   # that never ends would hold every later call on it, the ones its client gave up on included.
-  # QA tools keep the timeouts their drivers set: a `qa_build` runs as long as its playbook allows.
-  defp tool_timeout_ms("qa_" <> _rest, _context), do: :infinity
   # The runner bounds each `ui_*` call itself (`SymphonyElixir.Runner.UiTools`).
   defp tool_timeout_ms("ui_" <> _rest, _context), do: :infinity
 

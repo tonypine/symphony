@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   # The stepped QA pass's driver on a host: the Mac driver's tools answered with the `ui_*` tools.
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.QaDriver.Picture
+  alias SymphonyElixir.PngFixture
   alias SymphonyElixir.Runner.QaStepDriver
 
   # A pass's sessions as `UiSessions` answers: each tool's results from `answers` (a list is one
@@ -178,7 +178,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   end
 
   describe "gallery_changes/1" do
-    defp png(pixel), do: Picture.encode(1, 1, pixel, 2)
+    defp png(pixel), do: PngFixture.encode(1, 1, pixel, 2)
 
     # A draw answers its picture, written under the sessions' directory.
     defp drawing(directory, pictures) do
@@ -194,7 +194,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       base_dir = Path.join(ctx.root, "base-evidence")
       red = png(<<255, 0, 0, 255>>)
       # The same pixels written again (another compression) are the same picture.
-      red_again = Picture.encode(1, 1, <<255, 0, 0, 255>>, 1)
+      red_again = PngFixture.encode(1, 1, <<255, 0, 0, 255>>, 1)
       blue = png(<<0, 0, 255, 255>>)
 
       head_answers = %{

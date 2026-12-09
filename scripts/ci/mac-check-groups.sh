@@ -10,8 +10,8 @@
 set -eu
 
 gate="${1:-}"
-build=false unit=false sandbox=false helpers=false driver=false update=false smoke=false installer=false
-all() { build=true unit=true sandbox=true helpers=true driver=true update=true smoke=true installer=true; }
+build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false
+all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true; }
 
 while IFS= read -r path; do
   case "$path" in
@@ -19,7 +19,7 @@ while IFS= read -r path; do
     .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh) all ;;
   esac
   case "$path" in
-    macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | priv/qa_driver/* | .xcode-version) build=true ;;
+    macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | .xcode-version) build=true ;;
   esac
   case "$path" in
     # The catalog, its counterpart table and the gallery's list of component variations are read by the unit tests
@@ -32,9 +32,6 @@ while IFS= read -r path; do
   esac
   case "$path" in
     scripts/ci/* | scripts/qa/* | test/support/* | macos/Resources/update-helper.sh | macos/Tests/update-helper-test.sh | .xcode-version) helpers=true ;;
-  esac
-  case "$path" in
-    priv/qa_driver/* | macos/UITests/* | .xcode-version) driver=true ;;
   esac
   case "$path" in
     macos/Resources/update-helper.sh | macos/Sources/*/Update* | macos/Sources/*/AutoUpdate* | macos/Sources/*Updater* | macos/Tests/e2e/* | macos/Info.plist | macos/Makefile | rel/* | mix.exs | mix.lock | \
@@ -54,10 +51,10 @@ done
 if [ "$gate" = failure ]; then all; fi
 
 any=false
-for value in $build $unit $sandbox $helpers $driver $update $smoke $installer; do
+for value in $build $unit $sandbox $helpers $update $smoke $installer; do
   if [ "$value" = true ]; then any=true; fi
 done
 
-for group in any build unit sandbox helpers driver update smoke installer; do
+for group in any build unit sandbox helpers update smoke installer; do
   eval "echo \"$group=\$$group\""
 done

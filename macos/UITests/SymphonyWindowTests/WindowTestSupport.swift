@@ -1,9 +1,9 @@
 import AppKit
 import XCTest
 
-// What the window tests share: where the scheme put what it built, the QA driver they drive the
-// windows with (priv/qa_driver/symphony-qa-driver.swift, built as Symphony builds it for a QA host),
-// its JSON replies, waiting for a condition, and launching the host app on a pad.
+// What the window tests share: where the scheme put what it built, the window driver they drive the
+// windows with (WindowDriver/symphony-qa-driver.swift), its JSON replies, and waiting for a
+// condition.
 //
 // The tests run in the UI test runner as the desktop user, symphony-desktop, whose Accessibility
 // grant (scripts/qa-vm/provision.sh) the driver and the mouse events posted here use.
@@ -17,14 +17,12 @@ enum Built {
         return URL(fileURLWithPath: path).standardizedFileURL
     }
 
-    /// The scheme's build products folder: the fixture app, the driver, the appearance library.
+    /// The scheme's build products folder: the fixture app and the window driver.
     static var products: URL { folder("SymphonyBuiltProducts") }
     /// The checkout's macos/ folder, where the Director's fixtures and Symphony.app are.
     static var macos: URL { folder("SymphonyMacosFolder") }
 
     static var driver: URL { products.appendingPathComponent("symphony-qa-driver") }
-    static var appearanceLibrary: URL { products.appendingPathComponent("symphony-qa-appearance.dylib") }
-    static var fixtureApp: URL { products.appendingPathComponent("QaFixture.app") }
 }
 
 /// A frame on screen, in points (x right, y down), as the driver reports it.
@@ -139,8 +137,8 @@ func runProgram(_ executable: URL, _ arguments: [String], environment: [String: 
     return Ran(status: process.terminationStatus, output: String(decoding: printed.data, as: UTF8.self), errors: String(decoding: said.data, as: UTF8.self))
 }
 
-/// The QA driver, as a QA host runs it: one command per call, one JSON object back.
-struct QaDriver {
+/// The window driver: one command per call, one JSON object back.
+struct WindowDriver {
     let binary: URL
 
     init(binary: URL = Built.driver) {
@@ -208,36 +206,4 @@ func runningPid(_ bundleIdentifier: String) -> pid_t? {
         .filter { !$0.isTerminated }
         .max { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }?
         .processIdentifier
-}
-
-/// The host app launched on one of its pads (QaFixture/main.swift), and its PID for the driver.
-final class FixtureApp {
-    static let bundleIdentifier = "com.tonypine.symphony.qa-fixture"
-
-    let app: XCUIApplication
-    let pid: pid_t
-
-    init(pad: String) throws {
-        app = XCUIApplication()
-        app.launchArguments = ["-QaFixturePad", pad]
-        app.launch()
-        guard let pid = waitForValue(10, { runningPid(Self.bundleIdentifier) }) else {
-            throw stop("[launch]: the fixture app on the \(pad) pad is not running")
-        }
-        self.pid = pid
-    }
-
-    func terminate() {
-        app.terminate()
-    }
-}
-
-/// The groups `pattern` captures when it matches the whole of `text`; nil when it does not.
-func wholeMatch(_ pattern: String, _ text: String) -> [String]? {
-    guard let expression = try? NSRegularExpression(pattern: "^(?:\(pattern))$"),
-          let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-    else { return nil }
-    return (1..<match.numberOfRanges).map { index in
-        Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
-    }
 }

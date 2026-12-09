@@ -404,8 +404,8 @@ defmodule SymphonyElixir.EpicReview do
     }
   end
 
-  # The pass runs on a host when the repository's products have an app environment, else here
-  # (`SymphonyElixir.RemoteRuns.QaPass.review_epic/3`); `opts[:qa_agent]` stands in for it in tests.
+  # The pass runs on a host (`SymphonyElixir.RemoteRuns.QaPass.review_epic/3`); `opts[:qa_agent]`
+  # stands in for it in tests.
   defp run_pass(job, settings, opts) do
     case Keyword.fetch(opts, :qa_agent) do
       {:ok, agent} -> agent.run(job, settings, agent_opts(opts))
@@ -413,7 +413,7 @@ defmodule SymphonyElixir.EpicReview do
     end
   end
 
-  defp agent_opts(opts), do: Keyword.take(opts, [:git, :linear_client, :on_message, :run_profile, :host_run_recipient, :qa_on_host])
+  defp agent_opts(opts), do: Keyword.take(opts, [:git, :linear_client, :on_message, :run_profile, :host_run_recipient])
 
   # A verdict already recorded for the commit under review is this epic's verdict: the run that
   # earned it moved the parent on, or stopped between the verdict and the move and the tick started

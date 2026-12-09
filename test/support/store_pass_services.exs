@@ -1,17 +1,17 @@
-defmodule SymphonyElixir.QaAgent.PassServices.Local do
+defmodule SymphonyElixir.StorePassServices do
   @moduledoc """
-  `SymphonyElixir.QaAgent.PassServices` on the Mac: the pass is kept in the run store
+  `SymphonyElixir.QaAgent.PassServices` for the tests of a stepped pass, on Symphony's own stores (the
+  Mac's, before QA ran only on hosts): the pass is kept in the run store
   (`SymphonyElixir.RunStore.put_qa_pass/3`) and goes on after Symphony's restart; pictures become
   artifacts and an `evidence` event; each turn opens with the Conductor's steers and the person's
-  unread messages; the pages are the Mac app's (`SymphonyElixir.QaDriver.Pages`).
+  unread messages; the pages are the Mac app's (`SymphonyElixir.QaPages`).
   """
 
   @behaviour SymphonyElixir.QaAgent.PassServices
 
-  alias SymphonyElixir.{Artifacts, Messages, QaAgent, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{Artifacts, Messages, QaAgent, QaPages, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.QaAgent.PlanFacts
-  alias SymphonyElixir.QaDriver.Pages
 
   @impl true
   def get_pass(context), do: RunStore.get_qa_pass(context.repo_key, context.issue_id)
@@ -69,8 +69,8 @@ defmodule SymphonyElixir.QaAgent.PassServices.Local do
   def pages_text(_job), do: PlanFacts.pages()
 
   @impl true
-  def page_start(_job, page), do: Pages.start(page)
+  def page_start(_job, page), do: QaPages.start(page)
 
   @impl true
-  def page_start_text(_job, start), do: Pages.start_text(start)
+  def page_start_text(_job, start), do: QaPages.start_text(start)
 end

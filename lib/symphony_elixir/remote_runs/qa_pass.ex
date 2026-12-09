@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.QaPass do
   @moduledoc """
-  A QA pass that goes to a host (`on_host?/2`, which the agent run asks before it builds anything,
-  `SymphonyElixir.AgentRunner`): the guards before it run here, on Symphony's clone of the
+  A QA pass, which always goes to a host (`SymphonyElixir.AgentRunner` sends it before it builds
+  anything): the guards before it run here, on Symphony's clone of the
   repository at the pull request's head (`head/2`), with no workspace, hook or dev server on this
   Mac (`SymphonyElixir.QaVerification.run_on_host/2`: the PR check, a carried pass, `QaPolicy`,
   `EmptyChange`, the `QaState` gate, `QaPreCheck`). When they let it go, its agent runs in a
@@ -61,22 +61,6 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   """
 
   @doc """
-  Whether the QA pass of `issue` goes to a host: `opts[:qa_on_host]` when given, else whether its
-  repository's manifest has a product with an app environment
-  (`SymphonyElixir.RemoteRuns.Dispatcher.qa_on_host?/2`, through `HostRun.dispatcher/0`), read in
-  Symphony's clone, made first when it is missing (`clone_if_missing`): this runs in the pass's own
-  task, which may wait on git. A ticket with no repository stays here.
-  """
-  @spec on_host?(Issue.t(), keyword()) :: boolean()
-  def on_host?(%Issue{} = issue, opts) do
-    case {Keyword.fetch(opts, :qa_on_host), Keyword.get(opts, :repo_key) || issue.repo_key} do
-      {{:ok, on_host?}, _repo_key} -> on_host? == true
-      {:error, repo_key} when is_binary(repo_key) -> HostRun.dispatcher().qa_on_host?(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, clone_if_missing: true)
-      {:error, _none} -> false
-    end
-  end
-
-  @doc """
   The head of `issue`'s pull request in Symphony's clone of `repo_key`, which the guards of its pass
   read (`SymphonyElixir.RemoteRuns.Dispatcher.qa_head/2`, through `HostRun.dispatcher/0`), on the
   pull request's branch as `SymphonyElixir.TicketPullRequest` keeps it, else on the pull request's
@@ -118,39 +102,33 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   @doc """
-  Runs the agent pass of an epic review (`SymphonyElixir.EpicReview`): `job` is the review's QA job
-  (`epic_review: true`, `sha` the head of the base branch). It goes to a host when its repository's
-  products have an app environment (`on_host?/2`), at that head, which the clone keeps from the base
-  branch, and the pass its run reported comes back as a pass on this Mac does
-  (`SymphonyElixir.QaAgent.run/3`'s answer): the verdict its agent recorded with its gaps and the
-  evidence files, a block naming what the host could not give it (`HostFaults`), or one saying the
-  run ended without a verdict. A run that could not start or did not end as a pass is
-  `{:error, {:host_run_failed, reason}, tokens}`, the review's own error. A repository with no app
-  environment runs the pass here (`QaAgent.run/3`). `opts` are the review's: `run_profile`,
-  `host_run_recipient` and `qa_on_host` (`on_host?/2`) among them.
+  Runs the agent pass of an epic review (`SymphonyElixir.EpicReview`) on a host: `job` is the
+  review's QA job (`epic_review: true`, `sha` the head of the base branch), run at that head, which
+  the clone keeps from the base branch. The pass its run reported comes back as the review reads a
+  pass: the verdict its agent recorded with its gaps and the evidence files, a block naming what
+  the host could not give it (`HostFaults`), or one saying the run ended without a verdict. A run
+  that could not start or did not end as a pass is `{:error, {:host_run_failed, reason}, tokens}`,
+  the review's own error. `opts` are the review's: `run_profile` and `host_run_recipient` among
+  them.
   """
   @spec review_epic(map(), Schema.t(), keyword()) :: {:ok, %{result: map(), tokens: map()}} | {:error, term(), map()}
-  def review_epic(%{epic_review: true, issue: %Issue{} = issue} = job, %Schema{} = settings, opts) do
+  def review_epic(%{epic_review: true} = job, %Schema{} = settings, opts) do
     opts = Keyword.merge(opts, settings: settings, repo_key: job.repo_key)
 
-    if on_host?(issue, opts) do
-      pass = %{
-        head: job.sha,
-        pr_url: nil,
-        pr_branch: Config.base_branch(job.repo_key),
-        playbooks: Enum.map(job.playbooks, & &1.kind),
-        environments: nil,
-        checks: [],
-        unprovable: %{unselected: [], dev_server_ruled_out: nil},
-        epic_review: true
-      }
+    pass = %{
+      head: job.sha,
+      pr_url: nil,
+      pr_branch: Config.base_branch(job.repo_key),
+      playbooks: Enum.map(job.playbooks, & &1.kind),
+      environments: nil,
+      checks: [],
+      unprovable: %{unselected: [], dev_server_ruled_out: nil},
+      epic_review: true
+    }
 
-      case unclaimed_pass(job) do
-        {:ok, pass_end} -> epic_pass({:ok, pass_end})
-        nil -> job.issue |> dispatch(job, pass, opts) |> epic_pass()
-      end
-    else
-      QaAgent.run(job, settings, opts)
+    case unclaimed_pass(job) do
+      {:ok, pass_end} -> epic_pass({:ok, pass_end})
+      nil -> job.issue |> dispatch(job, pass, opts) |> epic_pass()
     end
   end
 

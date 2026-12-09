@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.QaStepDriver do
   @moduledoc """
   The QA driver of a stepped QA pass (`SymphonyElixir.QaAgent.Steps`) in a host's sandbox: the
-  pass's machine steps call the Mac driver's tools (`SymphonyElixir.QaDriver`), and this answers
+  pass's machine steps call the `qa_*` tools of Symphony's retired Mac driver, and this answers
   them with the runner's `ui_*` tools (`SymphonyElixir.Runner.UiSessions`) on the pass's product.
 
     * `qa_build`: `ui_start_app` in the product's default launch settings, which builds the change
@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
   own build is made as the change's is. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, without keeping a picture as evidence; the pairs are compared by
-  bytes, then by pixels (`SymphonyElixir.QaDriver.Picture`), and the change's pictures that
+  bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
 
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   use Agent
 
   alias SymphonyElixir.GitConfigCommands
-  alias SymphonyElixir.QaDriver.Picture
+  alias SymphonyElixir.Png
   alias SymphonyElixir.Runner.UiSessions
 
   @evidence_dir "qa-evidence"
@@ -308,8 +308,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp same?({:ok, bytes}, {:ok, bytes}), do: true
 
   defp same?({:ok, head}, {:ok, base}) do
-    with {:ok, head} <- Picture.decode(head),
-         {:ok, base} <- Picture.decode(base) do
+    with {:ok, head} <- Png.decode(head),
+         {:ok, base} <- Png.decode(base) do
       Map.take(head, [:width, :height, :rgba]) == Map.take(base, [:width, :height, :rgba])
     else
       _undecoded -> false

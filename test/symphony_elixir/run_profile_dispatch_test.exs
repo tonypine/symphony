@@ -7,13 +7,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   @run_profiles %{"landing" => %{"effort" => "high"}}
 
   defmodule FakeQaVerification do
-    def run(issue, workspace, opts) do
-      recipient = Application.fetch_env!(:symphony_elixir, :qa_verification_recipient)
-      send(recipient, {:qa_verification, issue, workspace, opts})
-      Application.fetch_env!(:symphony_elixir, :qa_verification_result)
-    end
-
-    # A pass that goes to a host: its guards run on Symphony's clone, with no workspace.
+    # A QA pass goes to a host: its guards run on Symphony's clone, with no workspace.
     def run_on_host(issue, opts) do
       recipient = Application.fetch_env!(:symphony_elixir, :qa_verification_recipient)
       send(recipient, {:qa_verification_on_host, issue, opts})
@@ -404,7 +398,6 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
                  qa_verification: FakeQaVerification
                )
 
-      refute_received {:qa_verification, _issue, _workspace, _opts}
       assert_received {:memory_tracker_comment, "issue-qa-closed", request}
       assert request =~ "PR #512 closed"
       assert SymphonyElixir.Questions.deciding({:ticket, repo_key, "issue-qa-closed"})
@@ -429,34 +422,6 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert argv_lines(ctx.argv_trace) == []
     end
 
-    test "a QA ticket the QA verification handles starts no agent", ctx do
-      write_profile_workflow!(ctx)
-      workspace = Path.join([ctx.test_root, "workspaces", "MT-QA"])
-      File.mkdir_p!(workspace)
-      run_issue = issue("issue-qa", "MT-QA", %{state: "QA"})
-      Application.put_env(:symphony_elixir, :qa_verification_recipient, self())
-      Application.put_env(:symphony_elixir, :qa_verification_result, :ok)
-
-      on_exit(fn ->
-        Application.delete_env(:symphony_elixir, :qa_verification_recipient)
-        Application.delete_env(:symphony_elixir, :qa_verification_result)
-      end)
-
-      assert :ok =
-               AgentRunner.run(on_ticket_record(run_issue), self(),
-                 workspace_path: workspace,
-                 qa_verification: FakeQaVerification
-               )
-
-      assert_received {:qa_verification, %Issue{identifier: "MT-QA"}, ^workspace, opts}
-      assert opts[:worker_host] == nil
-      assert %Config.Schema{} = opts[:settings]
-      on_message = Keyword.fetch!(opts, :on_message)
-      on_message.(%{event: :notification})
-      assert_received {:codex_worker_update, "issue-qa", %{event: :notification}}
-      assert argv_lines(ctx.argv_trace) == []
-    end
-
     test "a QA ticket whose pass goes to a host builds no workspace here, and a usage limit or a host's hold on its run is held as on the Mac",
          ctx do
       write_profile_workflow!(ctx)
@@ -470,10 +435,9 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         Application.delete_env(:symphony_elixir, :qa_verification_result)
       end)
 
-      run = fn -> AgentRunner.run(on_ticket_record(run_issue), self(), workspace_path: workspace, qa_verification: FakeQaVerification, qa_on_host: true) end
+      run = fn -> AgentRunner.run(on_ticket_record(run_issue), self(), workspace_path: workspace, qa_verification: FakeQaVerification) end
       assert :ok = run.()
 
-      refute_received {:qa_verification, _issue, _workspace, _opts}
       assert_received {:qa_verification_on_host, %Issue{identifier: "MT-QA-HOST"}, opts}
       assert %Config.Schema{} = opts[:settings]
       assert opts[:host_run_recipient] == self()
