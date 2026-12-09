@@ -403,6 +403,20 @@ test("a reveal stops when the area can scroll no more, and the element still hid
   assert.deepEqual(world.settings, { limitXPathContextScope: true }, "the setting is put back");
 });
 
+test("a reveal whose area reaches its end before the row shows waits for the row to show", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.executed = [];
+  world.answers["mobile: scrollGesture"] = () => {
+    setTimeout(() => (world.source = world.source.replace(HIDDEN_BELOW, 'bounds="[42,900][1038,1026]" displayed="true"')), 300);
+    return false;
+  };
+  await driver.scroll({ reveal: last.handle });
+  assert.equal(gesturesOf(world).length, 1, "one gesture reached the end; the row showed after it");
+});
+
 test("a reveal that never shows the element makes at most 20 gestures: not_found, not a wait", async () => {
   const { driver, world } = await fixture();
   world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);

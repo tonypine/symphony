@@ -44,6 +44,9 @@ const SETTLED_WITHIN_MS = 5_000;
 const REVEAL_SWIPES = 20;
 const REVEAL_PERCENT = 0.75;
 const REVEAL_WITHIN_MS = CALL_BUDGET_MS - 5_000;
+// How long the element has to show once the area answers it can scroll no more: a slow device
+// reports the end before its fling and its accessibility tree have caught up.
+const REVEAL_SETTLE_MS = 2_000;
 // How long a context menu has to show its items after the long press.
 const MENU_WAIT_MS = 2_000;
 // What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
@@ -421,6 +424,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // more, at most REVEAL_SWIPES gestures and none begun after revealWithinMs. Each is one short
   // call, so a reveal that fails leaves no scroll running on the device. The handle's element must
   // then show, as itself.
+  // Whether the element shows, read again until it does or the wait is over.
+  async function shownWithin(session, elementId, waitMs) {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true") return true;
+      if (Date.now() >= deadline) return false;
+      await pause(100);
+    }
+  }
+
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
@@ -432,7 +445,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const deadline = Date.now() + revealWithinMs;
     for (let gesture = 0; gesture < REVEAL_SWIPES && (gesture === 0 || Date.now() < deadline); gesture += 1) {
       const more = await execute("mobile: scrollGesture", { elementId: areaId, direction, percent: REVEAL_PERCENT });
-      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true" || more === false) break;
+      if ((await shownWithin(session, elementId, more === false ? REVEAL_SETTLE_MS : 0)) || more === false) break;
     }
     const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
     const after = await nativeElement(elementId).catch(() => null);
