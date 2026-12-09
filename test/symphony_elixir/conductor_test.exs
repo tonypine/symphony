@@ -1102,6 +1102,34 @@ defmodule SymphonyElixir.ConductorTest do
       assert %{reason: "QA showed the list must hold every ticket.", checks: [%{id: "c3", statement: "The list shows every ticket."}]} = SymphonyElixir.TicketPlan.current(ctx.issue_id)
     end
 
+    test "a waiver of a check the same answer's plan drops needs nothing, and nothing is said about it (MA-9)", ctx do
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "The list exports.", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      written = %{
+        "reason" => "No test can reach the sign-in.",
+        "shape" => "single",
+        "summary" => "s",
+        "text" => "t",
+        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list exports.", "proof" => "test"}],
+        "size" => %{"tokens" => 1, "runs" => 1}
+      }
+
+      waive = [%{"check_id" => "c2", "reason" => "No test can reach the sign-in."}]
+      log = capture_log([level: :info], fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"plan" => written, "waive" => waive})], 10})) == :ok end)
+
+      assert log =~ "Conductor's waiver of c2 needs nothing"
+      assert [%{id: "c1"}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+      refute Enum.any?(events(ctx.issue_id, "note"), &(&1.payload.text =~ "Symphony did not carry out"))
+      assert [%{payload: %{text: told}}] = events(ctx.issue_id, "conductor.update")
+      refute told =~ "Symphony did not carry out"
+    end
+
     test "a watch turn may waive one too, and its prompt says so", ctx do
       run = %{issue_id: ctx.issue_id, run_id: "run-w-#{System.unique_integer([:positive])}", repo_key: "default", started_at: DateTime.utc_now()}
       test = self()
