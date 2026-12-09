@@ -56,7 +56,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
       assert Report.apply(@run_id, [report(1, "agent.usage", @usage)]) == {:ok, 1}
 
-      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :usage, @run_id, %{event: :turn_completed, usage_series: 4, usage: %{input_tokens: 12, output_tokens: 3}}}
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :usage, @run_id, update}
+      assert %{event: :turn_completed, usage_series: 4, usage: %{input_tokens: 12, output_tokens: 3}} = update
       assert events() == []
     end
 

@@ -431,6 +431,15 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("evidence", %{caption: "Step 1", environment: "host"}).title == "Evidence recorded, on the host's sandbox"
       assert render("evidence", %{caption: "Step 1", environment: "elsewhere"}).title == "Evidence recorded"
     end
+
+    test "a host VM recovery names who asked for its step" do
+      title = fn step, by -> render("infrastructure.host_vm_recovery", %{host_id: "h", machine_id: "m", step: step, by: by, reason: "r"}).title end
+
+      assert title.("recreate", "director") == "Host recreate asked by you"
+      assert title.("recreate", "symphony") == "Host recreate asked by Symphony"
+      assert title.("restart", "director") == "Host restart asked by you"
+      assert title.("restart", "symphony") == "Host restart asked by Symphony"
+    end
   end
 
   describe "a step's line" do
