@@ -52,6 +52,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 )
 
 // Tools are the system's tools the driver runs, by absolute path.
@@ -67,6 +68,8 @@ type Tools struct {
 	Taskpolicy  string
 	SandboxExec string
 	Xcodebuild  string
+	// Mise is the host's mise, which runtime fills run (runtimes.go).
+	Mise string
 }
 
 // SystemTools are macOS's own.
@@ -83,6 +86,7 @@ func SystemTools() Tools {
 		Taskpolicy:  "/usr/sbin/taskpolicy",
 		SandboxExec: "/usr/bin/sandbox-exec",
 		Xcodebuild:  xcodebuildPath,
+		Mise:        "/opt/homebrew/bin/mise",
 	}
 }
 
@@ -104,8 +108,13 @@ type Driver struct {
 	// RunnerRoot is the agent's runner cache (runnerrelease.Cache): a release per tree,
 	// <tree>/bin/symphony_runner in each.
 	RunnerRoot string
-	// MiseShared is mise's shared installs, which the host's image fills.
-	MiseShared string
+	// MiseShared is mise's system shared folder (installs/, versions/), which the host's provisioning
+	// and the runtime cache fill (runtimes.go), and MiseSystemConfig mise's system config folder.
+	MiseShared       string
+	MiseSystemConfig string
+	// RuntimeRoot is the runtime cache's own folder, root's: the fills' kept folders (store/, read by
+	// every sandbox) and the versions filled (filled/).
+	RuntimeRoot string
 	// AdapterRoot is the host's UI adapter cache, a folder per adapter and tree (adapters.go), read
 	// from AdapterRegistry.
 	AdapterRoot     string
@@ -132,6 +141,9 @@ type Driver struct {
 	androidSessions map[string]int
 	desktopSessions *desktop.Sessions
 	fetcher         *registryFetcher
+
+	runtimesMu sync.Mutex
+	runtimes   *runtimecache.Cache
 }
 
 // New is the driver with the host's folders.
@@ -146,6 +158,9 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  "/usr/local/share/mise",
+		// mise's own system folders: the sandboxes' mise reads them with no variable set.
+		MiseSystemConfig: "/etc/mise",
+		RuntimeRoot:      "/opt/symphony/runtimes",
 		// The adapter cache and the evidence are root's, outside every sandbox's reach.
 		AdapterRoot:      "/opt/symphony/adapters",
 		AdapterRegistry:  adapterRegistry,
@@ -198,20 +213,26 @@ type account struct {
 
 func (a account) owner() string { return a.uid + ":" + a.gid }
 
-// Create makes the ticket's user, its home and its folders, or finds them, and (again after the
-// agent's restart) has the sandbox's proxy listener and desktop socket serve.
+// Create fills the host's runtime cache with the runtimes of the run's manifest (runtimes.go),
+// makes the ticket's user, its home and its folders, or finds them, and (again after the agent's
+// restart) has the sandbox's proxy listener and desktop socket serve.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	ticket := spec.SandboxKey()
 	if err := sandbox.CheckName(ticket); err != nil {
 		return sandbox.Sandbox{}, err
 	}
 	box := sandbox.Sandbox{Key: ticket}
+	// The run's runtimes are in the host's cache before its sandbox is made: the sandbox cannot
+	// reach their download hosts.
+	if err := d.fillRuntimes(ctx, spec.Manifest.Toolchain.Runtimes); err != nil {
+		return box, err
+	}
 	user, found, err := d.lookup(ctx, userName(ticket))
 	if err != nil {
 		return box, err
 	}
 	if !found {
-		if user, err = d.addUser(ctx, ticket); err != nil {
+		if user, err = d.addAccount(ctx, userName(ticket), "Symphony run "+ticket, d.home(ticket)); err != nil {
 			return box, err
 		}
 	}
@@ -250,7 +271,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	control := resolve(d.control(ticket))
 	profile, err := Render(Profile{
 		Home:          resolve(home),
-		Reads:         append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders"), control),
+		Reads:         append(d.sandboxReads(), resolve("/var/folders"), control),
 		Writes:        []string{resolve("/var/folders"), control},
 		Services:      runnerServices,
 		ControlDir:    control,
@@ -269,11 +290,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	return box, nil
 }
 
-// addUser makes the ticket's user: hidden, not an admin, no shell, no password.
-func (d *Driver) addUser(ctx context.Context, ticket string) (account, error) {
-	name := userName(ticket)
-	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", "Symphony run "+ticket,
-		"-shell", "/usr/bin/false", "-home", d.home(ticket)); err != nil {
+// addAccount makes a user that is only ever started into (a ticket's, the runtime fills'): hidden,
+// not an admin, no shell, no password.
+func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (account, error) {
+	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", fullName,
+		"-shell", "/usr/bin/false", "-home", home); err != nil {
 		return account{}, err
 	}
 	record := "/Users/" + name
@@ -696,7 +717,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		// own (desktopCommand), so no ticket reads another's outputs or seeds its build.
 		profile, err := Render(Profile{
 			Home:      home,
-			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders")),
+			Reads:     append(d.sandboxReads(), resolve("/var/folders")),
 			Writes:    []string{resolve("/var/folders")},
 			Services:  append(slices.Clone(runnerServices), desktopServices...),
 			ProxyPort: port,
@@ -718,10 +739,16 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	}
 }
 
+// runnerScript copies the runtime cache's version lists ($1/versions) into the sandbox user's mise
+// cache, mise's on a Mac (runtimes.go: mise then resolves the run's runtime versions to the ones the
+// host installed, offline), and runs the runner with the rest of the arguments.
+const runnerScript = `cache="$HOME/Library/Caches/mise"; mkdir -p "$cache" && cp -R "$1/versions/." "$cache/" 2>/dev/null; shift; exec "$@"`
+
 // StartRunner writes the spec into the home, the user's alone, and starts the runner of
 // start.RunnerTree on it as the user under the profile, in the background, with start.Env and the
 // sandbox's own variables only, its release's bin/, then that of the Claude Code of
-// start.ClaudeCodeVersion (read from the same root-owned cache), first on the PATH.
+// start.ClaudeCodeVersion (read from the same root-owned cache), first on the PATH, once the
+// runtime cache's version lists are in the user's mise cache (runnerScript).
 func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -763,6 +790,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	argv = append(argv, user.uid, user.gid, "--",
 		d.Tools.Taskpolicy, "-c", "utility",
 		d.Tools.SandboxExec, "-f", d.profile(ticket, ""),
+		"/bin/sh", "-c", runnerScript, "runner", d.MiseShared,
 		filepath.Join(runnerBin, "symphony_runner"), "start", "--spec", specPath,
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{

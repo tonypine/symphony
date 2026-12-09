@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 )
 
 // fills are the runtime fills' command lines: a helper container running mise install.
@@ -170,7 +171,7 @@ func TestAFailedFillsReasonIsTheEndOfItsOutput(t *testing.T) {
 	f := setup(t)
 	t.Setenv("FAKE_FILL_FAILS", strings.Repeat("x", 5000)+"the end")
 	err := f.driver.fillRuntimes(context.Background(), "ghcr.io/tonypine/symphony-run:abc", map[string]string{"node": "24"})
-	if err == nil || !strings.HasSuffix(err.Error(), "the end") || len(err.Error()) > maxFillOutput+100 {
+	if err == nil || !strings.HasSuffix(err.Error(), "the end") || len(err.Error()) > runtimecache.MaxFillOutput+100 {
 		t.Fatalf("err of %d bytes: %.100v", len(err.Error()), err)
 	}
 }

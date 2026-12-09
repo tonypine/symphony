@@ -61,6 +61,39 @@ stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
+  case "$*" in *" registry --json "*)
+    # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
+    # other name is not in it.
+    printf '%s\n' "$*" >> "$state/fills"
+    env | sort > "$state/fill-env"
+    for argument; do last="$argument"; done
+    case "$last" in
+    pnpm) echo '{"short":"pnpm","backends":["aqua:pnpm/pnpm","npm:pnpm"]}' ;;
+    prettier) echo '{"short":"prettier","backends":["npm:prettier"]}' ;;
+    *) echo "mise ERROR tool not found in registry: $last" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  esac
+  case "$*" in *" install --shared "*)
+    # A runtime fill: with <root>/s/fill-fails it fails saying what the file says; else it installs each name@version
+    # as installs/<name>/<version>.0 (and the link <version>) in the fresh folder and leaves a
+    # version list in its cache.
+    printf '%s\n' "$*" >> "$state/fills"
+    env | sort > "$state/fill-env"
+    fresh=""; after=""
+    for argument; do
+      if [ -n "$after" ]; then
+        name="${argument%@*}"; version="${argument##*@}"
+        mkdir -p "$fresh/installs/$name/$version.0" "$fresh/cache/$name"
+        ln -sfn "./$version.0" "$fresh/installs/$name/$version"
+        echo "$version.0" >> "$fresh/cache/$name/remote_versions-fake.msgpack.z"
+      fi
+      [ "$previous" = "--shared" ] && { fresh="${argument%/installs}"; after=1; }
+      previous="$argument"
+      [ -f "$state/fill-fails" ] && [ -n "$fresh" ] && { mkdir -p "$fresh/installs/half"; cat "$state/fill-fails" >&2; exit 1; }
+    done
+    exit 0 ;;
+  esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -103,6 +136,7 @@ func newFixture(t *testing.T) *fixture {
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
+		"mise": &tools.Mise,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
@@ -122,6 +156,9 @@ func newFixture(t *testing.T) *fixture {
 		StateRoot:   filepath.Join(root, "db"),
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  filepath.Join(root, "mise"),
+		// The runtime cache's folders are the test's.
+		MiseSystemConfig: filepath.Join(root, "etc-mise"),
+		RuntimeRoot:      filepath.Join(root, "runtimes"),
 		// The registry is no one's: a test that fetches serves its own.
 		AdapterRoot:     filepath.Join(root, "adapters"),
 		AdapterRegistry: "http://127.0.0.1:1",
@@ -382,6 +419,8 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	}
 	want := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.Taskpolicy + " -c utility " +
 		f.driver.Tools.SandboxExec + " -f " + filepath.Join(f.driver.ControlRoot, ticket+".sb") +
+		// The runtime cache's version lists are copied into the user's mise cache first.
+		" /bin/sh -c " + runnerScript + " runner " + f.driver.MiseShared +
 		" /opt/symphony/runners/" + tree + "/bin/symphony_runner start --spec " + matches[0] + " --control " + filepath.Join(f.driver.ControlRoot, ticket, "control.sock")
 	if launch != want {
 		t.Fatalf("launch\n%s\nwant\n%s", launch, want)

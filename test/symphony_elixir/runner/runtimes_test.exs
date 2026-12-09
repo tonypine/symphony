@@ -120,7 +120,12 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
 
     assert answer["success"] == false
     assert %{"error" => %{"code" => "runtime_not_installed", "detail" => "mise could not install symphony-no-such-tool@0 from the host's cache (exit " <> _rest}} = decode(answer)
-    assert File.dir?(Path.join(home, ".cache/mise"))
+    assert File.dir?(Runtimes.mise_cache(home))
+  end
+
+  test "mise's cache is in Library/Caches on a Mac and in .cache elsewhere" do
+    assert Runtimes.mise_cache("/Users/run", {:unix, :darwin}) == "/Users/run/Library/Caches/mise"
+    assert Runtimes.mise_cache("/home/run", {:unix, :linux}) == "/home/run/.cache/mise"
   end
 
   test "a host that does not install the runtime fails the call", %{socket: socket, home: home, workspace: workspace} do

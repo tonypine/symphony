@@ -39,6 +39,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -80,8 +81,8 @@ type Driver struct {
 	platformMu sync.Mutex
 	platform   string
 
-	runtimeMu    sync.Mutex
-	runtimeLocks map[string]chan struct{}
+	runtimeMu sync.Mutex
+	runtimes  *runtimecache.Cache
 
 	agentMu        sync.Mutex
 	androidReason  string
@@ -326,8 +327,8 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		return err
 	}
 	args = append(args, "--mount", "type=bind,src="+d.RunnerRoot+",dst="+runnersDir+",readonly")
-	runtimeCache, err := d.prepareRuntimeCache()
-	if err != nil {
+	runtimeCache := d.runtimeCache()
+	if err := runtimeCache.Prepare(); err != nil {
 		return err
 	}
 	args = append(args, d.runtimeMountArgs(runtimeCache)...)
@@ -344,7 +345,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
-	_, err = run(ctx, nil, nil, args...)
+	_, err := run(ctx, nil, nil, args...)
 	return err
 }
 
