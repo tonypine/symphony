@@ -219,6 +219,29 @@ defmodule SymphonyElixir.ManagedCloneTest do
       assert File.ls!(Path.dirname(clone)) == []
     end
 
+    test "a clone from a remote that never answers is stopped at the git network timeout, as a clone failure", %{clone: clone} do
+      # A remote that takes the connection and never answers it: git would wait on it forever.
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
+      {:ok, port} = :inet.port(listener)
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      Application.put_env(:symphony_elixir, :managed_clone_url_base, "http://127.0.0.1:#{port}/")
+      Application.put_env(:symphony_elixir, :git_network_timeout_ms, 300)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :git_network_timeout_ms) end)
+
+      log =
+        capture_log(fn ->
+          {elapsed_us, result} = :timer.tc(fn -> ManagedClone.sync("web", "acme/web", clone) end)
+
+          assert {:error, {:managed_clone_failed, "web", {:clone, {:git_failed, 124, output} = reason}}} = result
+          assert output =~ "timed out after 300 ms and was stopped"
+          assert ManagedClone.describe_reason(reason) =~ "git exited with status 124"
+          assert elapsed_us < 5_000_000
+        end)
+
+      assert log =~ "Managed clone clone failed repo=web"
+      assert File.ls!(Path.dirname(clone)) == []
+    end
+
     test "a clone folder that cannot be created is a clone failure", %{root: root} do
       File.write!(Path.join(root, "not-a-dir"), "")
       clone = Path.join([root, "not-a-dir", "acme", "web"])

@@ -1349,7 +1349,7 @@ Fields:
     `workspace_worktree_lock_timeout: <lock>`. It drops the lock after the add and on any exit
     or hangup.
   - Every git call Symphony makes runs SSH with keepalives, so a connection that stops answering
-    is dropped after about a minute. A host-side `fetch`, `pull`, `push` or `ls-remote` also has
+    is dropped after about a minute. A host-side `clone`, `fetch`, `pull`, `push` or `ls-remote` also has
     a wall-clock limit (`workspaces.git_network_timeout_ms`, 5 minutes by default; unset, the
     `:git_network_timeout_ms` application env applies first): at
     the limit Symphony stops git and the `ssh` it started, logs an error naming the repo and
@@ -1471,7 +1471,7 @@ Fields:
   - `strategy` defaults to `clone`; `fetch_before_dispatch` defaults to `true`.
 - `git_network_timeout_ms` (positive integer)
   - Default: `300000`.
-  - The wall-clock limit of each host-side git `fetch`, `pull`, `push` or `ls-remote`.
+  - The wall-clock limit of each host-side git `clone`, `fetch`, `pull`, `push` or `ls-remote`.
 - `cleanup` (object)
   - Optional workspace lifecycle guardrails.
   - `enabled` defaults to `true`.

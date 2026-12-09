@@ -526,7 +526,7 @@ defmodule SymphonyElixir.Config do
   end
 
   @doc """
-  The wall-clock limit of one git `fetch`, `pull`, `push` or `ls-remote`: symphony.yml's
+  The wall-clock limit of one git `clone`, `fetch`, `pull`, `push` or `ls-remote`: symphony.yml's
   `workspaces.git_network_timeout_ms`, else the `:git_network_timeout_ms` application env, else
   5 minutes.
   """

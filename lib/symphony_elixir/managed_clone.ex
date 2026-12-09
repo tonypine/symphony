@@ -13,7 +13,10 @@ defmodule SymphonyElixir.ManagedClone do
   Cloning and fetching hold a lock per clone, so concurrent dispatches for the same
   repo never race on the first clone or on a fetch. A failed clone leaves nothing
   behind: the clone is made in a temporary folder next to the final one and renamed
-  into place once it is complete.
+  into place once it is complete. The clone, like the fetch, is stopped at the git
+  network timeout (`SymphonyElixir.Config.git_network_timeout_ms/0`, through
+  `SymphonyElixir.Workspace.safe_git/3`), so a remote that never answers fails the
+  clone (status 124) rather than holding its lock for good.
   """
 
   require Logger

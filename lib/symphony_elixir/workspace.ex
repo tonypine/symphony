@@ -73,7 +73,7 @@ defmodule SymphonyElixir.Workspace do
   # The git subcommands that talk to a remote, and the wall-clock limit each call of one gets.
   # A remote can accept the connection and then never answer, and the SSH keepalives don't see
   # that while the server's sshd still answers them.
-  @network_git_subcommands ["fetch", "pull", "push", "ls-remote"]
+  @network_git_subcommands ["clone", "fetch", "pull", "push", "ls-remote"]
   # The exit status of a network call Symphony stopped at its timeout, as `timeout(1)` uses.
   @git_timeout_status 124
 
@@ -121,7 +121,7 @@ defmodule SymphonyElixir.Workspace do
   # `SymphonyElixir.GitConfigCommands`), and refuses to run git when it can't. The scan runs git
   # through `/bin/sh`, so a missing git raises first, as `System.cmd/3` does.
   #
-  # A `fetch`, `pull`, `push` or `ls-remote` is stopped, with git's whole process group, once it
+  # A `clone`, `fetch`, `pull`, `push` or `ls-remote` is stopped, with git's whole process group, once it
   # has run for `:network_timeout_ms` (default `Config.git_network_timeout_ms/0`: symphony.yml's
   # `workspaces.git_network_timeout_ms`, 5 minutes unset), and then returns status 124 with a
   # line saying so. It is stopped as well when its caller exits. Each one logs its duration.

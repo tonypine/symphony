@@ -613,8 +613,8 @@ ticket's workspace is kept however old it is, and so is one whose ticket could n
 startup sweep does with a folder no tracked ticket, run or retry names, again only when its ticket
 has ended or no longer exists.
 
-`git_network_timeout_ms` (default `300000`, 5 minutes) is the wall-clock limit of each `git fetch`,
-`pull`, `push` or `ls-remote` Symphony runs on this host. At the limit Symphony stops git and the
+`git_network_timeout_ms` (default `300000`, 5 minutes) is the wall-clock limit of each `git clone`,
+`fetch`, `pull`, `push` or `ls-remote` Symphony runs on this host. At the limit Symphony stops git and the
 `ssh` it started, logs an error naming the repo and command, and the call fails. Settings in the
 macOS app edits it as Git network timeout, in minutes.
 
