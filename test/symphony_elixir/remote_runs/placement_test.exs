@@ -157,6 +157,46 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
   end
 
+  test "a dispatch's pick reserves its host's last slot: another dispatch at the same time finds none until it is released" do
+    host = host!("one", "linux", 1, 0)
+    order = [{:linux, %{}}]
+    test = self()
+
+    first =
+      spawn(fn ->
+        send(test, {:first, Placement.pick_in_order(@ticket, order, reserve_for: "run-a")})
+        receive do: (:release -> send(test, {:released, Placement.release("run-a")}))
+        receive do: (:stop -> :ok)
+      end)
+
+    assert_receive {:first, {:ok, ^host, :linux}}
+    other_ticket = %{@ticket | issue_id: "issue-2"}
+    assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:error, :no_free_slot}
+    # The dispatch gate reserves nothing, and counts the reservation all the same.
+    assert Placement.pick_in_order(other_ticket, order) == {:error, :no_free_slot}
+
+    send(first, :release)
+    assert_receive {:released, :ok}
+    assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:ok, host, :linux}
+    :ok = Placement.release("run-b")
+    send(first, :stop)
+  end
+
+  test "a reservation goes with the dispatch that made it, and a run whose spec is kept holds the slot once" do
+    host = host!("two", "linux", 2, 0)
+    order = [{:linux, %{}}]
+    other_ticket = %{@ticket | issue_id: "issue-2"}
+
+    task = Task.async(fn -> Placement.pick_in_order(@ticket, order, reserve_for: "run-a") end)
+    assert Task.await(task) == {:ok, host, :linux}
+    assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:ok, host, :linux}
+
+    # run-b's spec is kept while it is still reserved: one slot, not two.
+    :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host, ticket: other_ticket})
+    assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:ok, host, :linux}
+    :ok = Placement.release("run-b")
+  end
+
   describe "pick_in_order/3 for an Android product's run" do
     setup do
       {:ok, manifest} = RepoManifest.parse(android_manifest())

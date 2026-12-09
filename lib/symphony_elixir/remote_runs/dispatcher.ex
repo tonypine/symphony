@@ -136,10 +136,21 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def dispatch(ticket, kind, opts) do
     run_id = Keyword.fetch!(opts, :run_id)
 
+    # The pick reserves its host's slot for the run until its spec is kept, or the dispatch gives up.
+    try do
+      dispatch_placed(ticket, kind, run_id, opts)
+    after
+      Placement.release(run_id)
+    end
+  end
+
+  defp dispatch_placed(ticket, kind, run_id, opts) do
+    place_opts = [kind: kind, clone_if_missing: true, fetch_base: true, reserve_for: run_id] ++ Keyword.take(opts, [:subject, :image])
+
     # The address first: a run held for it touches no clone.
     with {:ok, symphony_url} <- symphony_url(opts),
          :ok <- claude_token(opts),
-         {:ok, place} <- place(ticket, [kind: kind, clone_if_missing: true, fetch_base: true] ++ Keyword.take(opts, [:subject, :image])),
+         {:ok, place} <- place(ticket, place_opts),
          :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
          :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
       api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
@@ -408,7 +419,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
          entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
-         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject)),
+         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
          capacity = Infrastructure.host_capacity(host_id),
          {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
@@ -604,8 +615,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # A pull request's run has a sandbox of its own, so no host to go back to. No host at all names
   # the kind of the first place the run may go.
-  defp placement(ticket, [{first_kind, _requirements} | _rest] = entries, subject) do
-    case Placement.pick_in_order(ticket, entries, own_sandbox: match?({:pull_request, _pull_request}, subject)) do
+  defp placement(ticket, [{first_kind, _requirements} | _rest] = entries, subject, reserve_for) do
+    own_sandbox = match?({:pull_request, _pull_request}, subject)
+
+    case Placement.pick_in_order(ticket, entries, own_sandbox: own_sandbox, reserve_for: reserve_for) do
       {:ok, host_id, host_kind} -> {:ok, host_id, host_kind}
       {:error, :no_host} -> {:held, {:no_host, first_kind}}
       {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}

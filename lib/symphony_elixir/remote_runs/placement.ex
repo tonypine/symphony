@@ -15,13 +15,18 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   of the agent's 30-second passes) is silent, and takes no run. Its used slots are the larger of
   what it reported and the runs Symphony keeps a spec for on it
   (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished, so a ticket
-  waiting on a question keeps its slot.
+  waiting on a question keeps its slot. A dispatch's pick reserves its host's slot (`reserve_for`)
+  until the run's spec is kept or the dispatch gives up (`release/1`), and the pick and the
+  reservation are made under one lock, so dispatches at the same time never take one free slot twice.
   """
 
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
 
+  # Where a dispatch's pick reserves its host's slot until its run's spec is kept: the registry the
+  # remote runs' tasks register in, whose entries go with the process that made them.
+  @reservations SymphonyElixir.RemoteRuns.HostRun
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
   @silent_after_seconds 180
 
@@ -83,10 +88,29 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   (`SymphonyElixir.Infrastructure.run_start_refusal/1`) and meets no entry, the ticket's last host
   included; when it is a host that would have met one and no other host has room, `{:refused,
   host_name, reason}`, rather than send it a run it declines again.
-  Options are `pick/3`'s, `requires` aside.
+  Options are `pick/3`'s, `requires` aside, and `reserve_for`, the run a dispatch picks for: the
+  host's slot is reserved for it, by the calling process, until `release/1` or the process ends.
   """
   @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
-  def pick_in_order(%{issue_id: issue_id}, [_ | _] = entries, opts \\ []) do
+  def pick_in_order(ticket, [_ | _] = entries, opts \\ []) do
+    case Keyword.get(opts, :reserve_for) do
+      nil -> choose_in_order(ticket, entries, opts)
+      run_id -> :global.trans({__MODULE__, self()}, fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id) end)
+    end
+  end
+
+  @doc "Releases the slot `pick_in_order/3` reserved for run `run_id` (its spec is kept, or its dispatch gave up)."
+  @spec release(String.t()) :: :ok
+  def release(run_id) when is_binary(run_id), do: Registry.unregister(@reservations, {:placing, run_id})
+
+  defp reserve({:ok, host_id, _host_kind} = picked, run_id) do
+    {:ok, _owner} = Registry.register(@reservations, {:placing, run_id}, host_id)
+    picked
+  end
+
+  defp reserve(refused, _run_id), do: refused
+
+  defp choose_in_order(%{issue_id: issue_id}, entries, opts) do
     all_hosts = Infrastructure.list_hosts()
 
     taking_by_entry =
@@ -250,18 +274,30 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp free_slots(%{id: id, last_report: %{"capacity" => capacity}}, live),
     do: capacity["slots_total"] - max(capacity["slots_used"], Map.get(live, id, 0))
 
-  # A run store that can't be read counts no live run: each host's own report of its used slots
-  # still holds.
+  # The runs on each host: those Symphony keeps a spec for, and the slots dispatches reserved for
+  # runs whose spec is not kept yet. A run store that can't be read counts no spec: each host's own
+  # report of its used slots still holds.
   defp live_runs_by_host do
+    host_by_run = Map.merge(reserved_hosts(), hosts_of_specs())
+
+    for {_run_id, host_id} <- host_by_run, reduce: %{} do
+      counts -> Map.update(counts, host_id, 1, &(&1 + 1))
+    end
+  end
+
+  defp hosts_of_specs do
     case RunStore.list_run_specs() do
       {:error, reason} ->
         Logger.warning("Placement could not read the runs on hosts; counting each host's reported slots only reason=#{inspect(reason)}")
         %{}
 
       specs ->
-        for %{host_id: host_id} when is_binary(host_id) <- specs, reduce: %{} do
-          counts -> Map.update(counts, host_id, 1, &(&1 + 1))
-        end
+        # A spec that names no run still holds its slot, under a key of its own.
+        for %{host_id: host_id} = spec when is_binary(host_id) <- specs, into: %{}, do: {Map.get(spec, :run_id) || make_ref(), host_id}
     end
+  end
+
+  defp reserved_hosts do
+    @reservations |> Registry.select([{{{:placing, :"$1"}, :_, :"$2"}, [], [{{:"$1", :"$2"}}]}]) |> Map.new()
   end
 end
