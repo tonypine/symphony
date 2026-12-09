@@ -59,7 +59,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
     assert steps =~ "9. `tests_wider` Wider tests · machine · times out after 60 min · on failure returns to `code`\n   - the manifest's test runners, wider tier"
     assert steps =~ "10. `e2e_tests` End-to-end tests · machine · times out after 120 min · on failure returns to `code`\n"
     assert steps =~ "11. `plan_checks` The plan's checks are proved · machine · times out after 1 min · on failure returns to `code`\n"
-    assert steps =~ "12. `handoff` Hand off: push and open the pull request · delegated\n"
+    assert steps =~ "12. `handoff` Hand off: push and open the pull request · delegated · on failure returns to `code`\n"
     assert prompt =~ "Symphony runtime context:"
   end
 
@@ -157,7 +157,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
     assert steps =~ "1. `fix` Fix the failed check · delegated\n"
     assert steps =~ "`failed_check` The failed check · machine · times out after 60 min · on failure returns to `fix`\n"
     assert steps =~ "   - can only be proved by CI: dialyzer ("
-    assert steps =~ "`handoff` Hand off: push the fix · delegated\n"
+    assert steps =~ "`handoff` Hand off: push the fix · delegated · on failure returns to `fix`\n"
   end
 
   # The Director's Settings › Phases writes this file (PhaseSettingsTests checks that it writes
