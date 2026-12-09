@@ -595,6 +595,8 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public var sheet: InfrastructureSheet?
     /// The account a Check again or Remove is on its way for.
     @Published public private(set) var acting: String?
+    /// The host VM a Restart or Recreate is on its way for, until the read after it shows the engine's status.
+    @Published public private(set) var actingHost: String?
     /// The engine's refusal of the last Check again or Remove, on the account it was for.
     @Published public private(set) var notice: InfrastructureNotice?
     /// Where the run image's pull credential stands; nil from a Symphony older than it, which draws no row for it.
@@ -866,12 +868,20 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Restart on a host VM: the machine restarts it, and the host's ledger records the Director's move.
     public func restartHost(_ hostID: String) async {
-        await act(.restartHost(hostID: hostID), on: accountOf(hostID))
+        await act(.restartHost(hostID: hostID), onHost: hostID)
     }
 
     /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost.
     public func recreateHost(_ hostID: String) async {
-        await act(.recreateHost(hostID: hostID), on: accountOf(hostID))
+        await act(.recreateHost(hostID: hostID), onHost: hostID)
+    }
+
+    /// An action on a host VM: its row shows the working mark until the read after it.
+    private func act(_ control: InfrastructureControl, onHost hostID: String) async {
+        guard acting == nil else { return }
+        actingHost = hostID
+        await act(control, on: accountOf(hostID))
+        actingHost = nil
     }
 
     /// The account a host is under, where the page shows a refusal of its action.

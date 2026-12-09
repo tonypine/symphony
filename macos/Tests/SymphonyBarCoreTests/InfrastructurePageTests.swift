@@ -163,9 +163,15 @@ final class InfrastructurePageTests: XCTestCase {
     }
 
     func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
+        var actingWhileSent: [String?] = []
         let settings = settings()
         await settings.read()
+        let watch = settings.$actingHost.dropFirst().sink { actingWhileSent.append($0) }
         await settings.restartHost("hst_01M8X7C")
+        // The row shows the working mark from the press until the read after it.
+        XCTAssertEqual(actingWhileSent, ["hst_01M8X7C", nil])
+        XCTAssertNil(settings.actingHost)
+        watch.cancel()
         await settings.recreateHost("hst_01M8X7C")
         XCTAssertEqual(
             requests.filter { $0.hasPrefix("POST") },

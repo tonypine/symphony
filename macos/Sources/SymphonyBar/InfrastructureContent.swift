@@ -14,7 +14,7 @@ struct InfrastructureContent: View {
         Group {
             if let page = settings.page {
                 InfrastructurePageView(
-                    page: page, selection: settings.selection, acting: settings.acting, notice: settings.notice,
+                    page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
                     actions: Self.actions(settings), pullCredential: settings.pullCredential
                 )
             } else if let error = settings.readError {
