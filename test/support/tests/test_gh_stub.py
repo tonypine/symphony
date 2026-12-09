@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 import urllib.error
 import urllib.parse
@@ -47,10 +46,8 @@ COMMITTED_CALLS = [
 
 
 def fake_gh_script():
-    """Symphony's fake gh, as qa_launch_app installs it for the app (`@fake_gh` in lib/symphony_elixir/qa_driver.ex)."""
-    source = (REPO / "lib" / "symphony_elixir" / "qa_driver.ex").read_text()
-    body = re.search(r'^  @fake_gh """\n(.*?)^  """$', source, re.DOTALL | re.MULTILINE).group(1)
-    return textwrap.dedent(body).replace("\\\\", "\\")
+    """Symphony's fake gh, the stand-in an app under QA runs as its GitHub CLI (`test/support/stubs/fake-gh`)."""
+    return (SUPPORT / "stubs" / "fake-gh").read_text()
 
 
 def post(url, body):

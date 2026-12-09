@@ -1,0 +1,17 @@
+#!/bin/sh
+# Symphony's QA stand-in for the GitHub CLI. It sends its arguments to the QA
+# agent's gh stub at $SYMPHONY_QA_GH_URL as form fields (argc, then one arg per
+# argument, in order) and prints the answer: a 200 on stdout with exit status 0,
+# anything else on stderr with exit status 1.
+url=${SYMPHONY_QA_GH_URL:-}
+if [ -z "$url" ]; then echo "gh (Symphony QA stand-in): SYMPHONY_QA_GH_URL is not set" >&2; exit 1; fi
+n=$#
+for arg do set -- "$@" --data-urlencode "arg=$arg"; done
+shift "$n"
+out=$(mktemp "${TMPDIR:-/tmp}/symphony-qa-gh.XXXXXX") || exit 1
+code=$(curl -sS --max-time 30 -o "$out" -w '%{http_code}' -d "argc=$n" "$@" "$url") || code=000
+if [ "$code" = 200 ]; then cat "$out"; status=0
+elif [ "$code" = 000 ]; then echo "gh (Symphony QA stand-in): couldn't reach the gh stub at $url" >&2; status=1
+else cat "$out" >&2; status=1; fi
+rm -f "$out"
+exit "$status"
