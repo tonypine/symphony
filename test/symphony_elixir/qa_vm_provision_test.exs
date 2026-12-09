@@ -25,6 +25,14 @@ defmodule SymphonyElixir.QaVmProvisionTest do
     assert script =~ "<key>RunAtLoad</key><true/>"
   end
 
+  # The host agent's runners and its runtime cache run the mise at /opt/homebrew/bin/mise, so the host
+  # has it whether or not the adapter's Node was installed.
+  test "mise is installed at the path the host agent runs it from" do
+    script = File.read!(@script)
+
+    assert script =~ ~s(if [ -x /opt/homebrew/bin/mise ]; then\n    note_skipped mise "present"\n  else\n    "$brew" install --quiet mise)
+  end
+
   # The grant names one build of WebDriverAgentMac, so the host builds it once from the Mac2 driver
   # the macOS adapter pins, at the path the adapter reads it from.
   test "WebDriverAgentMac is built from the Mac2 driver the macOS adapter pins, where the adapter reads it" do

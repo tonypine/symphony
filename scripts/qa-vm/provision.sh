@@ -15,6 +15,8 @@
 #     with it (qa_build_release_pair).
 #   * xcodegen, from Homebrew when the VM has none: the window tests' Xcode project is made from
 #     macos/UITests/project.yml before they run.
+#   * mise, from Homebrew at /opt/homebrew/bin/mise when the VM has none: the host agent's runners
+#     and its runtime cache run that one.
 #   * The desktop user, symphony-desktop: the console user window tests (XCUITest, `xcodebuild
 #     test`) run as, the only user a desktop job runs as. A standard user, hidden from the login
 #     window, logged in automatically at boot (its password is random, made on the VM, kept only in
@@ -554,6 +556,14 @@ remote() {
     note_installed xcodegen
   fi
   if [ ! -e /usr/local/bin/xcodegen ] && [ -x /opt/homebrew/bin/xcodegen ]; then link xcodegen /opt/homebrew/bin/xcodegen; fi
+
+  # The host agent's runners and runtime cache run /opt/homebrew/bin/mise (macuser.SystemTools).
+  if [ -x /opt/homebrew/bin/mise ]; then
+    note_skipped mise "present"
+  else
+    "$brew" install --quiet mise
+    note_installed mise
+  fi
 
   if "$brew" list --versions postgresql@18 >/dev/null 2>&1; then
     note_skipped postgresql@18 "present"
