@@ -14,3 +14,6 @@ func execAsUser([]string) error { return errors.New("as-user runs on macOS only"
 
 // sandboxes is none: a Windows machine takes no run itself, its host VM does.
 func sandboxes(*egress.Proxy, *log.Logger) (sandbox.Driver, *runnerrelease.Cache) { return nil, nil }
+
+// ensureDesktopUser is macOS's; a Windows machine has no desktop user.
+func ensureDesktopUser() error { return errors.New("desktop-user runs on macOS only") }

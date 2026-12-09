@@ -78,7 +78,8 @@ still uses an account) is the message.
 routes, apart from the control API because the caller is a machine. Every route but the enrolment and the
 binary needs `Authorization: Bearer <agent credential>` (`plugs/agent_credential.ex`: one `401` for a missing,
 malformed or unknown credential). Phoenix logs none of their parameters (`log: false`). On the Mac, Tailscale
-Serve publishes `/agent` to the tailnet only, never to the internet. A refusal is `{"error": {"code",
+Serve publishes `/agent` to the tailnet only, never to the internet: Symphony has it publish `/agent`,
+`/join` and `/run-api` at every start (`agent_url.ex`, `AgentUrl.publish/2`). A refusal is `{"error": {"code",
 "message"}}`. The contract the Go agent and these routes share is a pair of fixtures,
 `test/support/fixtures/host_agent/manifest.json` and `report.json`: the server's tests render the one and
 accept the other, the agent's tests decode the one and emit the other.
@@ -172,8 +173,7 @@ Other pieces:
 A Windows PC joins as a **machine** from an onboarding page. It must be on the tailnet first: the person
 installs Tailscale on it and signs in to the same tailnet as Symphony's Mac, since `/join` and `/agent`
 are published to the tailnet only and nothing installs Tailscale on the PC. A person then opens Symphony's `/join` on it
-(`SymphonyElixirWeb.OnboardingController`, tailnet only: `tailscale serve --bg --set-path /join
-http://127.0.0.1:4000/join`) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
+(`SymphonyElixirWeb.OnboardingController`, tailnet only: Symphony publishes `/join` with Tailscale Serve at start) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
 built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
 4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer is a native Win32 window
 (`host_agent/internal/installui`, its window in `installui/gui`; a GUI-subsystem program, so no console ever
@@ -260,7 +260,10 @@ enrolment so the first boot window does not time the download), given its cores,
 `tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
 provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
 (`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
-missing, joins the tailnet, downloads the agent and runs it as a launchd daemon. The VM's owner is kept in a
+missing, joins the tailnet, downloads the agent, has it make the desktop user (`symphony-desktop`, a
+standard hidden user macOS logs in at boot, which desktop jobs and UI sessions run as) and installs it as
+a launchd daemon; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
+that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a
 file beside it in place of Hyper-V's notes. The disk setting never goes below the image's disk nor the disk
 the VM reports (the report's `host_vm` `image_disk_gb` and `disk_gb`, `HostVmSettings.limits/1`): tart only
 grows a disk, so a Reconfigure never asks it to shrink one. The same row, settings, status, Restart and Recreate show in

@@ -233,6 +233,12 @@ func TestCreate(t *testing.T) {
 		"tart exec symphony-host /usr/bin/true",
 		"tart exec symphony-host /usr/bin/true",
 		"tart exec -i symphony-host /usr/bin/sudo -n /bin/sh -s",
+		// Restarted, its disk synced first, so the desktop user logs in and the agent starts at boot.
+		"tart exec symphony-host /bin/sync",
+		"launchctl bootout gui/501/" + Label,
+		"tart stop symphony-host",
+		"launchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist"),
+		"tart exec symphony-host /usr/bin/true",
 	}
 	if run.seen() != strings.Join(want, "\n") {
 		t.Fatalf("commands:\n%s", run.seen())
@@ -269,13 +275,14 @@ func TestCreateKeepsALargerImageDisk(t *testing.T) {
 
 func TestCreateReportsWhatFails(t *testing.T) {
 	for step, want := range map[string]string{
-		"tart clone":       "creating the host VM",
-		get:                "creating the host VM",
-		"tart set":         "creating the host VM",
-		"launchctl bootou": "",
-		"tart exec -i":     "provisioning the host VM",
-		"tart exec symph":  "the host VM's guest never answered",
-		"launchctl bootst": "the host VM's auto start",
+		"tart clone":                        "creating the host VM",
+		get:                                 "creating the host VM",
+		"tart set":                          "creating the host VM",
+		"launchctl bootou":                  "",
+		"tart exec -i":                      "provisioning the host VM",
+		"tart exec symphony-host /bin/sync": "provisioning the host VM",
+		"tart exec symph":                   "the host VM's guest never answered",
+		"launchctl bootst":                  "the host VM's auto start",
 	} {
 		run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{step: -1, "launchctl print": -1}}
 		vm := testVM(t, run)

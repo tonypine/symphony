@@ -89,7 +89,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
       assert script =~ "\"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\""
       assert script =~ "<key>KeepAlive</key>\n\t<true/>"
-      assert script =~ "launchctl bootstrap system /Library/LaunchDaemons/com.tonypine.symphony.agent.plist\n"
+      # The desktop user and its auto-login are made before the machine's restart, where the daemon
+      # starts: the script never starts it, so the restart cuts no enrolment short.
+      assert script =~ "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent\n"
+      assert script =~ "\n/opt/symphony/symphony-agent desktop-user\n# Started at boot"
+      assert script =~ "cat > /Library/LaunchDaemons/com.tonypine.symphony.agent.plist <<'PLIST'\n"
+      refute script =~ "launchctl"
       refute script =~ "tailscale"
 
       assert {:ok, %{host: enrolled}} = Infrastructure.enrol_host(token_in(script), %{name: "symphony-host", agent_version: "0.3.0"})

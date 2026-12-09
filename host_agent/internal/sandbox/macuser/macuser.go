@@ -68,6 +68,10 @@ type Tools struct {
 	Taskpolicy  string
 	SandboxExec string
 	Xcodebuild  string
+	// Defaults, Createhomedir and Dseditgroup keep the desktop user (desktopuser.go).
+	Defaults      string
+	Createhomedir string
+	Dseditgroup   string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
 }
@@ -75,18 +79,21 @@ type Tools struct {
 // SystemTools are macOS's own.
 func SystemTools() Tools {
 	return Tools{
-		Sysadminctl: "/usr/sbin/sysadminctl",
-		Dscl:        "/usr/bin/dscl",
-		ID:          "/usr/bin/id",
-		Chown:       "/usr/sbin/chown",
-		Chmod:       "/bin/chmod",
-		Stat:        "/usr/bin/stat",
-		Pkill:       "/usr/bin/pkill",
-		Launchctl:   "/bin/launchctl",
-		Taskpolicy:  "/usr/sbin/taskpolicy",
-		SandboxExec: "/usr/bin/sandbox-exec",
-		Xcodebuild:  xcodebuildPath,
-		Mise:        "/opt/homebrew/bin/mise",
+		Sysadminctl:   "/usr/sbin/sysadminctl",
+		Dscl:          "/usr/bin/dscl",
+		ID:            "/usr/bin/id",
+		Chown:         "/usr/sbin/chown",
+		Chmod:         "/bin/chmod",
+		Stat:          "/usr/bin/stat",
+		Pkill:         "/usr/bin/pkill",
+		Launchctl:     "/bin/launchctl",
+		Taskpolicy:    "/usr/sbin/taskpolicy",
+		SandboxExec:   "/usr/bin/sandbox-exec",
+		Xcodebuild:    xcodebuildPath,
+		Defaults:      "/usr/bin/defaults",
+		Createhomedir: "/usr/sbin/createhomedir",
+		Dseditgroup:   "/usr/sbin/dseditgroup",
+		Mise:          "/opt/homebrew/bin/mise",
 	}
 }
 
@@ -131,10 +138,19 @@ type Driver struct {
 	// DesktopProcesses lists the desktop user's processes, so a QA pass ends the ones left outside
 	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
-	Log              *log.Logger
+	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
+	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads
+	// (desktopuser.go).
+	LoginWindowPreferences string
+	KcpasswordFile         string
+	Log                    *log.Logger
 
-	mu       sync.Mutex
-	desktops map[string]*http.Server
+	mu        sync.Mutex
+	desktops  map[string]*http.Server
+	desktopMu sync.Mutex
+	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
+	// scratch account.
+	desktopUser string
 
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
@@ -162,14 +178,16 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		MiseSystemConfig: "/etc/mise",
 		RuntimeRoot:      "/opt/symphony/runtimes",
 		// The adapter cache and the evidence are root's, outside every sandbox's reach.
-		AdapterRoot:      "/opt/symphony/adapters",
-		AdapterRegistry:  adapterRegistry,
-		EvidenceRoot:     "/var/db/symphony-agent/ui-evidence",
-		GrantsFile:       "/var/db/symphony-agent/grants.json",
-		AndroidSDK:       DefaultAndroidSDK,
-		Android:          androidEmulatorProbe(DefaultAndroidSDK),
-		DesktopProcesses: desktop.UserProcesses(DesktopUser),
-		Log:              logger,
+		AdapterRoot:            "/opt/symphony/adapters",
+		AdapterRegistry:        adapterRegistry,
+		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
+		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		AndroidSDK:             DefaultAndroidSDK,
+		Android:                androidEmulatorProbe(DefaultAndroidSDK),
+		DesktopProcesses:       desktop.UserProcesses(DesktopUser),
+		LoginWindowPreferences: "/Library/Preferences/com.apple.loginwindow",
+		KcpasswordFile:         "/etc/kcpassword",
+		Log:                    logger,
 	}
 }
 
@@ -214,7 +232,8 @@ type account struct {
 func (a account) owner() string { return a.uid + ":" + a.gid }
 
 // Create fills the host's runtime cache with the runtimes of the run's manifest (runtimes.go),
-// makes the ticket's user, its home and its folders, or finds them, and (again after the agent's
+// makes the ticket's user, its home (after the desktop user, desktopuser.go) and its folders, or
+// finds them, and (again after the agent's
 // restart) has the sandbox's proxy listener and desktop socket serve.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	ticket := spec.SandboxKey()
@@ -245,6 +264,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	if made {
+		// The home names the desktop user in an access entry, which chmod refuses for a user that
+		// is not there.
+		if _, err := d.EnsureDesktopUser(ctx); err != nil {
+			return box, fmt.Errorf("the desktop user %s: %w", DesktopUser, err)
+		}
 		if err := d.shareHome(ctx, home, user); err != nil {
 			return box, err
 		}
@@ -567,7 +591,7 @@ func (d *Driver) Close() {
 }
 
 // DesktopUser is the account desktop jobs run as: a standard user that logs in at the desktop by
-// itself and holds no secrets (scripts/qa-vm/provision.sh makes it). A job is refused while anyone
+// itself and holds no secrets (the agent makes it, desktopuser.go). A job is refused while anyone
 // else is at the desktop.
 const DesktopUser = "symphony-desktop"
 

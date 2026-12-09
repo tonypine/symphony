@@ -78,7 +78,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("this host has no %s user: provision it with scripts/qa-vm/provision.sh", DesktopUser)
+		return nil, fmt.Errorf("this host has no %s user yet: the agent makes it at its start", DesktopUser)
 	}
 	if err := d.evidenceFolder(lookupCtx, session.EvidenceDir, user); err != nil {
 		return nil, fmt.Errorf("the session's evidence folder: %w", err)
@@ -201,7 +201,9 @@ func (d *Driver) Capabilities() map[string]string {
 			offered[CapabilityXcode] = strings.TrimSpace(version)
 		}
 	}
-	if _, found, err := d.lookup(ctx, DesktopUser); err == nil && found {
+	// The desktop is offered while the desktop user is at it: a desktop job or session is refused
+	// with anyone else there, or no one.
+	if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == DesktopUser {
 		offered[CapabilityDesktop] = DesktopUser
 	}
 	if _, major := d.nodeBin(); major > 0 {
