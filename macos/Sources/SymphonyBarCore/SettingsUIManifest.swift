@@ -82,6 +82,7 @@ public enum SettingsUIManifest {
         "repositories[].acceptance_gate.mode",
         "repositories[].base_branch",
         "repositories[].default",
+        "repositories[].internet_access",
         "repositories[].key",
         "repositories[].manual_review",
         "repositories[].prefix",

@@ -128,12 +128,22 @@ private struct EditSourceForm: View {
                 TextField("Base branch", text: model.baseBranch, prompt: Text("origin's default branch"))
                     .qaCursor(.iBeam)
             }
+            Section {
+                Toggle(InternetAccess.checkboxTitle, isOn: internetAccess)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("repo-internet-access")
+                caption(model.draft.internetAccess.explanation)
+            }
             EditSaveErrorSection(message: model.saveError)
         }
         .formStyle(.grouped)
     }
 
     private static let noFolder = "No folder chosen"
+
+    private var internetAccess: Binding<Bool> {
+        Binding(get: { model.draft.internetAccess == .open }, set: { model.draft.internetAccess = $0 ? .open : .strict })
+    }
 
     /// The folder picked, else the repo's own folder while it is a local one.
     private var folderText: String {

@@ -30,7 +30,7 @@ public enum EditRepo {
         /// The Edit… button's help.
         public var help: String {
             switch self {
-            case .source: return "Change where the code comes from and the base branch."
+            case .source: return "Change where the code comes from, the base branch and what runs reach on the internet."
             case .routing: return "Change which Linear issues go to this repo, or make it the default repo."
             case .review: return "Change whether merges wait for you, and the built-in ticket patterns."
             }
@@ -39,7 +39,7 @@ public enum EditRepo {
         /// The sheet's fixed size. At most 520pt tall, so its footer stays on a 1024×768 screen.
         public var sheetSize: CGSize {
             switch self {
-            case .source: return CGSize(width: 480, height: 380)
+            case .source: return CGSize(width: 480, height: 460)
             case .routing: return CGSize(width: 480, height: 500)
             case .review: return CGSize(width: 440, height: 360)
             }
@@ -60,7 +60,8 @@ public enum EditRepo {
             isDefault: entry.isDefault == true,
             manualReview: ManualReviewChoice(override: entry.manualReview),
             ticketPatternsBuiltIn: BuiltInTicketPatternsChoice(override: entry.ticketPatternsBuiltIn),
-            prefix: entry.prefix ?? ""
+            prefix: entry.prefix ?? "",
+            internetAccess: InternetAccessChoice(override: entry.internetAccess)
         )
     }
 
@@ -130,6 +131,10 @@ public enum EditRepo {
         // turned on or off; off removes the key, leaving the repo on the default.
         if draft.manualReview != ManualReviewChoice(override: original.manualReview) {
             entry.manualReview = draft.manualReview.override
+        }
+        // Internet access changes only when its checkbox moved, as manual review does.
+        if draft.internetAccess != InternetAccessChoice(override: original.internetAccess) {
+            entry.internetAccess = draft.internetAccess.override
         }
         // Same as Settings removes the repo's key.
         entry.ticketPatternsBuiltIn = draft.ticketPatternsBuiltIn.override

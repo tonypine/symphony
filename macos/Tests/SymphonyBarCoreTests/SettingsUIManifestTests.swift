@@ -52,6 +52,7 @@ final class SettingsUIManifestTests: XCTestCase {
         changed.route = RepositoryRoute(team: "OPS", projects: ["ops"], labels: ["infra"], assignee: "you")
         changed.workspace = RepositoryWorkspace(source: "acme/api", fetchBeforeDispatch: false)
         changed.manualReview = "on"
+        changed.internetAccess = "open"
         changed.ticketPatternsBuiltIn = false
         changed.prefix = "API"
         yaml = try record("updating a repository", { try RepositoriesConfig.updating("api", to: changed, in: $0) }, from: yaml)

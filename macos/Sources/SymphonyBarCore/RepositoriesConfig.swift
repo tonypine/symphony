@@ -75,6 +75,9 @@ public struct RepositoryEntry: Equatable {
     public var workspace: RepositoryWorkspace
     /// `manual_review`, the repo's manual review setting (`on`/`off`), as written; nil uses the default (`off`).
     public var manualReview: String?
+    /// `internet_access`, what the sandboxes of the repo's runs reach (`strict`/`open`), as written; nil uses the
+    /// default (`strict`).
+    public var internetAccess: String?
     /// `acceptance_gate.escalate.ticket_patterns_builtin`, whether Code Review's built-in ticket patterns apply to
     /// the repo; nil uses the global setting.
     public var ticketPatternsBuiltIn: Bool?
@@ -88,7 +91,8 @@ public struct RepositoryEntry: Equatable {
         workspace: RepositoryWorkspace = RepositoryWorkspace(),
         manualReview: String? = nil,
         ticketPatternsBuiltIn: Bool? = nil,
-        prefix: String? = nil
+        prefix: String? = nil,
+        internetAccess: String? = nil
     ) {
         self.key = key
         self.prefix = prefix
@@ -98,6 +102,7 @@ public struct RepositoryEntry: Equatable {
         self.route = route
         self.workspace = workspace
         self.manualReview = manualReview
+        self.internetAccess = internetAccess
         self.ticketPatternsBuiltIn = ticketPatternsBuiltIn
     }
 }
@@ -210,7 +215,7 @@ public enum RepositoriesConfig {
 
     /// Keys of an entry in the order new ones are written.
     static let entryOrder = [
-        "key", "prefix", "default", "base_branch", "workflow", "manual_review", "route", "workspace",
+        "key", "prefix", "default", "base_branch", "workflow", "manual_review", "internet_access", "route", "workspace",
         "acceptance_gate",
     ]
     static let groups = ["route", "workspace", "acceptance_gate"]
@@ -222,6 +227,7 @@ public enum RepositoriesConfig {
         .string(["base_branch"], \.baseBranch),
         .string(["workflow"], \.workflow),
         .string(["manual_review"], \.manualReview),
+        .string(["internet_access"], \.internetAccess),
         .string(["route", "team"], \.route.team),
         .list(["route", "projects"], \.route.projects),
         .list(["route", "labels"], \.route.labels),

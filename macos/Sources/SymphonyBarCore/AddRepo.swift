@@ -168,6 +168,8 @@ public struct AddRepoDraft: Equatable {
     public var isDefault: Bool
     /// The repo's manual review setting, which only the Review sheet shows.
     public var manualReview: ManualReviewChoice
+    /// What the sandboxes of the repo's runs reach, which only the Source sheet shows.
+    public var internetAccess: InternetAccessChoice
     /// Whether Code Review's built-in ticket patterns apply to the repo, which only the Review sheet shows.
     public var ticketPatternsBuiltIn: BuiltInTicketPatternsChoice
     /// The repo's identifier prefix as typed, which only the Linear routing sheet shows; empty gives it its default.
@@ -186,7 +188,8 @@ public struct AddRepoDraft: Equatable {
         isDefault: Bool = false,
         manualReview: ManualReviewChoice = .off,
         ticketPatternsBuiltIn: BuiltInTicketPatternsChoice = .inherit,
-        prefix: String = ""
+        prefix: String = "",
+        internetAccess: InternetAccessChoice = .strict
     ) {
         self.prefix = prefix
         self.mode = mode
@@ -201,6 +204,7 @@ public struct AddRepoDraft: Equatable {
         self.isDefault = isDefault
         self.manualReview = manualReview
         self.ticketPatternsBuiltIn = ticketPatternsBuiltIn
+        self.internetAccess = internetAccess
     }
 
     /// `owner/repo` of the source the draft names, nil while it names none.

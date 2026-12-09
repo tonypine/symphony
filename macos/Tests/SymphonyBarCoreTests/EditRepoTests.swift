@@ -205,6 +205,35 @@ final class EditRepoTests: XCTestCase {
                        "maybe")
     }
 
+    func testInternetAccessIsStrictByDefaultAndChangesOnlyWhenItsCheckboxMoved() throws {
+        let strict = try XCTUnwrap(RepositoriesConfig.entries(in: config).first { $0.key == "web" })
+        XCTAssertEqual(EditRepo.draft(for: strict).internetAccess, .strict)
+        XCTAssertNil(try EditRepo.entry(for: EditRepo.draft(for: strict), editing: strict, existing: entries).get().internetAccess)
+
+        // Open writes the key; the setting is read at each dispatch, so Symphony needs no restart.
+        var draft = EditRepo.draft(for: strict)
+        draft.internetAccess = .open
+        let open = try EditRepo.entry(for: draft, editing: strict, existing: entries).get()
+        XCTAssertEqual(open.internetAccess, "open")
+        XCTAssertFalse(EditRepo.needsRestart(from: strict, to: open))
+        let written = try EditRepo.updating(strict, to: open, in: config)
+        XCTAssertEqual(try RepositoriesConfig.entries(in: written).first { $0.key == "web" }?.internetAccess, "open")
+        XCTAssertEqual(EditRepo.draft(for: open).internetAccess, .open)
+
+        // Strict is the default, so unticking the box removes the key.
+        var back = EditRepo.draft(for: open)
+        back.internetAccess = .strict
+        XCTAssertNil(try EditRepo.entry(for: back, editing: open, existing: entries).get().internetAccess)
+
+        // A value Symphony rejects reads as Strict and stays until the box moves.
+        let rejected = RepositoryEntry(key: "web", internetAccess: "wide")
+        XCTAssertEqual(EditRepo.draft(for: rejected).internetAccess, .strict)
+        XCTAssertEqual(InternetAccessChoice.open.override, "open")
+        XCTAssertEqual(InternetAccess.checkboxTitle, "Let runs reach any host on the internet")
+        XCTAssertTrue(InternetAccessChoice.open.explanation.contains("any public host"))
+        XCTAssertTrue(InternetAccessChoice.strict.explanation.contains("only"))
+    }
+
     func testTheBuiltInTicketPatternsPickerWritesTheReposOverride() throws {
         let yaml = config.replacingOccurrences(
             of: "  - key: web\n",

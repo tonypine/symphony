@@ -384,6 +384,20 @@ final class RepositoriesConfigTests: XCTestCase {
         )
     }
 
+    func testReadsSetsAndClearsInternetAccess() throws {
+        let yaml = "repositories:\n  - key: a\n    base_branch: main\n"
+        XCTAssertEqual(try RepositoriesConfig.entries(in: yaml).map(\.internetAccess), [nil])
+
+        var open = RepositoryEntry(key: "a", baseBranch: "main")
+        open.internetAccess = "open"
+        let written = try RepositoriesConfig.updating("a", to: open, in: yaml)
+        XCTAssertEqual(written, "repositories:\n  - key: a\n    base_branch: main\n    internet_access: open\n")
+        XCTAssertEqual(try RepositoriesConfig.entries(in: written).map(\.internetAccess), ["open"])
+
+        // Strict is the default, so removing the key puts the repo back on it.
+        XCTAssertEqual(try RepositoriesConfig.updating("a", to: RepositoryEntry(key: "a", baseBranch: "main"), in: written), yaml)
+    }
+
     func testManualReviewSitsAfterTheWorkflow() throws {
         let yaml = "repositories:\n  - key: a\n    base_branch: main\n"
         var entry = RepositoryEntry(key: "a", baseBranch: "main", workflow: "WORKFLOW.md")
