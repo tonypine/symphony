@@ -132,9 +132,10 @@ public struct InfrastructurePageView: View {
             SettingsGroup {
                 SettingsRow(InfrastructurePage.pullCredentialLabel) {
                     HStack(spacing: DesignTokens.Space.s3) {
+                        // A refused credential holds the runs that pull: it reads as a problem.
                         Text(InfrastructurePage.pullCredentialState(state))
                             .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .foregroundStyle(state == .refused ? DesignTokens.Status.problem.tint : DesignTokens.TextColor.secondary.color)
                         Button(state == .notSet ? InfrastructurePage.setTitle : InfrastructurePage.replaceTitle, action: actions.setPullCredential)
                             .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                             .fixedSize()
