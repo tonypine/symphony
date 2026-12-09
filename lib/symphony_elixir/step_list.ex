@@ -13,7 +13,7 @@ defmodule SymphonyElixir.StepList do
   `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the end-to-end
   suites of a repository whose manifest's products declare one (`e2e_tests`, `e2e_products/1`), the
   plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
-  to `code` on failure. A Rework run reads the open findings first (`findings`) and enters at
+  to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
   Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after the wider
   tests (`failed_check`), and hands off with no plan check, as before.
@@ -172,7 +172,7 @@ defmodule SymphonyElixir.StepList do
   defp coding_steps(manifest, agent_step) do
     [code_step(agent_step) | check_steps(agent_step)] ++
       e2e_tests(manifest, agent_step) ++
-      [plan_checks(agent_step), handoff("Hand off: push and open the pull request")]
+      [plan_checks(agent_step), handoff("Hand off: push and open the pull request", agent_step)]
   end
 
   defp ci_fix_steps(manifest) do
@@ -180,12 +180,12 @@ defmodule SymphonyElixir.StepList do
       [
         %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
         | e2e_tests(manifest, "fix")
-      ] ++ [handoff("Hand off: push the fix")]
+      ] ++ [handoff("Hand off: push the fix", "fix")]
   end
 
   defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
 
-  defp handoff(title), do: %Step{id: "handoff", title: title, mode: "delegated"}
+  defp handoff(title, agent_step), do: %Step{id: "handoff", title: title, mode: "delegated", on_fail: agent_step}
 
   defp prepare, do: %Step{id: "prepare", title: "Prepare the workspace", mode: "machine", timeout_ms: 1_800_000}
 

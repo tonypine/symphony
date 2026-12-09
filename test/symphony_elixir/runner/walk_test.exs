@@ -363,6 +363,48 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {:failed, "clone", _output} = run_walk(context, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
   end
 
+  test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do
+    marker = Path.join(context.root, "refuse-push")
+    File.write!(marker, "")
+    hook = Path.join([context.origin, "hooks", "pre-receive"])
+    File.write!(hook, "#!/bin/sh\nif [ -e #{marker} ]; then echo 'changes protected paths (.github/workflows/ci.yml)'; exit 1; fi\n")
+    File.chmod!(hook, 0o755)
+    test = self()
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        send(test, {:code_prompt, prompt})
+        if prompt =~ "was refused", do: File.rm!(marker)
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(context, script) == {:done, :handed_off}
+    assert_received {:code_prompt, first}
+    refute first =~ "was refused"
+    assert_received {:code_prompt, refused}
+    assert refused =~ "Symphony's push of the branch to GitHub was refused"
+    assert refused =~ ".github/workflows/ci.yml"
+
+    File.write!(marker, "")
+    # Each code turn commits, so every handoff has something new to push.
+    always = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "turn-#{System.unique_integer([:positive])}.txt"), "")
+        {_output, 0} = System.cmd("git", ["add", "-A"], cd: session.workspace)
+        {_output, 0} = System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "turn"], cd: session.workspace)
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    assert {:failed, "handoff", "The branch could not be pushed: " <> output} = run_walk(context, always)
+    assert output =~ "changes protected paths"
+  end
+
   test "a turn a usage limit ended fails the walk, and run.finished carries the limit for Symphony to hold", context do
     info = %{provider: "anthropic", scope: :all, source: :rate_limit_event, window: "seven_day", resets_at: ~U[2026-10-19 16:00:00Z], utilization: nil}
     limited = fn "code", _prompt, _session, _turn_options -> {:error, {:usage_limited, info}} end

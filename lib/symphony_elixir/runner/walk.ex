@@ -63,6 +63,7 @@ defmodule SymphonyElixir.Runner.Walk do
   @session_event_kind "session"
   @prepare_step "prepare"
   @handoff_step "handoff"
+  @push_refusals_max 2
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
   @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
   @error_max 2_000
@@ -424,11 +425,33 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk_agent(steps, %{id: @handoff_step} = step, carry, notes, context) do
     case push_branch(context) do
       :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
+      {:refused, output} -> push_refused(steps, step, output, context)
       {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
   end
 
   defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
+
+  # A push GitHub or Symphony's guards refused (a protected file, a line that looks like a secret)
+  # is the agent's to fix: the walk goes back to the step the handoff fails to, with the refusal as
+  # the handoff's output, up to twice; the next refusal fails the run.
+  defp push_refused(steps, step, output, context) do
+    refusals = Map.get(context, :push_refusals, 0)
+
+    case PhaseSteps.next(steps, step, :failed) do
+      {:ok, back} when refusals < @push_refusals_max ->
+        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.put(context, :push_refusals, refusals + 1))
+
+      _end ->
+        {:failed, step.id, "The branch could not be pushed: #{output}"}
+    end
+  end
+
+  defp refused_words(output),
+    do:
+      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted: " <>
+        "a protected file is changed back with a new commit (never rewrite the branch's history), and what only a person may change " <>
+        "is left for them, said in the step's summary. The refusal:\n#{output}"
 
   # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
   defp pushed_words(context),
@@ -566,9 +589,11 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # The check steps' passes at the head reach Symphony before the push it proves from them.
   defp push_branch(context) do
-    with :ok <- delivered(RunApiClient.await_delivered(context.run_api)),
-         {:ok, _output} <- Git.run(["push", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
-      :ok
+    with :ok <- delivered(RunApiClient.await_delivered(context.run_api)) do
+      case Git.run(["push", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
+        {:ok, _output} -> :ok
+        {:error, output} -> {:refused, output}
+      end
     end
   end
 
