@@ -90,8 +90,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
-      assert spec.repo == %{git_url: "https://symphony.test/api/v1/runs/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
-      assert spec.api_url == "https://symphony.test/api/v1/runs/run-1"
+      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
+      assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
@@ -167,7 +167,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       spec = RunStore.get_run_spec("run-1")
       assert %{image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, host_id: ^host_id, kind: "rework"} = spec
-      assert %{branch: "sy-1", git_url: "https://mac.tailnet:4000/api/v1/runs/run-1/git"} = spec.repo
+      assert %{branch: "sy-1", git_url: "https://mac.tailnet:4000/run-api/run-1/git"} = spec.repo
     end
 
     test "an address of Symphony that is not HTTPS holds the run with why before it touches a clone, and nothing is kept or sent; HTTPS goes" do
@@ -200,7 +200,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.hold(@ticket, symphony_url: "https://mac.example/agent") == nil
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/api/v1/runs/run-1/git"
+      assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/run-api/run-1/git"
     end
 
     test "a run that names the Claude token is held while Claude is not connected or expired, before it touches a clone, and goes once connected" do

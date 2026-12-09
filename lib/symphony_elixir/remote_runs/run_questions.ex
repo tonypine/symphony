@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   @moduledoc """
-  A remote run's questions to the Director (`POST /api/v1/runs/:run_id/questions`,
+  A remote run's questions to the Director (`POST /run-api/:run_id/questions`,
   `SymphonyElixirWeb.RunApiController`), and the way their answers go back to it.
 
   A run keeps its session open while it waits: the runner posts the question and blocks on the

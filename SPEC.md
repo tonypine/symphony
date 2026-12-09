@@ -5182,7 +5182,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 
 #### 10.0.1 The Run API
 
-A runner reaches Symphony only through the Run API, `/api/v1/runs/<run_id>/*`, at the address its
+A runner reaches Symphony only through the Run API, `/run-api/<run_id>/*`, at the address its
 spec names (`api_url`), with the run's bearer token (`Authorization: Bearer`). The token is minted
 when the run is dispatched, given to the sandbox's environment only, stored by Symphony as its
 SHA-256 digest alone, and revoked when the run ends; a token that does not open the run is `401`.

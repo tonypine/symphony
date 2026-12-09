@@ -51,7 +51,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       {RunApiClient,
        name: names.client,
        buffer: names.buffer,
-       api_url: "https://symphony.test/api/v1/runs/run-1",
+       api_url: "https://symphony.test/run-api/run-1",
        run_token: fn -> "token" end,
        on_stop: fn _reason -> :ok end,
        req_options: [plug: &run_api(&1, test, questions)]},
@@ -441,7 +441,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     start_supervised!({ReportBuffer, directory: Path.join(context.root, "refused-buffer"), name: buffer, on_append: fn -> RunApiClient.flush(client) end}, id: buffer)
 
-    api = [api_url: "https://symphony.test/api/v1/runs/run-1", run_token: fn -> "token" end, req_options: [plug: refusing]]
+    api = [api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end, req_options: [plug: refusing]]
     start_supervised!({RunApiClient, [name: client, buffer: buffer, on_stop: fn _reason -> :ok end] ++ api}, id: client)
 
     steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "handoff"]))
@@ -800,17 +800,17 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     reply =
       case {conn.method, conn.request_path} do
-        {"POST", "/api/v1/runs/run-1/reports"} ->
+        {"POST", "/run-api/run-1/reports"} ->
           %{"applied_through" => body["reports"] |> List.last() |> Map.fetch!("seq")}
 
-        {"POST", "/api/v1/runs/run-1/questions"} ->
+        {"POST", "/run-api/run-1/questions"} ->
           send(test, {:question, body})
           %{"question_id" => "q-#{Agent.get_and_update(questions, &{&1 + 1, &1 + 1})}", "answer" => nil}
 
-        {"GET", "/api/v1/runs/run-1/unproved_checks"} ->
+        {"GET", "/run-api/run-1/unproved_checks"} ->
           %{"unproved_checks" => [], "refused_checks_answer" => "retry"}
 
-        {"POST", "/api/v1/runs/run-1/tools/ticket_record"} ->
+        {"POST", "/run-api/run-1/tools/ticket_record"} ->
           event = %{
             "id" => "agent-#{System.unique_integer([:positive])}",
             "seq" => nil,

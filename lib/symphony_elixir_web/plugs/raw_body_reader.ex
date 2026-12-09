@@ -3,7 +3,7 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
   `Plug.Parsers` body reader that keeps a copy of the raw body for the GitHub and Linear webhook
   routes, whose `X-Hub-Signature-256` and `Linear-Signature` are HMACs of the exact bytes sent.
 
-  It also lets the Run API's reports (`POST /api/v1/runs/:run_id/reports`) be as large as a report
+  It also lets the Run API's reports (`POST /run-api/:run_id/reports`) be as large as a report
   carrying the largest artifact Symphony keeps (`ledger.artifact_max_bytes`) as base64, with room
   for its envelope; every other route keeps `Plug.Parsers`' limit.
   """
@@ -30,7 +30,7 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
   @spec reports_max_bytes() :: pos_integer()
   def reports_max_bytes, do: div(Config.artifact_max_bytes() * 4, 3) + 4 + @envelope_bytes
 
-  defp read_options(%Conn{method: "POST", path_info: ["api", "v1", "runs", _run_id, "reports"]}, opts), do: Keyword.put(opts, :length, reports_max_bytes())
+  defp read_options(%Conn{method: "POST", path_info: ["run-api", _run_id, "reports"]}, opts), do: Keyword.put(opts, :length, reports_max_bytes())
   defp read_options(_conn, opts), do: opts
 
   defp cache(%Conn{request_path: path} = conn, body) when path in @webhook_paths do

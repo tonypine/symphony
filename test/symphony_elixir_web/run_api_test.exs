@@ -38,7 +38,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   defp post_reports(body, token, run_id \\ "run-1") do
     conn = put_req_header(build_conn(), "content-type", "application/json")
     conn = if token, do: put_req_header(conn, "authorization", "Bearer " <> token), else: conn
-    post(conn, "/api/v1/runs/#{run_id}/reports", Jason.encode!(body))
+    post(conn, "/run-api/#{run_id}/reports", Jason.encode!(body))
   end
 
   defp batch(seqs, protocol \\ 1), do: %{"protocol" => protocol, "reports" => Enum.map(seqs, &report/1)}
@@ -48,6 +48,13 @@ defmodule SymphonyElixirWeb.RunApiTest do
     assert post_reports(batch([1, 2, 3]), token) |> json_response(200) == %{"applied_through" => 3}
     assert post_reports(batch([2, 3, 4]), token) |> json_response(200) == %{"applied_through" => 4}
     assert applied() == 4
+  end
+
+  test "the Run API lives under a prefix of its own, which Tailscale Serve publishes alone: the old path is not it", %{token: token} do
+    conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
+    assert post(conn, "/api/v1/runs/run-1/reports", Jason.encode!(batch([1]))).status == 404
+    assert applied() == 0
+    assert post_reports(batch([1]), token) |> json_response(200) == %{"applied_through" => 1}
   end
 
   test "reports 1 and 3 answer applied through 1 and do not apply 3", %{token: token} do
@@ -143,7 +150,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
     assert RawBodyReader.reports_max_bytes() == div(26_214_400 * 4, 3) + 4 + 2_000_000
 
     conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
-    assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/api/v1/runs/run-1/questions", Jason.encode!(body)) end
+    assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/questions", Jason.encode!(body)) end
   end
 
   test "the plug takes no options" do
@@ -187,7 +194,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
       build_conn()
       |> put_req_header("content-type", "application/json")
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/api/v1/runs/run-1" <> path, Jason.encode!(body))
+      |> post("/run-api/run-1" <> path, Jason.encode!(body))
     end
 
     defp question_body(extra \\ %{}) do
@@ -423,7 +430,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
         build_conn()
         |> put_req_header("content-type", "application/json")
         |> put_req_header("authorization", "Bearer " <> unrecorded)
-        |> post("/api/v1/runs/run-9/questions", Jason.encode!(question_body()))
+        |> post("/run-api/run-9/questions", Jason.encode!(question_body()))
 
       assert json_response(conn, 404)
 
@@ -439,7 +446,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
         build_conn()
         |> put_req_header("content-type", "application/json")
         |> put_req_header("authorization", "Bearer " <> unrecorded)
-        |> post("/api/v1/runs/run-9/questions", Jason.encode!(question_body()))
+        |> post("/run-api/run-9/questions", Jason.encode!(question_body()))
 
       assert %{"error" => %{"code" => "unavailable"}} = json_response(conn, 503)
     end
@@ -458,7 +465,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
         build_conn()
         |> put_req_header("content-type", "application/json")
         |> put_req_header("authorization", "Bearer " <> unrecorded)
-        |> post("/api/v1/runs/run-9/tools/ticket_repo", "{}")
+        |> post("/run-api/run-9/tools/ticket_repo", "{}")
 
       assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
     end
@@ -468,7 +475,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
       checks = [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}]
       {:ok, _plan} = TicketPlan.write(repo_key, @issue_id, Map.put(plan, :checks, checks))
 
-      read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/api/v1/runs/#{run_id}/unproved_checks") end
+      read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/run-api/#{run_id}/unproved_checks") end
 
       assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry"} =
                read.("run-1", token) |> json_response(200)

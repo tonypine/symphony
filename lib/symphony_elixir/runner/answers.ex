@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.Answers do
   @moduledoc """
   Where the answer to a remote run's question meets the step waiting on it.
 
-  The walker posts a question to the Run API (`POST /api/v1/runs/:run_id/questions`) and, with the
+  The walker posts a question to the Run API (`POST /run-api/:run_id/questions`) and, with the
   `question_id` Symphony gives it, calls `await/2`, which blocks until the answer comes. The host
   agent sends the answer down the control socket (`SymphonyElixir.Runner.ControlSocket`, an
   `answer` line), which calls `deliver/3`. An answer that arrives before anyone waits is kept, so

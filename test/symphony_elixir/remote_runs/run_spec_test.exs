@@ -37,7 +37,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
       credentials: ["claude_token"],
       caches: [%{path: "mix.lock", sha256: String.duplicate("c", 64)}],
       host_id: "host-1",
-      api_url: "https://symphony.test/api/v1/runs/run-1",
+      api_url: "https://symphony.test/run-api/run-1",
       phase: "In Progress",
       agent: %{harness: "claude", model: "claude-test-model", effort: "high", provider: "anthropic"}
     ] ++ extra
@@ -60,7 +60,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["session"] == %{"resume_id" => nil}
     assert decoded["host_id"] == "host-1"
     assert decoded["manifest"]["version"] == 6
-    assert decoded["api_url"] == "https://symphony.test/api/v1/runs/run-1"
+    assert decoded["api_url"] == "https://symphony.test/run-api/run-1"
     assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"}
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]
     assert is_list(events) and answer in ["retry", "ask"]

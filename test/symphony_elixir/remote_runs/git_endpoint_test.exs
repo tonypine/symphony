@@ -76,7 +76,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       File.rm_rf(root)
     end)
 
-    %{root: root, origin: origin, clone: clone, token: token, url: "http://127.0.0.1:#{port}/api/v1/runs/run-1/git"}
+    %{root: root, origin: origin, clone: clone, token: token, url: "http://127.0.0.1:#{port}/run-api/run-1/git"}
   end
 
   describe "a run's git client" do
@@ -340,19 +340,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
 
     test "a path git does not serve, a dumb-protocol read and an unknown service are not found", %{conn: conn} do
-      assert get(conn, "/api/v1/runs/run-1/git/HEAD") |> response(404)
-      assert get(conn, "/api/v1/runs/run-1/git/info/refs") |> response(404)
-      assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-annex") |> response(404)
-      assert conn |> put_req_header("content-type", "application/x-git-upload-pack-request") |> post("/api/v1/runs/run-1/git/objects", "") |> response(404)
+      assert get(conn, "/run-api/run-1/git/HEAD") |> response(404)
+      assert get(conn, "/run-api/run-1/git/info/refs") |> response(404)
+      assert get(conn, "/run-api/run-1/git/info/refs?service=git-annex") |> response(404)
+      assert conn |> put_req_header("content-type", "application/x-git-upload-pack-request") |> post("/run-api/run-1/git/objects", "") |> response(404)
     end
 
     test "a run with no spec, or whose repository Symphony does not clone, is not found" do
       {other, _digest} = RunToken.mint("run-2")
       conn = put_req_header(build_conn(), "authorization", "Bearer " <> other)
-      assert get(conn, "/api/v1/runs/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "No such run"
+      assert get(conn, "/run-api/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "No such run"
 
       :ok = put_spec("run-2", "elsewhere")
-      assert get(conn, "/api/v1/runs/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+      assert get(conn, "/run-api/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
     test "a repository named by its own checkout is served from it; one whose checkout has no origin is not", %{root: root, origin: origin, url: url} do
@@ -365,36 +365,36 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       :ok = put_spec("run-4", "loose")
       {loose, _digest} = RunToken.mint("run-4")
       conn = put_req_header(build_conn(), "authorization", "Bearer " <> loose)
-      assert get(conn, "/api/v1/runs/run-4/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+      assert get(conn, "/run-api/run-4/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
     test "Symphony's own clone, removed, is made again; a person's checkout that is gone is not found", %{root: root, conn: conn, clone: clone} do
       File.rm_rf!(clone)
-      assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-upload-pack") |> response(200)
+      assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(200)
       assert File.dir?(Path.join(clone, ".git"))
 
       :ok = put_spec("run-3", "own")
       {own, _digest} = RunToken.mint("run-3")
       File.rm_rf!(Path.join(root, "own"))
       conn = put_req_header(build_conn(), "authorization", "Bearer " <> own)
-      assert get(conn, "/api/v1/runs/run-3/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+      assert get(conn, "/run-api/run-3/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
     end
 
     test "a body of another content type is refused", %{conn: conn} do
       conn = put_req_header(conn, "content-type", "application/octet-stream")
-      assert post(conn, "/api/v1/runs/run-1/git/git-receive-pack", "0000") |> response(415)
+      assert post(conn, "/run-api/run-1/git/git-receive-pack", "0000") |> response(415)
     end
 
     test "an upload request over its limit is refused", %{conn: conn} do
       conn = put_req_header(conn, "content-type", "application/x-git-upload-pack-request")
-      assert post(conn, "/api/v1/runs/run-1/git/git-upload-pack", :binary.copy("0", 32 * 1024 * 1024 + 1)) |> response(413)
+      assert post(conn, "/run-api/run-1/git/git-upload-pack", :binary.copy("0", 32 * 1024 * 1024 + 1)) |> response(413)
     end
 
     test "a receive-pack body that is not commands is refused", %{conn: conn} do
       conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
 
       for body <- ["", "zzzz", "0005", "00aa" <> "short", pkt("push-cert\0report-status\n") <> "0000"] do
-        assert post(conn, "/api/v1/runs/run-1/git/git-receive-pack", body) |> response(400) =~ "receive-pack"
+        assert post(conn, "/run-api/run-1/git/git-receive-pack", body) |> response(400) =~ "receive-pack"
       end
     end
 
@@ -405,17 +405,17 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       [first | rest] = Enum.map(refs, &"#{@zero} #{new} #{&1}")
       body = pkt("shallow #{new}\n") <> pkt(first <> "\0report-status\n") <> Enum.map_join(rest, &pkt(&1 <> "\n")) <> "0000"
 
-      report = post(conn, "/api/v1/runs/run-1/git/git-receive-pack", body) |> response(200)
+      report = post(conn, "/run-api/run-1/git/git-receive-pack", body) |> response(200)
       assert report =~ "unpack ok"
       for ref <- refs, do: assert(report =~ "ng #{ref} ")
 
-      sideband = post(conn, "/api/v1/runs/run-1/git/git-receive-pack", pkt(first <> "\0report-status side-band-64k\n") <> Enum.map_join(rest, &pkt(&1 <> "\n")) <> "0000")
+      sideband = post(conn, "/run-api/run-1/git/git-receive-pack", pkt(first <> "\0report-status side-band-64k\n") <> Enum.map_join(rest, &pkt(&1 <> "\n")) <> "0000")
       assert sideband |> response(200) =~ "\x02error: "
     end
 
     test "a push naming no ref goes to git, which updates nothing", %{conn: conn} do
       conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
-      assert post(conn, "/api/v1/runs/run-1/git/git-receive-pack", "0000") |> response(200)
+      assert post(conn, "/run-api/run-1/git/git-receive-pack", "0000") |> response(200)
       refute_received {:github_push, _args, _cd}
     end
 
@@ -425,7 +425,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       File.chmod!(fake, 0o755)
       Application.put_env(:symphony_elixir, :remote_runs_git_executable, fake)
 
-      log = capture_log(fn -> assert get(conn, "/api/v1/runs/run-1/git/info/refs?service=git-upload-pack") |> response(502) end)
+      log = capture_log(fn -> assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(502) end)
       assert log =~ "exit_status=3"
     end
   end

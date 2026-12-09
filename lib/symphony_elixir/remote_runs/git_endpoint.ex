@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   @moduledoc """
-  Symphony's smart-HTTP git server for remote runs (`/api/v1/runs/:run_id/git/*`,
+  Symphony's smart-HTTP git server for remote runs (`/run-api/:run_id/git/*`,
   `SymphonyElixirWeb.RunGitController`): a runner in a sandbox holds no GitHub credential, so it
   clones from and pushes to Symphony, which serves its own clone of the run's repository
   (`SymphonyElixir.RemoteRuns.RepoClone`: the managed clone of `workspace.source`, or the checkout

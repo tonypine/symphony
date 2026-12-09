@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RemoteRuns.Report do
   @moduledoc """
-  Applies what a runner in a remote sandbox reports (`POST /api/v1/runs/:run_id/reports`,
+  Applies what a runner in a remote sandbox reports (`POST /run-api/:run_id/reports`,
   `SymphonyElixirWeb.RunApiController`): the same events and artifacts the step walker records on
   the Mac through `SymphonyElixir.PhaseSteps.LocalSink`.
 

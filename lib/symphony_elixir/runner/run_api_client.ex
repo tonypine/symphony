@@ -60,7 +60,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
           | {:refused, pos_integer()}
 
   @typedoc """
-  Options of `start_link/1`: the run's `api_url` (`…/api/v1/runs/<run_id>`), `run_token` (a function
+  Options of `start_link/1`: the run's `api_url` (`…/run-api/<run_id>`), `run_token` (a function
   returning it), `on_stop` (called with a `t:stop_reason/0`), the `buffer` to read, the process `name`,
   `backoff_ms` (`{first, most}`) and `req_options` passed to `Req`.
   """

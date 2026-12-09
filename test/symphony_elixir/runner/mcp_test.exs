@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Runner.McpTest do
 
     start_supervised!(
       {RunApiClient,
-       name: context.client, buffer: context.buffer, api_url: "https://symphony.test/api/v1/runs/run-1", run_token: fn -> "token" end, on_stop: fn _reason -> :ok end, req_options: [plug: plug]},
+       name: context.client, buffer: context.buffer, api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end, on_stop: fn _reason -> :ok end, req_options: [plug: plug]},
       id: context.client
     )
 
@@ -61,7 +61,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       refute "github_push_branch" in names
 
       response = request!(socket, 2, "tools/call", %{"name" => "linear_add_comment", "arguments" => %{"body" => "hi"}})
-      assert_receive {:request, "POST", "/api/v1/runs/run-1/tools/linear_add_comment", %{"body" => "hi"}}
+      assert_receive {:request, "POST", "/run-api/run-1/tools/linear_add_comment", %{"body" => "hi"}}
       assert response["result"]["isError"] == false
 
       response = request!(socket, 3, "tools/call", %{"name" => "github_push_branch", "arguments" => %{}})
@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert response["result"]["isError"] == false
 
       response = request!(socket, 3, "tools/call", %{"name" => "linear_add_comment", "arguments" => %{"body" => "hi"}})
-      assert_receive {:request, "POST", "/api/v1/runs/run-1/tools/linear_add_comment", %{"body" => "hi"}}
+      assert_receive {:request, "POST", "/run-api/run-1/tools/linear_add_comment", %{"body" => "hi"}}
       assert response["result"]["isError"] == false
     after
       :socket.close(socket)
@@ -209,7 +209,7 @@ defmodule SymphonyElixir.Runner.McpTest do
   end
 
   test "the question tool is asked as the run's question at the agent's step, and answers its id", context do
-    forwarding = start_client(context, fn "POST", "/api/v1/runs/run-1/questions", _body -> {200, %{"question_id" => "q-1", "answer" => nil}} end)
+    forwarding = start_client(context, fn "POST", "/run-api/run-1/questions", _body -> {200, %{"question_id" => "q-1", "answer" => nil}} end)
 
     arguments = %{
       "title" => "Pick a name",

@@ -82,8 +82,9 @@ defmodule SymphonyElixirWeb.Router do
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
   # its own run. `log: false` throughout: reports carry output. Its git endpoint
-  # (`SymphonyElixirWeb.RunGitController`) reads git's request body raw.
-  scope "/api/v1/runs/:run_id", SymphonyElixirWeb do
+  # (`SymphonyElixirWeb.RunGitController`) reads git's request body raw. Its prefix holds these
+  # routes alone: Tailscale Serve publishes it to the tailnet, and no other route goes with it.
+  scope "/run-api/:run_id", SymphonyElixirWeb do
     pipe_through(:run_api)
 
     post("/reports", RunApiController, :reports, log: false)

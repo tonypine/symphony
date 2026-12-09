@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   @moduledoc """
-  Runs a tool a remote run's runner forwards (`POST /api/v1/runs/:run_id/tools/:name`,
+  Runs a tool a remote run's runner forwards (`POST /run-api/:run_id/tools/:name`,
   `SymphonyElixirWeb.RunApiController`): one of `SymphonyElixir.McpServer.forwarded_tool_names/0`,
   the tools that need Symphony's state or credentials (Linear, GitHub reads and comments, the
   ticket's ledger and repository, infrastructure, the Conductor's look at the code). The coding

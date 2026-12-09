@@ -3,12 +3,12 @@ defmodule SymphonyElixirWeb.RunApiController do
   The Run API: what a runner in a remote sandbox calls, authenticated by its run token
   (`SymphonyElixirWeb.Plugs.RunCredential`) and reached over the tailnet like the agent channel.
 
-      POST /api/v1/runs/:run_id/reports  {protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}
+      POST /run-api/:run_id/reports  {protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}
                                          -> {"applied_through"}
-      POST /api/v1/runs/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
+      POST /run-api/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
                                          -> {"question_id", "answer"}
-      POST /api/v1/runs/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
-      GET  /api/v1/runs/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer"}
+      POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
+      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer"}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this

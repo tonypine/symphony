@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.ReportBuffer do
   @moduledoc """
   The runner's durable record of what its run reported, kept on the sandbox's disk until Symphony
-  has applied it (`POST /api/v1/runs/:run_id/reports`, `SymphonyElixir.RemoteRuns.Report`).
+  has applied it (`POST /run-api/:run_id/reports`, `SymphonyElixir.RemoteRuns.Report`).
 
   Every `append/4` numbers a report with the next `seq` (from 1) and writes it, synced to disk,
   to two files in the buffer's directory (`<home>/.symphony-runner` by default), the journal first:

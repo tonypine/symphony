@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.McpServer.local_tool_names/0`) answer in the sandbox, with the manifest the spec
   carried; the ones that need Symphony's state or credentials
   (`SymphonyElixir.McpServer.forwarded_tool_names/0`) go to the Run API
-  (`POST /api/v1/runs/:run_id/tools/:name`, `SymphonyElixir.Runner.RunApiClient.call_tool/3`), which
+  (`POST /run-api/:run_id/tools/:name`, `SymphonyElixir.Runner.RunApiClient.call_tool/3`), which
   answers the MCP result the runner hands back. `session_options/3` puts this in a harness session's
   options; `forward_tool/3` is the forwarding.
 

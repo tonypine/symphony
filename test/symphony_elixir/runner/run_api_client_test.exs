@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
   alias SymphonyElixir.Runner.{EgressProxy, ReportBuffer, RunApiClient}
 
   @fake_run_token "run-token-test-not-a-real-token"
-  @api_url "https://symphony.test/api/v1/runs/run-1"
+  @api_url "https://symphony.test/run-api/run-1"
   # A test tunnel quiet this long is closed, so none outlives its test.
   @tunnel_idle_ms 5_000
 
@@ -300,17 +300,17 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
       append(context, 2)
 
       start_client(Map.put(context, :plug, nil),
-        api_url: "https://localhost:#{context.symphony_port}/api/v1/runs/run-1",
+        api_url: "https://localhost:#{context.symphony_port}/run-api/run-1",
         req_options: context.req_options
       )
 
       assert_receive {:proxy, connect_line}, 5_000
       assert connect_line == "CONNECT localhost:#{context.symphony_port} HTTP/1.1"
-      assert_receive {:symphony, "POST", "/api/v1/runs/run-1/reports", ["Bearer " <> @fake_run_token], %{"reports" => [%{"seq" => 1}, %{"seq" => 2}]}}, 5_000
+      assert_receive {:symphony, "POST", "/run-api/run-1/reports", ["Bearer " <> @fake_run_token], %{"reports" => [%{"seq" => 1}, %{"seq" => 2}]}}, 5_000
       eventually(fn -> ReportBuffer.unacked(context.buffer) == [] end)
 
       assert {:ok, %{"unproved" => []}} = RunApiClient.unproved_checks(context.client)
-      assert_receive {:symphony, "GET", "/api/v1/runs/run-1/unproved_checks", ["Bearer " <> @fake_run_token], %{}}
+      assert_receive {:symphony, "GET", "/run-api/run-1/unproved_checks", ["Bearer " <> @fake_run_token], %{}}
     end
   end
 

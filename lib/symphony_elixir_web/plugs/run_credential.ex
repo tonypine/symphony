@@ -1,6 +1,6 @@
 defmodule SymphonyElixirWeb.Plugs.RunCredential do
   @moduledoc """
-  Admits a runner's request on the Run API (`/api/v1/runs/:run_id/*`): its `Authorization: Bearer
+  Admits a runner's request on the Run API (`/run-api/:run_id/*`): its `Authorization: Bearer
   <run token>` must be the live token of the run the path names
   (`SymphonyElixir.RemoteRuns.RunToken.verify/2`), so a token opens its own run only and a revoked
   one opens nothing. Anything else is `401`, the same answer for a missing, malformed, wrong or

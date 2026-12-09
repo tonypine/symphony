@@ -407,14 +407,17 @@ for linux", "Host full", "Claude not connected").
 Before a ticket can run:
 
 1. **Publish the agent channel to your tailnet.** Hosts reach Symphony on `/agent/*` (and a run's
-   runner on `/api/v1/runs/*` at the same address), and a Windows PC opens its onboarding page at
+   runner on `/run-api/*` at the same address), and a Windows PC opens its onboarding page at
    `/join`. Publish them to your tailnet only, with Tailscale Serve, so the address is `https`:
 
    ```bash
    tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
-   tailscale serve --bg --set-path /api/v1/runs http://127.0.0.1:4000/api/v1/runs
+   tailscale serve --bg --set-path /run-api http://127.0.0.1:4000/run-api
    tailscale serve --bg --set-path /join http://127.0.0.1:4000/join
    ```
+
+   A Mac set up before runners moved to `/run-api` also publishes `/api/v1/runs`, which holds
+   Symphony's own unauthenticated reads: take it off with `tailscale serve --set-path /api/v1/runs off`.
 
 2. **Build the agent and the runner** (from a checkout; a release carries both). `make host-agent`
    cross-compiles the host agent and the Windows installer (Go, from `mise install`). Symphony

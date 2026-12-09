@@ -32,7 +32,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
       conn |> Plug.Conn.put_status(status) |> Req.Test.json(reply)
     end
 
-    api = [api_url: "https://symphony.test/api/v1/runs/run-1", run_token: fn -> "token" end, req_options: [plug: plug]]
+    api = [api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end, req_options: [plug: plug]]
     start_supervised!({RunApiClient, [name: name, buffer: buffer, on_stop: fn _reason -> :ok end] ++ api}, id: name)
     name
   end

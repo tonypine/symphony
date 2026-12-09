@@ -27,7 +27,7 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   defp write_spec(path, fields \\ %{}) do
-    spec = Map.merge(%{"protocol" => 1, "run_id" => "run-1", "api_url" => "https://symphony.test/api/v1/runs/run-1", "credentials" => ["CLAUDE_CODE_OAUTH_TOKEN"]}, fields)
+    spec = Map.merge(%{"protocol" => 1, "run_id" => "run-1", "api_url" => "https://symphony.test/run-api/run-1", "credentials" => ["CLAUDE_CODE_OAUTH_TOKEN"]}, fields)
     File.write!(path, Jason.encode!(spec))
   end
 
@@ -420,7 +420,7 @@ defmodule SymphonyElixir.RunnerTest do
     send_line(context.socket, ~s({"type":"stop"}))
     assert Task.await(task) == {:ended, :stopped}
 
-    write_spec(context.spec, %{"api_url" => "http://symphony.test/api/v1/runs/run-1"})
+    write_spec(context.spec, %{"api_url" => "http://symphony.test/run-api/run-1"})
 
     assert Runner.run(argv(context), options(context)) == {:error, "Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"}
     refute File.exists?(context.socket)
@@ -437,7 +437,7 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   test "without a proxy a runner calls Symphony directly, at whatever address it is given", context do
-    write_spec(context.spec, %{"api_url" => "http://symphony.test/api/v1/runs/run-1"})
+    write_spec(context.spec, %{"api_url" => "http://symphony.test/run-api/run-1"})
     task = start_run(context)
 
     assert %{req_options: [plug: _plug]} = :sys.get_state(RunApiClient)
@@ -462,7 +462,7 @@ defmodule SymphonyElixir.RunnerTest do
     options = [
       directory: context.root,
       control_path: context.socket,
-      api_url: "https://symphony.test/api/v1/runs/run-1",
+      api_url: "https://symphony.test/run-api/run-1",
       run_token: fn -> @fake_run_token end,
       on_end: fn _outcome -> :ok end
     ]
