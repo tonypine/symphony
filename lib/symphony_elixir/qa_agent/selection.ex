@@ -39,10 +39,10 @@ defmodule SymphonyElixir.QaAgent.Selection do
   the live server), the playbook is selected even for a diff outside its own paths, and
   `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in a ticket or a walkthrough and
   no changed path decides it. The built-in
-  `android_app` playbook is on only when its config names the `build` command the
-  QA agent runs in its sandbox, the APKs it writes (`apk_paths`, or one
-  `apk_path`) and the apps' `application_ids`, and `auto_review.android.avd` names the emulator that the
-  host-side `qa_android_*` tools of `SymphonyElixir.QaAndroid.Driver` drive.
+  `android_app` playbook is on only when its config names the app's `build` command, the APKs it
+  writes (`apk_paths`, or one `apk_path`) and the apps' `application_ids`. Its pass runs on a host,
+  where the product's `app` in `.symphony/manifest.yml` runs on the host's emulator and the
+  `android-appium` adapter drives it through the `ui_*` tools, never on this Mac.
 
   Any playbook may list `requires`, the executables its pass needs on the QA host
   (default none). `SymphonyElixir.QaDriver` checks the `macos_app` playbook's with
@@ -169,8 +169,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   on this host, which the `web` playbook needs (`verification_enabled?:` says whether `verification`
   is on, so the reason names the switch or the `runs` rule); `dev_server_command?: true` says
   `verification.dev_server` is configured, which is all the `macos_app` playbook needs when
-  `dev_server_runs:` (its `runs` rule) runs it on the QA host. The `android_app` playbook
-  reads `auto_review.android.avd`.
+  `dev_server_runs:` (its `runs` rule) runs it on the QA host.
   """
   @spec decide(Issue.t(), [String.t()], map(), keyword()) :: decision()
   def decide(%Issue{} = issue, changed_paths, auto_review, opts \\ []) when is_list(changed_paths) do
@@ -284,8 +283,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       dev_server?: dev_server?,
       verification_enabled?: Keyword.get(opts, :verification_enabled?, dev_server?),
       dev_server_command?: Keyword.get(opts, :dev_server_command?, dev_server?),
-      dev_server_runs: Keyword.get(opts, :dev_server_runs, "symphony_host"),
-      android_avd?: android_avd?(auto_review)
+      dev_server_runs: Keyword.get(opts, :dev_server_runs, "symphony_host")
     }
 
     {stringify_keys(Map.get(auto_review, :playbooks) || %{}), host}
@@ -305,13 +303,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
     case Map.get(overrides, kind) do
       override when is_map(override) -> stringify_keys(override)
       _unset -> %{}
-    end
-  end
-
-  defp android_avd?(auto_review) do
-    case Map.get(auto_review, :android) do
-      %{avd: avd} -> string_value(avd) != nil
-      _unset -> false
     end
   end
 
@@ -352,14 +343,13 @@ defmodule SymphonyElixir.QaAgent.Selection do
     end
   end
 
-  # The `android_app` playbook also needs an APK, the app's IDs and an emulator to run it on.
-  defp missing_settings("android_app", override, host) do
+  # The `android_app` playbook also needs an APK and the app's IDs.
+  defp missing_settings("android_app", override, _host) do
     named = missing_named_settings("android_app", override)
     # Either key will do; the reason wraps each entry in backticks.
     apks = if apk_paths(override) == [], do: ["auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths"], else: []
     ids = if application_ids(override) == [], do: ["auto_review.playbooks.android_app.application_ids"], else: []
-    avd = if host.android_avd?, do: [], else: ["auto_review.android.avd"]
-    named ++ apks ++ ids ++ avd
+    named ++ apks ++ ids
   end
 
   defp missing_settings(kind, override, _host), do: missing_named_settings(kind, override)

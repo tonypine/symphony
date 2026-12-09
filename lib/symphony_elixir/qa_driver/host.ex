@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QaDriver.Host do
 
   `SymphonyElixir.QaDriver` never builds or runs a PR's app here: it drives a QA
   host through `SymphonyElixir.QaDriver.Remote`, which runs its SSH sessions with
-  `cmd/3`, as the Android QA driver runs `adb`. Remote compiles the Swift helper
+  `cmd/3`. Remote compiles the Swift helper
   (`priv/qa_driver/symphony-qa-driver.swift`) and builds the appearance library
   (`priv/qa_driver/symphony-qa-appearance.m` with `build-appearance.sh`) in each
   pass's run directory there, from the sources embedded here at compile time

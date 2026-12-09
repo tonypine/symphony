@@ -150,7 +150,8 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   [`code_review`](docs/configuration.md#code_review).
 - **QA** — the `QA` state's agent uses each PR the way a user would, with
   built-in playbooks for CLIs (`cli`), web apps in a headless browser (`web`), macOS apps through
-  accessibility in a QA VM (`macos_app`) and Android apps on a host-side emulator (`android_app`). See
+  accessibility in a QA VM (`macos_app`) and Android apps on an emulator (`android_app`); web and
+  Android passes run on a host, through the `ui_*` tools. See
   [`auto_review`](docs/configuration.md#auto_review), which keeps the QA settings;
   `scripts/qa-vm/provision.sh admin@<vm>` gives a QA VM Go, Postgres and jq. The `Auto Review`
   state and the acceptance gate are retired; the gate's escalation rules now act in Code Review

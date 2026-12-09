@@ -137,7 +137,6 @@ defmodule SymphonyElixir.Application do
              situation_recorder_child_spec(),
              pr_review_child_spec(system_config),
              pr_watch_child_spec(system_config),
-             SymphonyElixir.QaAndroid.Emulator,
              SymphonyElixir.StrayProcesses,
              ci_child_spec(system_config),
              human_actions_child_spec(system_config),

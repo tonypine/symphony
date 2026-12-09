@@ -363,9 +363,6 @@ test/symphony_elixir/qa_agent/selection_test.exs	0.0
 test/symphony_elixir/qa_agent/step_payload_test.exs	0.0
 test/symphony_elixir/qa_agent/steps_test.exs	2.0
 test/symphony_elixir/qa_agent/verdict_test.exs	0.0
-test/symphony_elixir/qa_android/driver_test.exs	1.5
-test/symphony_elixir/qa_android/emulator_test.exs	0.3
-test/symphony_elixir/qa_android/ui_tree_test.exs	0.0
 test/symphony_elixir/qa_build_hold_test.exs	0.3
 test/symphony_elixir/qa_build_test.exs	2.4
 test/symphony_elixir/qa_build/store_test.exs	2.3

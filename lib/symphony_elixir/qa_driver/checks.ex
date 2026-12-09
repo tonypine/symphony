@@ -1,9 +1,8 @@
 defmodule SymphonyElixir.QaDriver.Checks do
   @moduledoc """
-  The checks both host-side QA drivers share: the QA worktree's git status,
-  screenshot names, the evidence files they write, the fixture files the agent
-  hands them and their private directories (see
-  `SymphonyElixir.QaDriver` and `SymphonyElixir.QaAndroid.Driver`).
+  The checks of the host-side QA driver (`SymphonyElixir.QaDriver`): the QA worktree's git
+  status, screenshot names, the evidence files it writes, the fixture files the agent hands it
+  and its private directories.
   """
 
   alias SymphonyElixir.{AgentEnv, Paths, PathSafety}

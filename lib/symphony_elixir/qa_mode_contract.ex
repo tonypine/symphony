@@ -1,17 +1,16 @@
 defmodule SymphonyElixir.QaModeContract do
   @moduledoc """
   Renders "QA mode, what Symphony's driver gives the app": the short section an app repository's
-  implementation, rework and QA runs get when its workflow enables the `macos_app` or `android_app`
-  playbook, so a QA-mode change is written against the driver's real paths (TP-1346).
+  implementation, rework and QA runs get when its workflow enables the `macos_app` playbook, so a
+  QA-mode change is written against the driver's real paths (TP-1346).
 
-  The names come from the drivers themselves (`SymphonyElixir.QaDriver.app_contract/0`,
-  `SymphonyElixir.QaAndroid.Driver.downloads_dir/0`, `SymphonyElixir.Verification.env_var/0`) and
-  the playbook's own `dev_server_port` and `launch_env`, so the text cannot drift from the code.
+  The names come from the driver itself (`SymphonyElixir.QaDriver.app_contract/0`,
+  `SymphonyElixir.Verification.env_var/0`) and the playbook's own `dev_server_port` and
+  `launch_env`, so the text cannot drift from the code.
   """
 
   alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.PromptTerms
-  alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
   alias SymphonyElixir.{QaDriver, Verification}
 
   @heading "QA mode, what Symphony's driver gives the app:"
@@ -29,14 +28,13 @@ defmodule SymphonyElixir.QaModeContract do
 
   @doc """
   The section for the enabled `playbooks` (`SymphonyElixir.QaAgent.Selection.playbooks/2`), or
-  `nil` when none of them is `macos_app` or `android_app`.
+  `nil` when none of them is `macos_app`.
   """
   @spec section([map()]) :: String.t() | nil
   def section(playbooks) when is_list(playbooks) do
     lines =
       Enum.flat_map(playbooks, fn
         %{kind: "macos_app"} = playbook -> macos_lines(playbook)
-        %{kind: "android_app"} -> android_lines()
         _other -> []
       end)
 
@@ -83,11 +81,4 @@ defmodule SymphonyElixir.QaModeContract do
   end
 
   defp dev_server_lines(_playbook), do: []
-
-  defp android_lines do
-    [
-      "- Android: the driver hands the app no variables. `qa_android_put_file` puts a fixture file in `#{AndroidDriver.downloads_dir()}` on the emulator, the only folder it writes, where the system file picker offers it; a reinstall wipes the app's data, not that folder.",
-      "- Android: `qa_android_dark_mode` switches the emulator's night mode, so the app draws dark when it follows the system."
-    ]
-  end
 end

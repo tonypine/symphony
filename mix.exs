@@ -35,7 +35,6 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/linear_webhooks_config_test.exs",
             "test/symphony_elixir/qa_agent/playbook_settings_test.exs",
             "test/symphony_elixir/qa_agent_test.exs",
-            "test/symphony_elixir/qa_android/emulator_test.exs",
             "test/symphony_elixir/qa_mode_contract_test.exs",
             "test/symphony_elixir/qa_policy_test.exs",
             "test/symphony_elixir/quality_gate_config_test.exs",

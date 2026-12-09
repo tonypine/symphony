@@ -2,7 +2,6 @@ defmodule SymphonyElixir.QaModeContractTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
   alias SymphonyElixir.{QaDriver, QaModeContract, QaPolicy, Verification, WorkflowPreview}
 
   @heading "QA mode, what Symphony's driver gives the app:"
@@ -96,13 +95,9 @@ defmodule SymphonyElixir.QaModeContractTest do
     assert bare =~ "on port 8090 (`SYMPHONY_VERIFICATION_PORT`). The playbook's `launch_env` names the variables that carry its URL to the app."
   end
 
-  test "an android_app playbook names the folder the driver puts files in" do
-    section = QaModeContract.section([%{kind: "cli"}, %{kind: "android_app"}])
-
-    assert section =~ @heading
-    assert section =~ "`qa_android_put_file` puts a fixture file in `#{AndroidDriver.downloads_dir()}` on the emulator"
-    assert section =~ "`qa_android_dark_mode`"
-    refute section =~ "SYMPHONY_BAR_QA_ROOT"
+  test "a pass that drives no app on this Mac's QA driver gets no QA mode section" do
+    # The `android_app` and `web` playbooks run on a host, through the `ui_*` tools.
+    assert QaModeContract.section([%{kind: "cli"}, %{kind: "android_app"}]) == nil
     assert QaModeContract.section([%{kind: "cli"}, %{kind: "web"}]) == nil
   end
 end
