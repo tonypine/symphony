@@ -74,6 +74,71 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.needed(%RepoManifest{version: 6, products: [product("Api", [])]}) == []
   end
 
+  test "the manifest's services are the catalogue a name is resolved from, then the known names, then an image" do
+    manifest = %RepoManifest{
+      version: 6,
+      products: [],
+      raw: %{"services" => [%{"name" => "postgres", "version" => "16"}, %{"name" => "redis"}, %{"name" => "sqlite"}, %{"name" => "acme/search", "port" => 7700}, "junk", %{"name" => 1}]}
+    }
+
+    assert AppServices.declared(manifest) == [
+             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432},
+             %{name: "redis", image: "redis:latest", env: %{}, port: 6379},
+             %{name: "search", image: "acme/search:latest", env: %{}, port: 7700}
+           ]
+
+    assert AppServices.declared(nil) == []
+    assert AppServices.declared(%RepoManifest{version: 6, products: []}) == []
+
+    # As the manifest declares it; a version asked for, or a tag in the name, is taken over it.
+    assert {:ok, %{image: "postgres:16", port: 5432}} = AppServices.named("postgres", %{}, manifest)
+    assert {:ok, %{image: "postgres:15"}} = AppServices.named("postgres", %{"version" => "15"}, manifest)
+    assert {:ok, %{image: "postgres:14"}} = AppServices.named("postgres:14", %{"version" => "15"}, manifest)
+    assert {:ok, %{name: "search", image: "acme/search:latest", port: 7700}} = AppServices.named("acme/search", %{}, manifest)
+    # One the manifest declares with no version, and one it does not declare, have the name's own tag.
+    assert {:ok, %{image: "redis:7-alpine", port: 6379}} = AppServices.named("redis", %{"version" => " "}, manifest)
+    assert {:ok, %{image: "postgres:17-alpine", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust", "POSTGRES_DB" => "app"}}} = AppServices.named(" postgres ", %{"env" => %{"POSTGRES_DB" => "app"}})
+    assert {:ok, %{name: "nats", image: "nats:latest", port: 4222}} = AppServices.named("nats")
+    # Any other image is its own, at its last path segment, with the port asked for.
+    assert {:ok, %{name: "queue", image: "registry.test:5000/acme/queue:latest", port: 9000}} = AppServices.named("registry.test:5000/acme/queue", %{"port" => 9000})
+    assert {:ok, unknown} = AppServices.named("axllent/mailpit:v1")
+    assert unknown == %{name: "mailpit", image: "axllent/mailpit:v1", env: %{}}
+
+    assert {:error, "sqlite is a file" <> _rest} = AppServices.named("sqlite")
+    assert {:error, "\"\" names no service" <> _rest} = AppServices.named("")
+    assert {:error, "\"--privileged\" names no service" <> _rest} = AppServices.named("--privileged")
+    assert {:error, "env takes variables" <> _rest} = AppServices.named("redis", %{"env" => %{"A B" => "x"}})
+    assert {:error, "env takes variables" <> _rest} = AppServices.named("redis", %{"env" => %{"A" => 1}})
+    assert {:error, "env takes variables" <> _rest} = AppServices.named("redis", %{"env" => "A=1"})
+  end
+
+  test "a service's clients read its address in the variable of their convention" do
+    env = fn name -> name |> AppServices.named() |> elem(1) |> AppServices.connection_env() end
+
+    assert env.("postgres") == %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}
+    assert env.("mysql") == %{"DATABASE_URL" => "mysql://root@mysql:3306/mysql"}
+    assert env.("mariadb") == %{"DATABASE_URL" => "mysql://root@mariadb:3306/mysql"}
+    assert env.("redis") == %{"REDIS_URL" => "redis://redis:6379"}
+    assert env.("valkey") == %{"REDIS_URL" => "redis://valkey:6379"}
+    assert env.("mongodb") == %{"MONGODB_URL" => "mongodb://mongodb:27017"}
+    assert env.("rabbitmq") == %{"AMQP_URL" => "amqp://rabbitmq:5672"}
+    assert env.("nats") == %{"NATS_URL" => "nats://nats:4222"}
+    assert env.("mailpit") == %{}
+    assert AppServices.address(%{name: "spicedb", image: "authzed/spicedb:latest", env: %{}}) == "spicedb"
+  end
+
+  test "add asks the host agent to start services beside the running ones, and says how it refused", context do
+    services = [%{name: "redis", image: "redis:7-alpine", env: %{}, port: 6379}]
+    serve(context.socket, ["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 7\r\n\r\ndenied\n"])
+
+    assert AppServices.add(context.socket, services, "run-1") == :ok
+    assert_received {:request, %{line: "POST /run/app-services HTTP/1.1", body: body}}
+    assert body == %{"pass_id" => "run-1", "add" => true, "services" => [%{"name" => "redis", "image" => "redis:7-alpine", "env" => %{}, "port" => 6379}]}
+
+    assert AppServices.add(context.socket, services, "run-1") == {:error, {:refused, 422, "denied"}}
+    assert AppServices.add(nil, services, "run-1") == {:error, {:unreachable, "this sandbox has no host agent socket"}}
+  end
+
   test "start asks the host agent for the pass's services, and stop removes them", context do
     services = [%{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}}]
     serve(context.socket, ["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])

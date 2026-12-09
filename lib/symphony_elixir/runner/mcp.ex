@@ -25,7 +25,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, Runtimes, UiSessions}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -49,8 +49,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   environment as it starts. In a QA run, the runner also answers the `ui_*` QA tools itself
   (`runner_tools`, `SymphonyElixir.Runner.UiTools`) through the pass's `ui_sessions`
   (`SymphonyElixir.Runner.UiSessions`). Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
-  through the `agent_socket`, in the `workspace`. Options: `run_api`, `report_buffer`, `ui_sessions`,
-  `agent_socket` and `workspace`.
+  through the `agent_socket`, in the `workspace`, and `services` and `start_service`
+  (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
+  `report_buffer`, `ui_sessions`, `agent_socket`, `workspace` and `run_services`.
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
@@ -75,13 +76,16 @@ defmodule SymphonyElixir.Runner.Mcp do
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
-    ] ++ runner_tools(options, forwarding.report_buffer)
+    ] ++ runner_tools(options, spec, forwarding.report_buffer)
   end
 
-  # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`); a QA run the `ui_*` tools too.
-  defp runner_tools(options, report_buffer) do
+  # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and
+  # `start_service` (`SymphonyElixir.Runner.RunServices`); a QA run the `ui_*` tools too.
+  defp runner_tools(options, spec, report_buffer) do
     ui_sessions = Keyword.get(options, :ui_sessions)
     runtime_tool = Runtimes.tool_name()
+    service_tools = RunServices.tool_names()
+    service_options = Keyword.merge([report_buffer: report_buffer, manifest: manifest(spec["manifest"])], Keyword.get(options, :run_services, []))
     ui_specs = if ui_sessions, do: UiSessions.tools(ui_sessions), else: []
 
     call = fn
@@ -89,10 +93,12 @@ defmodule SymphonyElixir.Runner.Mcp do
         Runtimes.call(Keyword.get(options, :agent_socket), Keyword.get(options, :workspace), arguments, report_buffer: report_buffer)
 
       name, arguments ->
-        UiSessions.call_tool(ui_sessions, name, arguments)
+        if name in service_tools,
+          do: RunServices.call(name, Keyword.get(options, :agent_socket), spec["run_id"], arguments, service_options),
+          else: UiSessions.call_tool(ui_sessions, name, arguments)
     end
 
-    [runner_tools: %{specs: [Runtimes.tool_spec() | ui_specs], call: call}]
+    [runner_tools: %{specs: [Runtimes.tool_spec() | RunServices.tool_specs()] ++ ui_specs, call: call}]
   end
 
   # The harness launches with `--model` and `--effort` for what the spec names; none for what it leaves out.

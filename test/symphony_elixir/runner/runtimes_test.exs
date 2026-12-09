@@ -71,6 +71,25 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     assert home |> Path.join(".config/symphony/runtimes.json") |> File.read!() |> Jason.decode!() == %{"node" => "22", "python" => "3.12"}
   end
 
+  test "the env file exports the run's variables after its runtimes, each set in place of the last", %{home: home} do
+    assert Runtimes.variables(home) == %{}
+    assert Runtimes.set_variables(%{"REDIS_URL" => "redis://redis:6379", "NOTE" => "it's", "not.a.name" => "x"}, home) == :ok
+    assert File.read!(Runtimes.env_file(home)) == "export NOTE='it'\\''s'\nexport REDIS_URL='redis://redis:6379'\n"
+    assert Runtimes.variables(home) == %{"REDIS_URL" => "redis://redis:6379", "NOTE" => "it's", "not.a.name" => "x"}
+
+    assert Runtimes.activate(%{"node" => "24"}, home) == :ok
+    assert Runtimes.set_variables(%{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}, home) == :ok
+
+    assert File.read!(Runtimes.env_file(home)) ==
+             ~s[eval "$(mise env -s bash node@24 2>/dev/null)"\nexport DATABASE_URL='postgres://postgres@postgres:5432/postgres'\n]
+
+    assert Runtimes.set_variables(%{}, home) == :ok
+    assert File.read!(Runtimes.env_file(home)) == ~s[eval "$(mise env -s bash node@24 2>/dev/null)"\n]
+
+    File.write!(Path.join(home, "blocked"), "")
+    assert {:error, "the agent's variables could not be written: " <> _reason} = Runtimes.set_variables(%{}, Path.join(home, "blocked"))
+  end
+
   test "activate starts over from a list of runtimes it cannot read", %{home: home} do
     known = Path.join(home, ".config/symphony/runtimes.json")
     File.mkdir_p!(Path.dirname(known))

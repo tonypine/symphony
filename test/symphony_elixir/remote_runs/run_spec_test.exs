@@ -75,6 +75,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     decoded = @ticket |> RunSpec.build(:qa, with_services, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
     assert decoded["app_service_images"] == ["postgres:16", "redis:latest"]
 
+    # A service the manifest declares that no product names is one the run's agent may start.
+    declared = %{with_services | raw: Map.put(manifest.raw, "services", [%{"name" => "postgres", "version" => "16"}, %{"name" => "ghcr.io/acme/queue", "version" => "2"}])}
+    assert RunSpec.build(@ticket, :implementation, declared, options()).app_service_images == ["postgres:16", "redis:latest", "ghcr.io/acme/queue:2"]
+
     none = RunSpec.build(@ticket, :implementation, %{manifest | products: []}, options())
     assert none.app_service_images == []
   end
