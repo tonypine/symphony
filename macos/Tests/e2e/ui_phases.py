@@ -118,7 +118,7 @@ class UITests:
         started = time.monotonic()
         try:
             output = _run(
-                ["xcodebuild", "test-without-building", "-xctestrun", test_run,
+                ["xcodebuild", "test-without-building", "-xctestrun", test_run, "-destination", "platform=macOS",
                  "-only-testing:" + test_identifier(test), "-resultBundlePath", self.logs / f"{name}.xcresult"],
                 output_file, dict(os.environ, **{f"TEST_RUNNER_{PHASE_KEY}": str(phase_file)}), check=False,
             )

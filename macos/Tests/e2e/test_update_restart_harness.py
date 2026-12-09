@@ -93,6 +93,7 @@ class UITestsTests(unittest.TestCase):
         self.assertEqual(json.loads(phase_file.read_text()),
                          {"app": "/work/Applications/Symphony.app", "pid": 4321, "retry_title": "Retry v1"})
         self.assertIn("test-without-building", seen["args"])
+        self.assertIn("platform=macOS", seen["args"])
         self.assertIn("-only-testing:SymphonyWindowTests/UpdateRestartTests/testQuit", seen["args"])
         self.assertEqual(seen["env"]["TEST_RUNNER_SYMPHONY_E2E_PHASE"], str(phase_file))
         environment = seen["plan"]["SymphonyWindowTests"]["EnvironmentVariables"]
