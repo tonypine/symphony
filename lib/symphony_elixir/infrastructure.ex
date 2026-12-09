@@ -477,7 +477,10 @@ defmodule SymphonyElixir.Infrastructure do
   holding the `cpu_cores`, `memory_gb` and `disk_free_gb` it paired with as its first figures (its
   host VM's settings are chosen from them), and its agent's credential, answered here once.
   `attrs`' `created_by` `symphony` marks a machine Symphony enrolled itself (the Mac it runs on:
-  `SymphonyElixir.Infrastructure.ThisMac`); a paired one is a person's.
+  `SymphonyElixir.Infrastructure.ThisMac`); a paired one is a person's. Such a machine names its
+  hardware (`machine_identity`, the Mac's hardware UUID): when Symphony already enrolled a machine of
+  that identity, that machine gets a new credential (the old one stops authenticating) and its name,
+  and no second machine is made (`infrastructure.machine_credential_reissued`).
   """
   @spec enrol_machine(String.t(), map()) :: {:ok, %{host: record(), agent_credential: String.t()}} | error()
   def enrol_machine(owner_id, attrs) when is_binary(owner_id) and is_map(attrs) do
@@ -486,8 +489,32 @@ defmodule SymphonyElixir.Infrastructure do
     credential = credential_id <> "." <> random()
     enrolment = %{credential_id: credential_id, hash: hash(credential)}
 
-    with {:ok, host, _events} <- Store.write(fn -> paired_machine(owner_id, enrolment, attrs, now) end) do
+    with {:ok, host, _events} <- Store.write(fn -> enrolled_machine(owner_id, enrolment, attrs, now) end) do
       {:ok, %{host: host, agent_credential: credential}}
+    end
+  end
+
+  defp enrolled_machine(owner_id, enrolment, attrs, now) do
+    case symphonys_machine(attr(attrs, :created_by), attr(attrs, :machine_identity)) do
+      nil -> paired_machine(owner_id, enrolment, attrs, now)
+      machine -> reissued_credential(machine, enrolment, attrs, now)
+    end
+  end
+
+  # The machine Symphony enrolled for the hardware `identity`, if any.
+  defp symphonys_machine("symphony", identity) when is_binary(identity) and identity != "" do
+    Host
+    |> Store.where(:machine_identity, identity)
+    |> Enum.find(&(&1.kind == "machine" and &1.created_by == "symphony"))
+  end
+
+  defp symphonys_machine(_created_by, _identity), do: nil
+
+  defp reissued_credential(machine, enrolment, attrs, now) do
+    with {:ok, name} <- name(attrs) do
+      changes = %{name: name, agent_credential_id: enrolment.credential_id, agent_credential_hash: enrolment.hash}
+      {:ok, host} = Store.update(Host, machine.id, changes, now)
+      {:ok, host, [event("infrastructure.machine_credential_reissued", %{host_id: host.id, name: name}, now)]}
     end
   end
 
@@ -501,6 +528,7 @@ defmodule SymphonyElixir.Infrastructure do
         kind: "machine",
         provider_account_id: account.id,
         created_by: if(attr(attrs, :created_by) == "symphony", do: "symphony", else: "person"),
+        machine_identity: if(attr(attrs, :created_by) == "symphony", do: attr(attrs, :machine_identity)),
         ingress_mode: "tunnel",
         enrolled_at: DateTime.to_iso8601(now),
         agent_credential_id: enrolment.credential_id,

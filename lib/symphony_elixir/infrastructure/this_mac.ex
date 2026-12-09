@@ -10,7 +10,9 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
 
   - `state/credential.json` (the agent's identity, the file the agent reads, 0600): kept while its
     credential still authenticates a machine (`SymphonyElixir.Infrastructure.authenticate_agent/1`),
-    else the Mac is enrolled again (`SymphonyElixir.Infrastructure.enrol_machine/2`);
+    else the Mac is enrolled again (`SymphonyElixir.Infrastructure.enrol_machine/2`) under its
+    hardware UUID (`machine_identity/1`), which finds the machine Symphony made for this Mac before
+    and gives it a new credential: never a second machine;
   - `config/url`: the agent channel on the loopback, `http://127.0.0.1:<port>/agent`;
   - `symphony-agent`: the agent's program, copied from the served build when missing (after that
     `SymphonyElixir.Infrastructure.AgentUpdate` keeps it on the served build);
@@ -22,6 +24,8 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
   Anything missing (not a Mac, no tart, no agent build, no port) skips it, saying why; a failure is
   logged, never raised: Symphony runs without its Mac's machine.
 
+  Off where `SYMPHONY_THIS_MAC` is `off` in Symphony's environment
+  (`SymphonyElixir.Config.this_mac_enabled?/1`): a Symphony that touches neither launchd nor tart.
   Off in tests (`config/config.exs` `this_mac: false`); `ensure/1` takes its surroundings
   (`surroundings/0`) as an argument.
   """
@@ -33,6 +37,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
 
   @label "com.tonypine.symphony.machine-agent"
   @owner_id "pac_owned"
+  @ioreg "/usr/sbin/ioreg"
   @tart_paths ["~/.local/bin/tart", "/opt/homebrew/bin/tart", "/usr/local/bin/tart"]
 
   @typedoc "How a start ended: the machine's host id, a reason it was skipped, or why it failed."
@@ -47,7 +52,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
   This Mac's surroundings, which `ensure/1` takes: `os_type`, `tart` (its path, or nil),
   `agent_binary` (`{:ok, path}` or an error, as `AgentBinary.path/1`), `port` (the HTTP server's),
   `dir` (the agent's folder), `launch_agents` (the session's launchd jobs), `uid`, `name` (the
-  machine's: the host name) and `launchctl` (its path).
+  machine's: the host name), `machine_identity` (the hardware UUID, or nil) and `launchctl` (its path).
   """
   @spec surroundings() :: keyword()
   def surroundings do
@@ -60,8 +65,24 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
       launch_agents: Path.expand("~/Library/LaunchAgents"),
       uid: System.cmd("id", ["-u"]) |> elem(0) |> String.trim(),
       name: :inet.gethostname() |> elem(1) |> to_string() |> String.replace_suffix(".local", ""),
+      machine_identity: machine_identity(@ioreg),
       launchctl: "/bin/launchctl"
     ]
+  end
+
+  @doc """
+  The Mac's hardware UUID (`IOPlatformUUID`), as `ioreg` at `ioreg` says it; nil where there is no
+  ioreg or it names none.
+  """
+  @spec machine_identity(Path.t()) :: String.t() | nil
+  def machine_identity(ioreg) do
+    with true <- File.exists?(ioreg),
+         {output, 0} <- System.cmd(ioreg, ["-rd1", "-c", "IOPlatformExpertDevice"], stderr_to_stdout: true),
+         [_line, uuid] <- Regex.run(~r/"IOPlatformUUID" = "([^"]+)"/, output) do
+      uuid
+    else
+      _none -> nil
+    end
   end
 
   @doc """
@@ -113,7 +134,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
     for folder <- ["config", "state", "vm"], do: File.mkdir_p!(Path.join(dir, folder))
     File.chmod!(dir, 0o700)
 
-    with {:ok, host_id, enrolled?} <- identity(Path.join(dir, "state/credential.json"), mac.name) do
+    with {:ok, host_id, enrolled?} <- identity(Path.join(dir, "state/credential.json"), mac) do
       changed =
         Enum.any?([
           enrolled?,
@@ -127,18 +148,18 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
   end
 
   # The machine the credential stored authenticates, or a new one enrolled now (`true`).
-  defp identity(path, name) do
+  defp identity(path, mac) do
     with {:ok, data} <- File.read(path),
          {:ok, %{"agent_credential" => credential}} when is_binary(credential) <- Jason.decode(data),
          {:ok, %{kind: "machine", id: host_id}} <- Infrastructure.authenticate_agent(credential) do
       {:ok, host_id, false}
     else
-      _none -> enrol(path, name)
+      _none -> enrol(path, mac)
     end
   end
 
-  defp enrol(path, name) do
-    machine = %{name: name, created_by: "symphony"}
+  defp enrol(path, mac) do
+    machine = %{name: mac.name, created_by: "symphony", machine_identity: mac.machine_identity}
 
     with {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_machine(@owner_id, machine) do
       write_secret(path, Jason.encode!(%{host_id: host.id, agent_credential: credential}))

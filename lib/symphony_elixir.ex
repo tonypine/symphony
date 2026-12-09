@@ -277,9 +277,10 @@ defmodule SymphonyElixir.Application do
   end
 
   # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its
-  # agent's launchd job.
+  # agent's launchd job. Off too where `SYMPHONY_THIS_MAC=off`, without a build.
   defp this_mac_child_spec do
-    if Application.get_env(:symphony_elixir, :this_mac, true), do: SymphonyElixir.Infrastructure.ThisMac
+    if Application.get_env(:symphony_elixir, :this_mac, true) and SymphonyElixir.Config.this_mac_enabled?(),
+      do: SymphonyElixir.Infrastructure.ThisMac
   end
 
   # Off in tests (`config/config.exs`): its events would join the ones each test asserts.

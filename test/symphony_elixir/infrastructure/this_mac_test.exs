@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Config, Infrastructure}
   alias SymphonyElixir.Infrastructure.{Host, Store, ThisMac}
 
   @moduletag :tmp_dir
@@ -39,6 +39,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
       launch_agents: Path.join(tmp_dir, "LaunchAgents"),
       uid: "501",
       name: "tony-mac",
+      machine_identity: "0A1B2C3D-0000-4000-8000-00000000AB12",
       launchctl: launchctl
     ]
 
@@ -95,6 +96,33 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
     assert length(Infrastructure.list_hosts()) == 1
   end
 
+  # The credential file lost, or no longer the one Symphony holds: the Mac's machine is found by its
+  # hardware and given a new credential, its name kept current; never a second machine.
+  test "a lost credential is issued again to the same machine, found by the Mac's hardware", %{mac: mac, tmp_dir: tmp_dir} do
+    {:ok, host_id} = ThisMac.ensure(mac)
+    loaded!(tmp_dir)
+    credential_path = Path.join(mac[:dir], "state/credential.json")
+    %{"agent_credential" => old} = credential_path |> File.read!() |> Jason.decode!()
+
+    File.rm!(credential_path)
+    assert {:ok, ^host_id} = ThisMac.ensure(Keyword.put(mac, :name, "tony-mac-2"))
+    %{"host_id" => ^host_id, "agent_credential" => new} = credential_path |> File.read!() |> Jason.decode!()
+    refute new == old
+    assert {:error, :unauthorized} = Infrastructure.authenticate_agent(old)
+    assert {:ok, %{id: ^host_id}} = Infrastructure.authenticate_agent(new)
+    assert [%{id: ^host_id, name: "tony-mac-2", machine_identity: "0A1B2C3D-0000-4000-8000-00000000AB12"}] = Infrastructure.list_hosts()
+    assert asked(tmp_dir) |> Enum.take(-1) == ["kickstart -k gui/501/#{@label}"]
+
+    assert %{type: "infrastructure.machine_credential_reissued", payload: %{host_id: ^host_id, name: "tony-mac-2"}} = List.last(Infrastructure.events())
+
+    # Another Mac, or a machine a person paired with the same hardware's name, is another machine.
+    {:ok, %{host: paired}} = Infrastructure.enrol_machine("pac_owned", %{name: "tony-mac", machine_identity: mac[:machine_identity]})
+    assert paired.machine_identity == nil
+    File.rm!(credential_path)
+    assert {:ok, other} = ThisMac.ensure(Keyword.put(mac, :machine_identity, "another"))
+    refute other in [host_id, paired.id]
+  end
+
   test "a credential that no longer authenticates a machine enrols the Mac again", %{mac: mac, tmp_dir: tmp_dir} do
     {:ok, first} = ThisMac.ensure(mac)
     loaded!(tmp_dir)
@@ -105,8 +133,8 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
     assert asked(tmp_dir) |> Enum.take(-1) == ["kickstart -k gui/501/#{@label}"]
 
     File.write!(Path.join(mac[:dir], "state/credential.json"), "not json")
-    assert {:ok, third} = ThisMac.ensure(mac)
-    refute third == second
+    assert {:ok, ^second} = ThisMac.ensure(mac)
+    assert length(Infrastructure.list_hosts()) == 1
   end
 
   test "launchd refusing the job, a folder that cannot be made, and an unknown owner are failures", %{mac: mac, tmp_dir: tmp_dir} do
@@ -118,7 +146,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
     assert message =~ "could not make directory"
 
     {:ok, :ok, []} = Store.write(fn -> {:ok, Store.delete(Infrastructure.ProviderAccount, "pac_owned"), []} end)
-    assert {:error, {:unknown_owner, "pac_owned"}} = ThisMac.ensure(Keyword.put(mac, :dir, Path.join(tmp_dir, "other")))
+    assert {:error, {:unknown_owner, "pac_owned"}} = ThisMac.ensure(Keyword.merge(mac, dir: Path.join(tmp_dir, "other"), machine_identity: nil))
   end
 
   test "anything missing skips it, saying why", %{mac: mac} do
@@ -147,6 +175,26 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
         end)
 
       assert log =~ logged
+    end
+  end
+
+  test "the Mac's hardware UUID is what ioreg names; none without ioreg or without a UUID", %{tmp_dir: tmp_dir} do
+    ioreg = Path.join(tmp_dir, "ioreg")
+    File.write!(ioreg, ~s(#!/bin/sh\necho '  "IOPlatformUUID" = "0A1B2C3D-0000"'\n))
+    File.chmod!(ioreg, 0o755)
+    assert ThisMac.machine_identity(ioreg) == "0A1B2C3D-0000"
+
+    File.write!(ioreg, "#!/bin/sh\necho nothing\n")
+    assert ThisMac.machine_identity(ioreg) == nil
+    assert ThisMac.machine_identity(Path.join(tmp_dir, "none")) == nil
+  end
+
+  test "SYMPHONY_THIS_MAC=off turns it off without a build" do
+    assert Config.this_mac_enabled?(%{})
+    assert Config.this_mac_enabled?(%{"SYMPHONY_THIS_MAC" => "on"})
+
+    for off <- ["off", "OFF", " false ", "0"] do
+      refute Config.this_mac_enabled?(%{"SYMPHONY_THIS_MAC" => off})
     end
   end
 

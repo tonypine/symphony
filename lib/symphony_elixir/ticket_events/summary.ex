@@ -443,6 +443,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.agent_update", payload, _event), do: {agent_update_title(text(payload, :outcome)), [text(payload, :error)]}
   defp summary("infrastructure.pairing_code_minted", payload, _event), do: {"Pairing code minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.machine_paired", payload, _event), do: {"Machine paired", [text(payload, :name)]}
+  defp summary("infrastructure.machine_credential_reissued", payload, _event), do: {"Machine credential reissued", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
