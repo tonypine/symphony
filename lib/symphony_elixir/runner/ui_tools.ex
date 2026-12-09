@@ -51,6 +51,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   can name the fix.
   """
 
+  alias SymphonyElixir.PathSafety
+  alias SymphonyElixir.QaDriver.Checks
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.AppEnvironment
@@ -837,15 +839,24 @@ defmodule SymphonyElixir.Runner.UiTools do
   # its name under `$TMPDIR`).
   defp keep_agent_file(state, path) do
     with {:ok, label, absolute} <- agent_file(state.workspace, path),
-         {:ok, %File.Stat{type: :regular, size: size}} when size <= @kept_file_max_bytes <- File.stat(absolute) do
+         {:ok, roots} <- canonical_roots(state.workspace),
+         {:ok, _canonical, bytes} <- Checks.read_fixture(roots, hd(roots), absolute, "ui_keep_file", @kept_file_max_bytes) do
       kind = if String.downcase(Path.extname(absolute)) in @picture_extensions, do: :picture, else: :report
-      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: File.read!(absolute)})}
+      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
     else
       {:error, detail} when is_binary(detail) -> {{:error, "invalid_params", detail}, state}
-      {:ok, %File.Stat{type: :regular}} -> {{:error, "invalid_params", "#{path} is over #{div(@kept_file_max_bytes, 1_000_000)} MB"}, state}
-      _not_a_file -> {{:error, "not_found", "#{path} is no file"}, state}
+      {:error, {:qa_tool, _code, message}} -> {{:error, refusal_code(message), message}, state}
     end
   end
+
+  # One safe read for the agent's files (`QaDriver.Checks.read_fixture/5`): one descriptor, no link
+  # followed, no other hard link, a regular file within the limit.
+  defp canonical_roots(workspace) do
+    roots = for root <- [Path.expand(workspace), Path.expand(System.tmp_dir!())], {:ok, canonical} <- [PathSafety.canonicalize(root)], do: canonical
+    {:ok, roots}
+  end
+
+  defp refusal_code(message), do: if(message =~ "could not be read: :enoent", do: "not_found", else: "invalid_params")
 
   # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
   # would let the path name a file outside both while it reads as inside.

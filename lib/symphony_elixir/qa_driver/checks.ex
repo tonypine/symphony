@@ -222,19 +222,19 @@ defmodule SymphonyElixir.QaDriver.Checks do
   regular file the agent wrote itself passes: inside one of `roots` (the
   worktree, the pass's `$TMPDIR`) once every link on the way is resolved, not a
   link itself, with no other hard link, which could name a file elsewhere, and
-  of at most 1 MB. The read goes through one descriptor that must be the file
+  of at most `limit` bytes (1 MB unless the caller names another). The read goes through one descriptor that must be the file
   just checked, so a path swapped after the check is refused. A refusal's code
   is `<tool>_refused`. A relative `local_path` is relative to `worktree`.
   """
-  @spec read_fixture([Path.t()], Path.t(), String.t(), String.t()) :: {:ok, Path.t(), binary()} | tool_error()
-  def read_fixture(roots, worktree, local_path, tool) do
+  @spec read_fixture([Path.t()], Path.t(), String.t(), String.t(), non_neg_integer()) :: {:ok, Path.t(), binary()} | tool_error()
+  def read_fixture(roots, worktree, local_path, tool, limit \\ @fixture_limit) do
     path = Path.expand(local_path, worktree)
 
     with {:ok, _stat} <- fixture_lstat(path, local_path, tool),
          {:ok, canonical} <- inside_roots(roots, path, local_path, tool),
          {:ok, stat} <- fixture_lstat(canonical, local_path, tool),
-         :ok <- single_regular_file(stat, local_path, tool),
-         {:ok, bytes} <- read_checked(canonical, stat, local_path, tool, @fixture_limit) do
+         :ok <- single_regular_file(stat, local_path, tool, limit),
+         {:ok, bytes} <- read_checked(canonical, stat, local_path, tool, limit) do
       {:ok, canonical, bytes}
     end
   end
@@ -353,10 +353,10 @@ defmodule SymphonyElixir.QaDriver.Checks do
     end
   end
 
-  defp single_regular_file(%File.Stat{type: :regular, links: 1, size: size}, _local_path, _tool) when size <= @fixture_limit, do: :ok
-  defp single_regular_file(%File.Stat{type: :regular, links: 1}, local_path, tool), do: refused(tool, "#{local_path} is over #{@fixture_limit} bytes.")
-  defp single_regular_file(%File.Stat{type: :regular}, local_path, tool), do: refused(tool, "#{local_path} has other hard links. Write a fresh copy.")
-  defp single_regular_file(_stat, local_path, tool), do: refused(tool, "#{local_path} is not a regular file.")
+  defp single_regular_file(%File.Stat{type: :regular, links: 1, size: size}, _local_path, _tool, limit) when size <= limit, do: :ok
+  defp single_regular_file(%File.Stat{type: :regular, links: 1}, local_path, tool, limit), do: refused(tool, "#{local_path} is over #{limit} bytes.")
+  defp single_regular_file(%File.Stat{type: :regular}, local_path, tool, _limit), do: refused(tool, "#{local_path} has other hard links. Write a fresh copy.")
+  defp single_regular_file(_stat, local_path, tool, _limit), do: refused(tool, "#{local_path} is not a regular file.")
 
   defp read_checked(path, stat, local_path, tool, limit) do
     case :file.open(path, [:read, :binary, :raw]) do

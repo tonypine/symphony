@@ -365,9 +365,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"error" => %{"code" => "invalid_params", "detail" => outside}}, false, state} = call!(state, "ui_keep_file", %{"path" => "/etc/hosts"})
     assert outside =~ "outside the workspace and $TMPDIR"
-    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
+    {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
+    assert directory =~ "not a regular file"
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "missing.log"})
     File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 10_000_001))
-    {%{"error" => %{"detail" => "big.log is over 10 MB"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
+    {%{"error" => %{"detail" => big}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
+    assert big =~ "is over 10000000 bytes"
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 
@@ -386,6 +389,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_keep_file", %{"path" => "linked-dir/secret.txt"})
     assert detail == "linked-dir/secret.txt goes through a symbolic link"
 
+    assert {[], _state} = UiTools.take_evidence(state)
+  end
+
+  test "ui_keep_file refuses a file with another hard link, which could name a file elsewhere", context do
+    state = new_state(context, [web("Web")], %{})
+    outside = Path.join(System.tmp_dir!(), "ui-keep-hard-#{System.unique_integer([:positive])}")
+    File.write!(outside, "not evidence")
+    on_exit(fn -> File.rm(outside) end)
+    :ok = File.ln(outside, Path.join(context.workspace, "hard.txt"))
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_keep_file", %{"path" => "hard.txt"})
+    assert detail =~ "other hard links"
     assert {[], _state} = UiTools.take_evidence(state)
   end
 
