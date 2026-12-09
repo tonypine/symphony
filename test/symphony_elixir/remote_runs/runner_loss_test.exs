@@ -273,6 +273,31 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert CommandStream.pending?(host_id, "run-2", "run.stop")
   end
 
+  test "a stop a silent host cannot hear never waits on a batch of the run's reports: the run ends once the batch is through", %{host_id: host_id} do
+    run!("run-1", host_id)
+    now = DateTime.utc_now()
+    silent_since!(host_id, DateTime.add(now, -4, :minute))
+    test = self()
+
+    # A batch of the run's reports holds the run's lock while it is applied.
+    batch =
+      spawn(fn ->
+        :global.trans({{SymphonyElixir.RemoteRuns.Report, "run-1"}, self()}, fn ->
+          send(test, :batch_applying)
+          receive do: (:batch_through -> :ok)
+        end)
+      end)
+
+    assert_receive :batch_applying
+    stopping = Task.async(fn -> RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) end)
+    assert Task.await(stopping, 1_000) == :ended
+    assert finished("run-1") == []
+
+    send(batch, :batch_through)
+    assert Enum.any?(1..100, fn _ -> finished("run-1") != [] or (Process.sleep(20) && false) end)
+    assert [%{payload: %{outcome: "stopped"}}] = finished("run-1")
+  end
+
   test "startup ends the runs each host's last stored report says are gone, once, and ignores a host that never reported its runs", %{host_id: host_id} do
     # The host's last report before Symphony stopped: the runner was gone, its run not yet known here.
     {:ok, _host} = report(host_id, [%{run_id: "run-1", runner_gone: true}])

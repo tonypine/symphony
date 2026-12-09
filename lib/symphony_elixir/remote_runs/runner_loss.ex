@@ -35,7 +35,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   recovered, and its runs ended, by `SymphonyElixir.Infrastructure.HostVm` first). Silence is
   measured from Symphony's own start at the latest: a host could not report while Symphony was
   down. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
-  on a host silent past Placement's window) ends its run `stopped` at once. If the host comes back,
+  on a host silent past Placement's window) ends its run `stopped` at once, or, while a batch of the
+  run's reports is being applied, as soon as it is through, never holding up its caller (the
+  orchestrator). If the host comes back,
   the runner's token is revoked: its next report is refused and it stops.
 
   A run whose reports Symphony keeps refusing (it could not store them,
@@ -201,14 +203,27 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
   end
 
+  # The stop runs inside the orchestrator: it never waits on a batch of the run's reports being
+  # applied. While one holds the run's lock, the run is ended in a task once the batch is through.
   defp end_stopped(run_id, host) do
-    case Report.ended(run_id, "stopped", "Stopped while host #{host_name(host)} was silent: its runner could not be told.") do
-      {:ok, _applied} -> :ok
-      {:error, error} -> Logger.warning("Run #{run_id} on silent host #{host.id} was not ended as stopped: #{inspect(error)}")
+    error = "Stopped while host #{host_name(host)} was silent: its runner could not be told."
+
+    case Report.ended(run_id, "stopped", error, wait_for_lock: false) do
+      {:error, :busy} -> end_stopped_after_batch(run_id, host, error)
+      ended -> log_unended(ended, run_id, host)
     end
 
     :ended
   end
+
+  defp end_stopped_after_batch(run_id, host, error) do
+    end_run = fn -> run_id |> Report.ended("stopped", error) |> log_unended(run_id, host) end
+    {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, end_run)
+    :ok
+  end
+
+  defp log_unended({:ok, _applied}, _run_id, _host), do: :ok
+  defp log_unended({:error, error}, run_id, host), do: Logger.warning("Run #{run_id} on silent host #{host.id} was not ended as stopped: #{inspect(error)}")
 
   # Every host; none when they cannot be read, so nothing is judged from them.
   defp hosts do

@@ -165,19 +165,31 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   forgotten and its ticket's waiting task told. The `seq` it takes is read under the run's lock, so
   a runner's report applied at the same time never takes its place. A run whose spec is gone ended
   already (`{:error, :unknown_run}`, nothing recorded); a run with a spec that Symphony has no
-  record of only has its spec forgotten. Option `start_refused`, as `lost/3`'s.
+  record of only has its spec forgotten. Option `start_refused`, as `lost/3`'s. Option
+  `wait_for_lock: false` takes the run's lock only if it is free now, and answers `{:error, :busy}`
+  while a batch of the run's reports holds it, for a caller that must not wait on that batch.
   """
   @spec ended(String.t(), String.t(), String.t(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def ended(run_id, outcome, error, opts \\ []) when is_binary(run_id) and outcome in ~w(lost stopped) and is_binary(error) do
     payload = if Keyword.get(opts, :start_refused) == true, do: %{"start_refused" => true}, else: %{}
 
-    in_run_lock(run_id, fn ->
+    end_run = fn ->
       case RunStore.get_run_spec(run_id) do
         %{} -> end_in_lock(run_id, Map.merge(payload, %{"outcome" => outcome, "error" => error}))
         nil -> {:error, :unknown_run}
         {:error, _reason} = unreadable -> unreadable
       end
-    end)
+    end
+
+    if Keyword.get(opts, :wait_for_lock, true), do: in_run_lock(run_id, end_run), else: in_free_run_lock(run_id, end_run)
+  end
+
+  # One try at the run's lock, which a batch being applied may hold.
+  defp in_free_run_lock(run_id, fun) do
+    case :global.trans({{__MODULE__, run_id}, self()}, fun, [node()], 0) do
+      :aborted -> {:error, :busy}
+      result -> result
+    end
   end
 
   defp end_in_lock(run_id, payload) do
