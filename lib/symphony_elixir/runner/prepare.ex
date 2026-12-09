@@ -7,7 +7,10 @@ defmodule SymphonyElixir.Runner.Prepare do
        the clone (a run of the ticket that was stopped);
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
        kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
-       to the head its pass verifies (`qa.head`), whatever the sandbox held;
+       to the head its pass verifies (`qa.head`), whatever the sandbox held; then the spec's
+       `commit_identity` is written into the clone's config (`user.name`, `user.email`): the
+       sandbox user has no git identity, and the clone's config is read by every git command run
+       in it, the agent's, the machine steps' and the runner's own, whatever their environment;
     3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then made the agent's
        (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
@@ -58,7 +61,10 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp clone(git, spec, workspace) do
     repo = spec["repo"]
-    with :ok <- clone_or_fetch(git, repo, workspace), do: check_out(git, repo, get_in(spec, ["qa", "head"]), workspace)
+
+    with :ok <- clone_or_fetch(git, repo, workspace),
+         :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
+         do: set_commit_identity(git, spec["commit_identity"], workspace)
   end
 
   defp install(toolchain, workspace, options) do
@@ -139,6 +145,14 @@ defmodule SymphonyElixir.Runner.Prepare do
         git.(["checkout", "-B", branch, repo["base_commit"]], workspace, "checkout")
     end
   end
+
+  # A spec from a Symphony that sends no identity leaves the clone's config as it is.
+  defp set_commit_identity(git, %{"name" => name, "email" => email}, workspace) do
+    with :ok <- git.(["config", "user.name", name], workspace, "checkout"),
+         do: git.(["config", "user.email", email], workspace, "checkout")
+  end
+
+  defp set_commit_identity(_git, _none, _workspace), do: :ok
 
   # `mise install` runs in the clone, which holds the repository's own mise config: it runs as
   # every command of the run does, with the agent's environment (`SymphonyElixir.AgentEnv`), so

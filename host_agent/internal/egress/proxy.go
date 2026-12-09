@@ -35,14 +35,16 @@ var Base = []string{"api.anthropic.com", "statsig.anthropic.com", "github.com", 
 const AnyHost = "*"
 
 // registries are the hosts a runtime's packages are installed from, by the runtime's name in the
-// repository manifest's toolchain.
+// repository manifest's toolchain. Elixir's are Hex's three: builds.hex.pm is where mix local.hex
+// and mix local.rebar download Hex and rebar3, and where Hex reads its own version list at
+// mix deps.get. Go's second is the checksum database go asks about a module its go.sum lacks.
 var registries = map[string][]string{
 	"node":   {"registry.npmjs.org"},
 	"bun":    {"registry.npmjs.org"},
 	"pnpm":   {"registry.npmjs.org"},
-	"elixir": {"hex.pm", "repo.hex.pm"},
-	"erlang": {"hex.pm", "repo.hex.pm"},
-	"go":     {"proxy.golang.org"},
+	"elixir": {"hex.pm", "repo.hex.pm", "builds.hex.pm"},
+	"erlang": {"hex.pm", "repo.hex.pm", "builds.hex.pm"},
+	"go":     {"proxy.golang.org", "sum.golang.org"},
 }
 
 // Allowlist is a run's allowlist: Base, the Symphony host the run reports to (apiURL's host and

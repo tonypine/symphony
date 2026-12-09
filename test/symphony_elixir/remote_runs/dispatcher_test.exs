@@ -68,7 +68,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   describe "dispatch/3" do
-    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit} do
+    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit, clone: clone} do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
 
@@ -93,6 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
+      assert spec.commit_identity == RunSpec.commit_identity(clone)
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
