@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.RuntimesTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.Runner.Runtimes
+  alias SymphonyElixir.Runner.{ReportBuffer, Runtimes}
 
   setup do
     root = Path.join("/tmp", "rt-#{System.unique_integer([:positive])}")
@@ -101,6 +101,16 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     assert_received {:ran, command, ^workspace, _timeout}
     assert command =~ "mise install node@24"
     assert File.read!(Runtimes.env_file(home)) =~ "node@24"
+  end
+
+  test "an installed runtime is reported to Symphony as runtime.added", %{socket: socket, home: home, workspace: workspace} do
+    serve(socket, ok_answer())
+    buffer = :"runtimes_buffer_#{System.unique_integer([:positive])}"
+    start_supervised!({ReportBuffer, directory: Path.join(home, "buffer"), name: buffer}, id: buffer)
+
+    Runtimes.call(socket, workspace, %{"tool" => "go", "version" => "1.23"}, command_runner: runner({:ok, {"", 0}}), home: home, report_buffer: buffer)
+
+    assert [%{"type" => "runtime.added", "payload" => %{"runtime" => "go@1.23"}}] = ReportBuffer.journal(buffer)
   end
 
   test "the default command runs in the workspace with the sandbox user's home", %{socket: socket, home: home, workspace: workspace} do

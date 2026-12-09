@@ -621,6 +621,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [host_id: :string, image: :string, runner_tree: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A runtime the run's agent added with `runtime_add` (`SymphonyElixir.Runner.Runtimes`), as `tool@version`.
+    "runtime.added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, runtime: {:string, 100}],
+      optional: @signal,
+      idempotency: :writer
+    },
     "agent.event" => %{
       writers: [:machine],
       run_kinds: [],

@@ -18,7 +18,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
   the next run of the repository has it from its start.
   """
 
-  alias SymphonyElixir.Runner.{AgentSocket, Prepare}
+  alias SymphonyElixir.Runner.{AgentSocket, Prepare, ReportBuffer}
   alias SymphonyElixir.Workspace
 
   @tool_name "runtime_add"
@@ -85,7 +85,8 @@ defmodule SymphonyElixir.Runner.Runtimes do
   @doc """
   Answers `runtime_add` with `arguments` in the sandbox whose host agent answers `socket`, for the
   agent working in `workspace`. Option `command_runner` runs a shell command (the workspace's, with
-  the agent's environment, by default); option `home` is the sandbox user's home.
+  the agent's environment, by default); option `home` is the sandbox user's home; option
+  `report_buffer` takes the `runtime.added` report of a runtime it installed.
   """
   @spec call(Path.t() | nil, Path.t(), map() | nil, keyword()) :: map()
   def call(socket, workspace, arguments, options \\ []) do
@@ -96,6 +97,8 @@ defmodule SymphonyElixir.Runner.Runtimes do
 
     with :ok <- fill(socket, tool, version),
          :ok <- activate(runner, workspace, "#{tool}@#{version}", home) do
+      report_added("#{tool}@#{version}", Keyword.get(options, :report_buffer))
+
       answer(true, %{
         "installed" => "#{tool}@#{version}",
         "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
@@ -104,6 +107,9 @@ defmodule SymphonyElixir.Runner.Runtimes do
       {:error, detail} -> answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
     end
   end
+
+  defp report_added(_runtime, nil), do: :ok
+  defp report_added(runtime, buffer), do: _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
 
   defp fill(socket, tool, version) do
     case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: @fill_timeout_ms) do

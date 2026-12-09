@@ -311,7 +311,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
+      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared runtime.added agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do

@@ -420,12 +420,16 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp walk_agent(steps, %{id: @handoff_step} = step, carry, notes, context) do
     case push_branch(context) do
-      :ok -> agent_turn(steps, step, carry, notes, context)
+      :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
       {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
   end
 
   defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
+
+  # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
+  defp pushed_words(context),
+    do: "\n\nSymphony has already pushed the branch #{context.branch} to GitHub with your commits. Do not run git push: this run cannot push, and nothing is left to push."
 
   defp agent_turn(steps, step, carry, notes, context) do
     started_at = DateTime.utc_now()
