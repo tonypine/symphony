@@ -144,6 +144,15 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert verdicts() == []
     end
 
+    test "on a clone that cannot be made now are held as a run's dispatch is, naming why, and send nothing anywhere" do
+      held = {:host_held, {:clone_missing, "/clones/acme/repo", "another clone or fetch of it is still under way"}}
+      HostDispatchDouble.qa_head_at({:error, held})
+
+      assert run_on_host(run_profile: @profile) == {:error, held}
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+      assert verdicts() == []
+    end
+
     test "on a local nothing to verify GitHub disagrees with fetch the clone's origin once, read the head again and decide again" do
       {clone, head} = clone_at_head!()
       test = self()

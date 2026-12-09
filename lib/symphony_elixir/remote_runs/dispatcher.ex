@@ -226,12 +226,23 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   into `refs/remotes/origin/pull/<number>`). A QA pass that goes to a host runs its guards on that
   clone at that head (`SymphonyElixir.QaVerification.run_on_host/2`). `{:error,
   {:qa_head_unreachable, head_source, why}}` when neither is known or the head cannot be fetched.
+  A clone that is not there and cannot be made now (its attempt failed, or another clone or fetch
+  of it holds its lock) holds the pass as it holds a run's dispatch (`{:error, {:host_held,
+  missing}}`, `RepoClone.missing()`): the orchestrator holds the ticket with the reason on its run,
+  and the gate keeps it waiting until the clone is there.
   """
   @spec qa_head(ticket(), head_source()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
   def qa_head(%{repo_key: repo_key}, head_source) do
-    with {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true),
+    with {:ok, clone} <- qa_clone(repo_key),
          {:ok, head} <- fetch_qa_head(clone, head_source) do
       {:ok, %{clone: clone, head: head}}
+    end
+  end
+
+  defp qa_clone(repo_key) do
+    case RepoClone.path(repo_key, clone_if_missing: true) do
+      {:ok, clone} -> {:ok, clone}
+      {:error, missing} -> {:error, {:host_held, missing}}
     end
   end
 
