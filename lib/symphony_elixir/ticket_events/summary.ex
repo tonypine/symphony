@@ -824,6 +824,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp environment("live"), do: "on the live server"
   defp environment("fixture"), do: "on the fixtures"
+  defp environment("host"), do: "on the host's sandbox"
   defp environment(_environment), do: nil
 
   defp check_result(payload) do

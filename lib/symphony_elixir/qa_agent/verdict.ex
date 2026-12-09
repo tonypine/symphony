@@ -55,7 +55,9 @@ defmodule SymphonyElixir.QaAgent.Verdict do
     "fixtures" => "fixture",
     "committed fixtures" => "fixture",
     "live" => "live",
-    "live server" => "live"
+    "live server" => "live",
+    "host" => "host",
+    "host sandbox" => "host"
   }
 
   @identifier_pattern ~r/\A[A-Za-z][A-Za-z0-9]*-\d+\z/
@@ -106,8 +108,8 @@ defmodule SymphonyElixir.QaAgent.Verdict do
       "evidence" => @evidence_schema,
       "environment" => %{
         "type" => "string",
-        "enum" => ["fixture", "live"],
-        "description" => "Where you proved the step: fixture (the committed state fixtures) or live (Symphony's own server on the QA host)."
+        "enum" => ["fixture", "live", "host"],
+        "description" => "Where you proved the step: fixture (the committed state fixtures) live (Symphony's own server on the QA host) or host (the app running in the sandbox of a pass that runs on a host)."
       },
       "check" => %{"type" => "string", "description" => "Epic review: the id of the epic's check the step resolves, such as c1."},
       "gap" => %{"type" => "string", "description" => "Epic review: a short label for a failing step."},

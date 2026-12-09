@@ -33,7 +33,7 @@ defmodule SymphonyElixir.QaAgent.ReportTest do
       event("r1", "finding.resolved", "rework-TP-1354", %{finding_id: "f1", how: "Refresh the blockers after the move", head: "abc"}),
       evidence("e3", @second, %{step: "Step 1 Open TP-1354's page and read its blockers", status: "pass", environment: "fixture"}, [@list_shot]),
       evidence("e4", @second, %{step: "Step 2 Add TP-1352 as a blocker", status: "fail", environment: "live", details: "$ qa_screenshot\nno blocker row"}, [@added_shot, @reopened_shot]),
-      evidence("e5", @second, %{step: "Step 3 Remove the blocker", status: "pass", environment: "fixture", links: ["https://ci.test/run/9"]}),
+      evidence("e5", @second, %{step: "Step 3 Remove the blocker", status: "pass", environment: "host", links: ["https://ci.test/run/9"]}),
       # The QA agent's own evidence and the transcript name no step: they are not report steps.
       evidence("e6", @second, %{caption: "Step 2 on the live server, dark"}, [@added_shot]),
       evidence("e7", @second, %{caption: "QA session transcript"}, [@transcript]),
@@ -78,7 +78,7 @@ defmodule SymphonyElixir.QaAgent.ReportTest do
                "- **fail** Step 2 Add TP-1352 as a blocker (proved on the live server; evidence: [3333.png](#{url(@added_shot)}), [4444.png](#{url(@reopened_shot)}))\n\n" <>
                  "  ```text\n  $ qa_screenshot\n  no blocker row\n  ```\n"
 
-      assert body =~ "- **pass** Step 3 Remove the blocker (proved on the fixtures; evidence: https://ci.test/run/9)\n"
+      assert body =~ "- **pass** Step 3 Remove the blocker (proved on the host's sandbox; evidence: https://ci.test/run/9)\n"
 
       assert body =~
                "### Findings\n\n- #{@description} Still. · **reopened** · evidence: [3333.png](#{url(@added_shot)}), [4444.png](#{url(@reopened_shot)})\n"

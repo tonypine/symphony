@@ -110,8 +110,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   characters), what happened (`actual`, up to 1,500: what QA saw, or the command and its output)
   and its `measures`. It is the `result` of a stepped pass's `step.completed`, each entry of its
   `results` (with the walkthrough `step` number), and the `result` of a QA pass's step evidence,
-  which also names the step (`step`), the environment it was proved in (`environment`: `fixture`
-  or `live`) and the entries that name no kept file (`links`, a CI run's URL); the QA report
+  which also names the step (`step`), the environment it was proved in (`environment`: `fixture`,
+  `live` or `host`) and the entries that name no kept file (`links`, a CI run's URL); the QA report
   renders its steps from them (`SymphonyElixir.QaAgent.Report`). Step evidence written before
   carried `status` and `details` beside `step` instead of a `result`, and still reads.
 
@@ -337,8 +337,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
-  # fixtures; `live`: Symphony's own server on the QA host), as a QA pass's step evidence carries them.
-  @environments ~w(fixture live)
+  # fixtures; `live`: Symphony's own server on the QA host; `host`: the app running in the sandbox of a
+  # host-run pass), as a QA pass's step evidence carries them.
+  @environments ~w(fixture live host)
   # The status of a QA step's answer: a stepped pass's (`plan_mismatch` when the step found the plan
   # wrong) and a QA verdict's step (`skipped`).
   @step_statuses ~w(pass fail blocked skipped unprovable plan_mismatch)
@@ -374,7 +375,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
               status: {:enum, ~w(pass fail blocked skipped unprovable)},
               details: {:optional, :string},
               evidence: {:optional, {:list, :string}},
-              environment: {:optional, {:enum, ~w(fixture live)}},
+              environment: {:optional, {:enum, ~w(fixture live host)}},
               checklist: {:optional, :boolean},
               check: {:optional, :string},
               gap: {:optional, :string},
