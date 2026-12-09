@@ -537,6 +537,18 @@ func (d *Driver) proxyPort(ticket string) int {
 	return port
 }
 
+// caBundle is the system's root certificates as one file, under /private/etc, which every sandbox
+// reads. A tool that asks the Security framework for the roots instead needs securityd, which the
+// profile does not reach (the keychains): OTP's public_key:cacerts_get/0 runs `security` and finds
+// no certificate, so Mix and Hex cannot fetch. caBundleEnv names the file for what reads it from a
+// variable: Mix and Hex (HEX_CACERTS_PATH) and OpenSSL's tools (SSL_CERT_FILE). Node, Python's
+// certifi and the system's curl carry or find their roots without securityd, so they need none.
+const caBundle = "/etc/ssl/cert.pem"
+
+func caBundleEnv() []string {
+	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+}
+
 func proxyEnv(port int) []string {
 	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
 	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy}
@@ -823,6 +835,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
+	env = append(env, caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}

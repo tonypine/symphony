@@ -86,6 +86,15 @@ defmodule SymphonyElixir.AgentEnvTest do
     end
   end
 
+  describe "build_with/1" do
+    test "adds the overrides to the process environment's allow-listed variables" do
+      result = AgentEnv.build_with(%{"STEP" => "one"})
+
+      assert {~c"STEP", ~c"one"} in result
+      assert {~c"PATH", String.to_charlist(System.fetch_env!("PATH"))} in result
+    end
+  end
+
   describe "build/1" do
     test "passes whitelisted vars through as charlist tuples" do
       env = %{
@@ -94,6 +103,7 @@ defmodule SymphonyElixir.AgentEnvTest do
         "USER" => "symphony",
         "LANG" => "en_US.UTF-8",
         "SSL_CERT_FILE" => "/custom/operator.pem",
+        "HEX_CACERTS_PATH" => "/etc/ssl/cert.pem",
         "MIX_HOME" => "/opt/mise/elixir/.mix",
         "MIX_ARCHIVES" => "/opt/mise/elixir/.mix/archives",
         "HEX_HOME" => "/opt/hex"
@@ -106,6 +116,7 @@ defmodule SymphonyElixir.AgentEnvTest do
       assert {~c"USER", ~c"symphony"} in result
       assert {~c"LANG", ~c"en_US.UTF-8"} in result
       assert {~c"SSL_CERT_FILE", ~c"/custom/operator.pem"} in result
+      assert {~c"HEX_CACERTS_PATH", ~c"/etc/ssl/cert.pem"} in result
       assert {~c"MIX_HOME", ~c"/opt/mise/elixir/.mix"} in result
       assert {~c"MIX_ARCHIVES", ~c"/opt/mise/elixir/.mix/archives"} in result
       assert {~c"HEX_HOME", ~c"/opt/hex"} in result

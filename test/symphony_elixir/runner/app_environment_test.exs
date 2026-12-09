@@ -18,7 +18,13 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
   test "starts each product in order: prepare, start in the background, ready; the app gets app.env and its secrets only", context do
     System.put_env("APP_ENVIRONMENT_TEST_LEAK", "leaked")
-    on_exit(fn -> System.delete_env("APP_ENVIRONMENT_TEST_LEAK") end)
+    previous_bundle = System.get_env("HEX_CACERTS_PATH")
+    System.put_env("HEX_CACERTS_PATH", "/etc/ssl/cert.pem")
+
+    on_exit(fn ->
+      System.delete_env("APP_ENVIRONMENT_TEST_LEAK")
+      if previous_bundle, do: System.put_env("HEX_CACERTS_PATH", previous_bundle), else: System.delete_env("HEX_CACERTS_PATH")
+    end)
 
     server = product("Server", %App{prepare: [step("echo prepared > order")], start: step("echo server >> order"), env: %{"MODE" => "fixture"}})
 
@@ -43,6 +49,8 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert variables["APP_TOKEN"] == "secret-value"
     assert variables["STEP"] == "one"
     refute Map.has_key?(variables, "APP_ENVIRONMENT_TEST_LEAK")
+    # The CA bundle the host agent names reaches the app's commands.
+    assert variables["HEX_CACERTS_PATH"] == "/etc/ssl/cert.pem"
     refute Map.has_key?(variables, "MODE")
 
     assert [%{product: "Server", state: :running}, %{product: "App", state: :running}] = AppEnvironment.health(environment)
