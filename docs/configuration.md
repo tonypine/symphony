@@ -4045,7 +4045,7 @@ Every run kind, the reviewer and QA included, gets three tools on the current ti
 | Tool | What it does |
 | --- | --- |
 | `ticket_events` | Reads the ticket's events, oldest first, each with its id, seq, time, type, actor, summary, payload, head and artifacts (`{id, kind, label, url}`). `types`, `since` (ISO 8601, exclusive), `run_id`, `open_findings` (the findings QA has not confirmed fixed: open, resolved awaiting QA, reopened; each finding's `finding.recorded` carries `finding`, its `state`, resolution, the head it was resolved on, the event that reopened it and the resolution that event superseded) and `limit` (at most 200) narrow the read. |
-| `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its test; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with the `test`, `qa`, `design`, or `attached`; recorded once per check and head, and refused as `unknown_check`, with the ids the plan holds, for any other id) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
+| `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its test; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with the `test`, `qa`, `design`, or `attached`; recorded once per check and head, and refused as `unknown_check`, with the ids the plan holds, for any other id) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. In a run on a host the two folders are the sandbox's own (its clone, and the `$TMPDIR` the host sets: `/tmp` in a Linux sandbox, `~/.tmp` in a macOS one): the runner checks each path there, reads the file (at most 25 MB) and sends its name and bytes to Symphony with the call, which keeps them with the event under the same size and type checks; a refused path names the two folders. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
 | `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
 | `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
 
@@ -4082,6 +4082,38 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>` |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
+
+### The `manifest_check` tool
+
+Every run kind reads the repository manifest as Symphony does with `manifest_check`. It changes
+nothing and has no call limit. In a run on a host the runner answers it in the sandbox.
+
+With no argument (`show: "check"`) it reads `.symphony/manifest.yml` of the run's workspace, as it
+is on disk, committed or not, with Symphony's own loader, and returns:
+
+- `accepted`: whether Symphony takes the file.
+- `errors`, for a file it refuses: each the place in the document (`at`, a JSON pointer such as
+  `#/toolchain/tests/0`, `yaml` for text that does not parse, the path for a missing file) and the
+  `problem` there. A value outside an enum is answered with the allowed values, and a failed
+  if/then rule of the schema with the rule itself.
+- `derived`, for a file it takes: the `toolchain` (host, runtimes, what it requires, the names of
+  its secrets, its network and ignored globs); `steps`, the steps of a coding run's step list the
+  manifest gives commands, each with its `entries` as the manifest writes them (on any host,
+  whatever changed) or why it is `empty`; `run_checks`, the fast `format`, `lint` and `types`
+  entries that tool picks from, with their globs; `run_tests`, the test runners with their
+  `test_files`; the `products` (kind, platform, path, the app environment's commands, services,
+  needs and builds, the UI adapter, the end-to-end suite); and the `services`.
+- `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
+  run started with, so a manifest the run changed takes effect for the runs that start after it is
+  on the base branch.
+
+`show: "format"` returns the manifest's reference (`docs/design/repo-manifest/README.md`) and
+`show: "schema"` its JSON schema (`priv/manifest.schema.json`); neither needs a workspace, so a run
+in any repository, and the Conductor, can read them.
+
+When `run_checks` finds no entry for the changed files, or `run_tests` is given a file no runner
+takes, the answer says what the tool looked for, what the manifest has (the fast entries or the
+runners, with their globs), what entry would run, and names `manifest_check`.
 
 ### The `run_checks` tool
 

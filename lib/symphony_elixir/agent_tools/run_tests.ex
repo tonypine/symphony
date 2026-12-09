@@ -17,6 +17,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   a call with one file ran fails that file when it has any failure, and a file in a failed call
   with no failure of its own counts as passed), on the ticket.
 
+  A file no runner takes, or none on this host, is refused with what the tool looked for, the
+  manifest's runners with the files each takes, and `manifest_check`
+  (`SymphonyElixir.AgentTools.ManifestCheck`), which reads the manifest as Symphony does.
+
   A runner's command that reached no results (a build error, a timeout) is reported with its last
   lines and recorded nowhere, so its files may run again once fixed. In a remote run's runner the
   record is the run's reports (`SymphonyElixir.AgentTools.CodeStep`) and a runner's `secrets` are
@@ -84,8 +88,16 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     ]
 
     case TestRunner.run(toolchain, :changed, files, Enum.reject(runner_opts, &is_nil(elem(&1, 1)))) do
-      {:ok, outcome} -> {:ok, outcome}
-      {:empty, :changed} -> refusal("no_test_runner", "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host.")
+      {:ok, outcome} ->
+        {:ok, outcome}
+
+      {:empty, :changed} ->
+        refusal(
+          "no_test_runner",
+          "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host. " <>
+            "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{toolchain.host} host (`hosts`) and has the file under its `dir`. " <>
+            "The manifest's runners: #{runners(toolchain)}. Call manifest_check to see them as Symphony reads them."
+        )
     end
   end
 
@@ -115,8 +127,15 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp toolchain(context) do
     case Map.get(context, :manifest) do
-      %RepoManifest{toolchains: [toolchain | _rest]} -> {:ok, toolchain}
-      _none -> refusal("no_manifest", "This run has no repository manifest with a toolchain (.symphony/manifest.yml): run_tests runs the test runners it names.")
+      %RepoManifest{toolchains: [toolchain | _rest]} ->
+        {:ok, toolchain}
+
+      _none ->
+        refusal(
+          "no_manifest",
+          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): run_tests runs the test runners it names. " <>
+            "Call manifest_check to check the workspace's manifest and read its format."
+        )
     end
   end
 
@@ -131,9 +150,30 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp test_files(toolchain, files) do
     case Enum.find(files, &(not TestRunner.test_file?(toolchain, &1, :any))) do
-      nil -> :ok
-      file -> refusal("invalid_files", "#{inspect(file)} is not a test file of any test runner in the repository's manifest.")
+      nil ->
+        :ok
+
+      file ->
+        refusal(
+          "invalid_files",
+          "#{inspect(file)} is not a test file of any test runner in the repository's manifest. " <>
+            "run_tests looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
+            "The manifest's runners: #{runners(toolchain)}. " <>
+            "An entry such as `{name, tool, run, test_files: [<glob of the file>]}` in `toolchain.tests` would run it. " <>
+            "Call manifest_check to see the runners Symphony reads from the workspace's manifest, and its format."
+        )
     end
+  end
+
+  # Each test runner with the files it takes, as a refusal names them.
+  defp runners(%{tests: []}), do: "none (`toolchain.tests` is empty)"
+
+  defp runners(%{tests: tests}) do
+    Enum.map_join(tests, "; ", fn entry ->
+      hosts = if entry["hosts"], do: ", hosts #{Enum.join(entry["hosts"], ", ")}", else: ""
+      dir = if entry["dir"], do: ", dir #{entry["dir"]}", else: ""
+      "#{entry["name"] || entry["tool"]} takes #{Enum.join(entry["test_files"] || [], ", ")}#{dir}#{hosts}"
+    end)
   end
 
   defp not_run_this_round(context, ticket, files) do

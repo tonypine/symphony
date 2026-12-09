@@ -222,6 +222,18 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       assert %{"reason" => "invalid_artifact", "path" => ^outside, "schema" => %{}} = error
       assert error["message"] =~ "outside the workspace and $TMPDIR"
+      {:ok, workspace} = SymphonyElixir.PathSafety.canonicalize(ctx.workspace)
+      {:ok, tmp_dir} = SymphonyElixir.PathSafety.canonicalize(ctx.tmp_dir)
+      assert error["message"] =~ "(#{workspace}, #{tmp_dir})"
+      nothing_written()
+
+      # A session with neither folder says so.
+      note = %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [outside]}
+
+      assert {false, %{"error" => %{"reason" => "invalid_artifact", "message" => message}}} =
+               call("ticket_record", note, session(ctx, workspace: nil, agent_tmp_dir: nil))
+
+      assert message =~ "this session has no workspace or $TMPDIR to attach a file from"
       nothing_written()
     end
 

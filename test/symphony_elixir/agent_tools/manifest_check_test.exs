@@ -1,0 +1,193 @@
+defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
+  # A run checks the manifest it writes with Symphony's own loader, and reads the manifest's format,
+  # from any repository.
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.AgentTools.ManifestCheck
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.{McpServer, RepoManifest}
+
+  @manifest """
+  version: 6
+  status: mapped
+  facts_hash: abcdef12
+  products:
+    - name: web
+      kind: frontend
+      platform: web
+      path: apps/web
+      source: src
+      app:
+        prepare:
+          - run: pnpm db:migrate
+            source: src
+        start:
+          run: pnpm dev
+          source: src
+        ready: "http://127.0.0.1:3000/health"
+        services: [postgres]
+        builds:
+          - name: preview
+            run: pnpm build
+            artifact: apps/web/.next
+            source: src
+      e2e:
+        tool: playwright
+        run: pnpm e2e
+        source: src
+  services:
+    - name: postgres
+      version: "16"
+      required_by:
+        - stage: tests
+      source: src
+  toolchain:
+    host: linux
+    runtimes: {node: "22"}
+    install:
+      - run: pnpm install --frozen-lockfile
+        source: src
+    format:
+      - name: biome format
+        check: biome format {files}
+        fix: biome format --write {files}
+        files: ["**/*.ts"]
+        cost: fast
+        tool: biome
+        source: src
+    lint:
+      - name: turbo lint
+        check: turbo lint
+        cost: slow
+        tool: other
+        source: src
+    tests:
+      - name: vitest
+        test_files: ["**/*.test.ts"]
+        run: vitest run {files}
+        tool: vitest
+        source: src
+  """
+
+  setup do
+    workspace = Path.join(System.tmp_dir!(), "manifest-check-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(workspace, ".symphony"))
+    on_exit(fn -> File.rm_rf(workspace) end)
+    %{workspace: workspace}
+  end
+
+  defp write!(ctx, yaml), do: File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), yaml)
+
+  defp call(args, opts) do
+    response = DynamicTool.execute("manifest_check", args, opts)
+    {response["success"], Jason.decode!(response["output"])}
+  end
+
+  test "every run kind has the tool, and a remote run's runner answers it in the sandbox" do
+    for scope <- [:default, :read_only, :conductor, :qa] do
+      assert "manifest_check" in Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
+    end
+
+    assert "manifest_check" in McpServer.local_tool_names()
+    refute "manifest_check" in McpServer.forwarded_tool_names()
+    assert ManifestCheck.tool_spec()["inputSchema"]["properties"]["show"]["enum"] == ~w(check format schema)
+  end
+
+  test "a manifest Symphony accepts answers what Symphony derives from it", ctx do
+    write!(ctx, @manifest)
+
+    assert {true, %{"accepted" => true, "path" => ".symphony/manifest.yml", "version" => 6, "derived" => derived, "in_use" => in_use}} =
+             call(%{}, workspace: ctx.workspace)
+
+    assert %{"by_this_run" => false, "note" => "This session started with no manifest." <> _rest} = in_use
+    assert derived["toolchain"] == %{"host" => "linux", "runtimes" => %{"node" => "22"}, "requires" => [], "secrets" => [], "network" => [], "ignore" => []}
+
+    steps = Map.new(derived["steps"], &{&1["step"], &1})
+    assert Map.keys(steps) == ~w(build fast_checks prepare tests_changed tests_last_failures tests_related tests_wider types)
+    assert steps["prepare"]["entries"] == [%{"run" => "pnpm install --frozen-lockfile"}]
+
+    assert steps["fast_checks"]["entries"] == [
+             %{"name" => "biome format", "check" => "biome format {files}", "fix" => "biome format --write {files}", "files" => ["**/*.ts"], "cost" => "fast", "tool" => "biome"}
+           ]
+
+    assert [%{"name" => "turbo lint", "check" => "turbo lint", "cost" => "slow"}] = steps["types"]["entries"]
+    assert steps["build"] == %{"step" => "build", "title" => "Build", "empty" => "the repository's manifest has no generated check"}
+    assert [%{"name" => "vitest", "run" => "vitest run {files}", "test_files" => ["**/*.test.ts"]}] = steps["tests_changed"]["entries"]
+    assert steps["tests_wider"]["empty"] == "the repository's manifest has no wider test run"
+
+    assert %{"entries" => [%{"box" => "format", "name" => "biome format", "files" => ["**/*.ts"]}], "runs" => _what} = derived["run_checks"]
+    assert %{"entries" => [%{"name" => "vitest", "test_files" => ["**/*.test.ts"]}]} = derived["run_tests"]
+
+    assert [%{"name" => "web", "kind" => "frontend", "platform" => "web", "path" => "apps/web", "app" => app, "ui" => %{"adapter" => nil}, "e2e" => e2e}] = derived["products"]
+    assert %{"prepare" => [%{"run" => "pnpm db:migrate"}], "start" => %{"run" => "pnpm dev"}, "ready" => "http://127.0.0.1:3000/health", "services" => ["postgres"]} = app
+    assert app["builds"] == [%{"name" => "preview", "run" => "pnpm build", "artifact" => "apps/web/.next"}]
+    refute Map.has_key?(app, "needs")
+    assert e2e == %{"tool" => "playwright", "run" => "pnpm e2e", "needs" => []}
+    assert [%{"name" => "postgres", "version" => "16"}] = derived["services"]
+  end
+
+  test "it says whether the run's tools already use the workspace's manifest", ctx do
+    write!(ctx, @manifest)
+    {:ok, same} = RepoManifest.parse(@manifest)
+    {:ok, other} = RepoManifest.parse(String.replace(@manifest, "vitest run {files}", "vitest {files}"))
+
+    assert {true, %{"in_use" => %{"by_this_run" => true}}} = call(%{"show" => "check"}, workspace: ctx.workspace, manifest: same)
+    assert {true, %{"in_use" => %{"by_this_run" => false, "note" => note}}} = call(%{}, workspace: ctx.workspace, manifest: other)
+    assert note =~ "use the manifest the run started with"
+  end
+
+  test "a manifest with no toolchain derives its products alone, each step empty", ctx do
+    write!(ctx, "version: 6\nstatus: empty\n")
+
+    assert {true, %{"accepted" => true, "derived" => derived}} = call(%{}, workspace: ctx.workspace)
+    assert %{"products" => [], "services" => [], "steps" => steps} = derived
+    assert Map.keys(derived) == ~w(products services steps)
+    assert Enum.all?(steps, &is_binary(&1["empty"]))
+  end
+
+  test "a manifest Symphony refuses answers each error with its place", ctx do
+    write!(ctx, String.replace(@manifest, "      test_files: [\"**/*.test.ts\"]\n", "") |> String.replace("host: linux", "host: windows"))
+
+    assert {true, %{"accepted" => false, "errors" => errors, "next" => next}} = call(%{}, workspace: ctx.workspace)
+    assert %{"at" => "#/toolchain/tests/0", "problem" => "Required property test_files was not present."} in errors
+    assert %{"at" => "#/toolchain/host", "problem" => "must be one of linux, macos"} in errors
+    assert next =~ "manifest_check"
+
+    # A failed if/then rule is named, not the index of it.
+    write!(ctx, "version: 6\nstatus: mapped\n")
+    assert {true, %{"accepted" => false, "errors" => [%{"at" => "#", "problem" => rule}]}} = call(%{}, workspace: ctx.workspace)
+    assert rule == ~s(what matches {"properties":{"status":{"const":"mapped"}}} must also match {"required":["facts_hash","products","toolchain"]})
+
+    write!(ctx, @manifest |> String.replace("    platform: web\n", "") |> String.replace("      ready: \"http://127.0.0.1:3000/health\"\n", ""))
+    assert {true, %{"accepted" => false, "errors" => errors}} = call(%{}, workspace: ctx.workspace)
+    assert %{"at" => "#/products/0", "problem" => ~s(what matches {"properties":{"kind":{"const":"frontend"}}} must also match {"required":["platform"]})} in errors
+    assert %{"at" => "#/products/0/app", "problem" => ~s(what matches {"required":["start"]} must also match {"required":["ready"]})} in errors
+
+    write!(ctx, "version: [")
+    assert {true, %{"accepted" => false, "errors" => [%{"at" => "yaml", "problem" => _why}]}} = call(%{}, workspace: ctx.workspace)
+
+    write!(ctx, "version: 5\n")
+    assert {true, %{"accepted" => false, "errors" => [_ | _]}} = call(%{}, workspace: ctx.workspace)
+  end
+
+  test "a workspace with no manifest, or one that cannot be read, is not accepted", ctx do
+    assert {true, %{"accepted" => false, "errors" => [%{"at" => ".symphony/manifest.yml", "problem" => "the workspace has no such file" <> _rest}]}} = call(%{}, workspace: ctx.workspace)
+
+    File.mkdir_p!(Path.join(ctx.workspace, ".symphony/manifest.yml"))
+    assert {true, %{"accepted" => false, "errors" => [%{"problem" => "the file cannot be read" <> _rest}]}} = call(%{}, workspace: ctx.workspace)
+  end
+
+  test "the format and the schema need no workspace; a check with none is refused, naming them" do
+    assert {true, %{"format" => format, "schema_note" => _note}} = call(%{"show" => "format"}, [])
+    assert format == File.read!("docs/design/repo-manifest/README.md")
+    assert format == ManifestCheck.reference()
+
+    assert {true, %{"schema" => %{"$defs" => %{}, "properties" => %{"toolchain" => _toolchain}}}} = call(%{"show" => "schema"}, tool_scope: :conductor)
+
+    assert {false, %{"error" => %{"reason" => "no_workspace", "message" => message}}} = call(%{}, [])
+    assert message =~ ~s(`show: "format"`)
+    assert {false, %{"error" => %{"reason" => "unsupported_for_ssh_worker"}}} = call(%{}, workspace: "/w", command_security: %{worker_host: "w1"})
+    assert {false, %{"error" => %{"reason" => "invalid_show"}}} = call(%{"show" => "all"}, [])
+    assert {false, _refused} = call(%{"path" => "x"}, [])
+  end
+end

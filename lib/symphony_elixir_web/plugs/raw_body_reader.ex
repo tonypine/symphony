@@ -5,7 +5,9 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
 
   It also lets the Run API's reports (`POST /run-api/:run_id/reports`) be as large as a report
   carrying the largest artifact Symphony keeps (`ledger.artifact_max_bytes`) as base64, with room
-  for its envelope; every other route keeps `Plug.Parsers`' limit.
+  for its envelope, and the ledger tool's call (`POST /run-api/:run_id/tools/ticket_record`) as
+  large, since it carries the files a remote run attaches; every other route keeps `Plug.Parsers`'
+  limit.
   """
 
   alias Plug.Conn
@@ -26,11 +28,12 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
   def raw_body(%Conn{private: %{raw_body: chunks}}), do: IO.iodata_to_binary(chunks)
   def raw_body(%Conn{}), do: nil
 
-  @doc "The largest body the Run API takes for one batch of reports."
+  @doc "The largest body the Run API takes for one batch of reports, or for one call of the ledger tool."
   @spec reports_max_bytes() :: pos_integer()
   def reports_max_bytes, do: div(Config.artifact_max_bytes() * 4, 3) + 4 + @envelope_bytes
 
   defp read_options(%Conn{method: "POST", path_info: ["run-api", _run_id, "reports"]}, opts), do: Keyword.put(opts, :length, reports_max_bytes())
+  defp read_options(%Conn{method: "POST", path_info: ["run-api", _run_id, "tools", "ticket_record"]}, opts), do: Keyword.put(opts, :length, reports_max_bytes())
   defp read_options(_conn, opts), do: opts
 
   defp cache(%Conn{request_path: path} = conn, body) when path in @webhook_paths do

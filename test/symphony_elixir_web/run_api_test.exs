@@ -151,6 +151,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
     conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
     assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/questions", Jason.encode!(body)) end
+
+    # The ledger tool's call carries the files a run attaches, so it is taken as large; no other tool's is.
+    files = %{"type" => "note", "payload" => %{"text" => "x"}, "artifact_files" => [%{"name" => "out.txt", "bytes" => big}]}
+    assert %{"error" => %{"code" => "not_found"}} = post(conn, "/run-api/run-1/tools/ticket_record", Jason.encode!(files)) |> json_response(404)
+    assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/tools/linear_add_comment", Jason.encode!(files)) end
   end
 
   test "the plug takes no options" do

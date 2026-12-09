@@ -170,6 +170,15 @@ defmodule SymphonyElixir.StepListTest do
 
     bare = with_toolchain([])
     assert StepList.empty?(prepare, bare)
+    assert StepList.manifest_entries(prepare, bare) == []
+    assert [%{"run" => "mise install"} | _rest] = StepList.manifest_entries(prepare, symphony())
+    assert StepList.manifest_step?(prepare)
+
+    # Every entry a step may run, whatever changed; none for a step of Symphony's own or with no toolchain.
+    assert Enum.map(StepList.manifest_entries(step!(steps, "fast_checks"), symphony()), & &1["cost"]) |> Enum.uniq() == ["fast"]
+    assert StepList.manifest_entries(step!(steps, "plan_checks"), symphony()) == []
+    refute StepList.manifest_step?(step!(steps, "plan_checks"))
+    assert StepList.manifest_entries(step!(steps, "tests_changed"), %RepoManifest{version: 6, toolchains: []}) == []
     assert StepList.empty_reason(prepare, bare) == "the repository's manifest has no install or prepare command"
   end
 
