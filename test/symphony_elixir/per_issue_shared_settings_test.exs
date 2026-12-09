@@ -21,7 +21,7 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
 
   # The `repositories[]` sections a repository may set, none of which holds a state or the
   # finished states. A new one fails the first test: check it doesn't, then add it.
-  @repo_sections ~w(acceptance_gate base_branch default key manual_review prefix route runs workflow workflow_source workspace)
+  @repo_sections ~w(acceptance_gate base_branch default internet_access key manual_review prefix route runs workflow workflow_source workspace)
 
   test "no repository key in symphony.yml names a state or the finished states" do
     sections =
