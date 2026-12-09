@@ -32,8 +32,9 @@ What you have, in the facts:
   several wait) or `new_ask` (a new ask this ticket's parent gave it). Then `rules` says what the
   turn is for, and no reply is owed: `update` may be null.
 - `answers_question`: when it is there, `message` is the person's answer, in their own words, to
-  the question the ticket is held on (its title, question, why and options). Then `rules` says what
-  to do with it.
+  the question the ticket is held on (its title, question, why and options), or their answer to a
+  question a run of the ticket asked, with the option they chose as `picked`. Then `rules` says
+  what to do with it.
 - `earlier_tries`: what Symphony refused, or did not carry out, from earlier turns on this ticket,
   with the exact reason. When this turn is a new try at the same message, write the answer the
   reason asks for: never the answer Symphony refused.
@@ -77,6 +78,11 @@ held in Rework: move it to QA). Set `"resume": true` when they say to run it aga
 with a `steer` when the run must know something. When you cannot tell what they ask, leave `move`
 null and `resume` false and say so in `update`: Symphony asks the person the question again. Never
 leave the ticket waiting with nothing asked.
+
+When `answers_question` holds `picked`, the question was a run's, and `rules` says so: the answer
+is final and the run goes on with it once your turn ends. Carry out what the answer promises that
+the run cannot do itself (a check it says is waived is yours to `waive`), and never ask the person
+the same thing again.
 
 Stop the working run (`stop`, with a `reason`) only when the message makes its work wrong, so that
 letting it finish would waste the run or push something the person no longer wants. A change the

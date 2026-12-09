@@ -2680,6 +2680,111 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
   end
 
+  describe "the answer to a question a run asked goes to the Conductor before the run goes on (MA-9)" do
+    @waive_label "Waive the check and hand off now"
+
+    # MOT-40, groomed with a check nobody can prove, whose run asked the person to waive it.
+    defp run_asked!(asked_by \\ %{kind: :run, name: "The run"}) do
+      conducted!("In Progress")
+
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "Checkout works.", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "The manifest names the service.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["logic"], summary: "Checkout works.", text: "Approach: add checkout.", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _written} = SymphonyElixir.TicketPlan.write("repo-director", "pr", Map.merge(plan, %{reason: "A check was added.", by: "recalibration"}), change_outcomes: true)
+
+      request = %{
+        title: "Let MOT-40 hand off with one check unproved",
+        question: "Should MOT-40 hand off with the manifest check unproved?",
+        why: "No test in this repository can read the manifest, so the run cannot prove the check.",
+        if_unanswered: "MOT-40 waits on this step and the run keeps its session open.",
+        recommendation_reason: "QA walks the service anyway, which shows what the check asks.",
+        options: [
+          %{label: @waive_label, effect: "The check is waived and the run hands off.", recommended: true},
+          %{label: "Keep the run working", effect: "The run tries again."}
+        ]
+      }
+
+      {:ok, question} = Questions.ask(@held, request, asked_by: asked_by)
+      question
+    end
+
+    defp decide_pick(question, label, opts), do: DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: question.question, answer: label}], question_id: question.id}, opts)
+
+    test "the picked option's waiver is carried out by a turn the ticket waits on, and the question is not asked again", %{opts: opts} do
+      question = run_asked!()
+      waiver = %{"waive" => [%{"check_id" => "c2", "reason" => "No test here can read the manifest; QA's walk shows the service."}]}
+      opts = with_conductor(opts, reading_turn(waiver))
+
+      assert {:ok, %{move: "decide", moved: false}} = decide_pick(question, @waive_label, opts)
+
+      # The turn ran with the question, its options and the pick, while the ticket waited on it.
+      assert_received {:reading, prompt, ["The Conductor is reading your answer: " <> _title]}
+      assert prompt =~ ~s("answers_question": {)
+      assert prompt =~ ~s("picked": #{Jason.encode!(@waive_label)})
+      for option <- question.options, do: assert(prompt =~ ~s("label": #{Jason.encode!(option.label)}))
+      assert prompt =~ "The answer is final: never ask it again"
+      refute prompt =~ "it was not one of the question's options"
+
+      # What the option promised is done, the answer stands, and nothing holds the ticket.
+      assert [%{id: "c1", state: :open}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list("pr")
+      assert %{state: :answered, answer: %{option: 1}} = Questions.find(@held, question.id)
+      assert Questions.open(@held) == []
+      refute Pauses.paused?(@held)
+      assert reply_under!(answer_message!(question, @waive_label)) == "I read your answer."
+    end
+
+    test "an answer in the person's own words goes the same way, and a turn that changes nothing still lets the run go on", %{opts: opts} do
+      question = run_asked!()
+      opts = with_conductor(opts, reading_turn(%{}))
+
+      assert {:ok, %{move: "decide"}} = decide_pick(question, "Prove it by hand in QA instead.", opts)
+
+      assert_received {:reading, prompt, ["The Conductor is reading your answer: " <> _title]}
+      assert prompt =~ ~s("picked": null)
+      assert %{state: :answered, answer: %{option: nil}} = Questions.find(@held, question.id)
+      assert Questions.open(@held) == []
+      refute Pauses.paused?(@held)
+    end
+
+    for {name, case_name} <- [{"fails", :fails}, {"cannot run now", :unavailable}, {"is never started because its message can't be recorded", :refused}] do
+      test "a turn that #{name} never holds the run, and the question is not asked again", %{opts: opts} do
+        question = run_asked!()
+
+        opts =
+          case unquote(case_name) do
+            :fails -> with_conductor(opts, failing_turn())
+            :unavailable -> with_conductor(opts, reading_turn(%{}), available?: fn _profile -> false end)
+            :refused -> opts |> with_conductor(reading_turn(%{})) |> Keyword.put(:send_message, fn _repo_key, _issue_id, _text, _opts -> {:error, :store_down} end)
+          end
+
+        capture_log(fn -> assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, opts) end)
+
+        assert %{state: :answered, answer: %{option: 1}} = Questions.find(@held, question.id)
+        assert Questions.open(@held) == []
+        refute Pauses.paused?(@held)
+        refute_received {:reading, _prompt, _why}
+      end
+    end
+
+    test "the Conductor's own question, and a ticket whose messages are not the Conductor's, are answered as before", %{opts: opts} do
+      question = run_asked!(%{kind: :run, name: "Conductor"})
+      conducted = with_conductor(opts, reading_turn(%{}))
+      assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, conducted)
+      stop_supervised!(FakeOrchestrator)
+
+      question = run_asked!()
+      off = with_conductor(opts, reading_turn(%{}), settings: %Schema.Conductor{enabled: false})
+      assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, off)
+
+      refute_received {:reading, _prompt, _why}
+      assert RunStore.list_ticket_events("pr", types: ["message.sent"]) == []
+      refute Pauses.paused?(@held)
+    end
+  end
+
   describe "move: a ticket Symphony owns into any phase (TP-1327)" do
     # A ticket whose phase Symphony wrote, as every move of Symphony's or the Director's leaves it.
     defp owned(repo_key, state) do
