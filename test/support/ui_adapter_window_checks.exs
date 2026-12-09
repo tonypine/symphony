@@ -33,6 +33,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   import ExUnit.Assertions
 
+  alias SymphonyElixir.UiAdapterConformance
   alias SymphonyElixir.UiDriver.{Element, Session}
 
   @call_timeout_ms 30_000
@@ -242,17 +243,14 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   ## Helpers
 
+  # On the adapter process the module's cases share (UiAdapterConformance.share_adapter/1), an app
+  # session of its own.
   defp with_pad(context, target, fun) do
-    {:ok, session} = Session.open(context.connect)
-
-    try do
+    UiAdapterConformance.with_session(context, fn session ->
       call!(session, "start", %{"target" => target})
       fun.(session)
       :ok
-    after
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
+    end)
   end
 
   defp call!(session, method, params) do

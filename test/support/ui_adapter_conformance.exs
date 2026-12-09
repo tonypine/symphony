@@ -63,12 +63,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @file_content "conformance file\n"
 
   @type context :: %{
-          adapter: String.t(),
-          platform: String.t(),
-          connect: Session.connect(),
-          fixture: map(),
-          capabilities: Capabilities.t(),
-          evidence_directory: Path.t()
+          required(:adapter) => String.t(),
+          required(:platform) => String.t(),
+          required(:connect) => Session.connect(),
+          required(:fixture) => map(),
+          required(:capabilities) => Capabilities.t(),
+          required(:evidence_directory) => Path.t(),
+          optional(:adapter_holder) => pid()
         }
 
   @doc "The context `mix ui_adapters.conformance` hands the suite through the environment."
@@ -89,6 +90,86 @@ defmodule SymphonyElixir.UiAdapterConformance do
       capabilities: capabilities,
       evidence_directory: evidence_directory
     }
+  end
+
+  @doc """
+  The context with one adapter process its cases share: `with_session/2` hands each case that
+  process, so the servers the adapter starts (WebDriverAgentMac and Appium, an emulator's Appium)
+  start once a module, not once a case, while each case starts its own app session on it (`start`
+  and `stop`). A case that fails, or whose `stop` fails, closes the process, and the next case gets a
+  new one, so a case's failure never reaches the next. `close_adapter/1` closes it.
+  """
+  @spec share_adapter(context()) :: context()
+  def share_adapter(context) do
+    {:ok, holder} = Agent.start(fn -> nil end)
+    Map.put(context, :adapter_holder, holder)
+  end
+
+  @doc "Closes the adapter process `share_adapter/1` shared, if one is open."
+  @spec close_adapter(context()) :: :ok
+  def close_adapter(%{adapter_holder: holder}) do
+    discard(%{adapter_holder: holder})
+    Agent.stop(holder)
+  end
+
+  @doc """
+  Runs `fun` with a session on the context's adapter: the shared one (`share_adapter/1`), or a new
+  one closed after. The app is stopped after `fun`, whatever it did.
+  """
+  @spec with_session(context(), (pid() -> term())) :: term()
+  def with_session(context, fun) do
+    session = checkout(context)
+
+    try do
+      fun.(session)
+    rescue
+      exception ->
+        discard(context)
+        reraise exception, __STACKTRACE__
+    after
+      if Process.alive?(session), do: stop_or_discard(context, session)
+      release(context, session)
+    end
+  end
+
+  # The shared session, opened in the holder (its owner, which outlives every case), or a new one.
+  defp checkout(%{adapter_holder: holder} = context) do
+    opened!(context, Agent.get_and_update(holder, &live_or_opened(&1, context.connect), :infinity))
+  end
+
+  defp checkout(context), do: opened!(context, Session.open(context.connect))
+
+  defp live_or_opened(session, connect) do
+    if session && Process.alive?(session) do
+      {{:ok, session}, session}
+    else
+      case Session.open(connect) do
+        {:ok, opened} -> {{:ok, opened}, opened}
+        error -> {error, nil}
+      end
+    end
+  end
+
+  defp opened!(context, opened) do
+    assert {:ok, session} = opened, "the adapter did not open a session"
+    assert Session.hello(session).adapter == context.adapter
+    session
+  end
+
+  defp release(%{adapter_holder: _holder}, _session), do: :ok
+  defp release(_context, session), do: Session.close(session)
+
+  defp discard(%{adapter_holder: holder}) do
+    Agent.update(holder, fn session -> session && Session.close(session) && nil end, :infinity)
+  end
+
+  defp discard(_context), do: :ok
+
+  defp stop_or_discard(context, session) do
+    case Session.call(session, "stop", %{}, @call_timeout_ms) do
+      {:ok, _stopped} -> :ok
+      _failed -> discard(context)
+    end
   end
 
   @doc """
@@ -139,16 +220,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp in_crowd_app(%{fixture: %{"crowd_pad" => pad}} = context, fun) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       start!(session, context, context.fixture["window_pads"][pad])
       fun.(session)
       :ok
-    after
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
+    end)
   end
 
   defp in_crowd_app(context, fun), do: with_app(context, fun)
@@ -175,9 +251,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc "The core verbs on the home view, from `start` to `stop`."
   def core_verbs(context) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       assert Session.hello(session).capabilities == context.capabilities, "hello's capabilities differ from capabilities.json"
       assert %{"state" => "running"} = start!(session, context, context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
@@ -222,11 +296,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert %{"state" => "running"} = call!(session, "status", %{})
       assert %{"state" => "stopped"} = call!(session, "stop", %{})
       :ok
-    after
-      # A failure above skips the stop: stop here so the target is down before the next test starts it.
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
+    end)
   end
 
   @doc """
@@ -525,7 +595,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end)
   end
 
-  @doc "A call to a hung app ends within its bound as a `timeout`, and the session lives on."
+  @doc """
+  A call to a hung app ends within its bound as a `timeout`, and the session lives on. The adapter
+  process is closed after it: a native call may still wait on the hung app.
+  """
   def bounded_timeout(context) do
     with_app(context, fn session ->
       call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}})
@@ -535,6 +608,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
       assert Process.alive?(session), "the session ended at a timeout"
     end)
+
+    discard(context)
   end
 
   @doc "Every tool the adapter declares unsupported answers `gap` with its reason."
@@ -653,23 +728,12 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp ok!(tool, result), do: flunk("#{tool} is declared but failed: #{inspect(result)}")
 
   defp with_app(context, target \\ nil, fun) do
-    session = open!(context)
-
-    try do
+    with_session(context, fn session ->
       start!(session, context, target || context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
       fun.(session)
       :ok
-    after
-      Session.call(session, "stop", %{}, @call_timeout_ms)
-      Session.close(session)
-    end
-  end
-
-  defp open!(context) do
-    assert {:ok, session} = Session.open(context.connect), "the adapter did not open a session"
-    assert Session.hello(session).adapter == context.adapter
-    session
+    end)
   end
 
   # A start that times out names where the adapter got to: the last lines of each log it keeps

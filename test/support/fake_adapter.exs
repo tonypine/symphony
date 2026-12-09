@@ -213,19 +213,27 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
       textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
       match: Keyword.get(opts, :match, :exact),
-      crowd_folded: false,
       running: false,
-      view: "home",
       generation: 1,
+      attribute: "data-testid",
+      files: 0,
+      updater: nil
+    }
+
+    FakeAdapter.start(&handle/3, Map.merge(state, fresh_app()))
+  end
+
+  # The app as a start launches it: every start, as a real adapter's, begins from it.
+  defp fresh_app do
+    %{
+      crowd_folded: false,
+      view: "home",
       status_text: "Ready",
       name_value: "",
-      attribute: "data-testid",
       revealed: MapSet.new(),
       menu_open: false,
       hung_until: nil,
-      files: 0,
       requests: @requests,
-      updater: nil,
       attached_text: "Attached: none",
       answer_text: "Answer: none",
       size: "Small",
@@ -235,8 +243,6 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       tab: 0,
       history: []
     }
-
-    FakeAdapter.start(&handle/3, state)
   end
 
   @doc "Answers one request."
@@ -273,7 +279,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("start", %{"target" => target}, state) do
-    {{:result, %{"state" => "running"}}, %{state | running: true, attribute: Map.get(target, "test_id_attribute", "data-testid")}}
+    started = state |> Map.merge(fresh_app()) |> Map.merge(%{running: true, generation: state.generation + 1, attribute: Map.get(target, "test_id_attribute", "data-testid")})
+    {{:result, %{"state" => "running"}}, started}
   end
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}

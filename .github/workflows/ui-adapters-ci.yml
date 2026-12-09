@@ -220,6 +220,12 @@ jobs:
           ditto "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app" /tmp/symphony-qa-fixture/QaFixture.app
           sh ../test/ui_adapters/fixtures/macos/release-pair.sh /tmp/symphony-qa-fixture/QaFixture.app /tmp/symphony-qa-fixture/pair
 
+      # Compiled before the desktop lock is taken, so the lock is held for the suite alone.
+      - name: Compile the suite
+        env:
+          MIX_ENV: test
+        run: time mix compile
+
       # TMPDIR puts the suite's evidence directory, and the adapter's logs in it, under the runner's
       # temp folder, where the upload below finds it.
       - name: Run the conformance suite
