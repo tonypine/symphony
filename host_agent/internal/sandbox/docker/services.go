@@ -194,7 +194,10 @@ func (s appServices) awaitReady(ready context.Context, service uisession.Service
 				if waitingOn == "" {
 					return nil
 				}
-				last = waitingOn
+				// A probe the deadline cut short says only that it was killed: the one before it said why.
+				if ready.Err() == nil || last == "" {
+					last = waitingOn
+				}
 			case status == "exited" || status == "dead":
 				return fmt.Errorf("app service %s (%s) stopped before it was ready: it is %s", service.Name, service.Image, status)
 			case health == "unhealthy":

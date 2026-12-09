@@ -3,8 +3,6 @@ defmodule SymphonyElixir.OrchestratorTest do
 
   alias SymphonyElixir.{DirectorMoves, Inbox, Pauses, Questions, TicketState}
 
-  @active_states ["Todo", "In Progress", "Merging", "Rework"]
-
   setup do
     test_root = Path.join(System.tmp_dir!(), "symphony-orchestrator-steps-#{System.unique_integer([:positive])}")
     File.mkdir_p!(test_root)

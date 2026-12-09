@@ -8,7 +8,6 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
   alias SymphonyElixir.Dispatch.Order
   alias SymphonyElixir.{Pauses, Situation}
 
-  @active_states ["Todo", "In Progress", "Merging", "Rework"]
   @anthropic {"anthropic", :all}
 
   setup do
