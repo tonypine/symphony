@@ -31,6 +31,8 @@ const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
 const SETTLE_MS = 300;
+// How long a swipe's content has to start moving before the scroll answers it moved nothing.
+const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
@@ -156,14 +158,17 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     }
   }
 
-  // A source once two read a moment apart agree, within SETTLED_WITHIN_MS: a swipe's fling may
-  // still be moving the content when its gesture answers.
-  async function stillSource() {
-    const deadline = Date.now() + SETTLED_WITHIN_MS;
+  // A source once two read a moment apart agree, within SETTLED_WITHIN_MS: a swipe's content may
+  // start moving after its gesture answers, and a fling still be moving it. Until the view differs
+  // from the one before the swipe (or MOVE_WAIT_MS pass, when nothing moved), it is not settled.
+  async function stillSource(before) {
+    const started = Date.now();
+    const deadline = started + SETTLED_WITHIN_MS;
     let root = await source();
     for (;;) {
+      const unmoved = placesOf(root) === placesOf(before) && Date.now() - started < MOVE_WAIT_MS;
       const next = await source();
-      if (placesOf(next) === placesOf(root) || Date.now() >= deadline) return next;
+      if ((!unmoved && placesOf(next) === placesOf(root)) || Date.now() >= deadline) return next;
       root = next;
     }
   }
@@ -584,7 +589,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const before = await source();
       if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
       if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
-      const moved = movedBetween(before, await stillSource());
+      const moved = movedBetween(before, await stillSource(before));
       return moved ? { moved } : {};
     },
 
