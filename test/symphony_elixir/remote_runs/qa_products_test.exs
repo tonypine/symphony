@@ -31,14 +31,13 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
     assert section =~ "  - Gap: `ui_requests` limited: only the requests the app itself logs"
     assert section =~ "  - Gap: `ui_look.app_report` limited: only for an app that writes its own element report"
-    refute section =~ "QA root:"
     assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
 
     assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
              ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_find ui_logs ui_look.app_report ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
   end
 
-  test "a macOS product that declares a QA root says what its app writes there" do
+  test "a product's QA root lifts the limited gaps of the parts it names, and only those" do
     manifest =
       manifest!("""
         - name: Mac
@@ -54,12 +53,24 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
           path: other
           source: Makefile
           app: {foreground: true}
-          ui: {target: {bundle_id: dev.other, qa_root: {env: APP_QA_FOLDER}}}
+          ui: {target: {bundle_id: dev.other, qa_root: {env: APP_QA_FOLDER, request_logs: [moves.jsonl]}}}
+        - name: Web
+          kind: frontend
+          platform: web
+          path: web
+          source: package.json
+          app: {foreground: true}
+          ui: {target: {qa_root: {env: APP_QA_FOLDER, element_report: "r/{pid}.json"}}}
       """)
 
-    section = QaProducts.prompt_section(manifest)
-    assert section =~ "  - QA root: the app writes its element report (`ui_look` `app_report`) and its request logs (`ui_requests`).\n"
-    assert length(String.split(section, "QA root:")) == 2, "a QA root with nothing in it names nothing"
+    [mac, reportless, web] = manifest |> QaProducts.prompt_section() |> String.split(~r/^- \*\*/m, trim: true) |> Enum.drop(1)
+
+    refute mac =~ "`ui_look.app_report`"
+    refute mac =~ "`ui_requests`"
+    assert mac =~ "  - Gap: `ui_find` limited:"
+    assert reportless =~ "  - Gap: `ui_look.app_report` limited:"
+    refute reportless =~ "`ui_requests`"
+    assert web =~ "  - Gap: `ui_look.app_report` unsupported:", "a tool the adapter does not offer stays a gap"
   end
 
   test "a product with no adapter, a catalog of its own and a product with no app environment" do

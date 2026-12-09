@@ -4,10 +4,15 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   manifest with an app environment (`products[].app`), the UI adapter that drives it (the one its
   manifest names, `ui.adapter`, else its platform's default, `SymphonyElixir.UiDriver.Registry`), the
   tools that adapter declares `limited` or `unsupported` in its `capabilities.json`
-  (`SymphonyElixir.UiDriver.Capabilities.gaps/1`), what the app writes in the QA root it declares
-  (`ui.target.qa_root`: its element report for `ui_look`'s `app_report`, its request logs for
-  `ui_requests`), and its catalog (`products[].catalog`), where `ui_catalog_list` lists the
-  components and `ui_open {component, state}` opens one.
+  (`SymphonyElixir.UiDriver.Capabilities.gaps/1`) less those the product's own QA root lifts, and
+  its catalog (`products[].catalog`), where `ui_catalog_list` lists the components and
+  `ui_open {component, state}` opens one.
+
+  An adapter declares `ui_look.app_report` and `ui_requests` `limited` when they read what the app
+  writes in its QA root: that is the case of a product that declares none. A product whose
+  `ui.target.qa_root` names its `element_report` has `ui_look.app_report`, and one that names its
+  `request_logs` has `ui_requests`, so neither is a gap of that product's. A tool the adapter
+  declares `unsupported` stays a gap whatever the product declares.
 
   The adapters' `capabilities.json` are embedded when Symphony is built, as the registry is: the
   gaps a prompt names are the ones of the adapters this build runs.
@@ -16,6 +21,9 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
+
+  # The tool each part of a product's QA root serves (priv/ui_driver/protocol.schema.json, app_target.qa_root).
+  @qa_root_tools %{"element_report" => "ui_look.app_report", "request_logs" => "ui_requests"}
 
   @adapters_root Path.expand("../../../adapters", __DIR__)
   @capability_documents (for name <- Map.keys(Registry.parse!(File.read!(Path.join(@adapters_root, "registry.yml")))), into: %{} do
@@ -74,27 +82,20 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp product_entry(%Product{name: name} = product) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
-      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(gaps(adapter)) <> qa_root_line(product.ui) <> catalog_line(product.catalog)
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_line(product.catalog)
     end
   end
 
   defp gap_lines([]), do: "  - Gaps: none.\n"
   defp gap_lines(gaps), do: Enum.map_join(gaps, "", &"  - Gap: `#{&1.tool}` #{&1.status}: #{&1.reason}\n")
 
-  # What the app writes in its QA root, which the gaps' limits name: only for a product that declares one.
-  defp qa_root_line(%Product.Ui{target: %{qa_root: %{} = qa_root}}) do
-    written =
-      [{"element_report", "its element report (`ui_look` `app_report`)"}, {"request_logs", "its request logs (`ui_requests`)"}]
-      |> Enum.filter(fn {part, _text} -> Map.has_key?(qa_root, part) end)
-      |> Enum.map(fn {_part, text} -> text end)
-
-    case written do
-      [] -> ""
-      parts -> "  - QA root: the app writes #{Enum.join(parts, " and ")}.\n"
-    end
+  # The adapter's gaps less the limited ones the product's QA root lifts.
+  defp product_gaps(gaps, %Product{ui: %Product.Ui{target: %{qa_root: %{} = qa_root}}}) do
+    lifted = for {part, tool} <- @qa_root_tools, Map.has_key?(qa_root, part), do: tool
+    Enum.reject(gaps, &(&1.status == :limited and &1.tool in lifted))
   end
 
-  defp qa_root_line(_ui), do: ""
+  defp product_gaps(gaps, _product), do: gaps
 
   defp catalog_line(nil), do: "  - Catalog: none.\n"
 
