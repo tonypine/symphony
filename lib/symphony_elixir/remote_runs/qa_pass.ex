@@ -16,11 +16,10 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
   `apply_end/4` applies the run's end, once its `run.finished` arrived
   (`SymphonyElixir.RemoteRuns.FinishedRun`): the verdict the runner held (`qa_verdict`) moves the
-  ticket as a pass on this Mac does (`QaVerification.apply_host_pass/4`), with the gaps, the
+  ticket (`QaVerification.apply_host_pass/4`), with the gaps, the
   evidence the run reported and whether an app started; a run that ended without a verdict is a
   block. A stopped run applies nothing, nor does a run lost with its runner or host
-  (`SymphonyElixir.RemoteRuns.RunnerLoss`), and a run a provider's usage limit ended is held as on the
-  Mac: nothing recorded, the ticket untouched, and the waiting task ends on the limit. The end is
+  (`SymphonyElixir.RemoteRuns.RunnerLoss`), and a run a provider's usage limit ended is held: nothing recorded, the ticket untouched, and the waiting task ends on the limit. The end is
   recorded (`run.decided`) and told to the task waiting on the run.
 
   An epic review's pass (`review_epic/3`, `SymphonyElixir.EpicReview`) goes to a host the same way,
@@ -50,10 +49,9 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @host_section """
   ## This pass runs on a host
 
-  This pass runs in a sandbox on a host, not on the Mac. Drive the products through the `ui_*` tools
+  This pass runs in a sandbox on a host. Drive the products through the `ui_*` tools
   (`ui_start_app` starts a product's app environment and its UI adapter; `ui_look`, `ui_find`,
-  `ui_click`, `ui_type` and the rest act on it), not the `qa_*` tools, which this sandbox does not
-  have. A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
+  `ui_click`, `ui_type` and the rest act on it). A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
   and is never a finding. A tool that answers `environment_fault` names what the host lacks: block
   on it, naming it. The pictures and reports the tools keep are the pass's evidence: name their
   paths, as the tools answered them, in each step's `evidence`. Name `host` as each step's `environment`

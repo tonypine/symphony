@@ -13,9 +13,9 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
   The `macos_app` prompts are built at compile time by `SymphonyElixir.QaAgent.PromptTerms`: their
   step statuses come from `SymphonyElixir.QaAgent.Steps.statuses/0` and the QA tools they list from
-  `SymphonyElixir.QaAgent.PromptTerms.mac_tools/0`, and none writes a window size: the QA target and each step's
+  the runner's `SymphonyElixir.Runner.UiTools`, and none writes a window size: the QA target and each step's
   setting are stated by the text Symphony adds around them (`SymphonyElixir.QaAgent.prompt_parts/3`
-  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the driver does not serve, a
+  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the runner does not serve, a
   status outside the list or a size by hand does not compile.
   """
 
@@ -28,13 +28,8 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
     @external_resource file
   end
 
-  # The playbook kinds whose prompts are built from the terms' definitions: the Mac's, with the QA
-  # driver's tools, and a host's (`<kind>_host`, a pass the runner walks in a host's sandbox,
-  # `SymphonyElixir.RemoteRuns.SteppedQa`), with the runner's `ui_*` tools.
-  @built_terms %{
-    "macos_app" => PromptTerms.terms(),
-    "macos_app_host" => PromptTerms.terms(tools: SymphonyElixir.Runner.UiTools.tool_names(), tool_prefix: "ui_")
-  }
+  # The playbook kinds whose prompts are built from the terms' definitions, with the runner's `ui_*` tools.
+  @built_terms %{"macos_app" => PromptTerms.terms()}
 
   @prompts (for file <- @files, into: %{} do
               kind = file |> Path.dirname() |> Path.basename()
@@ -56,7 +51,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   @screen_rules_start "Servers the app talks to"
   @screen_rules_end "QA does three things"
   @release_pair_start "After an update: the signed release pair."
-  @release_pair_end "\n1. Run `qa_build`."
+  @release_pair_end "\n1. Start the app with `ui_start_app`."
 
   @doc "Symphony's prompt for step `id` of playbook `kind`'s list, or nil when it has none."
   @spec prompt(String.t(), String.t()) :: String.t() | nil

@@ -121,6 +121,8 @@ defmodule SymphonyElixir.QaVerification do
   @verdict_kind "qa"
   @run_kind "qa"
   @max_blocked_attempts 2
+  @app_not_started "the pass answered `scope: none` (nothing on screen to judge), but the app never started with " <>
+                     "`ui_start_app`, so it did not prove the app builds and starts"
   @max_inconclusive_attempts 2
   @ci_component "ci"
   @run_again "Run QA again"
@@ -616,10 +618,9 @@ defmodule SymphonyElixir.QaVerification do
   defp unprovable_note(steps), do: "Unprovable here: " <> Enum.map_join(steps, "; ", &"#{&1.name} (#{&1.details})") <> "."
 
   defp apply_outcome(issue, opts, settings, head, %{verdict: :pass, scope: :none} = outcome) do
-    case missing_app_checks(outcome) do
-      [] -> pass(issue, opts, settings, head, outcome)
-      missing -> inconclusive(issue, opts, settings, head, Map.merge(outcome, %{verdict: :inconclusive, reason: unproved(missing)}))
-    end
+    if app_started?(outcome),
+      do: pass(issue, opts, settings, head, outcome),
+      else: inconclusive(issue, opts, settings, head, Map.merge(outcome, %{verdict: :inconclusive, reason: @app_not_started}))
   end
 
   defp apply_outcome(issue, opts, settings, head, %{verdict: :pass} = outcome) do
@@ -669,15 +670,9 @@ defmodule SymphonyElixir.QaVerification do
   # A pass with nothing on screen to judge rests on the app starting: the merge stays gated on the
   # host's report that the app started (`app_started`, which sets the build, launch and health
   # check at once, `apply_host_pass/4`). A pass with no app has none of them.
-  defp missing_app_checks(outcome) do
+  defp app_started?(outcome) do
     checks = Map.get(outcome, :app_check) || %{}
-
-    for {key, tool} <- [built: "qa_build", launched: "qa_launch_app", checked: "a healthy qa_check_app"], Map.get(checks, key) != true, do: tool
-  end
-
-  defp unproved(missing) do
-    "the pass answered `scope: none` (nothing on screen to judge), but #{Enum.join(missing, ", ")} did not run, " <>
-      "so it did not prove the app builds and starts"
+    Enum.all?([:built, :launched, :checked], &(Map.get(checks, &1) == true))
   end
 
   # An inconclusive pass is the QA run's own omission, not a fault of its environment: it ran but did

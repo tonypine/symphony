@@ -96,8 +96,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   that failed, or an app that is not running, is said with why, and no PID is given. A session in
   a setting is told that setting's window size alone, never the QA target's
   (`QaAgent.prompt_parts/3`'s `:qa_mode_in_setting`). The step prompts and the text Symphony adds
-  around them take their statuses from `statuses/0` and their QA tools from
-  `SymphonyElixir.QaAgent.PromptTerms.mac_tools/0`, built by `SymphonyElixir.QaAgent.PromptTerms`.
+  around them take their statuses from `statuses/0` and their QA tools from the runner's
+  `SymphonyElixir.Runner.UiTools`, built by `SymphonyElixir.QaAgent.PromptTerms`.
 
   **Symphony's own check of the plan** (`SymphonyElixir.QaAgent.PlanCheck`): before the plan
   session, a walked step whose plan check's setting is the live server on a pass that does not run
@@ -145,7 +145,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
   alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
-  alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.Walkthrough
 
   @plan "plan"
@@ -194,66 +193,35 @@ defmodule SymphonyElixir.QaAgent.Steps do
                        PromptTerms.terms(statuses: @statuses)
                      )
   # The fixed texts around the walk, design check and review prompts that name QA tools, built from
-  # the driver's tools (`PromptTerms`) so a tool the driver no longer serves does not compile. Their
-  # run-time parts are kept markers, filled by `around_text/2`.
+  # the runner's `ui_*` tools (`PromptTerms`) so a tool the runner no longer serves does not compile.
+  # Symphony starts the app for each session with `ui_start_app` in the step's launch settings, and
+  # its `pid` is the runner's count of the starts. Their run-time parts are kept markers, filled by
+  # `around_text/3`.
   @around_texts Map.new(
                   [
                     launched:
-                      "The app: Symphony launched it for this session as PID {{pid}} (QA root {{root}}), running now, {{where}} " <>
+                      "The app: Symphony started it for this session with `ui_start_app` (start {{pid}}), running now, {{where}} " <>
                         "{{health}}{{relaunch}}",
                     launch_failed:
-                      "The app: Symphony could not launch it for this session ({{why}}), so no app is running for you. " <>
-                        "Launch it with `qa_launch_app` in the step's setting, with its page as `page` and its ticket as `ticket`, when the step needs it.",
-                    not_launched: "The app: Symphony has not launched it for this step; launch it with `qa_launch_app` when the step needs it.",
+                      "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
+                        "Start it with `ui_start_app` in the step's launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
+                    not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
                     relaunch_by_brief:
-                      "When your brief's `launch` (in the design check, the briefs' fixtures and stand-ins) names another state " <>
-                        "(`api_fixtures`, `environment`, a page, an appearance, a window size or stand-ins), quit it with `qa_quit_app`, call " <>
-                        "`qa_launch_app` with those arguments and the page as `page`, then `qa_resize_window` (with the brief's size, or no size for the target). " <>
+                      "When your brief's `launch` (in the design check, the briefs' fixtures) names another state " <>
+                        "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
+                        "`ui_start_app` with those launch settings, then `ui_resize` to the brief's size when it names one. " <>
                         "Otherwise use it as it is and open the page the step needs.",
                     relaunch_in_setting:
-                      "Use it as it is: do not quit and relaunch it to reach this setting. Relaunch only for what the setting does not state " <>
-                        "(a stand-in port, `fresh_root`, another appearance or size in `also`), and then pass the page to `qa_launch_app` as `page`.",
-                    unhealthy: "`qa_check_app` found it unhealthy at launch: {{health}}. ",
+                      "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
+                        "(another appearance or size in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings.",
+                    unhealthy: "`ui_app_status` found it unhealthy at start: {{health}}. ",
                     review_answer: "Write a recheck, or the verdict when `qa_verdict` is not available, to `{{path}}`.",
                     no_verdict: "no verdict was recorded with `qa_verdict`, and {{why}}"
                   ],
                   fn {key, text} ->
-                    {key, PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses), keep: ~w(pid root where health relaunch why path))}
+                    {key, PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses), keep: ~w(pid where health relaunch why path))}
                   end
                 )
-
-  # The same texts for a pass on a host (`job.on_host`), which drives the app through the runner's
-  # `ui_*` tools (`SymphonyElixir.Runner.UiTools`): Symphony starts the app for each session with
-  # `ui_start_app` in the step's launch settings, and its `pid` is the runner's count of the starts.
-  @host_around_texts Map.new(
-                       [
-                         launched:
-                           "The app: Symphony started it for this session with `ui_start_app` (start {{pid}}), running now, {{where}} " <>
-                             "{{health}}{{relaunch}}",
-                         launch_failed:
-                           "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
-                             "Start it with `ui_start_app` in the step's launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
-                         not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
-                         relaunch_by_brief:
-                           "When your brief's `launch` (in the design check, the briefs' fixtures and stand-ins) names another state " <>
-                             "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
-                             "`ui_start_app` with those launch settings, then `ui_resize` to the brief's size when it names one. " <>
-                             "Otherwise use it as it is and open the page the step needs.",
-                         relaunch_in_setting:
-                           "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
-                             "(another appearance or size in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings.",
-                         unhealthy: "`ui_app_status` found it unhealthy at start: {{health}}. "
-                       ],
-                       fn {key, text} ->
-                         {key,
-                          PromptTerms.build!(
-                            "lib/symphony_elixir/qa_agent/steps.ex: the host #{key} text",
-                            text,
-                            PromptTerms.terms(statuses: @statuses, tools: UiTools.tool_names(), tool_prefix: "ui_"),
-                            keep: ~w(pid where health relaunch why)
-                          )}
-                       end
-                     )
 
   @typedoc "What a stepped pass gives back: `QaAgent.run_result/0`'s, with the review's session (`session_id`)."
   @type run_result :: %{result: QaAgent.result(), tokens: map(), session_id: String.t() | nil}
@@ -1708,8 +1676,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp removed_pictures(%{"removed" => [_ | _] = removed}), do: "\nRemoved by the change, not judged: " <> Enum.join(removed, ", ")
   defp removed_pictures(_changes), do: ""
 
-  defp app_line(%{session: {:launched, %{pid: pid, root: root} = app}} = state) do
-    fills = [pid: to_string(pid), root: root, where: where_text(app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
+  defp app_line(%{session: {:launched, %{pid: pid} = app}} = state) do
+    fills = [pid: to_string(pid), where: where_text(app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
     around_text(state, :launched, fills)
   end
 
@@ -1744,12 +1712,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp health_text(_state, %{"healthy" => true}), do: ""
   defp health_text(state, health), do: around_text(state, :unhealthy, health: Jason.encode!(health))
 
-  # One of the pass's around texts (`@around_texts`, or `@host_around_texts` on a host), its kept
-  # markers filled with the run's values.
-  defp around_text(%{job: job}, key, fills) do
-    texts = if Map.get(job, :on_host) == true, do: @host_around_texts, else: @around_texts
-    around_text(texts, key, fills)
-  end
+  # One of the pass's around texts (`@around_texts`), its kept markers filled with the run's values.
+  defp around_text(%{job: _job}, key, fills), do: around_text(@around_texts, key, fills)
 
   defp around_text(texts, key, fills) do
     Enum.reduce(fills, Map.fetch!(texts, key), fn {marker, value}, text -> String.replace(text, "{{#{marker}}}", to_string(value)) end)
@@ -1833,7 +1797,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp screen_rules(state) do
     case Enum.find(state.job.playbooks, &(Map.get(&1, :kind) == "macos_app")) do
-      %{prompt: prompt} when is_binary(prompt) -> "The playbook's rules for screens, fixtures and stand-ins (pass on what applies in each brief):\n\n" <> StepPrompts.screen_rules(prompt)
+      %{prompt: prompt} when is_binary(prompt) -> "The playbook's rules for screens and fixtures (pass on what applies in each brief):\n\n" <> StepPrompts.screen_rules(prompt)
       _none -> ""
     end
   end

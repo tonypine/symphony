@@ -21,7 +21,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     }
   end
 
-  test "the pass travels to the runner with its host prompts and the text only Symphony's record holds" do
+  test "the pass travels to the runner with its steps' prompts and the text only Symphony's record holds" do
     own = %Step{id: "walk", title: "Walk", mode: "orchestrated", prompt: "The repository's own walk."}
     steps = Phases.default_qa_steps("macos_app") ++ [own]
 
@@ -35,11 +35,11 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     assert job.prompt_parts.issue =~ "TP-8"
     assert job.design_checks == []
     review = Enum.find(carried, &(&1.id == "review"))
-    assert review.prompt == StepPrompts.prompt("macos_app_host", "review")
-    refute review.prompt =~ ~r/\bqa_(?!verdict|helper_unavailable|permission_missing|worker_)[a-z_]+/
+    assert review.prompt == StepPrompts.prompt("macos_app", "review")
+    refute review.prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
     assert List.last(carried).prompt == "The repository's own walk."
 
-    # A kind with no host prompts, or no kind at all, keeps its steps as they are.
+    # Every kind keeps its steps as they are.
     assert {:ok, %{steps: ^steps}} = "web" |> job() |> SteppedQa.pass(steps, nil) |> SteppedQa.read_pass()
     assert {:ok, %{steps: ^steps}} = "cli" |> job() |> SteppedQa.pass(steps, nil) |> SteppedQa.read_pass()
     shell_only = %{job("cli") | playbooks: [%{kind: "cli", prompt: "Shell."}]}

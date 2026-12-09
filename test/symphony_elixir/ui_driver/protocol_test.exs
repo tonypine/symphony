@@ -1,7 +1,6 @@
 defmodule SymphonyElixir.UiDriver.ProtocolTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.QaAgent.PromptTerms
   alias SymphonyElixir.UiDriver.{Capabilities, Element, Protocol}
 
   @priv Path.expand("../../../priv", __DIR__)
@@ -17,6 +16,11 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
                            browser_type browser_wait_for browser_tabs)
 
   # The retired Android driver's tools (`SymphonyElixir.QaAndroid.Driver`, deleted with it).
+  @mac_driver_tools ~w(qa_build qa_launch_app qa_quit_app qa_screenshot qa_ax_tree qa_ax_press qa_ax_set_value qa_ax_select qa_click qa_key) ++
+                      ~w(qa_hover qa_context_menu qa_scroll qa_resize_window qa_check_app qa_put_file qa_put_checkout qa_api_requests qa_open_status_menu) ++
+                      ~w(qa_sample qa_build_release_pair qa_relaunched_app qa_update_feed qa_gallery qa_gallery_open) ++
+                      ~w(qa_drag qa_crop qa_measure qa_wait_check qa_elements qa_scroll_to qa_measure_elements)
+
   @android_driver_tools ~w(qa_android_install qa_android_launch qa_android_stop qa_android_screenshot
                            qa_android_ui_tree qa_android_tap qa_android_type qa_android_key qa_android_rotate
                            qa_android_dark_mode qa_android_font_scale qa_android_put_file)
@@ -155,7 +159,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
     test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping, retired: retired} do
       browser_tools = @playwright_mcp_tools -- Map.keys(retired)
-      old_tools = PromptTerms.mac_tools() ++ @android_driver_tools ++ browser_tools
+      old_tools = @mac_driver_tools ++ @android_driver_tools ++ browser_tools
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
 
       for old <- old_tools do

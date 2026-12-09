@@ -137,11 +137,11 @@ defmodule SymphonyElixir.QaAgentTest do
                Selection.decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
-      assert prompt =~ "call `qa_wait_check` with `seconds: 10`"
+      assert prompt =~ "call `ui_wait_for` once the\n   window opens, never sleep in your shell"
       refute prompt =~ "wait about 10 seconds"
-      assert prompt =~ "qa_permission_missing"
-      assert prompt =~ "`qa_scroll`: scrolls the list or scroll view"
-      assert prompt =~ "trigger a list's pagination"
+      assert prompt =~ "A tool that answers `environment_fault` names what the host lacks"
+      assert prompt =~ "`ui_scroll` it to its end and `ui_look` again for the rows that appeared"
+      refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
 
       assert {:run, [%{kind: "macos_app"}]} = Selection.decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
       assert {:skip, _reason} = Selection.decide(issue(), ["macos/Tests/SymphonyBarCoreTests/QAModeTests.swift"], config)
@@ -189,10 +189,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = Selection.decide(issue(), kotlin, config)
       assert %{build: "./gradlew :app:assembleDebug"} = playbook
       assert prompt =~ "### Playbook: android_app"
-      assert prompt =~ "qa_android_unavailable"
-      assert prompt =~ "qa_app_exited"
-      # Import steps get their file from qa_android_put_file.
-      assert prompt =~ "put it in\n   `Download/` with `qa_android_put_file`"
+      assert prompt =~ "When a tool answers `environment_fault`, stop this playbook"
+      refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
+      # Import steps get their file from ui_put_file.
+      assert prompt =~ "put it in `Download/` with `ui_put_file`"
 
       for path <- ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/login.xml", "app/build.gradle.kts", "build.gradle", "lib/src/main/java/Util.java"] do
         assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), [path], config)
@@ -236,45 +236,23 @@ defmodule SymphonyElixir.QaAgentTest do
       server = %{"paths" => ["server/**"], "prompt" => "### Playbook: server"}
       config = %{playbooks: %{"cli" => %{"enabled" => false}, "server" => server}}
 
-      assert {:run, [%{kind: "server"} = server_playbook]} = Selection.decide(issue(), ["server/main.go"], config, dev_server?: true)
-      refute Map.has_key?(server_playbook, :dev_server)
-      assert {:run, [%{kind: "web", dev_server: true}]} = Selection.decide(issue(), ["assets/app.css"], config, dev_server?: true)
+      assert {:run, [%{kind: "server"}]} = Selection.decide(issue(), ["server/main.go"], config, dev_server?: true)
+      assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), ["assets/app.css"], config, dev_server?: true)
 
-      # A start command with verification off, or a server whose rule keeps it on the QA host,
-      # starts no server on this host, so the web playbook stays off.
+      # A start command with verification off starts no server on this host, so the web playbook stays off.
       command_only = [dev_server?: false, dev_server_command?: true]
       assert {"web", "needs `verification.enabled`"} in Selection.unavailable(config, command_only)
       assert {"web", "needs `verification.dev_server`"} in Selection.unavailable(config)
-
-      # With verification on, a rule that runs the server on the QA host is the reason, not the
-      # verification switch.
-      for runs <- ["every_qa_pass", "live_qa_pass"] do
-        opts = command_only ++ [verification_enabled?: true, dev_server_runs: runs]
-        assert {"web", "needs `verification.dev_server.runs: symphony_host`"} in Selection.unavailable(config, opts)
-      end
     end
 
-    test "a macos_app playbook whose server runs on every QA pass needs only verification.dev_server, with or without a worker_host" do
+    test "a macos_app playbook has a live server only when the repository's manifest gives its app one" do
       macos_app = %{"build" => "make app", "app" => "build/App.app"}
-      config = %{worker_host: "qa-vm", playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-      command_only = [dev_server?: false, dev_server_command?: true, dev_server_runs: "every_qa_pass"]
+      config = %{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
 
-      assert [%{kind: "macos_app", dev_server: true}] = Selection.playbooks(config, command_only)
-      refute Enum.any?(Selection.unavailable(config, command_only), &(elem(&1, 0) == "macos_app"))
-      assert {"web", "needs `verification.enabled`"} in Selection.unavailable(config, command_only)
-      assert {"macos_app", "needs `verification.dev_server`"} in Selection.unavailable(config, dev_server_runs: "every_qa_pass")
-
-      # Without a worker_host it still never runs its server on this host, so it does not need
-      # verification.enabled either: the pass runs, and the QA driver's tools say to set up the QA VM.
-      assert [%{kind: "macos_app", dev_server: true}] = Selection.playbooks(%{config | worker_host: nil}, command_only)
-
-      # Another rule gives the playbook no server on every pass: on live passes only, or none.
-      assert [%{kind: "macos_app", live_server: true} = live] = Selection.playbooks(config, Keyword.put(command_only, :dev_server_runs, "live_qa_pass"))
-      refute Map.has_key?(live, :dev_server)
-      assert [%{kind: "macos_app"} = none] = Selection.playbooks(config, Keyword.put(command_only, :dev_server_runs, "symphony_host"))
-      refute Map.has_key?(none, :dev_server) or Map.has_key?(none, :live_server)
-      assert [%{kind: "macos_app"} = unset] = Selection.playbooks(config, dev_server?: false, dev_server_runs: "live_qa_pass")
-      refute Map.has_key?(unset, :live_server)
+      assert [%{kind: "macos_app", live_server: true}] = Selection.playbooks(config, live_server?: true)
+      assert [%{kind: "macos_app"} = none] = Selection.playbooks(config, dev_server_command?: true)
+      refute Map.has_key?(none, :live_server)
+      refute Enum.any?(Selection.unavailable(config, live_server?: true), &(elem(&1, 0) == "macos_app"))
     end
 
     test "unavailable/2 says why each playbook is off" do
@@ -511,9 +489,9 @@ defmodule SymphonyElixir.QaAgentTest do
       macos = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
       prompt = QaAgent.prompt(job(%{playbooks: macos}), nil)
 
-      assert prompt =~ "QA mode, what Symphony's driver gives the app:"
-      assert prompt =~ "`qa_api_requests` reads `api-requests.jsonl` from the QA root."
-      refute QaAgent.prompt(job(), nil) =~ "QA mode, what Symphony's driver gives the app:"
+      assert prompt =~ "QA mode, what the runner gives the app:"
+      assert prompt =~ "`ui_requests` reads `api-requests.jsonl` from the QA root."
+      refute QaAgent.prompt(job(), nil) =~ "QA mode, what the runner gives the app:"
     end
 
     test "a missing QA tool is never needs_person, and an open ticket covering it is named in covered_by" do
@@ -595,13 +573,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~
                "Never stand in for the system under test: the project's own server, API or CLI, and the database it stores in"
 
-      assert prompt =~ "Run the real one built from this PR head"
+      assert prompt =~ "Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app` starts them in order."
       assert prompt =~ "mark each step that needs it `blocked` with the error in `details`: that is never a reason to write a stub of it"
-      assert prompt =~ "a database such as Postgres cannot start inside it"
-      assert prompt =~ "The project's server, when its settings say it runs for this pass, is run by Symphony, with its database, outside your sandbox."
-
-      assert prompt =~
-               "When Symphony started no dev server for this pass and a step is blocked because the project's own server or database is not running, set `needs_dev_server` to true"
+      refute prompt =~ "needs_dev_server"
     end
 
     test "includes the ticket, the parent's ask, plan and checks from Symphony's record, and the playbooks" do
@@ -619,7 +593,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ @sha
       assert prompt =~ ~s("verdict": "pass" | "fail" | "blocked")
       assert prompt =~ ~s("needs_person": true | false)
-      assert prompt =~ ~s("needs_dev_server": true | false)
+      refute prompt =~ "needs_dev_server"
       assert prompt =~ "Set `needs_person` to true only when the block is something only a person can hand over"
       assert prompt =~ ~s("covered_by": )
       assert prompt =~ "Ending your turn ends the session"
@@ -691,16 +665,15 @@ defmodule SymphonyElixir.QaAgentTest do
 
       prompt = macos_app.(%{})
       assert prompt =~ "The QA target: dark appearance, a 2560×1440 pt window."
-      assert prompt =~ "`qa_launch_app` and `qa_gallery` draw the app dark when you name no `appearance`;"
-      assert prompt =~ "`qa_launch_app`'s `page` opens the app on a page of its window (`ticket` on a ticket's page)."
-      assert prompt =~ "call `qa_resize_window` with no size: it sets the window to 2560×1440 pt."
+      assert prompt =~ "`ui_start_app` draws the app dark when you name no `appearance`; its launch settings open a page of its window."
+      assert prompt =~ "call `ui_resize` with no size: it sets the window to 2560×1440 pt."
       assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
-      assert prompt =~ "On every page the walkthrough visits, call `qa_check_app` with the page's name"
-      assert prompt =~ "call `qa_wait_check` with the `seconds` and the page: Symphony waits, then checks. Never sleep in your shell."
+      assert prompt =~ "On every page the walkthrough visits, call `ui_app_status`"
+      assert prompt =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
       refute prompt =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert prompt =~ "the page shown, the selection and the focus from the `app_state` of `qa_check_app` and `qa_wait_check`"
-      assert prompt =~ "sizes, gaps and alignments of named elements from `qa_measure_elements`"
+      assert prompt =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report`)"
+      assert prompt =~ "sizes, gaps and alignments of elements with `ui_measure`"
       refute prompt =~ "Wide pass"
 
       prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
@@ -715,7 +688,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "the viewport passes name the layout defect rule and the finding format" do
       [_before, jobs] = QaAgent.prompt(job(), nil) |> String.replace(~r/\s+/, " ") |> String.split("3. The other checks of the running app", parts: 2)
 
-      assert jobs =~ "(for the Mac app, at its QA target: `qa_check_app` on every page the walkthrough visits, for a hang or a crash)"
+      assert jobs =~ "(for the Mac app, at its QA target: `ui_app_status` on every page the walkthrough visits, for a hang or a crash)"
 
       assert jobs =~
                "A defect is content clipped with no way to reach it, or a mechanism (scroll, collapse, resize) that doesn't work."
@@ -739,7 +712,7 @@ defmodule SymphonyElixir.QaAgentTest do
         assert prompt =~
                  ~r/QA does three things, in this order: \(a\) the walkthrough steps marked `Proved by: QA`.*\(b\) the `Design check` of every UI deliverable, by sight, in light and dark.*\(c\)/
 
-        assert prompt =~ ~r/A `Design check` whose light or dark screenshot visibly differs from the design .* is a failing step/
+        assert prompt =~ ~r/A `Design check` whose light or dark (screenshot|picture) visibly differs from the design .* is a failing step/
       end
 
       for kind <- ["macos_app", "web", "android_app"] do
@@ -756,9 +729,9 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert macos =~ "in the QA target's appearance at its window size"
       assert macos =~ "Judge another appearance or size only when the ticket is about it"
-      assert macos =~ "Judge the menu from that screenshot, not only from the tree"
-      assert macos =~ "`qa_open_status_menu`, then `qa_screenshot` with the `window_id` it returned"
-      assert macos =~ ~r/8\. \*\*Design check\.\*\*.* 9\. \*\*Nothing on screen to judge\.\*\*/
+      assert macos =~ "Judge the menu from that picture, not only from its items"
+      assert macos =~ "open it through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: \"escape\"` to close it"
+      assert macos =~ ~r/7\. \*\*Design check\.\*\*.* 8\. \*\*Nothing on screen to judge\.\*\*/
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
@@ -870,8 +843,8 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "### Playbook: cli"
       assert prompt =~ ~r/When one playbook is blocked, mark its steps `blocked` and continue with the other playbooks'\s+steps: report `pass` or `fail` for every step that could run\./
       assert prompt =~ ~r/The verdict stays `blocked` while\s+any step is blocked/
-      assert prompt =~ ~r/When a tool returns `qa_permission_missing`, stop this playbook: mark each app step you\s+could not check `blocked`/
-      assert prompt =~ ~r/continue with the\s+steps of the other playbooks offered to you \(such as `cli` or `web`\) and report each of\s+them as `pass` or `fail`/
+      assert prompt =~ ~r/A tool that answers `environment_fault` names what the host lacks: mark each app step you\s+could\s+not\s+check\s+`blocked`/
+      assert prompt =~ ~r/continue\s+with\s+the\s+steps\s+of\s+the\s+other\s+playbooks\s+offered\s+to\s+you\s+\(such\s+as\s+`cli`\s+or\s+`web`\)/
       refute prompt =~ "stop and answer `blocked`"
     end
 
@@ -1009,10 +982,10 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "no QA prompt asks a run to record a picture a qa_* tool took: taking it records it (TP-1681)" do
+    test "no QA prompt asks a run to record a picture a ui_look call took: taking it records it (TP-1681)" do
       flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
 
-      assert flat =~ "A picture a `qa_screenshot`, `qa_gallery` or `qa_crop` call took is on the ticket's history already"
+      assert flat =~ "A picture a `ui_look` call took is on the ticket's history already"
       assert flat =~ "never pass it in `artifacts` or record it again; name its path in the verdict step's `evidence`"
       refute flat =~ "step's screenshots"
 
@@ -1025,7 +998,7 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "every QA prompt on this Mac forbids starting an emulator or simulator and sends device steps to a host" do
+    test "every QA prompt forbids starting an emulator or simulator, and an Android pass reaches its emulator through the ui_* tools" do
       parent = issue(%{id: "issue-parent", identifier: "TP-243", title: "Parent", description: "- [ ] parent criterion"})
       verification = issue(%{id: "issue-fv", identifier: "TP-910", title: "Final verification: Parent", description: "- [ ] child criterion"})
       android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug"}
@@ -1036,10 +1009,11 @@ defmodule SymphonyElixir.QaAgentTest do
             QaAgent.prompt(job(%{playbooks: [android_app]}), nil)
           ] do
         assert prompt =~ ~r/Never start an emulator, a simulator or a device tool yourself \(`emulator`, `qemu-\*`,\s+`xcrun simctl boot`, `adb start-server`/
-
-        assert prompt =~
-                 ~r/A pass on this Mac drives no Android\s+device: Android QA runs on a host\. When a step needs an Android device, mark that step `blocked` with "Android QA runs on a host, not on this Mac"/
+        refute prompt =~ "this Mac"
       end
+
+      assert QaAgent.prompt(job(%{playbooks: [android_app]}), nil) =~ "The emulator is the `android-appium` adapter's: reach it only through the `ui_*` tools."
+      refute QaAgent.prompt(job(), nil) =~ "android-appium"
     end
 
     test "QA prompts and built-in playbooks leave the test suite to CI" do
