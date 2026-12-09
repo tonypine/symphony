@@ -303,7 +303,9 @@ next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks i
 `sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,
 and exits with code 75: systemd (`Restart=always`) or the Windows service manager (its recovery actions, for a
 service process that ends without stopping) starts the new build. The new build is on trial until Symphony
-takes one of its reports; one that starts three times without reporting is rolled back to the old program.
+has taken one of its reports and its command stream has heard from Symphony, the only way a later
+`agent.update` reaches it. A build still on trial after 10 minutes exits for its supervisor to start it
+again, and one that starts three times without ending its trial is rolled back to the old program.
 
 The update ends `updated` at the first report carrying the served digest; `failed` when the agent reports
 again from a start after the send on its old build, or after 10 minutes with no report on the new one; and

@@ -5141,7 +5141,16 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   ticket is not held by a run that cannot report its end. Silence counts
   from Symphony's own start at the latest, since a host cannot report while Symphony is down. A stop
   of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
-  back, its runner's revoked token stops it.
+  back, its runner's revoked token stops it. A run ended `lost` for its host's silence is also sent
+  `run.stop` on the host's command stream, so a runner that outlived the silence (a network
+  partition) frees its ticket's sandbox before the ticket's next `run.start`, which the stream
+  delivers after it. A stop that cannot be queued is logged and does not hold the poll's check.
+- A host's silence and its host VM are events on the infrastructure stream, so a client showing
+  them reads them again: at the poll that first finds a host silent past placement's window,
+  `infrastructure.host_silent` (`host_id`, `last_reported_at`), recorded once (the host's
+  `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
+  `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
+  `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`).
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.
