@@ -400,8 +400,8 @@ QA-mode Symphony or app at it, and runs until stopped (see
 An Implementation, Rework, CI Fix or Review Feedback run, and every QA pass, runs on a host: a VM a
 machine keeps for runs, with a sandbox per ticket (a container on a Linux host, a hidden user under
 Seatbelt on a macOS host). Code Review, landing and the Conductor run on this Mac. A run goes to a
-host of its repository's kind: `macos` when its manifest has a toolchain that targets macOS, else
-`linux`. Until one can take it, the ticket's status says why (for example "No manifest", "No host
+host of its repository's kind: `macos` when a toolchain of its manifest, or a check in one, targets
+macOS, else `linux`. Until one can take it, the ticket's status says why (for example "No manifest", "No host
 for linux", "Host full", "Claude not connected").
 
 Before a ticket can run:
@@ -432,7 +432,10 @@ Before a ticket can run:
 
 **Joining a machine.** Machines are listed in Settings › Infrastructure. With a Tailscale account
 added under Networks (an OAuth client allowed to create auth keys tagged `tag:symphony-host`), each
-host's cloud-init joins the tailnet with a single-use key. A Windows PC joins from `/join`: it
+host's cloud-init joins the tailnet with a single-use key. A Windows PC must be on the tailnet
+first: `/join` and `/agent` are published to the tailnet only, and nothing installs Tailscale on the
+PC for you. Install Tailscale for Windows on the PC (tailscale.com/download) and sign in to the
+same tailnet as this Mac; `https://<this-mac>.<tailnet>.ts.net/join` then opens on it. The PC then joins from `/join`: it
 downloads the installer (unsigned, so Windows asks before running it), a small window where the person
 types the pairing code Add a machine… shows and presses Install (one administrator prompt; no console
 window). The window follows setup until the host VM reports, and the Start menu's "Symphony agent" opens

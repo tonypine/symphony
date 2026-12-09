@@ -169,7 +169,9 @@ Other pieces:
 
 ## A machine and its host VM
 
-A Windows PC joins as a **machine** from an onboarding page. A person opens Symphony's `/join` on it
+A Windows PC joins as a **machine** from an onboarding page. It must be on the tailnet first: the person
+installs Tailscale on it and signs in to the same tailnet as Symphony's Mac, since `/join` and `/agent`
+are published to the tailnet only and nothing installs Tailscale on the PC. A person then opens Symphony's `/join` on it
 (`SymphonyElixirWeb.OnboardingController`, tailnet only: `tailscale serve --bg --set-path /join
 http://127.0.0.1:4000/join`) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
 built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
