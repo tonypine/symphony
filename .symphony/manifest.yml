@@ -254,6 +254,13 @@ toolchain:
       requires: [xcode 26.6]
       tool: shell
       source: ".github/workflows/macos-checks.yml tests Build the gallery"
+    - name: update test harness tests
+      test_files: ["macos/Tests/e2e/test_*.py"]
+      run: python3 -m unittest discover -s Tests/e2e -p 'test_*.py'
+      dir: macos
+      when: ["macos/Tests/e2e/*.py"]
+      tool: other
+      source: ".github/workflows/macos-checks.yml app Test the update test's harness (make -C macos e2e-harness-test)"
     - name: update helper test
       test_files: ["macos/Tests/update-helper-test.sh"]
       run: sh Tests/update-helper-test.sh
@@ -486,9 +493,9 @@ unmapped:
   - what: macOS release build and bundle smoke test (make app, make bundle, smoke_test.sh on Symphony.app)
     source: ".github/workflows/macos-checks.yml app Smoke-test the release"
     reason: Needs the CI build store's prebuilt server release and app; builds and signs the whole bundle.
-  - what: update, restart and rollback end to end (make -C macos e2e)
-    source: "macos/Makefile e2e"
-    reason: "needs the app running: belongs to QA (builds releases N and N+1 and drives the app)"
+  - what: "update, restart and rollback end to end (make -C macos e2e: the harness macos/Tests/e2e/update_restart_e2e.py and its XCUITests, UpdateRestartTests in macos/UITests)"
+    source: ".github/workflows/macos-checks.yml app Test update, restart and rollback"
+    reason: "Needs two signed releases of this commit (N and N+1), a signed local update feed and the desktop: it installs and launches the app and clicks its menu, so it runs only in the Mac CI job under the desktop lock, not as the product's end-to-end suite (HomeDragTests)."
   - what: install script test (bash scripts/install-macos.sh)
     source: ".github/workflows/macos-checks.yml app Test the install script"
     reason: Downloads and installs the latest published release from GitHub; not a check of the change.

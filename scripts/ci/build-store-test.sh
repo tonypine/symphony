@@ -188,6 +188,8 @@ check "the gallery's stories" "any build" "$(groups success macos/Gallery/Button
 check "the QA driver" "any build driver" "$(groups success priv/qa_driver/symphony-qa-driver.swift)"
 check "the window tests" "any driver" "$(groups success macos/UITests/SymphonyWindowTests/QaKeyTests.swift)"
 check "the updater's sources" "any build unit update" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
+check "the update test's XCUITests" "any driver update" "$(groups success macos/UITests/SymphonyWindowTests/UpdateRestartTests.swift)"
+check "QA mode's notification report, which the update test reads" "any build unit update" "$(groups success macos/Sources/SymphonyBarCore/QANotificationReport.swift)"
 check "the release's packaging" "any update smoke" "$(groups success mix.lock)"
 check "the design notes alone need no Mac check" "" "$(groups success docs/design/director-ticket-page.md)"
 check "the catalog meets the unit tests that read it" "any unit" "$(groups success docs/design/catalog/stories.js)"
