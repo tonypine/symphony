@@ -79,10 +79,14 @@ final class UpdateRestartTests: XCTestCase {
         let texts = app.alertTexts(notes)
         XCTAssertTrue(texts.contains(try phase.string("notes_title")), "the notes window's heading: \(texts)")
         XCTAssertTrue(texts.contains(try phase.string("notes_message")), "the notes window's message: \(texts)")
-        // Compared as one line each: a text view may wrap or re-break lines, and a one-line failure reads whole in the log.
+        // Compared as one line each, so a failure reads whole in the log. Accessibility hands over only a text view's
+        // first 512 or so characters: the window shows the notes when what it hands over opens them.
         let shown = Self.oneLine(app.alertNotes(notes))
         let served = Self.oneLine(try phase.string("notes"))
-        XCTAssertTrue(shown == served, "the notes window shows \(shown.debugDescription), the feed serves \(served.debugDescription)")
+        XCTAssertTrue(
+            served.hasPrefix(shown) && shown.count >= min(served.count, 400),
+            "the notes window shows \(shown.debugDescription), the feed serves \(served.debugDescription)"
+        )
         notes.buttons["Close"].click()
         try checkPinned()
     }
