@@ -235,6 +235,13 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"recorded" => true, "verdict" => "pass"} = Jason.decode!(recorded)
 
     assert %{verdict: ^verdict, evidence: ["runner-picture", "runner-tree"], app_started: true} = UiSessions.pass_result(pass)
+
+    # A stepped pass takes the verdict, read, once; a call it makes unkept keeps no evidence.
+    assert %{verdict: :pass, summary: "It works.", steps: [%{name: "Open", status: "pass"}]} = UiSessions.take_verdict(pass)
+    assert UiSessions.take_verdict(pass) == nil
+    assert %{"success" => true} = UiSessions.call_tool_unkept(pass, "ui_look", %{})
+    assert %{evidence: ["runner-picture", "runner-tree"]} = UiSessions.pass_result(pass)
+    assert UiSessions.evidence_directory(pass) == context.evidence
     GenServer.stop(pass)
   end
 

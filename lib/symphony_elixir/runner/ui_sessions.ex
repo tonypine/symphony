@@ -62,6 +62,26 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec call_tool(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
   def call_tool(server, name, arguments), do: GenServer.call(server, {:call_tool, name, arguments}, :infinity)
 
+  @doc """
+  Runs one QA tool in the pass and keeps none of what it shows: Symphony's own use of a tool (the
+  stepped pass drawing the catalog to compare it, `SymphonyElixir.Runner.QaStepDriver`) is not
+  evidence until it chooses to keep it. Its files stay where the tool wrote them.
+  """
+  @spec call_tool_unkept(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
+  def call_tool_unkept(server, name, arguments), do: GenServer.call(server, {:call_tool_unkept, name, arguments}, :infinity)
+
+  @doc """
+  The `qa_verdict` the agent recorded since the last take, read as `SymphonyElixir.QaAgent.Verdict.from_map/1`
+  reads it, and forgets it: a stepped pass takes the review's verdict after its turn, and a verdict
+  any other turn recorded is not the pass's. Nil when none was recorded.
+  """
+  @spec take_verdict(GenServer.server()) :: map() | nil
+  def take_verdict(server), do: GenServer.call(server, :take_verdict)
+
+  @doc "The directory the pass's tools write their files to, which their answers' paths are relative to."
+  @spec evidence_directory(GenServer.server()) :: Path.t()
+  def evidence_directory(server), do: GenServer.call(server, :evidence_directory)
+
   @typedoc """
   What a pass came to (`pass_result/1`): the `qa_verdict` arguments it holds (nil while the agent
   recorded none), its gaps as `%{tool, adapter, reason}`, the ids of the evidence it kept, whether
@@ -107,6 +127,21 @@ defmodule SymphonyElixir.Runner.UiSessions do
     gaps = for gap <- UiTools.gaps(state.tools), do: %{tool: gap["gap"], adapter: gap["adapter"], reason: gap["reason"]}
     result = %{verdict: state.verdict, gaps: gaps, evidence: state.evidence, app_started: state.app_started, faults: UiTools.faults(state.tools)}
     {:reply, result, state}
+  end
+
+  def handle_call(:take_verdict, _from, %{verdict: nil} = state), do: {:reply, nil, state}
+
+  def handle_call(:take_verdict, _from, state) do
+    {:ok, result} = Verdict.from_map(state.verdict)
+    {:reply, result, %{state | verdict: nil}}
+  end
+
+  def handle_call(:evidence_directory, _from, state), do: {:reply, state.tools.evidence_directory, state}
+
+  def handle_call({:call_tool_unkept, name, arguments}, _from, state) do
+    {result, tools} = UiTools.call(name, arguments, state.tools)
+    {_evidence, tools} = UiTools.take_evidence(tools)
+    {:reply, result, %{state | tools: tools}}
   end
 
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
