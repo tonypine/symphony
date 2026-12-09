@@ -312,3 +312,39 @@ func TestCreateDeclinesASandboxMadeBeforeTheRuntimeCacheWasMounted(t *testing.T)
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestElixirIsFilledAfterErlangWithMiseToldErlangsVersion(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if err := f.driver.fillRuntimes(ctx, "ghcr.io/tonypine/symphony-run:abc", map[string]string{"elixir": "1.19.5-otp-28", "core:erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	fills := f.fills(t)
+	if len(fills) != 2 || !strings.HasSuffix(fills[0], " erlang@28") || !strings.HasSuffix(fills[1], " elixir@1.19.5-otp-28") {
+		t.Fatalf("fills %v", fills)
+	}
+	for _, fill := range fills {
+		for _, want := range []string{"-e MISE_ERLANG_COMPILE=false ", "-e MISE_ERLANG_PRECOMPILED_OS=ubuntu-22.04 ", "-e MISE_SHARED_INSTALL_DIRS=/opt/symphony/installed "} {
+			if !strings.Contains(fill, want) {
+				t.Errorf("a fill lacks %q: %s", want, fill)
+			}
+		}
+	}
+	if strings.Contains(fills[0], "_VERSION=") {
+		t.Errorf("the erlang fill is told another tool's version: %s", fills[0])
+	}
+	if !strings.Contains(fills[1], "-e MISE_ERLANG_VERSION=28 ") {
+		t.Errorf("the elixir fill is not told erlang's version: %s", fills[1])
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.RuntimeRoot, "mise", "installs", "erlang", "28.0")); err != nil {
+		t.Errorf("erlang is not in the cache the elixir fill mounts: %v", err)
+	}
+
+	// An erlang already in the cache still reaches the elixir fill.
+	if err := f.driver.fillRuntimes(ctx, "ghcr.io/tonypine/symphony-run:abc", map[string]string{"elixir": "1.18.4-otp-28", "erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	if fills := f.fills(t); len(fills) != 3 || !strings.Contains(fills[2], "-e MISE_ERLANG_VERSION=28 ") || strings.Contains(fills[2], "erlang@") {
+		t.Fatalf("fills %v", fills)
+	}
+}

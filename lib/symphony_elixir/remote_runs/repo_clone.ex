@@ -27,6 +27,7 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   alias SymphonyElixir.{Config, ManagedClone, Workspace}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.RemoteRuns.CloneFailures
+  alias SymphonyElixir.Repo.Fetcher
 
   @typedoc "Why `repo_key` has no clone to read: none named, or one named that is not there."
   @type missing :: :no_clone | {:clone_missing, Path.t(), String.t()}
@@ -89,6 +90,21 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
 
   defp check_cloned(_repo_key, _repo, clone) do
     if File.exists?(Path.join(clone, ".git")), do: {:ok, clone}, else: {:error, {:clone_missing, clone, "it is not a git checkout"}}
+  end
+
+  @doc """
+  Fetches `base_branch` of `clone`'s origin into its remote-tracking ref
+  (`refs/remotes/origin/<base_branch>`), the base commit a run on a host starts from and the dispatch
+  gate reads, under the clone's fetch lock (`SymphonyElixir.Repo.Fetcher`): a run's dispatch, as a
+  run on this Mac starts from its base as origin has it now, and a push to the base branch
+  (`SymphonyElixir.RemoteRuns.BasePush`). A fetch that fails leaves the base as the clone last
+  fetched it.
+  """
+  @spec fetch_base(Path.t(), String.t()) :: :ok
+  def fetch_base(clone, base_branch) when is_binary(clone) and is_binary(base_branch) do
+    refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
+    _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
+    :ok
   end
 
   @doc """

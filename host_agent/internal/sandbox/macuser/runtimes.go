@@ -140,20 +140,20 @@ func (f fillInstaller) Registry(ctx context.Context, name string) ([]byte, error
 	}
 	defer os.RemoveAll(fresh)
 	var stdout bytes.Buffer
-	if err := d.runFillMise(ctx, fresh, false, &stdout, io.Discard, "registry", "--json", name); err != nil {
+	if err := d.runFillMise(ctx, fresh, false, nil, &stdout, io.Discard, "registry", "--json", name); err != nil {
 		return nil, err
 	}
 	return stdout.Bytes(), nil
 }
 
-func (f fillInstaller) Install(ctx context.Context, fresh, name string, versions []string) ([]byte, error) {
+func (f fillInstaller) Install(ctx context.Context, fresh, name string, versions []string, dependencies map[string]string) ([]byte, error) {
 	d := f.driver
 	args := []string{"install", "--shared", filepath.Join(fresh, "installs")}
 	for _, version := range versions {
 		args = append(args, name+"@"+version)
 	}
 	var output bytes.Buffer
-	if err := d.runFillMise(ctx, fresh, true, &output, &output, args...); err != nil {
+	if err := d.runFillMise(ctx, fresh, true, runtimecache.DependencyEnv(dependencies), &output, &output, args...); err != nil {
 		return output.Bytes(), err
 	}
 	// The fill's folder becomes the cache's: root's, read by all, written by no one.
@@ -167,9 +167,9 @@ func (f fillInstaller) Install(ctx context.Context, fresh, name string, versions
 }
 
 // runFillMise runs the host's mise with args as RuntimeFillUser, in fresh, under the fill's
-// profile (with the network for mise alone when network), with stdout and stderr, then kills
-// whatever the fill account left running.
-func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, stdout, stderr io.Writer, args ...string) error {
+// profile (with the network for mise alone when network), with env added to the fill's own, with
+// stdout and stderr, then kills whatever the fill account left running.
+func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, env []string, stdout, stderr io.Writer, args ...string) error {
 	account, err := d.runtimeFillAccount(ctx)
 	if err != nil {
 		return err
@@ -213,9 +213,13 @@ func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, st
 		"MISE_DATA_DIR=" + filepath.Join(fresh, "data"),
 		"MISE_CACHE_DIR=" + filepath.Join(fresh, "cache"),
 		"MISE_CONFIG_DIR=" + filepath.Join(fresh, "config"),
-		"MISE_SHARED_INSTALL_DIRS=" + d.runtimeCache().Installs(),
+		// The fill's own installs come first: mise makes a tool's links (latest, 28 -> ./28.0) only
+		// in its shared install folders, and repairs them in each of those it reads; the cache's
+		// shared installs are read-only to the fill, so a runtime is published with its links made.
+		"MISE_SHARED_INSTALL_DIRS=" + filepath.Join(fresh, "installs") + ":" + d.runtimeCache().Installs(),
 		"MISE_DISABLE_BACKENDS=" + runtimecache.CodeBackends,
 	}
+	command.Env = append(append(command.Env, runtimecache.FillSettings...), env...)
 	command.Stdout, command.Stderr = stdout, stderr
 	return command.Run()
 }
