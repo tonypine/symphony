@@ -38,8 +38,9 @@ defmodule SymphonyElixir.UiAdapters.WindowTestMappingTest do
 
     assert Enum.map(tool_cases, & &1["tool_case"]) == Cases.tool_cases()
 
-    for %{"tool_case" => tool, "old_tools" => [_one | _more] = olds, "conformance_case" => name} <- tool_cases do
-      assert name == "tool #{tool}"
+    for %{"tool_case" => tool} = entry <- tool_cases do
+      assert [_one | _more] = olds = entry["old_tools"], "#{tool} names no old QA tool"
+      assert entry["conformance_case"] == "tool #{tool}"
       for old <- olds, do: assert(MapSet.member?(old_tools, old), "#{old} is not an old QA tool tool_mapping.json maps")
     end
   end

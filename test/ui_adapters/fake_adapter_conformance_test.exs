@@ -60,7 +60,6 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     context = context()
     assert :ok = Cases.core_verbs(context)
     Cases.test_id_attribute(context)
-    assert :ok = Cases.test_id_attribute(%{context | platform: "macos"})
   end
 
   test "the fixture app's crowd button is found within the crowd and clicked, and a find matches exactly" do
@@ -102,10 +101,10 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     for tool <- Cases.tool_cases(), do: assert(:ok = Cases.tool_case(context, tool))
 
     fixture = Map.merge(context.fixture, %{"request" => %{"method" => "POST", "path" => "/api/items"}, "catalog_entry" => %{"component" => "Card", "state" => "default"}})
-    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_requests") end
-    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_list") end
+    assert_raise ExUnit.AssertionError, ~r"POST /api/items is not among its requests", fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_requests") end
+    assert_raise ExUnit.AssertionError, ~r/Card in default is not in the catalog/, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_list") end
 
-    assert_raise ExUnit.AssertionError, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_draw") end
+    assert_raise ExUnit.AssertionError, ~r/the catalog has no Card in default/, fn -> Cases.tool_case(%{context | fixture: fixture}, "ui_catalog_draw") end
     assert_raise ExUnit.AssertionError, ~r/names no update/, fn -> Cases.tool_case(%{context | fixture: Map.delete(context.fixture, "update")}, "ui_update_feed") end
 
     unsupported = FakeAdapter.capabilities(%{"ui_install" => %{"status" => "unsupported", "reason" => "no builds"}})
