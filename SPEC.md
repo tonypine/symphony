@@ -2338,7 +2338,21 @@ it ("no enrolled host takes linux runs"), one that lacks a capability its produc
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
 (one `qa_pass` step when it has none) and the pass's context. Its agent drives the products
-through the runner's `ui_*` tools and ends with one `qa_verdict` call, which the runner holds. The
+through the runner's `ui_*` tools and ends with one `qa_verdict` call, which the runner holds.
+A pass whose playbook has a step list to walk (`phases.qa.stepped`, `QaAgent.Steps.list/2`)
+carries the pass instead (`qa.stepped`, `SymphonyElixir.RemoteRuns.SteppedQa`): its job marked
+on a host, its steps with Symphony's host prompts (`priv/qa_steps/<kind>_host/`, which name the
+`ui_*` tools) and the text only Symphony's record holds (each part of the QA prompt, the design
+checks). The runner walks Symphony's QA steps on it as `QaAgent.Steps` walks them on the Mac
+(`SymphonyElixir.Runner.QaSteps`): the build, launch, restart in a step's launch settings,
+resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`, `ui_stop_app`,
+`ui_resize`, `ui_app_status`; `SymphonyElixir.Runner.QaStepDriver`); a step's page is the
+product's `page` launch setting; the Gallery's comparison draws the base's catalog with
+`ui_catalog_draw` in a second pass of sessions on a checkout of the merge-base and compares the
+pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
+kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
+`qa.stepped` carries the pass's result, which Symphony reads field by field and applies as a
+stepped pass on the Mac (a pass that could not end is a block naming why). The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
 its name, started before the walk and removed after it. A missing image is pulled first, within
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
