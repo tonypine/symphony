@@ -234,7 +234,10 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
+// The fixture's QA root: a variable the adapter knows only from the target, never by name.
+const qaRoot = { env: "FIXTURE_QA_FOLDER", element_report: "reports/{pid}.json", request_logs: ["moves.jsonl", "reads.jsonl"] };
 const target = { bundle_id: "com.tonypine.symphony.qa-fixture", launch_arguments: ["-QaFixturePad", "conformance"] };
+const reportingTarget = { ...target, qa_root: qaRoot };
 
 test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching the app with its arguments", async () => {
   const { driver, world } = await fixture();
@@ -249,8 +252,28 @@ test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching th
   assert.equal(capabilities["appium:bundleId"], target.bundle_id);
   assert.equal(capabilities["appium:webDriverAgentMacUrl"], "http://127.0.0.1:10100");
   assert.deepEqual(capabilities["appium:arguments"], target.launch_arguments);
-  assert.ok(capabilities["appium:environment"].SYMPHONY_BAR_QA_ROOT, "the app is given a folder for its element report");
+  assert.deepEqual(capabilities["appium:environment"], {}, "a target that names no QA root gives the app no variable");
   assert.deepEqual(world.killed, [4242], "the second start ended the first app");
+});
+
+test("a target's QA root is a new folder in the variable it names, or the one its environment already sets", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target: reportingTarget });
+  const made = world.sessions[0].capabilities["appium:environment"];
+  assert.deepEqual(Object.keys(made), ["FIXTURE_QA_FOLDER"]);
+  assert.ok(made.FIXTURE_QA_FOLDER.startsWith(tmpdir()));
+
+  await driver.start({ target: { ...reportingTarget, environment: { FIXTURE_QA_FOLDER: "/tmp/given" } } });
+  assert.deepEqual(world.sessions[1].capabilities["appium:environment"], { FIXTURE_QA_FOLDER: "/tmp/given" });
+});
+
+test("a target that names no QA root answers gap to look with app_report and to requests", async () => {
+  const { driver } = await fixture();
+  await driver.start({ target });
+  await assert.rejects(driver.look({ app_report: true }), (error) => error.code === "gap" && /names no element_report/.test(error.message));
+  await assert.rejects(driver.requests({}), (error) => error.code === "gap" && /names no request_logs/.test(error.message));
+  await driver.start({ target: { ...target, qa_root: { env: "FIXTURE_QA_FOLDER" } } });
+  await assert.rejects(driver.requests({}), (error) => error.code === "gap", "a QA root with no request logs has none to read");
 });
 
 // On ci-macos a copy of the fixture another build registered, opened by a deep link, outlived the
@@ -464,10 +487,10 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
 
 test("look keeps the screen under the evidence directory and merges the app's report when asked", async () => {
   const { driver, world, evidenceDirectory } = await fixture();
-  await driver.start({ target });
-  const root = world.sessions[0].capabilities["appium:environment"].SYMPHONY_BAR_QA_ROOT;
-  await mkdir(join(root, "elements"), { recursive: true });
-  await writeFile(join(root, "elements", "4242.json"), JSON.stringify({ version: 1, elements: [{ name: "queue-row-TP-1", frame: { x: 10, y: 20, w: 100, h: 40 }, visible: true, selected: true, focused: false }] }));
+  await driver.start({ target: reportingTarget });
+  const root = world.sessions[0].capabilities["appium:environment"].FIXTURE_QA_FOLDER;
+  await mkdir(join(root, "reports"), { recursive: true });
+  await writeFile(join(root, "reports", "4242.json"), JSON.stringify({ version: 1, elements: [{ name: "queue-row-TP-1", frame: { x: 10, y: 20, w: 100, h: 40 }, visible: true, selected: true, focused: false }] }));
 
   const plain = await driver.look({});
   assert.deepEqual([plain.width, plain.height], [2880, 1800]);
@@ -486,7 +509,7 @@ test("look keeps the screen under the evidence directory and merges the app's re
 
 test("a missing element report is not_found", async () => {
   const { driver } = await fixture();
-  await driver.start({ target });
+  await driver.start({ target: reportingTarget });
   await assert.rejects(driver.look({ app_report: true }), (error) => error.code === "not_found");
 });
 
@@ -677,11 +700,11 @@ test("look with crop keeps the region at full resolution, its frame in screen po
 test("requests answers what the app logged under its QA root that no earlier call returned, oldest first", async () => {
   const { driver } = await fixture();
   const root = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
-  await writeFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:00Z", method: "POST", path: "/old", body: {} }) + "\n");
-  await driver.start({ target: { ...target, environment: { SYMPHONY_BAR_QA_ROOT: root } } });
+  await writeFile(join(root, "moves.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:00Z", method: "POST", path: "/old", body: {} }) + "\n");
+  await driver.start({ target: { ...reportingTarget, environment: { FIXTURE_QA_FOLDER: root } } });
 
-  await writeFile(join(root, "api-reads.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:02Z", method: "GET", path: "/api/items", query: "page=1", status: 200 }) + "\n");
-  await appendFile(join(root, "api-requests.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:01Z", method: "POST", path: "/api/items", body: { name: "a" } }) + "\n");
+  await writeFile(join(root, "reads.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:02Z", method: "GET", path: "/api/items", query: "page=1", status: 200 }) + "\n");
+  await appendFile(join(root, "moves.jsonl"), JSON.stringify({ at: "2026-01-01T00:00:01Z", method: "POST", path: "/api/items", body: { name: "a" } }) + "\n");
 
   assert.deepEqual(await driver.requests({ method: "get" }), {
     requests: [{ method: "GET", url: "/api/items?page=1", status: 200, duration_ms: null, at: "2026-01-01T00:00:02Z" }],
@@ -696,10 +719,10 @@ test("requests answers what the app logged under its QA root that no earlier cal
 test("requests keeps the last 500 that match, counting the older ones dropped, and reads the root asked for", async () => {
   const { driver } = await fixture();
   const first = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
-  await driver.start({ target: { ...target, environment: { SYMPHONY_BAR_QA_ROOT: first } } });
+  await driver.start({ target: { ...reportingTarget, environment: { FIXTURE_QA_FOLDER: first } } });
   const lines = Array.from({ length: 503 }, (_each, index) => JSON.stringify({ at: `2026-01-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`, method: "POST", path: `/n/${index}`, body: {} }));
-  await writeFile(join(first, "api-requests.jsonl"), lines.join("\n") + "\n");
-  await driver.start({ target });
+  await writeFile(join(first, "moves.jsonl"), lines.join("\n") + "\n");
+  await driver.start({ target: reportingTarget });
 
   assert.deepEqual(await driver.requests({}), { requests: [], dropped: 0, root: 2 }, "the last start's root by default");
   const { requests, dropped, root } = await driver.requests({ root: 1 });
@@ -739,9 +762,8 @@ test("install with a feed serves the update to the app's updater; relaunch follo
   await writeFile(join(builds, "pair", "manifest.json"), JSON.stringify({ n: { version: "1.0", build: "1" } }));
   await writeFile(join(builds, "pair", "feed", "version.json"), JSON.stringify({ version: "2.0", build: 2 }));
   await writeFile(join(builds, "pair", "feed", "QaFixture-2.0.zip"), "zip");
-  const root = await mkdtemp(join(tmpdir(), "macos-appium-qa-root-"));
   const update = { feed_url_env: "QA_FIXTURE_UPDATE_URL", relaunch_env: "QA_FIXTURE_UPDATE_OPEN" };
-  await driver.start({ target: { ...target, update, builds: { pair: join(builds, "pair"), feed: join(builds, "pair", "feed") }, environment: { SYMPHONY_BAR_QA_ROOT: root } } });
+  await driver.start({ target: { ...target, update, builds: { pair: join(builds, "pair"), feed: join(builds, "pair", "feed") } } });
 
   const installed = await driver.install({ build: "pair", feed: "feed" });
   assert.equal(installed.feed.mode, "publish");
@@ -761,7 +783,7 @@ test("install with a feed serves the update to the app's updater; relaunch follo
 
   await assert.rejects(driver.relaunch({ follow_update: true, wait_seconds: 1 }), (error) => error.code === "timeout");
   const { execFile } = await import("node:child_process");
-  await new Promise((resolve, reject) => execFile(standIn, ["/tmp/updated/QaFixture.app"], { env: { SYMPHONY_BAR_QA_ROOT: root } }, (error) => (error ? reject(error) : resolve())));
+  await new Promise((resolve, reject) => execFile(standIn, ["/tmp/updated/QaFixture.app"], { env: {} }, (error) => (error ? reject(error) : resolve())));
   world.toolAnswers = { "/usr/bin/plutil": (args) => ({ CFBundleIdentifier: target.bundle_id, CFBundleShortVersionString: "2.0", CFBundleVersion: "2" })[args[1]] };
   world.alive = false;
   assert.deepEqual(await driver.relaunch({ follow_update: true, wait_seconds: 2 }), { state: "running", app: "/tmp/updated/QaFixture.app", version: "2.0", build: "2" });

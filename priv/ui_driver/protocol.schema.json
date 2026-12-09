@@ -143,6 +143,17 @@
             "relaunch_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
           }
         },
+        "qa_root": {
+          "type": "object",
+          "description": "macos: the folder a QA-mode launch of the app writes its own reports in (the manifest's ui.target.qa_root). env: the variable the app reads the folder's path from, which the adapter sets to a folder of its own at each start (or the one environment already gives it); element_report: the app's element report in it, {pid} its process id, for look's app_report; request_logs: its request logs in it, one JSON line a request ({at, method, path}, a move's body, a read's query and status), for requests. A target with none: the app gets no variable, and look's app_report and requests answer gap.",
+          "required": ["env"],
+          "additionalProperties": false,
+          "properties": {
+            "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+            "element_report": { "$ref": "#/definitions/relative_path" },
+            "request_logs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } }
+          }
+        },
         "builds": {
           "type": "object",
           "description": "The product's app.builds install can install, by name: the absolute path of what each leaves (its artifact). On macOS an .app bundle, a folder holding one, a .zip of one, or an update feed's folder (version.json beside the update's zip); on Android an .apk or a folder of them.",
