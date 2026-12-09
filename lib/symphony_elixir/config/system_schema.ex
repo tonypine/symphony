@@ -126,8 +126,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "execution.providers.opencode-go" => ~w(reserve),
     "workers" => ~w(ssh_hosts max_concurrent_agents_per_host),
     "code_review" => ~w(enabled),
-    "auto_review" => ~w(enabled state max_turns timeout_ms max_concurrent max_fix_attempts run_on skip_globs playbooks worker_host android acceptance_gate),
-    "auto_review.android" => ~w(avd sdk_root boot_timeout_ms idle_timeout_ms),
+    "auto_review" => ~w(enabled state max_turns timeout_ms max_concurrent max_fix_attempts run_on skip_globs playbooks acceptance_gate),
     "auto_review.acceptance_gate" => @acceptance_gate_keys,
     "auto_review.acceptance_gate.escalate" => @acceptance_gate_escalate_keys,
     "auto_review.acceptance_gate.escalate.busy_files" => @acceptance_gate_busy_files_keys,
@@ -1225,8 +1224,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
     with {:ok, config} <- section_map(config, "auto_review"),
          :ok <-
            reject_unknown_section_keys(config, section_keys("auto_review"), "auto_review"),
-         {:ok, android} <- section_map(Map.get(config, "android"), "auto_review.android"),
-         :ok <- reject_unknown_section_keys(android, section_keys("auto_review.android"), "auto_review.android"),
          {:ok, acceptance_gate} <- normalize_acceptance_gate(Map.get(config, "acceptance_gate"), "auto_review.acceptance_gate", "auto_review.acceptance_gate") do
       warn_retired_auto_review_keys(config)
 
@@ -1285,8 +1282,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   # Auto Review is retired (`docs/design/state-machine.md` §Retired): its own flow settings load
   # unchanged during the deprecation window and say once per config that they do nothing now, and
   # what replaced them. The QA settings that moved with the QA state (`max_turns`, `timeout_ms`,
-  # `skip_globs`, `playbooks`, `worker_host`, `android`) still
-  # act and do not warn.
+  # `skip_globs`, `playbooks`) still act and do not warn.
   @retired_auto_review_keys [
     {"enabled", "QA runs in the QA state"},
     {"state", "`issues.states.qa` names the QA state"},

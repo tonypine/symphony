@@ -39,8 +39,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   the live server), the playbook is selected even for a diff outside its own paths, and
   `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in a ticket or a walkthrough and
   no changed path decides it. The built-in
-  `android_app` playbook is on only when its config names the app's `build` command, the APKs it
-  writes (`apk_paths`, or one `apk_path`) and the apps' `application_ids`. Its pass runs on a host,
+  `android_app` playbook is on only when its config names the app's `build` command. Its pass runs on a host,
   where the product's `app` in `.symphony/manifest.yml` runs on the host's emulator and the
   `android-appium` adapter drives it through the `ui_*` tools, never on this Mac.
 
@@ -151,8 +150,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
           optional(:launch_env) => %{optional(String.t()) => String.t()},
           optional(:window_size) => {pos_integer(), pos_integer()},
           optional(:appearance) => String.t(),
-          optional(:apk_paths) => [String.t()],
-          optional(:application_ids) => [String.t()],
           optional(:dev_server) => true,
           optional(:requires) => [String.t()],
           optional(:scope) => :none,
@@ -334,7 +331,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       is_nil(prompt(kind, override)) ->
         "no `prompt`"
 
-      (missing = missing_settings(kind, override, host) ++ missing_dev_server(kind, override, host)) != [] ->
+      (missing = missing_settings(kind, override) ++ missing_dev_server(kind, override, host)) != [] ->
         "needs " <> Enum.map_join(missing, ", ", &"`#{&1}`")
 
       true ->
@@ -342,18 +339,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
     end
   end
 
-  # The `android_app` playbook also needs an APK and the app's IDs.
-  defp missing_settings("android_app", override, _host) do
-    named = missing_named_settings("android_app", override)
-    # Either key will do; the reason wraps each entry in backticks.
-    apks = if apk_paths(override) == [], do: ["auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths"], else: []
-    ids = if application_ids(override) == [], do: ["auto_review.playbooks.android_app.application_ids"], else: []
-    named ++ apks ++ ids
-  end
-
-  defp missing_settings(kind, override, _host), do: missing_named_settings(kind, override)
-
-  defp missing_named_settings(kind, override) do
+  defp missing_settings(kind, override) do
     for key <- Map.get(@required_settings, kind, []), is_nil(string_value(Map.get(override, key))), do: "auto_review.playbooks.#{kind}.#{key}"
   end
 
@@ -376,16 +362,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp dev_server?("macos_app", host), do: host.dev_server_runs == "every_qa_pass"
   defp dev_server?(_kind, _host), do: false
 
-  defp application_ids(override) do
-    override |> Map.get("application_ids") |> string_list() |> List.wrap() |> Enum.filter(&string_value/1)
-  end
-
-  # `apk_path` is a one-item `apk_paths`; a playbook may set both.
-  defp apk_paths(override) do
-    paths = [Map.get(override, "apk_path") | override |> Map.get("apk_paths") |> string_list() |> List.wrap()]
-    paths |> Enum.filter(&string_value/1) |> Enum.uniq()
-  end
-
   defp put_host_settings(playbook, "macos_app", override, host) do
     timeout = Map.get(override, "build_timeout_ms")
     port = Map.get(override, "dev_server_port")
@@ -407,13 +383,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       else: playbook
   end
 
-  defp put_host_settings(playbook, "android_app", override, _host) do
-    Map.merge(playbook, %{
-      build: Map.fetch!(override, "build"),
-      apk_paths: apk_paths(override),
-      application_ids: application_ids(override)
-    })
-  end
+  defp put_host_settings(playbook, "android_app", override, _host), do: Map.put(playbook, :build, Map.fetch!(override, "build"))
 
   defp put_host_settings(playbook, _kind, _override, _host), do: playbook
 

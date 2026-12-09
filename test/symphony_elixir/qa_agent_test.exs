@@ -174,7 +174,7 @@ defmodule SymphonyElixir.QaAgentTest do
         assert {:skip, _reason} = Selection.decide(issue(), [path], config)
       end
 
-      android = %{"build" => "./gradlew assembleDebug", "apk_path" => "app.apk", "application_ids" => ["com.example.app"]}
+      android = %{"build" => "./gradlew assembleDebug"}
       android_config = %{playbooks: %{"android_app" => android}}
       assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/android_app.md"], android_config)
 
@@ -188,14 +188,13 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [_cli, %{kind: "api", paths: []}] = Selection.playbooks(%{playbooks: %{"api" => %{"prompt" => "### Playbook: api"}}})
     end
 
-    test "the android_app playbook runs only when the repo names its build, APK and app IDs" do
+    test "the android_app playbook runs only when the repo names its build" do
       kotlin = ["app/src/main/java/com/example/app/LoginActivity.kt"]
-      android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
+      android = %{"build" => "./gradlew :app:assembleDebug"}
       config = %{playbooks: %{"android_app" => android}}
 
       assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = Selection.decide(issue(), kotlin, config)
-      # `apk_path` alone is a one-item `apk_paths`.
-      assert %{build: "./gradlew :app:assembleDebug", apk_paths: ["app/build/outputs/apk/debug/app-debug.apk"], application_ids: ["com.example.app"]} = playbook
+      assert %{build: "./gradlew :app:assembleDebug"} = playbook
       assert prompt =~ "### Playbook: android_app"
       assert prompt =~ "qa_android_unavailable"
       assert prompt =~ "qa_app_exited"
@@ -215,38 +214,8 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{}})
 
-      # The host's emulator settings (`auto_review.android`) are the retired Mac driver's: a pass
-      # runs on a host's emulator, so they turn nothing on or off.
-      for android_settings <- [nil, %{avd: nil}, %{avd: "Pixel_3a_API_34"}] do
-        assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), kotlin, Map.put(config, :android, android_settings))
-      end
-
-      for missing <- [
-            Map.delete(android, "build"),
-            Map.put(android, "apk_path", " "),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", []),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", "app.apk"),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", [" ", 7]),
-            Map.put(android, "application_ids", []),
-            Map.put(android, "application_ids", "com.example.app"),
-            Map.put(android, "application_ids", [" ", 7])
-          ] do
+      for missing <- [Map.delete(android, "build"), Map.put(android, "build", " ")] do
         assert [_cli] = Selection.playbooks(%{config | playbooks: %{"android_app" => missing}})
-      end
-
-      assert [_cli, %{kind: "android_app", application_ids: ["com.example.app"]}] =
-               Selection.playbooks(%{config | playbooks: %{android_app: %{android | "application_ids" => ["com.example.app", " ", 7]}}})
-
-      # `apk_paths` lists more than one APK, and `apk_path` joins it first, once.
-      catalog = "app-catalog/build/outputs/apk/debug/app-catalog-debug.apk"
-      apk = android["apk_path"]
-
-      for {settings, apk_paths} <- [
-            {android |> Map.delete("apk_path") |> Map.put("apk_paths", [apk, catalog]), [apk, catalog]},
-            {Map.put(android, "apk_paths", [catalog, apk, " ", 7]), [apk, catalog]}
-          ] do
-        playbooks = Selection.playbooks(%{config | playbooks: %{"android_app" => settings}})
-        assert [_cli, %{kind: "android_app", apk_paths: ^apk_paths}] = playbooks
       end
     end
 
@@ -318,9 +287,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "unavailable/2 says why each playbook is off" do
       assert Selection.unavailable(%{playbooks: %{}}) == [
                {"macos_app", "needs `auto_review.playbooks.macos_app.build`, `auto_review.playbooks.macos_app.app`"},
-               {"android_app",
-                "needs `auto_review.playbooks.android_app.build`, `auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths`, " <>
-                  "`auto_review.playbooks.android_app.application_ids`"},
+               {"android_app", "needs `auto_review.playbooks.android_app.build`"},
                {"web", "needs `verification.dev_server`"}
              ]
 
@@ -328,7 +295,7 @@ defmodule SymphonyElixir.QaAgentTest do
         playbooks: %{
           "cli" => %{"enabled" => false},
           "macos_app" => %{"build" => "make app", "app" => "build/App.app"},
-          "android_app" => %{"build" => "./gradlew assembleDebug", "apk_path" => "app.apk", "application_ids" => ["com.example.app"]},
+          "android_app" => %{"build" => "./gradlew assembleDebug"},
           "api" => %{"paths" => ["api/**"]}
         }
       }
@@ -769,8 +736,8 @@ defmodule SymphonyElixir.QaAgentTest do
 
     test "each UI playbook runs the Design check between the walkthrough and its other checks; the macos_app one at the QA target" do
       macos_app = %{build: "make app", app: "build/App.app"}
-      android_app = %{build: "./gradlew assembleDebug", apk_path: "app.apk", application_ids: ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{macos_app: macos_app, android_app: android_app}}
+      android_app = %{build: "./gradlew assembleDebug"}
+      config = %{playbooks: %{macos_app: macos_app, android_app: android_app}}
       playbooks = Map.new(Selection.playbooks(config, dev_server?: true), &{&1.kind, String.replace(&1.prompt, ~r/\s+/, " ")})
 
       for kind <- ["web", "android_app"] do
@@ -1068,7 +1035,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "every QA prompt on this Mac forbids starting an emulator or simulator and sends device steps to a host" do
       parent = issue(%{id: "issue-parent", identifier: "TP-243", title: "Parent", description: "- [ ] parent criterion"})
       verification = issue(%{id: "issue-fv", identifier: "TP-910", title: "Final verification: Parent", description: "- [ ] child criterion"})
-      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
+      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug"}
 
       for prompt <- [
             QaAgent.prompt(job(), nil),
@@ -1094,8 +1061,8 @@ defmodule SymphonyElixir.QaAgentTest do
       refute walkthrough =~ "ran them green on this PR head"
 
       macos_app = %{build: "make app", app: "build/App.app"}
-      android_app = %{build: "./gradlew assembleDebug", apk_path: "app.apk", application_ids: ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{macos_app: macos_app, android_app: android_app}}
+      android_app = %{build: "./gradlew assembleDebug"}
+      config = %{playbooks: %{macos_app: macos_app, android_app: android_app}}
       built_ins = Selection.playbooks(config, dev_server?: true)
       assert Enum.map(built_ins, & &1.kind) == ["cli", "macos_app", "android_app", "web"]
 
@@ -1166,8 +1133,8 @@ defmodule SymphonyElixir.QaAgentTest do
     end
 
     test "the cli and android_app playbooks say how a host keeps their evidence, through the ui_* tools" do
-      android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
-      [cli, android] = Selection.playbooks(%{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"android_app" => android}})
+      android = %{"build" => "./gradlew :app:assembleDebug"}
+      [cli, android] = Selection.playbooks(%{playbooks: %{"android_app" => android}})
 
       prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
       assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"

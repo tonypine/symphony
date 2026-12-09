@@ -23,26 +23,8 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
     message
   end
 
-  describe "validation errors name the key" do
-    test "the auto_review android block names every wrong setting" do
-      assert {:ok, _settings} =
-               SystemSchema.parse(symphony(%{"auto_review" => %{"android" => %{"avd" => "Pixel_3a_API_34", "sdk_root" => "/sdk"}}}))
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "bad name!", "sdk_root" => "/sdk"}}}) =~
-               "auto_review.android.avd must be an AVD name such as Pixel_3a_API_34"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "sdk_root" => " "}}}) =~
-               "auto_review.android.sdk_root must not be blank"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "boot_timeout_ms" => 0}}}) =~
-               "auto_review.android.boot_timeout_ms must be a positive integer"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "boot_timeout_ms" => "soon"}}}) =~
-               "auto_review.android.boot_timeout_ms must be a positive integer"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => 5}}}) =~
-               "auto_review.android.avd must be a string"
-    end
+  test "the retired auto_review android block is refused until the migration removes it" do
+    assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel_3a_API_34"}}}) =~ "auto_review.android"
   end
 
   test "RunKind.label/1 reads profiles and run records" do
