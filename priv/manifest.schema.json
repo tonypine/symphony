@@ -955,6 +955,32 @@
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                 }
               }
+            },
+            "qa_root": {
+              "type": "object",
+              "required": [
+                "env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). Left out: the app gets no such variable, and ui_look's app_report and ui_requests are not available.",
+              "properties": {
+                "env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "element_report": {
+                  "type": "string",
+                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                },
+                "request_logs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                  }
+                }
+              }
             }
           }
         },

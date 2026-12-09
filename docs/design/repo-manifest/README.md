@@ -38,6 +38,11 @@ the product itself:
   session starts that artifact, not the app the system knows by its id. `target.update` says how QA
   drives the app's own updater: the variable the app reads its update feed's URL from
   (`feed_url_env`) and the one its update helper runs in place of `open` (`relaunch_env`).
+  `target.qa_root` names the folder a QA-mode launch of the app writes its own reports in: the
+  variable the app reads its path from (`env`, set by QA at each start), its element report in it
+  (`element_report`, `{pid}` its process id) and its request logs (`request_logs`, one JSON line a
+  request). Left out, the app gets no such variable and `ui_look`'s `app_report` and `ui_requests`
+  are not available for it: an adapter never assumes a product's names.
   `launch_settings` is the allow-list of settings a QA pass may start the app in (`ui_start_app`'s
   `settings`), by name: each has a `description` and either closed `values` (each with what it
   sets) or an open value, one matching its `pattern` or naming a folder under its `directory`, with
