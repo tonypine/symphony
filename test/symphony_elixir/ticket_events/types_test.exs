@@ -24,7 +24,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_recovered infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
     infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed
-    infrastructure.host_silent infrastructure.host_vm_state_changed
+    infrastructure.host_silent infrastructure.host_heard_again infrastructure.host_vm_state_changed
   )
 
   describe "catalog/0" do

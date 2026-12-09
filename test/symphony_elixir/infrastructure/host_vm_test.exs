@@ -154,10 +154,17 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
       assert get(machine).silent_at == nil
+      silent_at = DateTime.to_iso8601(later)
+      assert [%{payload: %{host_id: ^host_id, silent_at: ^silent_at}}] = heard_again()
+
+      # Heard once: the next report is no news.
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      assert length(heard_again()) == 1
     end
   end
 
   defp state_changes, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_state_changed"))
+  defp heard_again, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_heard_again"))
   defp silences, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_silent"))
 
   describe "recovery decisions" do

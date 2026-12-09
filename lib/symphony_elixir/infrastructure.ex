@@ -1602,10 +1602,18 @@ defmodule SymphonyElixir.Infrastructure do
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
         heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered)
         vm_events = host_vm_state_events(host, report.host_vm, now)
+        host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
-        {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events}
+        heard_again = heard_again_events(host_id, host_silent_at, now)
+        {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events ++ heard_again}
     end
   end
+
+  # A host recorded silent that reports again: an event, so a client showing it offline reads it again.
+  defp heard_again_events(host_id, silent_at, now) when is_binary(silent_at),
+    do: [event("infrastructure.host_heard_again", %{host_id: host_id, silent_at: silent_at}, now)]
+
+  defp heard_again_events(_host_id, nil, _now), do: []
 
   # A machine's host VM that changed state (off, running…) since its last report: an event, so a client
   # showing it reads it again.
