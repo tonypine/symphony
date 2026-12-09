@@ -437,6 +437,13 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "why"
 
+      # With no why at all, an unlocking option's sentence does not stand in for one.
+      [run_both, replace] = question_body()["options"]
+      unlocking = [Map.put(run_both, "unlocks", ["WORKFLOW.md"]), replace]
+      no_why = question_body(%{"options" => unlocking}) |> Map.delete("why")
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = post_json("/questions", no_why, token) |> json_response(422)
+      assert message =~ "why"
+
       bad_tradeoff = [%{"label" => "A", "effect" => "B", "tradeoffs" => ["risky"]}, %{"label" => "C", "effect" => "D", "recommended" => "yes"}]
 
       bad_unlocks = [%{"label" => "A", "effect" => "B", "unlocks" => "WORKFLOW.md"}, %{"label" => "C", "effect" => "D", "unlocks" => [7]}]
