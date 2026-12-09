@@ -697,16 +697,9 @@ private struct MacAppQASection: View {
         }
     }
 
-    /// The project's own server, `verification.dev_server`: one row for each of its settings, the rule for when it
-    /// runs among them, and the block's save error.
+    /// The project's own server, `verification.dev_server`: one row for each of its settings, and the block's save
+    /// error.
     @ViewBuilder private var projectServerControls: some View {
-        SettingsRow("When it runs") {
-            PopUp(
-                nil, selection: $model.macAppQA.projectServer.runs,
-                choices: ProjectServerRuns.allCases.map { PopUpChoice($0, $0.title) },
-                help: "verification.dev_server.runs", accessibilityLabel: "When the project server runs"
-            )
-        }
         SettingsRow("Build command") {
             DirectorTextField(
                 nil,

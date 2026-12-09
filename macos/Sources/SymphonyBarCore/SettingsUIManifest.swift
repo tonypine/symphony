@@ -98,7 +98,6 @@ public enum SettingsUIManifest {
         "verification.dev_server.build_cmd",
         "verification.dev_server.health_check_url",
         "verification.dev_server.health_timeout_ms",
-        "verification.dev_server.runs",
         "verification.dev_server.start_cmd",
         "verification.dev_server.stop_signal",
         "verification.dev_server.stop_timeout_ms",

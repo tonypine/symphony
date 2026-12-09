@@ -12,8 +12,7 @@ final class ProjectServerTests: XCTestCase {
             health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
             health_timeout_ms: 600_000
             stop_signal: INT
-            stop_timeout_ms: 0
-            runs: symphony_host  # on this host
+            stop_timeout_ms: 0  # stops at once
         workspaces:
           root: ~/work
 
@@ -25,8 +24,7 @@ final class ProjectServerTests: XCTestCase {
         healthCheckURL: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state",
         healthTimeoutMs: 600_000,
         stopSignal: .int,
-        stopTimeoutMs: 0,
-        runs: .symphonyHost
+        stopTimeoutMs: 0
     )
 
     // MARK: Reading
@@ -43,38 +41,27 @@ final class ProjectServerTests: XCTestCase {
         XCTAssertEqual(defaults.healthTimeoutMs, 30_000)
         XCTAssertEqual(defaults.stopSignal, .term)
         XCTAssertEqual(defaults.stopTimeoutMs, 10_000)
-        XCTAssertEqual(defaults.runs, .symphonyHost)
         for yaml in [
             "",
             "verification:\n  enabled: true\n",
             "verification: {}\n",
             "verification:\n  dev_server: ~\n",
-            "verification:\n  dev_server:\n    build_cmd: null\n    health_timeout_ms: ~\n    stop_signal:\n    runs: null\n",
+            "verification:\n  dev_server:\n    build_cmd: null\n    health_timeout_ms: ~\n    stop_signal:\n",
         ] {
             XCTAssertEqual(try ProjectServerSettings.values(in: yaml), defaults, yaml)
         }
     }
 
-    func testReadsEveryRuleAndSignal() throws {
-        for rule in ProjectServerRuns.allCases {
-            let yaml = "verification:\n  dev_server:\n    runs: \(rule.rawValue)\n"
-            XCTAssertEqual(try ProjectServerSettings.values(in: yaml).runs, rule)
-        }
+    func testReadsEverySignal() throws {
         for signal in ProjectServerStopSignal.allCases {
             let yaml = "verification:\n  dev_server:\n    stop_signal: \"\(signal.rawValue)\"\n"
             XCTAssertEqual(try ProjectServerSettings.values(in: yaml).stopSignal, signal)
         }
-        XCTAssertEqual(ProjectServerRuns.allCases.map(\.title), ["On Symphony's host"])
     }
 
     func testRefusesValuesItCannotRead() {
         for (yaml, expected) in [
-            ("verification:\n  dev_server:\n    runs: sometimes\n", MacAppQAPlaybookError.unreadable(key: "dev_server.runs", value: "sometimes")),
-            ("verification:\n  dev_server:\n    runs: Symphony_Host\n", .unreadable(key: "dev_server.runs", value: "Symphony_Host")),
-            // The retired QA VM rules: a symphony.yml loses them when Symphony starts.
-            ("verification:\n  dev_server:\n    runs: every_qa_pass\n", .unreadable(key: "dev_server.runs", value: "every_qa_pass")),
-            ("verification:\n  dev_server:\n    runs: live_qa_pass\n", .unreadable(key: "dev_server.runs", value: "live_qa_pass")),
-            ("verification:\n  dev_server:\n    stop_signal: TERMINATE\n", .unreadable(key: "dev_server.stop_signal", value: "TERMINATE")),
+            ("verification:\n  dev_server:\n    stop_signal: TERMINATE\n", MacAppQAPlaybookError.unreadable(key: "dev_server.stop_signal", value: "TERMINATE")),
             ("verification:\n  dev_server:\n    health_timeout_ms: 0\n", .unreadable(key: "dev_server.health_timeout_ms", value: "0")),
             ("verification:\n  dev_server:\n    stop_timeout_ms: -1\n", .unreadable(key: "dev_server.stop_timeout_ms", value: "-1")),
             ("verification:\n  dev_server: {start_cmd: x}\n", .notABlock("dev_server")),
@@ -108,8 +95,7 @@ final class ProjectServerTests: XCTestCase {
                 health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
                 health_timeout_ms: 600_000
                 stop_signal: KILL
-                stop_timeout_ms: 0
-                runs: symphony_host  # on this host
+                stop_timeout_ms: 0  # stops at once
             workspaces:
               root: ~/work
 
@@ -159,7 +145,7 @@ final class ProjectServerTests: XCTestCase {
         new.projectServer.stopTimeoutMs = 1_000
         new.appearance = "light"
         let updated = try MacAppQAPlaybook.updating(config, from: old, to: new)
-        XCTAssertTrue(updated.contains("    stop_timeout_ms: 1000\n"), updated)
+        XCTAssertTrue(updated.contains("    stop_timeout_ms: 1000  # stops at once\n"), updated)
         XCTAssertTrue(updated.contains("macos_app:\n      appearance: light\n"), updated)
         XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
     }
@@ -173,8 +159,7 @@ final class ProjectServerTests: XCTestCase {
             buildCmd: "scripts/qa-server-build.sh",
             startCmd: "scripts/qa-server-start.sh",
             healthCheckURL: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state",
-            healthTimeoutMs: 600_000,
-            runs: .symphonyHost
+            healthTimeoutMs: 600_000
         ))
         XCTAssertEqual(playbook.appearance, "light")
     }

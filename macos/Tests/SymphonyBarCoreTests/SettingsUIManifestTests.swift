@@ -171,8 +171,7 @@ final class SettingsUIManifestTests: XCTestCase {
 
         // The acceptance gate's retired mode keys still load, with a deprecation warning, until the schema drops
         // them after the deprecation window; no control writes them any more (TP-827).
-        // `verification.dev_server.runs` has one value since the QA host's rules were retired, so no edit changes it.
-        let retired: Set = ["auto_review.acceptance_gate.mode", "repositories[].acceptance_gate.mode", "verification.dev_server.runs"]
+        let retired: Set = ["auto_review.acceptance_gate.mode", "repositories[].acceptance_gate.mode"]
         // Setup's GitHub updates card changes these through Symphony, which writes them (TP-953).
         XCTAssertTrue(SettingsUIManifest.writtenBySymphony.isSubset(of: SettingsUIManifest.keyPaths))
         for key in SettingsUIManifest.keyPaths

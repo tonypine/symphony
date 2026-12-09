@@ -142,7 +142,7 @@ final class SettingsViewModel: ObservableObject {
     /// Why `symphony check` rejected the changed Conductor settings, shown in their section.
     @Published private(set) var conductorError: String?
     /// The `auto_review.playbooks.macos_app` QA target, with the project's own server (`verification.dev_server`), in
-    /// the configured symphony.yml: how that server is built, started, checked and stopped, and when it runs.
+    /// the configured symphony.yml: how that server is built, started, checked and stopped.
     @Published var macAppQA = MacAppQAPlaybook()
     /// Why `symphony check` rejected the changed macOS app QA settings, shown in their section.
     @Published private(set) var macAppQAError: String?

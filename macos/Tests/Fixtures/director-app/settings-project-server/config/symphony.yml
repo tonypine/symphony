@@ -29,7 +29,6 @@ verification:
     start_cmd: scripts/qa-server-start.sh
     health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
     health_timeout_ms: 600000
-    runs: symphony_host
 auto_review:
   playbooks:
     macos_app:
