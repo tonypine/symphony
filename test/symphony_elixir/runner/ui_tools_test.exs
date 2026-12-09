@@ -426,7 +426,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "missing.log"})
     File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 10_000_001))
     {%{"error" => %{"detail" => big}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
-    assert big =~ "is over 10000000 bytes"
+    assert big =~ "is 10000001 bytes, more than the 10000000 a file may be"
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 

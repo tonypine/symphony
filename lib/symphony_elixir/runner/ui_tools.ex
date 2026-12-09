@@ -51,8 +51,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   can name the fix.
   """
 
-  alias SymphonyElixir.PathSafety
-  alias SymphonyElixir.QaDriver.Checks
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product}
   alias SymphonyElixir.Runner.AppEnvironment
@@ -875,27 +873,18 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A file the agent wrote, inside the workspace or `$TMPDIR` and at most `@kept_file_max_bytes`,
   # kept as a picture (by its extension) or a report, labelled by its path in the workspace (else
-  # its name under `$TMPDIR`).
+  # its name under `$TMPDIR`). The read is `WorkspaceFile`'s: one descriptor, no link followed, no
+  # other hard link, a regular file within the limit.
   defp keep_agent_file(state, path) do
-    with {:ok, label, absolute} <- agent_file(state.workspace, path),
-         {:ok, roots} <- canonical_roots(state.workspace),
-         {:ok, _canonical, bytes} <- Checks.read_fixture(roots, hd(roots), absolute, "ui_keep_file", @kept_file_max_bytes) do
-      kind = if String.downcase(Path.extname(absolute)) in @picture_extensions, do: :picture, else: :report
+    with {:ok, label, root} <- agent_file(state.workspace, path),
+         {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
+      kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
       {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
     else
-      {:error, detail} when is_binary(detail) -> {{:error, "invalid_params", detail}, state}
-      {:error, {:qa_tool, _code, message}} -> {{:error, refusal_code(message), message}, state}
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+      {:error, code, detail} -> {{:error, code, detail}, state}
     end
   end
-
-  # One safe read for the agent's files (`QaDriver.Checks.read_fixture/5`): one descriptor, no link
-  # followed, no other hard link, a regular file within the limit.
-  defp canonical_roots(workspace) do
-    roots = for root <- [Path.expand(workspace), Path.expand(System.tmp_dir!())], {:ok, canonical} <- [PathSafety.canonicalize(root)], do: canonical
-    {:ok, roots}
-  end
-
-  defp refusal_code(message), do: if(message =~ "could not be read: :enoent", do: "not_found", else: "invalid_params")
 
   # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
   # would let the path name a file outside both while it reads as inside.
@@ -908,7 +897,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       root ->
         label = Path.relative_to(absolute, root)
-        if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, absolute}
+        if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, root}
     end
   end
 
