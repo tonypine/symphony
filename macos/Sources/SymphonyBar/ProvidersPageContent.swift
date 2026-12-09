@@ -33,6 +33,7 @@ extension SymphonyWindowModel {
             connectClaude: { [weak self] in Task { await self?.claudeConnection.connect() } },
             editClaudeCode: { [weak self] code in self?.claudeConnection.editCode(code) },
             finishClaudeLogin: { [weak self] in Task { await self?.claudeConnection.finish() } },
+            cancelClaudeLogin: { [weak self] in self?.claudeConnection.cancelLogin() },
             disconnectClaude: { [weak self] in Task { await self?.claudeConnection.disconnect() } }
         )
     }
