@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/egress"
 )
 
 func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
@@ -32,6 +35,24 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 	}
 	if got := spec.Allowlist(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowlist %v", got)
+	}
+}
+
+func TestARepositoryWithOpenInternetAccessReachesAnyHostBesideItsAllowlist(t *testing.T) {
+	data := `{"run_id": "run-1", "ticket": {"repo_key": "formbricks", "issue_id": "SY-1"}, "limits": {"cpus": 1, "memory_mb": 1}, "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1", "internet_access": %q}`
+	strict := []string{"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com", "symphony.tail.ts.net:443"}
+	for access, want := range map[string][]string{
+		"":       strict,
+		"strict": strict,
+		"open":   append(append([]string(nil), strict...), egress.AnyHost),
+	} {
+		spec, err := ParseSpec([]byte(fmt.Sprintf(data, access)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec.Allowlist(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: allowlist %v", access, got)
+		}
 	}
 }
 

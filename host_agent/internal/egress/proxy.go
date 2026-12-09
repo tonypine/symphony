@@ -27,6 +27,13 @@ import (
 // where mise installs runtimes from.
 var Base = []string{"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com"}
 
+// AnyHost is the allowlist entry of a sandbox whose repository's internet access is open: beside
+// the hosts its allowlist names, it reaches any public host on any port, still only through the
+// proxy's CONNECT tunnels. A host it reaches only through AnyHost is resolved by the proxy and
+// refused when it resolves to an address that is not public (loopback, private, link-local, the
+// tailnet's): the host itself, its other sandboxes and its network stay out of reach.
+const AnyHost = "*"
+
 // registries are the hosts a runtime's packages are installed from, by the runtime's name in the
 // repository manifest's toolchain.
 var registries = map[string][]string{
@@ -82,7 +89,9 @@ func hostAndPort(address string) string {
 type Proxy struct {
 	// Dial opens the tunnel's far end.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-	Log  *log.Logger
+	// LookupIP resolves a host the proxy reaches only through AnyHost.
+	LookupIP func(ctx context.Context, network, host string) ([]net.IP, error)
+	Log      *log.Logger
 
 	mu         sync.Mutex
 	allowlists map[string][]string
@@ -99,6 +108,7 @@ func New(logger *log.Logger) *Proxy {
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	return &Proxy{
 		Dial:               dialer.DialContext,
+		LookupIP:           net.DefaultResolver.LookupIP,
 		Log:                logger,
 		allowlists:         map[string][]string{},
 		listeners:          map[string]net.Listener{},
@@ -107,7 +117,7 @@ func New(logger *log.Logger) *Proxy {
 }
 
 // Allow sets what source (an IP address) may reach: hosts, each "host" (port 443), "host:port",
-// or "*.domain" (any host under domain, port 443).
+// "*.domain" (any host under domain, port 443) or AnyHost (any public host, any port).
 func (p *Proxy) Allow(source string, hosts []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -121,37 +131,110 @@ func (p *Proxy) Forget(source string) {
 	delete(p.allowlists, source)
 }
 
-// Allows says whether source may CONNECT to target ("host:port").
+// Allows says whether source may CONNECT to target ("host:port"); a target it may reach only
+// through AnyHost is still refused at the CONNECT when it does not resolve to a public address.
 func (p *Proxy) Allows(source, target string) bool {
-	host, port, err := net.SplitHostPort(target)
-	if err != nil || host == "" || port == "" {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return allows(p.allowlists[source], host, port)
+	return p.sourceReach(source, target) != refused
 }
 
 // ListenerAllows says whether a connection to the listener of its own on address may CONNECT to
-// target ("host:port").
+// target ("host:port"), as Allows says it.
 func (p *Proxy) ListenerAllows(address, target string) bool {
-	host, port, err := net.SplitHostPort(target)
-	if err != nil || host == "" || port == "" {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return allows(p.listenerAllowlists[address], host, port)
+	return p.listenerReach(address, target) != refused
 }
 
-func allows(allowlist []string, host, port string) bool {
+// reach is how an allowlist lets a target through: not at all, by an entry that names it, or only
+// as a public host (AnyHost).
+type reach int
+
+const (
+	refused reach = iota
+	named
+	publicOnly
+)
+
+func (p *Proxy) sourceReach(source, target string) reach {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return reachOf(p.allowlists[source], target)
+}
+
+func (p *Proxy) listenerReach(address, target string) reach {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return reachOf(p.listenerAllowlists[address], target)
+}
+
+func reachOf(allowlist []string, target string) reach {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" || port == "" {
+		return refused
+	}
 	host = strings.ToLower(host)
+	anyHost := false
 	for _, entry := range allowlist {
-		if matches(entry, host, port) {
-			return true
+		if entry == AnyHost {
+			anyHost = true
+		} else if matches(entry, host, port) {
+			return named
 		}
 	}
-	return false
+	if anyHost {
+		return publicOnly
+	}
+	return refused
+}
+
+// nonPublicNetworks are the IPv4 ranges outside the internet that net.IP's predicates do not
+// name: "this network" and the shared address space Tailscale gives a tailnet's machines.
+var nonPublicNetworks = []*net.IPNet{mustNetwork("0.0.0.0/8"), mustNetwork("100.64.0.0/10")}
+
+func mustNetwork(cidr string) *net.IPNet {
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic(err)
+	}
+	return network
+}
+
+// isPublic says whether ip is an internet address: not loopback, private, link-local, multicast,
+// unspecified, nor in nonPublicNetworks.
+func isPublic(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, network := range nonPublicNetworks {
+		if network.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// publicAddress is target's address to dial for a CONNECT allowed only through AnyHost: its host
+// resolved, refused unless every address it resolves to is public, so a name cannot lead the
+// tunnel to the host or its networks.
+func (p *Proxy) publicAddress(ctx context.Context, target string) (string, error) {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", err
+	}
+	ips := []net.IP{net.ParseIP(host)}
+	if ips[0] == nil {
+		if ips, err = p.LookupIP(ctx, "ip", host); err != nil {
+			return "", err
+		}
+	}
+	if len(ips) == 0 {
+		return "", fmt.Errorf("%s resolves to no address", host)
+	}
+	for _, ip := range ips {
+		if !isPublic(ip) {
+			return "", fmt.Errorf("%s is %s, not a public address", host, ip)
+		}
+	}
+	return net.JoinHostPort(ips[0].String(), port), nil
 }
 
 func matches(entry, host, port string) bool {
@@ -263,17 +346,26 @@ func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 		return
 	}
 	target := request.Host
-	allowed, who := p.Allows(source, target), source
+	access, who := p.sourceReach(source, target), source
 	if ownAddress != "" {
-		allowed, who = p.ListenerAllows(ownAddress, target), "listener "+ownAddress
+		access, who = p.listenerReach(ownAddress, target), "listener "+ownAddress
 	}
-	if !allowed {
+	if access == refused {
 		p.Log.Printf("egress: refused %s → %s", who, target)
 		respond(connection, http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	upstream, err := p.Dial(ctx, "tcp", strings.ToLower(target))
+	address := strings.ToLower(target)
+	if access == publicOnly {
+		if address, err = p.publicAddress(ctx, address); err != nil {
+			cancel()
+			p.Log.Printf("egress: refused %s → %s: %v", who, target, err)
+			respond(connection, http.StatusForbidden)
+			return
+		}
+	}
+	upstream, err := p.Dial(ctx, "tcp", address)
 	cancel()
 	if err != nil {
 		p.Log.Printf("egress: %s → %s: %v", source, target, err)

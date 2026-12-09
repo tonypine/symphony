@@ -142,8 +142,11 @@ type Spec struct {
 	ClaudeCodeVersion string   `json:"claude_code_version"`
 	Limits            Limits   `json:"limits"`
 	Egress            []string `json:"egress"`
-	Credentials       []string `json:"credentials"`
-	APIURL            string   `json:"api_url"`
+	// InternetAccess is the repository's internet access for its runs: "strict" (the allowlist) or
+	// InternetAccessOpen (any host). A spec without one is strict.
+	InternetAccess string   `json:"internet_access"`
+	Credentials    []string `json:"credentials"`
+	APIURL         string   `json:"api_url"`
 	// Caches are the repository's lockfiles at the run's commit, each with its SHA-256: each hash
 	// is a cache folder on the host, shared by the sandboxes of the same lockfile.
 	Caches   []Cache `json:"caches"`
@@ -244,9 +247,12 @@ func (s Spec) SecretNames() []string {
 	return names
 }
 
+// InternetAccessOpen is the internet access of a repository whose runs' sandboxes reach any host.
+const InternetAccessOpen = "open"
+
 // Allowlist is what the run's sandbox may reach (egress.Allowlist): the base, Symphony at the
 // spec's api_url, the registries of the manifest's runtimes, then the spec's egress and the
-// manifest's network.
+// manifest's network; with open internet access, any public host besides (egress.AnyHost).
 func (s Spec) Allowlist() []string {
 	runtimes := make([]string, 0, len(s.Manifest.Toolchain.Runtimes))
 	for runtime := range s.Manifest.Toolchain.Runtimes {
@@ -254,6 +260,9 @@ func (s Spec) Allowlist() []string {
 	}
 	sort.Strings(runtimes)
 	extra := append(append([]string(nil), s.Egress...), s.Manifest.Toolchain.Network...)
+	if s.InternetAccess == InternetAccessOpen {
+		extra = append(extra, egress.AnyHost)
+	}
 	return egress.Allowlist(s.APIURL, runtimes, extra)
 }
 

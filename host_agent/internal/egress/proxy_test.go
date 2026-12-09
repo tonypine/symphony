@@ -273,3 +273,81 @@ func TestAListenerOfItsOwnAllowsItsAllowlistWhateverTheSource(t *testing.T) {
 	}
 	proxy.CloseListener(first) // closing twice is done
 }
+
+func TestAnyHostReachesAnyPublicHostAndNeverTheHostsNetworks(t *testing.T) {
+	u := newUpstream(t)
+	proxy, logs := newProxy(t, u)
+	proxy.LookupIP = func(_ context.Context, _, host string) ([]net.IP, error) {
+		switch host {
+		case "example.com":
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		case "rebind.example":
+			return []net.IP{net.ParseIP("93.184.216.34"), net.ParseIP("127.0.0.1")}, nil
+		case "intranet.example":
+			return []net.IP{net.ParseIP("10.0.0.5")}, nil
+		case "peer.tail.ts.net":
+			return []net.IP{net.ParseIP("100.101.102.103")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	proxy.Allow("127.0.0.1", []string{"symphony.tail.ts.net:8443", AnyHost})
+	address := serve(t, proxy)
+
+	for _, target := range []string{"example.com:443", "example.com:22", "93.184.216.35:8080"} {
+		status, tunnel := connect(t, address, target)
+		if status != http.StatusOK {
+			t.Fatalf("%s: %d", target, status)
+		}
+		tunnel.Close()
+	}
+	// A host the allowlist names is dialed by its name, whatever it resolves to: Symphony on the
+	// tailnet stays reachable.
+	if status, tunnel := connect(t, address, "symphony.tail.ts.net:8443"); status != http.StatusOK {
+		t.Fatalf("symphony: %d", status)
+	} else {
+		tunnel.Close()
+	}
+	for _, target := range []string{
+		"127.0.0.1:4000", "localhost:4000", "[::1]:4000", "10.0.0.5:22", "intranet.example:443", "rebind.example:443",
+		"169.254.169.254:80", "peer.tail.ts.net:443", "172.30.0.3:4000", "0.0.0.0:4000",
+	} {
+		if status, _ := connect(t, address, target); status != http.StatusForbidden {
+			t.Fatalf("%s: %d", target, status)
+		}
+	}
+
+	want := []string{"93.184.216.34:443", "93.184.216.34:22", "93.184.216.35:8080", "symphony.tail.ts.net:8443"}
+	if got := u.addresses(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dialed %v", got)
+	}
+	if !strings.Contains(logs.String(), "egress: refused 127.0.0.1 → intranet.example:443: intranet.example is 10.0.0.5, not a public address") ||
+		!strings.Contains(logs.String(), "egress: refused 127.0.0.1 → localhost:4000: lookup localhost") {
+		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+func TestAnAllowlistWithoutAnyHostStaysStrict(t *testing.T) {
+	proxy := New(log.New(io.Discard, "", 0))
+	proxy.Allow("10.0.0.2", []string{"api.anthropic.com"})
+	if proxy.Allows("10.0.0.2", "example.com:443") || !proxy.Allows("10.0.0.2", "api.anthropic.com:443") {
+		t.Fatal("a strict allowlist reaches only its hosts")
+	}
+	proxy.Allow("10.0.0.3", []string{AnyHost})
+	if !proxy.Allows("10.0.0.3", "example.com:443") || proxy.Allows("10.0.0.3", "no-port") {
+		t.Fatal("AnyHost reaches any host:port")
+	}
+}
+
+func TestAHostResolvingToNoAddressIsRefused(t *testing.T) {
+	u := newUpstream(t)
+	proxy, logs := newProxy(t, u)
+	proxy.LookupIP = func(context.Context, string, string) ([]net.IP, error) { return nil, nil }
+	proxy.Allow("127.0.0.1", []string{AnyHost})
+	address := serve(t, proxy)
+	if status, _ := connect(t, address, "empty.example:443"); status != http.StatusForbidden {
+		t.Fatalf("empty.example: %d", status)
+	}
+	if !strings.Contains(logs.String(), "empty.example resolves to no address") || len(u.addresses()) != 0 {
+		t.Fatalf("logs %q dialed %v", logs.String(), u.addresses())
+	}
+}
