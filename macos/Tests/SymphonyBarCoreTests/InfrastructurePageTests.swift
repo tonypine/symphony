@@ -424,12 +424,42 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.addMachine()
         guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
         XCTAssertNil(enrolment.pairing)
+        XCTAssertNil(enrolment.pairingRefusal, "an older Symphony's missing route is no refusal")
         XCTAssertEqual(enrolment.token, "sec_1.x")
         XCTAssertNil(InfrastructurePairing.decode(Data("{}".utf8)))
         XCTAssertEqual(
             InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":null}"#.utf8)),
             InfrastructurePairing(code: "AB12-CD34", expiresAt: nil, joinURL: nil)
         )
+    }
+
+    func testAPairingCodeTheEngineRefusesShowsWhyBesideTheToken() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let name = path.hasSuffix("providers") ? "providers" : path.hasSuffix("hosts") ? "hosts" : nil
+                    let refused = path.hasSuffix("pairing_codes")
+                    let data: Data
+                    if let name {
+                        data = try Self.data("infrastructure", name)
+                    } else if refused {
+                        data = Data(#"{"error":{"code":"no_join_address","message":"Symphony has no address a machine can reach."}}"#.utf8)
+                    } else {
+                        data = Data(##"{"token":"sec_1.x","expires_at":null,"user_data":"#cloud-config\n"}"##.utf8)
+                    }
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertNil(enrolment.pairing)
+        XCTAssertEqual(enrolment.pairingRefusal, "Symphony has no address a machine can reach.")
+        XCTAssertEqual(enrolment.token, "sec_1.x")
     }
 
     // MARK: - A machine's host VM settings

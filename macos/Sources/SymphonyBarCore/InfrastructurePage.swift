@@ -780,12 +780,13 @@ public final class InfrastructureSettings: ObservableObject {
     // MARK: Add a machine…
 
     /// Add a machine… under Owned: mints a pairing code (a Windows PC) and an enrolment token (a Linux machine's
-    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone.
+    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone; the engine's refusal of
+    /// the pairing code shows in its place.
     public func addMachine() async {
         guard let owner = page?.ownedAccountID else { return }
         sheet = .enrol(.minting)
         async let tokenAnswer = api.send(.mintEnrolmentToken(ownerID: owner))
-        async let codeAnswer = api.send(.mintPairingCode(ownerID: owner))
+        async let codeAnswer = api.sendAnswering(.mintPairingCode(ownerID: owner))
         let (answer, code) = await (tokenAnswer, codeAnswer)
         guard case .enrol = sheet else { return }
         switch answer {
@@ -794,7 +795,12 @@ public final class InfrastructureSettings: ObservableObject {
                 sheet = .enrol(.refused("Symphony's answer couldn't be read"))
                 return
             }
-            if case let .done(codeData) = code { enrolment.pairing = InfrastructurePairing.decode(codeData) }
+            switch code {
+            case let (.done(codeData), _): enrolment.pairing = InfrastructurePairing.decode(codeData)
+            // A Symphony older than pairing has no such route: the token alone shows.
+            case (_, 404?): break
+            case let (.refused(message), _), let (.failed(message), _): enrolment.pairingRefusal = message
+            }
             sheet = .enrol(.minted(enrolment))
         case let .refused(message), let .failed(message):
             sheet = .enrol(.refused(message))

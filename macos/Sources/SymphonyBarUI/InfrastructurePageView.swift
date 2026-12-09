@@ -513,6 +513,13 @@ public struct InfrastructureEnrolmentSheetView: View {
             case let .minted(enrolment):
                 if let pairing = enrolment.pairing {
                     pairingGroup(pairing)
+                } else if let refusal = enrolment.pairingRefusal {
+                    VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+                        ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+                        FieldFootnote(footnote: .error(refusal))
+                            .textSelection(.enabled)
+                            .qaName("infrastructure-pairing-refusal")
+                    }
                 }
                 SettingsGroup {
                     SettingsRow(InfrastructureEnrolmentSheet.tokenLabel) {
