@@ -60,11 +60,6 @@ const PAGE = `<!doctype html><html><head><title>Roles</title></head><body>
 <div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
 <div role="spinbutton" aria-label="Spin" data-cy="spin">1</div>
 <div role="combobox" aria-label="Combo" data-cy="combo"></div>
-<hr data-cy="separator">
-<progress value="1" max="2" aria-label="Progress" data-cy="progress"></progress>
-<meter value="1" max="2" aria-label="Meter" data-cy="meter"></meter>
-<figure data-cy="figure"><span>fig</span></figure>
-<output data-cy="output">Out</output>
 </body></html>`;
 
 const flatten = (element) => [element, ...(element.children ?? []).flatMap(flatten)];
@@ -110,8 +105,6 @@ test("find by role, and by role and name, agrees with look on every element of a
   assert.equal(looked.find((element) => element.test_id === "upper").name, "Save upper", "a name is the text as written, not as CSS transforms it");
   assert.equal(looked.find((element) => element.test_id === "row").name, "H C", "a row's cells are apart in its name");
   assert.equal(roleOf.get("header-in-main"), "group", "a header inside main is no banner, a group by its test id");
-  for (const other of ["separator", "progress", "meter", "figure"]) assert.equal(roleOf.get(other), "other", `${other} has its implicit role`);
-  assert.equal(roleOf.get("output"), "text", "an output is a status");
 });
 
 test("a name leaves out aria-hidden children in look and in find, and a hidden element is found by its name", async (t) => {
@@ -130,4 +123,29 @@ test("a name leaves out aria-hidden children in look and in find, and a hidden e
     const found = await driver.find({ role: "button", name }).catch(() => ({ elements: [] }));
     assert.deepEqual(found.elements.map((each) => each.test_id), [testId], `a button named ${name}`);
   }
+});
+
+// On a page of their own: PAGE already holds as many text elements as one find describes.
+test("a separator, a progress bar, a meter and a figure are other, an output text, in look and in find", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body>
+<hr data-cy="separator">
+<progress value="1" max="2" aria-label="Progress" data-cy="progress"></progress>
+<meter value="1" max="2" aria-label="Meter" data-cy="meter"></meter>
+<figure data-cy="figure"></figure>
+<output data-cy="output">Out</output>
+</body></html>`,
+  );
+
+  const looked = flatten((await driver.look({})).tree).filter((element) => element.test_id !== null);
+  const roleOf = new Map(looked.map((element) => [element.test_id, element.role]));
+  assert.deepEqual(Object.fromEntries(roleOf), { separator: "other", progress: "other", meter: "other", figure: "other", output: "text" });
+
+  for (const element of looked) {
+    const found = await driver.find({ role: element.role, test_id: element.test_id });
+    assert.ok(found.elements.some((each) => each.handle === element.handle), `${element.test_id} is not found as ${element.role}`);
+  }
+  const groups = await driver.find({ role: "group" }).catch(() => ({ elements: [] }));
+  assert.deepEqual(groups.elements, [], "an element with an implicit role is no test-id group");
 });

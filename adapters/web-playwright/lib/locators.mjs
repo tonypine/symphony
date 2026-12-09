@@ -50,7 +50,7 @@ const IMPLICIT_ROLE = [
   "self::a[@href]", "self::button", "self::summary", "self::input[not(@type='hidden')]", "self::textarea", "self::select",
   "self::img", "self::h1", "self::h2", "self::h3", "self::h4", "self::h5", "self::h6", "self::ul", "self::ol", "self::li", "self::option",
   "self::tr", "self::td", "self::th", "self::dialog", "self::p", "self::nav", "self::main", "self::fieldset",
-  "self::article", "self::aside", "self::table", "self::details",
+  "self::article", "self::aside", "self::table", "self::details", "self::hr", "self::progress", "self::meter", "self::figure", "self::output",
   "self::section[normalize-space(@aria-label) or normalize-space(@aria-labelledby)]",
   "self::form[normalize-space(@aria-label) or normalize-space(@aria-labelledby)]",
   "self::header[not(ancestor::article or ancestor::aside or ancestor::main or ancestor::nav or ancestor::section)]",
