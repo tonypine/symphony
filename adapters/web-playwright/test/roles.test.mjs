@@ -60,6 +60,11 @@ const PAGE = `<!doctype html><html><head><title>Roles</title></head><body>
 <div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
 <div role="spinbutton" aria-label="Spin" data-cy="spin">1</div>
 <div role="combobox" aria-label="Combo" data-cy="combo"></div>
+<hr data-cy="separator">
+<progress value="1" max="2" aria-label="Progress" data-cy="progress"></progress>
+<meter value="1" max="2" aria-label="Meter" data-cy="meter"></meter>
+<figure data-cy="figure"><span>fig</span></figure>
+<output data-cy="output">Out</output>
 </body></html>`;
 
 const flatten = (element) => [element, ...(element.children ?? []).flatMap(flatten)];
@@ -105,6 +110,8 @@ test("find by role, and by role and name, agrees with look on every element of a
   assert.equal(looked.find((element) => element.test_id === "upper").name, "Save upper", "a name is the text as written, not as CSS transforms it");
   assert.equal(looked.find((element) => element.test_id === "row").name, "H C", "a row's cells are apart in its name");
   assert.equal(roleOf.get("header-in-main"), "group", "a header inside main is no banner, a group by its test id");
+  for (const other of ["separator", "progress", "meter", "figure"]) assert.equal(roleOf.get(other), "other", `${other} has its implicit role`);
+  assert.equal(roleOf.get("output"), "text", "an output is a status");
 });
 
 test("a name leaves out aria-hidden children in look and in find, and a hidden element is found by its name", async (t) => {

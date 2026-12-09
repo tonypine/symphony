@@ -62,7 +62,9 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     if (tag === "tr") return "row";
     if (tag === "td" || tag === "th") return "cell";
     if (tag === "dialog") return "dialog";
-    if (tag === "p") return "text";
+    if (tag === "p" || tag === "output") return "text";
+    // A separator, a progress bar, a meter and a figure, which find's "other" holds (locators.mjs).
+    if (["hr", "progress", "meter", "figure"].includes(tag)) return "other";
     if (["nav", "main", "fieldset", "article", "aside", "table"].includes(tag)) return "group";
     // A section or form is a landmark only when it is named; a header or footer only outside a
     // sectioning element.
