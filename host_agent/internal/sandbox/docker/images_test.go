@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -144,6 +145,40 @@ func TestPullImageSendsTheCredentialInTheRegistryAuthHeaderOnly(t *testing.T) {
 	// No docker command: nothing on a command line, no Docker config written.
 	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
 		t.Fatalf("docker ran: %v", err)
+	}
+}
+
+// pullSteps keeps the progress a pull tells.
+type pullSteps struct{ progress []string }
+
+func (p *pullSteps) Begin(string)      {}
+func (p *pullSteps) End(string, error) {}
+func (p *pullSteps) Cached(string)     {}
+func (p *pullSteps) Progress(step string, done, total int64) {
+	p.progress = append(p.progress, fmt.Sprintf("%s %d/%d", step, done, total))
+}
+
+func TestAPullTellsItsBytesDoneOfTheLayersWhoseSizeTheDaemonGave(t *testing.T) {
+	f := setup(t)
+	fake := &daemon{serve: func(w http.ResponseWriter) {
+		progressLine(w, `{"status":"Pulling fs layer","id":"l1"}`)
+		progressLine(w, `{"status":"Downloading","progressDetail":{"current":10,"total":100},"id":"l1"}`)
+		progressLine(w, `{"status":"Downloading","progressDetail":{},"id":"l2"}`)
+		progressLine(w, `{"status":"Downloading","progressDetail":{"current":50,"total":300},"id":"l2"}`)
+		progressLine(w, `{"status":"Download complete","id":"l1"}`)
+		progressLine(w, `{"status":"Download complete","id":"unknown"}`)
+		progressLine(w, `{"status":"Pull complete","id":"l2"}`)
+		progressLine(w, `{"status":"Status: Downloaded newer image"}`)
+	}}
+	f.driver.DockerSocket = fake.listen(t)
+	steps := &pullSteps{}
+	ctx := sandbox.WithSetupSteps(context.Background(), steps)
+	if err := f.driver.PullImage(ctx, runImage, sandbox.RegistryCredential{Username: "puller", Token: fakeToken}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Pull the run image 10/100", "Pull the run image 60/400", "Pull the run image 150/400", "Pull the run image 400/400"}
+	if !reflect.DeepEqual(steps.progress, want) {
+		t.Fatalf("progress %v", steps.progress)
 	}
 }
 

@@ -62,7 +62,7 @@ final class TimelineTests: XCTestCase {
 
     func testRunsAreGroupsInTheirTimeOrderAndTheRunNowSitsAtTheTopUnfolded() throws {
         let runs = try model().items.compactMap(\.run)
-        XCTAssertEqual(runs.map(\.title), ["Implementation run 2", "Implementation run 1"])
+        XCTAssertEqual(runs.map(\.title), ["Code #2", "Code #1"])
         XCTAssertTrue(runs[0].isLive)
         XCTAssertTrue(runs[0].opensByDefault)
         XCTAssertFalse(runs[1].opensByDefault)
@@ -95,7 +95,7 @@ final class TimelineTests: XCTestCase {
         ])
         let model = TimelineModel.build(history, reference: reference, calendar: utc)
         XCTAssertEqual(model.days.map(\.title), ["Today, Thu 8 Oct"])
-        XCTAssertEqual(model.items.first?.run?.title, "QA run 1")
+        XCTAssertEqual(model.items.first?.run?.title, "QA #1")
     }
 
     func testAnEmptyHistoryHasNoDaysAndARunWithNoTimeIsLeftOut() throws {
@@ -131,7 +131,7 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(byID["g1"]?.title, "Updated the branch")
         XCTAssertEqual(byID["v1"]?.kind, .runFailed)
         XCTAssertEqual(byID["v2"]?.kind, .finding)
-        XCTAssertEqual(byID["v2"]?.actor, "QA run")
+        XCTAssertEqual(byID["v2"]?.actor, "QA")
         // What QA found is drawn as its card: the line and QA's description.
         XCTAssertEqual(byID["v2"]?.finding, TimelineFinding(title: "The timeline missed a stopped run"))
         XCTAssertEqual(byID["v2"]?.title, "QA found content missing")
@@ -305,11 +305,11 @@ final class TimelineTests: XCTestCase {
             event("hold", "08:07:00", "hold.cleared", title: "Blocked hold cleared", payload: #"{"kind": "blocked", "by": "Tony"}"#),
         ])
         let actors = Dictionary(uniqueKeysWithValues: entries(TimelineModel.build(history, reference: reference, calendar: utc)).map { ($0.id, $0.actor) })
-        XCTAssertEqual(actors["in-run"], "QA run 3")
+        XCTAssertEqual(actors["in-run"], "QA #3")
         XCTAssertEqual(actors["by-rule"], "Rule: CI wait")
-        XCTAssertEqual(actors["by-run"], "Code Review run")
+        XCTAssertEqual(actors["by-run"], "Code review")
         XCTAssertEqual(actors["by-nobody"], "Symphony")
-        XCTAssertEqual(actors["agent"], "QA run 3")
+        XCTAssertEqual(actors["agent"], "QA #3")
         XCTAssertEqual(actors["person"], "You")
         XCTAssertEqual(actors["rule"], "Rule: a rule")
         XCTAssertEqual(actors["named"], "Rule: Merging lands with auto-merge")
@@ -473,7 +473,7 @@ final class TimelineTests: XCTestCase {
         var history = try history()
         history.merge(try page([
             message("w1", "10:20:00", text: #"Keep the button word Release.\nAnd the new copy."#),
-            message("w2", "09:00:00", text: "Use the catalog chip.", read: #"{"run_id": "run-2", "run": "Implementation run 2", "at": "2026-10-08T09:05:00Z"}"#),
+            message("w2", "09:00:00", text: "Use the catalog chip.", read: #"{"run_id": "run-2", "run": "Code #2", "at": "2026-10-08T09:05:00Z"}"#),
             event("w2r", "09:05:00", "message.read", title: "Message read by a run", payload: #"{"message_id": "w2", "run_id": "run-2"}"#),
         ]))
         let model = TimelineModel.build(history, reference: reference, calendar: utc)
@@ -494,7 +494,7 @@ final class TimelineTests: XCTestCase {
 
         // Read: it sits by its time, under the run now, and says which run read it and when.
         let read = try XCTUnwrap(shown.first { $0.id == "w2" })
-        XCTAssertEqual(read.detail, "Read by Implementation run 2 at 09:05")
+        XCTAssertEqual(read.detail, "Read by Code #2 at 09:05")
         XCTAssertFalse(read.waitsForRun)
         let order = model.items.map(\.id)
         XCTAssertLessThan(try XCTUnwrap(order.firstIndex(of: "entry-n1")), try XCTUnwrap(order.firstIndex(of: "entry-w2")))
@@ -511,8 +511,8 @@ final class TimelineTests: XCTestCase {
         let history = try page([
             message("o1", "18:00:00", day: "2026-10-07", text: "Migrated from the note."),
             event("p1", "09:00:00", "phase.entered", title: "Entered In Progress from Todo", payload: #"{"to": "In Progress", "from": "Todo"}"#),
-            message("t1", "09:10:00", text: "Same words.", read: #"{"run_id": "r", "run": "Implementation run 1", "at": "2026-10-08T09:20:00Z"}"#),
-            message("t2", "09:11:00", text: "Same words.", read: #"{"run_id": "r", "run": "Implementation run 1", "at": "2026-10-08T09:20:00Z"}"#),
+            message("t1", "09:10:00", text: "Same words.", read: #"{"run_id": "r", "run": "Code #1", "at": "2026-10-08T09:20:00Z"}"#),
+            message("t2", "09:11:00", text: "Same words.", read: #"{"run_id": "r", "run": "Code #1", "at": "2026-10-08T09:20:00Z"}"#),
         ])
         let model = TimelineModel.build(history, reference: reference, calendar: utc)
         XCTAssertEqual(model.days.map(\.id), ["2026-10-08"])
@@ -532,11 +532,11 @@ final class TimelineTests: XCTestCase {
 
     func testAMessageReadDecodesFromTheFeedAndAnyOtherEventHasNone() throws {
         let history = try page([
-            message("w1", "10:20:00", text: "Hi.", read: #"{"run_id": "run-2", "run": "Implementation run 2", "at": "2026-10-08T10:21:00Z"}"#),
+            message("w1", "10:20:00", text: "Hi.", read: #"{"run_id": "run-2", "run": "Code #2", "at": "2026-10-08T10:21:00Z"}"#),
             event("e1", "10:00:00", "note", title: "Note added"),
         ])
         let read = try XCTUnwrap(history.events.first { $0.id == "w1" }?.read)
-        XCTAssertEqual(read, TicketEventsPayload.MessageRead(runID: "run-2", run: "Implementation run 2", at: ISO8601DateFormatter().date(from: "2026-10-08T10:21:00Z")))
+        XCTAssertEqual(read, TicketEventsPayload.MessageRead(runID: "run-2", run: "Code #2", at: ISO8601DateFormatter().date(from: "2026-10-08T10:21:00Z")))
         XCTAssertNil(history.events.first { $0.id == "e1" }?.read)
     }
 }

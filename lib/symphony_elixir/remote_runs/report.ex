@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
-  of the runner's own (`run.prepared`, `runtime.added`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, which are no ticket event: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3`); the payload must pass the
+  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, which are no ticket event: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
   the events that name one set to the run's own, never the body's. Two more are the agent's: what
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
@@ -58,13 +58,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed note run.prepared run.setup_step runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
   @sink_actions ~w(checks.refused step.transcript agent.usage)
   # The reportable types whose payload names the run: set from the path, never from the body.
-  @run_types ~w(run.prepared runtime.added agent.event run.finished)
+  @run_types ~w(run.prepared run.setup_step runtime.added agent.event run.finished)
+  # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
+  @setup_types ~w(run.prepared run.setup_step)
   # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).
   @usage_keys %{
     "input_tokens" => :input_tokens,
@@ -328,6 +330,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     with {:ok, artifacts} <- keep_artifact(context, report),
          opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
          {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
+      if type in @setup_types, do: HostRun.notify_setup(run_id, type, report.payload)
       :ok
     else
       {:error, reason} -> unavailable(run_id, applied, reason)

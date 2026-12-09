@@ -448,6 +448,95 @@
     },
     {
       "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 50,
+      "type": "run.started",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "run_kind": "implementation",
+        "run_number": 1
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 50,
+      "type": "run.setup_step",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "step": "Download the runner",
+        "state": "cached",
+        "started_at": "2026-12-09T09:10:00Z",
+        "ended_at": "2026-12-09T09:10:00Z"
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 50,
+      "type": "run.setup_step",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "step": "Get Claude Code",
+        "state": "cached",
+        "started_at": "2026-12-09T09:10:00Z",
+        "ended_at": "2026-12-09T09:10:00Z"
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 50,
+      "type": "run.setup_step",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "step": "Get the pull credential",
+        "state": "done",
+        "started_at": "2026-12-09T09:10:00Z",
+        "ended_at": "2026-12-09T09:10:01Z"
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 50,
+      "type": "run.setup_step",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "step": "Pull the run image",
+        "state": "running",
+        "started_at": "2026-12-09T09:10:01Z"
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 48,
+      "type": "run.setup_step",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "step": "Pull the run image",
+        "state": "failed",
+        "started_at": "2026-12-09T09:10:01Z",
+        "ended_at": "2026-12-09T09:12:31Z",
+        "error": "pulling ghcr.io/tonypine/symphony-run:abc: no space left on device"
+      }
+    },
+    {
+      "issue": "QA-113",
+      "run_id": "qa-seed-setup-QA-113",
+      "minutes_ago": 48,
+      "type": "run.ended",
+      "payload": {
+        "run_id": "qa-seed-setup-QA-113",
+        "run_kind": "implementation",
+        "run_number": 1,
+        "exit": "failed",
+        "duration_ms": 150000
+      }
+    },
+    {
+      "issue": "QA-113",
       "run_id": "qa-seed-qa-QA-113",
       "minutes_ago": 30,
       "type": "run.started",

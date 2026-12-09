@@ -156,7 +156,7 @@ final class TimelineLazyTests: XCTestCase {
             lines.append(TranscriptLine(kind: .result, text: "error: no such module\nline two", at: at, failed: true))
         }
         let now = RunGroupModel(
-            id: "run-now", title: "Implementation run 101", state: .running, word: "Running", durationSeconds: 600,
+            id: "run-now", title: "Code #101", state: .running, word: "Running", durationSeconds: 600,
             steps: [RunStep(id: "code-now", stepID: "code", title: "Write the code", state: .current, liveLines: lines)]
         )
         var long = model()

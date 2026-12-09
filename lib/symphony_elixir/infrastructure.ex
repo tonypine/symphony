@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.RemoteRuns.{Placement, RunnerLoss, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -348,6 +348,25 @@ defmodule SymphonyElixir.Infrastructure do
   @spec host_vm_summary(String.t()) :: map() | nil
   def host_vm_summary(machine_id) when is_binary(machine_id), do: HostVm.summary(machine_id)
 
+  @doc """
+  Host `host_id`'s name as a person reads it: its own, then its machine's in parentheses for a host
+  VM (`symphony-host (tonypine-m2)`); nil for a host Symphony does not know.
+  """
+  @spec host_name(String.t()) :: String.t() | nil
+  def host_name(host_id) when is_binary(host_id) do
+    Store.read(fn -> host_name_with_machine(Store.get(Host, host_id)) end)
+  end
+
+  defp host_name_with_machine(%{name: name, machine_id: machine_id}) when is_binary(name) and is_binary(machine_id) do
+    case Store.get(Host, machine_id) do
+      %{name: machine} when is_binary(machine) -> "#{name} (#{machine})"
+      _machine -> name
+    end
+  end
+
+  defp host_name_with_machine(%{name: name}) when is_binary(name), do: name
+  defp host_name_with_machine(_host), do: nil
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
@@ -409,6 +428,7 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
       {:ok, host}
     end
@@ -1744,16 +1764,29 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
   defp capabilities(_capabilities), do: %{}
 
-  # The runs the host holds, each saying whether it is starting and whether its runner is gone; an
-  # entry that is not one is dropped. nil when the report has none: an agent before it says nothing
-  # of its runs.
+  # The runs the host holds, each saying whether it is starting and whether its runner is gone, and
+  # the setup steps of its start (`SetupSteps.read/1`); an entry that is not one is dropped. nil when
+  # the report has none: an agent before it says nothing of its runs.
   defp runs(runs) when is_list(runs) do
     for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
-      %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+      reported = %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+
+      case SetupSteps.read(attr(run, :setup_steps)) do
+        [_ | _] = steps -> Map.put(reported, "setup_steps", steps)
+        _none -> reported
+      end
     end
   end
 
   defp runs(_runs), do: nil
+
+  # Each run's setup steps go to its waiting task, which records what is new (`SetupSteps`).
+  defp notify_setup_steps(runs) when is_list(runs) do
+    for %{"run_id" => run_id, "setup_steps" => steps} <- runs, do: HostRun.notify_setup_steps(run_id, steps)
+    :ok
+  end
+
+  defp notify_setup_steps(_runs), do: :ok
 
   defp put_capacity(last_report, nil), do: last_report
   defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)

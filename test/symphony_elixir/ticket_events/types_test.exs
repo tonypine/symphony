@@ -14,7 +14,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
     design.stored
-    run.dispatched run.removed run.prepared runtime.added agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
+    run.dispatched run.removed run.prepared run.setup_step runtime.added agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
@@ -352,7 +352,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     end
 
     test "a question is the machine's: asked, answered or withdrawn, each naming the question" do
-      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Implementation run 1"}}
+      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Code #1"}}
       tony = %{kind: :person, name: "Tony"}
       answered = %{question_id: "q-1", answer: "2", option: "Wait", option_number: 2, scope: :ticket, by: tony}
       withdrawn = %{question_id: "q-1", reason: "The ticket was cancelled", title: "Ship it"}

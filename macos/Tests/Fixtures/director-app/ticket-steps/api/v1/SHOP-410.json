@@ -411,7 +411,7 @@
   "situation": {
     "kind": "working",
     "word": "Working on the code step",
-    "cause": "Implementation run 3 is answering the review comments on PR #512.",
+    "cause": "Code #3 is answering the review comments on PR #512.",
     "next": "It hands off to Code Review when it pushes.",
     "since": "2026-10-30T09:00:30Z",
     "waits_on": {
@@ -427,7 +427,7 @@
       "id": "run-impl-3",
       "kind": "implementation",
       "number": 3,
-      "label": "Implementation run 3"
+      "label": "Code #3"
     },
     "retry": null
   },

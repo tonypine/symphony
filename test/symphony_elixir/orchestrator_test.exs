@@ -286,6 +286,22 @@ defmodule SymphonyElixir.OrchestratorTest do
       assert %{step: nil} = running_of(state, "walk-1")
     end
 
+    test "sets up until its task says its agent works, naming the step it is on" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host") |> on_host("walk-1", "run-host")
+      assert %{host_run: %{setup: %{phase: "setting_up"}}} = state.running["walk-1"]
+
+      step = %{phase: "setting_up", step: "Pull the run image", started_at: "t1", bytes_done: 4, bytes_total: 10}
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", step}, state)
+      assert %{host_run: %{setup: ^step}} = state.running["walk-1"]
+
+      # Another run's setup, or one of a ticket not running, changes nothing.
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-earlier", %{phase: "running"}}, state)
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "gone", "run-host", %{phase: "running"}}, state)
+
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", %{phase: "running"}}, state)
+      assert %{host_run: %{setup: %{phase: "running"}}} = state.running["walk-1"]
+    end
+
     test "is left to its host by both watchdogs, however long it shows nothing here" do
       long_ago = DateTime.add(DateTime.utc_now(), -3_600, :second)
 

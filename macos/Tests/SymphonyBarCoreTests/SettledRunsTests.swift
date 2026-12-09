@@ -18,13 +18,13 @@ final class SettledRunsTests: XCTestCase {
         return #"{"id": "\#(id)", "at": "2026-11-12T\#(at)Z", "type": "\#(type)"\#(run), "actor": {"kind": "machine"}, "payload": {}, "summary": {"title": "\#(title)"}}"#
     }
 
-    /// TP-1463's history as an older Symphony served it: Implementation run 1 still reads as running, hours after the
+    /// TP-1463's history as an older Symphony served it: Code #1 still reads as running, hours after the
     /// ticket entered Done.
     private func history() throws -> TicketEventsPayload {
         let run = #"""
         {"kind": "run", "run_id": "run-1", "run_kind": "implementation", "run_number": 1, "status": "running",
          "started_at": "2026-11-12T09:38:40Z", "events": [
-           \#(event("e1", "09:38:40", "run.started", title: "Implementation run 1 started", runID: "run-1")),
+           \#(event("e1", "09:38:40", "run.started", title: "Code #1 started", runID: "run-1")),
            \#(event("e2", "10:00:09", "step.completed", title: "Tests and coverage passed", runID: "run-1"))
          ]}
         """#

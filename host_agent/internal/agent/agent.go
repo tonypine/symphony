@@ -212,7 +212,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
-		PinnedClaudeCode: a.claudeCode.Folder,
+		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
@@ -422,6 +422,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		return
 	}
 	a.reportTaken()
+	if a.runs != nil {
+		a.runs.SetupStepsReported()
+	}
 	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)
 	}

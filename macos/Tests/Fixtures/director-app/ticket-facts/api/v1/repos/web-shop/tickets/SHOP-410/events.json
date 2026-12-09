@@ -58,7 +58,7 @@
           "seq": 2,
           "summary": {
             "detail": "at aaa1111",
-            "title": "Implementation run 1 started"
+            "title": "Code #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -90,7 +90,7 @@
           "seq": 3,
           "summary": {
             "detail": "18 min",
-            "title": "Implementation run 1 ended: handoff"
+            "title": "Code #1 ended: handoff"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -228,7 +228,7 @@
       "status": "ended",
       "summary": {
         "detail": "18 min",
-        "title": "Implementation run 1 ended: handoff"
+        "title": "Code #1 ended: handoff"
       },
       "verdict": null
     },
@@ -261,7 +261,7 @@
           "seq": 5,
           "summary": {
             "detail": "at bbb2222",
-            "title": "Code Review run 1 started"
+            "title": "Code review #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -351,7 +351,7 @@
           "seq": 7,
           "summary": {
             "detail": "9 min",
-            "title": "Code Review run 1 ended: ended normally"
+            "title": "Code review #1 ended: ended normally"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -370,7 +370,7 @@
       "status": "ended",
       "summary": {
         "detail": "9 min",
-        "title": "Code Review run 1 ended: ended normally"
+        "title": "Code review #1 ended: ended normally"
       },
       "verdict": {
         "at": "2026-10-18T10:30:00.000000Z",
@@ -408,7 +408,7 @@
           "seq": 8,
           "summary": {
             "detail": "at bbb2222",
-            "title": "QA run 1 started"
+            "title": "QA #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -729,7 +729,7 @@
           "seq": 16,
           "summary": {
             "detail": "12 min",
-            "title": "QA run 1 ended: ended normally"
+            "title": "QA #1 ended: ended normally"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -784,7 +784,7 @@
       "status": "ended",
       "summary": {
         "detail": "12 min",
-        "title": "QA run 1 ended: ended normally"
+        "title": "QA #1 ended: ended normally"
       },
       "verdict": {
         "at": "2026-10-18T10:51:00.000000Z",
