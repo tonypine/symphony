@@ -123,7 +123,10 @@ the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps). The a
 logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `stage.log` (where `start` got to),
 `xcodebuild.log` and WebDriverAgentMac's result bundle (the runner's own output), `appium.log`, and
 the test run it gave WebDriverAgentMac, with the port it listens on. A `start` that times out in
-the suite prints their last lines; CI uploads them when the job fails.
+the suite prints their last lines; CI uploads them when the job fails. They are kept on every run,
+since a fault's diagnosis reads them, and Appium's log never holds what was typed: its log filters
+(`appium-log-filters.json`, as `android-appium`'s, plus `macos: keys`' keys) write `**SECURE**` in
+its place.
 
 `android-appium`'s fixture is a small app built without Gradle
 (`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,

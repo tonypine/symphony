@@ -164,6 +164,28 @@ function child(file, args, env, log) {
 // Starts WebDriverAgentMac and the Appium server, and answers where Appium listens, where
 // WebDriverAgentMac listens, and how to stop both. Their output, the test run they were given and
 // xcodebuild's result bundle are kept in logs.
+// The Appium server's command line: on loopback, its log filtered by the adapter's
+// appium-log-filters.json (`--log-filters`, which Appium applies itself), as android-appium's is.
+// The rules write **SECURE** in place of what a request's body types: the text sent to an element
+// (`elementSendKeys`'s `text` and `value`), the keys pressed (`performActions`' keyDown and keyUp
+// values) and the keys `macos: keys` presses (each one's `key`); each stops at the end of the line
+// too, since Appium shortens a long body.
+export function appiumArguments({ folder, appiumPort }) {
+  return [
+    join(folder, "node_modules", "appium", "index.js"),
+    "server",
+    "--address",
+    "127.0.0.1",
+    "--port",
+    String(appiumPort),
+    "--log-level",
+    "info",
+    "--log-no-colors",
+    "--log-filters",
+    join(folder, "appium-log-filters.json"),
+  ];
+}
+
 export async function startServers({ folder, logs, stage = () => {}, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
   stage("servers: checking Automation Mode");
   await checkAutomationMode();
@@ -187,7 +209,7 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
     const appiumPort = await freePort();
     const appium = child(
       process.execPath,
-      [join(folder, "node_modules", "appium", "index.js"), "server", "--address", "127.0.0.1", "--port", String(appiumPort), "--log-level", "info", "--log-no-colors"],
+      appiumArguments({ folder, appiumPort }),
       { ...process.env, APPIUM_HOME: folder },
       join(logs, "appium.log"),
     );

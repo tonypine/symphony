@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { appInstances, appPid, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { fileURLToPath } from "node:url";
+import { appInstances, appiumArguments, appPid, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -144,4 +146,21 @@ test("every running copy of an app is listed by Launch Services' pid", async () 
     "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
     null,
   ]);
+});
+
+test("Appium starts on loopback with its log filtered of what is typed and the keys pressed", () => {
+  const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const filters = JSON.parse(readFileSync(join(folder, "appium-log-filters.json"), "utf8"));
+  const filtered = (line) => filters.reduce((text, rule) => text.replace(new RegExp(rule.pattern, "g"), rule.replacer), line);
+  const args = appiumArguments({ folder, appiumPort: 4723 });
+  assert.deepEqual(args.slice(0, 6), [join(folder, "node_modules/appium/index.js"), "server", "--address", "127.0.0.1", "--port", "4723"]);
+  assert.equal(args[args.indexOf("--log-filters") + 1], join(folder, "appium-log-filters.json"));
+
+  assert.equal(filtered('--> POST /session/s/element/e/value {"text":"fake secret","value":["f","a"]}'), '--> POST /session/s/element/e/value {"text":"**SECURE**","value":["**SECURE**"]}');
+  assert.equal(
+    filtered('--> POST /session/s/execute/sync {"script":"macos: keys","args":[{"keys":[{"key":"f","modifierFlags":0},{"key":"a","modifierFlags":0}]}]}'),
+    '--> POST /session/s/execute/sync {"script":"macos: keys","args":[{"keys":[{"key":"**SECURE**","modifierFlags":0},{"key":"**SECURE**","modifierFlags":0}]}]}',
+  );
+  const find = '--> POST /session/s/element {"using":"accessibility id","value":"save"}';
+  assert.equal(filtered(find), find, "a find's query stays readable");
 });
