@@ -5082,6 +5082,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
+- The spec carries the git identity the run's commits are made with (`commit_identity`: `name`,
+  `email`): the `user.name` and `user.email` git reads in Symphony's clone of the repository, the
+  identity a run on the Mac commits with, else `Symphony AI <symphony-ai@users.noreply.github.com>`.
+  A sandbox user has no git identity: the runner writes it into the clone's config once it checks
+  out the run's branch, so the agent's, the machine steps' and the runner's own commits all use it.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
   proxy, which tunnels HTTPS (`CONNECT`) and nothing else, to the run's allow list, or to any
   public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be

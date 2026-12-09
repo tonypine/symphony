@@ -715,7 +715,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
-      host_id: place.host_id
+      host_id: place.host_id,
+      commit_identity: Keyword.get_lazy(opts, :commit_identity, fn -> RunSpec.commit_identity(place.clone) end)
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end
