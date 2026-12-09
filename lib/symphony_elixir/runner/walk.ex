@@ -63,6 +63,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @session_event_kind "session"
   @prepare_step "prepare"
   @handoff_step "handoff"
+  # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
+  @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
   @error_max 2_000
 
   @typedoc "How a walk ends."
@@ -502,7 +504,7 @@ defmodule SymphonyElixir.Runner.Walk do
         context.session_options
       )
 
-    prompt = steered(context) <> context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+    prompt = steered(context) <> context.prompt <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
     owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do

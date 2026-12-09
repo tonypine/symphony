@@ -117,6 +117,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_receive {:turn, "code", "session-1", prompt}, 5_000
     assert prompt =~ "Answer: Use A"
     refute prompt =~ "already pushed"
+    assert prompt =~ "never run git push"
     assert_receive {:turn, "handoff", "session-1", handoff_prompt}, 10_000
     assert handoff_prompt =~ "Symphony has already pushed the branch tp-1-change to GitHub"
     assert Task.await(task, 10_000) == {:done, :handed_off}
