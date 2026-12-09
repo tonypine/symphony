@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.BasePush do
   key once its base is fetched (default `Orchestrator.request_refresh(repo_key, due: :now)`).
   """
   @spec delivered(Webhook.push() | nil, keyword()) :: [String.t()]
-  def delivered(push, opts \\ []) do
+  def delivered(push, opts) do
     case push do
       %{repo_url: repo_url, ref: branch} when is_binary(repo_url) and is_binary(branch) ->
         repo_url |> GitHubRepo.gh_repo_from_url() |> repo_keys(branch, opts) |> Enum.map(&start_fetch(&1, opts))
