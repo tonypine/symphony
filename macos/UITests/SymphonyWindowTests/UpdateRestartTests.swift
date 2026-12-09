@@ -79,10 +79,16 @@ final class UpdateRestartTests: XCTestCase {
         let texts = app.alertTexts(notes)
         XCTAssertTrue(texts.contains(try phase.string("notes_title")), "the notes window's heading: \(texts)")
         XCTAssertTrue(texts.contains(try phase.string("notes_message")), "the notes window's message: \(texts)")
-        let shown = app.alertNotes(notes).trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertEqual(shown, try phase.string("notes").trimmingCharacters(in: .whitespacesAndNewlines), "the notes window's notes")
+        // Compared as one line each: a text view may wrap or re-break lines, and a one-line failure reads whole in the log.
+        let shown = Self.oneLine(app.alertNotes(notes))
+        let served = Self.oneLine(try phase.string("notes"))
+        XCTAssertTrue(shown == served, "the notes window shows \(shown.debugDescription), the feed serves \(served.debugDescription)")
         notes.buttons["Close"].click()
         try checkPinned()
+    }
+
+    private static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     // MARK: - Scenario 3: N+1 can't start at all
