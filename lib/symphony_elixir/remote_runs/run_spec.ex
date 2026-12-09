@@ -73,6 +73,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             resume: nil,
             qa: nil,
             ci_failure: nil,
+            linear: true,
             host_id: nil,
             api_url: nil,
             context: TicketContext.empty()
@@ -106,6 +107,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           resume: resume() | nil,
           qa: qa() | nil,
           ci_failure: map() | nil,
+          linear: boolean(),
           host_id: String.t() | nil,
           api_url: String.t() | nil,
           context: TicketContext.t()
@@ -156,7 +158,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `resume_id`, `host_id` and `api_url` (the run's Run API address,
-  `…/api/v1/runs/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
+  `…/api/v1/runs/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`),
+  `linear` (true by default: whether the ticket's tracker is Linear, so its agent gets the tools that
+  call Linear's API, `SymphonyElixir.McpServer.forwarded_tool_names/1`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
   (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
@@ -194,6 +198,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
         end),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
+      linear: Keyword.get(opts, :linear, true),
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)

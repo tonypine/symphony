@@ -721,6 +721,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       adapters: adapters(kind, place.manifest),
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
+      linear: Config.settings!().tracker.kind == "linear",
       qa_steps: Keyword.get(opts, :qa_steps, []),
       host_id: place.host_id
     )

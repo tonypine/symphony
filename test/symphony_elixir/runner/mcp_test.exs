@@ -73,6 +73,32 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
+  test "a session of a ticket with no Linear lists no tool that calls Linear's API, and a call to one is not a tool of the run", context do
+    forwarding = start_client(context, tool_result("ok"))
+    start_supervised!({McpServer, name: context.server})
+
+    options = Mcp.session_options(Map.put(@spec_map, "linear", false), "code", run_api: forwarding.run_api, report_buffer: forwarding.report_buffer)
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      names = socket |> request!(1, "tools/list") |> get_in(["result", "tools"]) |> Enum.map(& &1["name"])
+
+      assert names |> Enum.filter(&String.starts_with?(&1, "linear_")) |> Enum.sort() ==
+               ~w(linear_record_walkthrough_proofs linear_request_human_action linear_withdraw_human_action)
+
+      assert "ticket_record" in names
+
+      response = request!(socket, 2, "tools/call", %{"name" => "linear_update_issue_summary", "arguments" => %{}})
+      assert response["result"]["isError"] == true
+      assert hd(response["result"]["content"])["text"] =~ "tool_not_found"
+      refute_received {:request, "POST", _path, _body}
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+  end
+
   test "a QA run's session also lists the runner's ui_* tools and answers them in the runner", context do
     forwarding = start_client(context, tool_result("ok"))
     start_supervised!({McpServer, name: context.server})
