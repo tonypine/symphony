@@ -3,7 +3,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   What Symphony hands a runner in a remote sandbox to run a ticket or a pull request: the run's
   `subject`, the ticket and repository it works on, the run `kind` and its prompt and plan, the agent that runs it (`agent`: the harness,
   model and effort of the kind's `runs.<kind>` entry, `SymphonyElixir.Config.Runs`), the repository's manifest, the central step
-  list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
+  list for the kind (`SymphonyElixir.StepList`), the sandbox's limits, egress and internet access
+  (`internet_access`: `"strict"`, only the egress allow list, or `"open"`, any host, the
+  repository's `SymphonyElixir.Config.internet_access/1`), the image and
   runner tree it runs from, the dependency caches its lockfiles key, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
@@ -63,6 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             steps: [],
             limits: %{},
             egress: [],
+            internet_access: "strict",
             image: nil,
             runner_tree: nil,
             claude_code_version: nil,
@@ -96,6 +99,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           steps: [map()],
           limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
           egress: [String.t()],
+          internet_access: String.t(),
           image: String.t() | nil,
           runner_tree: String.t() | nil,
           claude_code_version: String.t() | nil,
@@ -152,7 +156,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
   (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
-  `model` and `effort`; anything else it carries is left out), `egress`,
+  `model` and `effort`; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `resume_id`, `host_id` and `api_url` (the run's Run API address,
@@ -181,6 +185,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       steps: Enum.map(steps, &encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
       egress: Keyword.get(opts, :egress, []),
+      internet_access: Keyword.get(opts, :internet_access, "strict"),
       image: Keyword.get_lazy(opts, :image, &BuildInfo.run_image/0),
       runner_tree: runner_tree,
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),

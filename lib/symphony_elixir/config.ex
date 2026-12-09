@@ -156,6 +156,19 @@ defmodule SymphonyElixir.Config do
     end
   end
 
+  @doc """
+  What the sandboxes of `repo_key`'s remote runs reach through the host agent's egress proxy, its
+  `repositories[].internet_access`: `"strict"` (only the run's egress allow list), the default, or
+  `"open"` (any host). A repository Symphony cannot read is `"strict"`.
+  """
+  @spec internet_access(String.t() | nil) :: String.t()
+  def internet_access(repo_key) do
+    case repo(repo_key) do
+      {:ok, %SystemSchema.Repo{internet_access: "open"}} -> "open"
+      _strict_or_unreadable -> "strict"
+    end
+  end
+
   @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
   def system do
     with {:ok, config} <- unwrap_cache_result(Cache.get()) do

@@ -102,6 +102,13 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert spec.session == %{resume_id: "sess-1"}
     assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
     assert spec.agent == %{harness: nil, model: nil, effort: nil}
+    assert spec.internet_access == "strict"
+  end
+
+  test "a spec carries the repository's internet access to the runner", %{manifest: manifest} do
+    decoded = @ticket |> RunSpec.build(:implementation, manifest, options(internet_access: "open")) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+
+    assert decoded["internet_access"] == "open"
   end
 
   test "a spec resumes a question Symphony asked with no session, and a pull request's run resumes nothing", %{manifest: manifest} do

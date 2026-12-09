@@ -97,9 +97,20 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.runner_tree == BuildInfo.runner_tree()
       assert spec.claude_code_version == version
       assert spec.image == BuildInfo.run_image()
+      assert spec.internet_access == "strict"
       refute spec |> Jason.encode!() |> String.contains?(token)
 
       assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
+    end
+
+    test "a repository with open internet access sends its runs' sandboxes to any host" do
+      host!("linux", 2, 0)
+      path = Workflow.symphony_file_path()
+      File.write!(path, String.replace(File.read!(path), "    workspace:\n      source:", "    internet_access: open\n    workspace:\n      source:"))
+      Cache.clear()
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").internet_access == "open"
     end
 
     test "a ticket whose run that asked a question is gone enters at the question's step with its answer, in that run's session" do
