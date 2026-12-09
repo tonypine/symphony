@@ -37,6 +37,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   use Agent
 
+  alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.QaDriver.Picture
   alias SymphonyElixir.Runner.UiSessions
 
@@ -251,15 +252,15 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # which is stopped and whose checkout is removed once drawn.
   defp base_pictures(state, base, width) do
     checkout = state.workspace <> ".qa-base"
-    _removed = state.command.("git", ["worktree", "remove", "--force", checkout], state.workspace)
+    _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
 
-    case state.command.("git", ["worktree", "add", "--detach", checkout, base], state.workspace) do
+    case git(state, ["worktree", "add", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
           draw_base(state, checkout, width)
         after
-          _removed = state.command.("git", ["worktree", "remove", "--force", checkout], state.workspace)
+          _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
 
       {output, _status} ->
@@ -325,7 +326,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp merge_base(state) do
-    case state.command.("git", ["merge-base", "origin/#{state.base_branch}", "HEAD"], state.workspace) do
+    case git(state, ["merge-base", "origin/#{state.base_branch}", "HEAD"]) do
       {output, 0} -> {:ok, String.trim(output)}
       {output, _status} -> gallery_failed("the merge-base of origin/#{state.base_branch} and HEAD could not be read: #{String.trim(output)}")
     end
@@ -334,6 +335,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp short(sha), do: String.slice(sha, 0, 12)
 
   defp gallery_failed(detail), do: {:error, {:qa_tool, "qa_gallery_failed", "The Component Gallery could not be compared: #{detail}."}}
+
+  # Every git call goes through the helper that keeps a diff driver from running.
+  defp git(state, arguments), do: state.command.("git", GitConfigCommands.subcommand_args(arguments), state.workspace)
 
   defp command(program, arguments, directory), do: System.cmd(program, arguments, cd: directory, stderr_to_stdout: true)
 end
