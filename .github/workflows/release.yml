@@ -163,6 +163,8 @@ jobs:
         env:
           ADAPTERS: ${{ needs.adapter-trees.outputs.adapters }}
         run: |
+          # The self-hosted Mac runner's PATH has no Homebrew tools (macos-checks.yml adds them the same way).
+          export PATH="$PATH:/opt/homebrew/bin"
           mise install node@22
           for adapter in $ADAPTERS; do
             tarball="$(mise exec node@22 -- scripts/build-adapter.sh "$adapter" darwin-arm64 adapter-dist)"
