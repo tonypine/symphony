@@ -5135,7 +5135,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   in its report's runs as `setup_steps`, and sent at once when one changes, and the runner's (clone the
   repository, install the runtimes, install dependencies) reported on the Run API. A step that needed
   no work is `cached`. An image pull carries its bytes done and total, at most once a second, shown
-  with the step and never recorded. "Start the runner" ends with the runner's first Run API call. A
+  with the step and never recorded. "Start the runner" ends with the runner's first Run API call; a runner not heard within three minutes
+  fails that step ("The runner could not reach Symphony"), and the run ends lost as a declined start
+  does, its runner sent `run.stop`. A
   declined `run.start` names the step that failed (`step`), recorded as that step's failure, and the
   run's loss reads "<step> failed: <reason>".
 - A host that stops reporting ends its runs: at each poll, every run on a host silent longer than

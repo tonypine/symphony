@@ -104,6 +104,50 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "fails its \"Start the runner\" step and ends lost when the runner never calls Symphony within the wait" do
+      HostDispatchDouble.place_on("host-7")
+      recipient = self()
+      opts = run_opts("run-host-unreached", runner_connect_timeout_ms: 50)
+      task = Task.async(fn -> HostRun.run(@issue, recipient, opts) end)
+      assert_receive {:host_dispatched, "run-host-unreached", _ticket, _kind, _opts}
+
+      start = %{"step" => "Start the runner", "state" => "running", "started_at" => "2026-12-09T10:00:00Z"}
+      :ok = HostRun.notify_setup_steps("run-host-unreached", [start])
+      assert_receive {:host_run_setup, "issue-host", "run-host-unreached", %{phase: "setting_up", step: "Start the runner"}}
+
+      # Past the wait the step failed and the run is ended lost in it; the same steps again arm no second wait.
+      log =
+        capture_log(fn ->
+          :ok = HostRun.notify_setup_steps("run-host-unreached", [start])
+          assert_receive {:host_run_setup, "issue-host", "run-host-unreached", %{phase: "setting_up"} = view}, 1_000
+          refute Map.has_key?(view, :step)
+        end)
+
+      assert log =~ "Run run-host-unreached on host host-7 is lost: Start the runner failed: The runner could not reach Symphony"
+
+      assert [_running, %{payload: %{state: "failed", error: "The runner could not reach Symphony"}}] =
+               RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+
+      :ok = HostRun.notify_end("run-host-unreached", :decided)
+      Task.await(task)
+    end
+
+    test "keeps its \"Start the runner\" step once the runner called Symphony within the wait" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-heard", runner_connect_timeout_ms: 50)) end)
+      assert_receive {:host_dispatched, "run-host-heard", _ticket, _kind, _opts}
+
+      :ok = HostRun.notify_setup_steps("run-host-heard", [%{"step" => "Start the runner", "state" => "running", "started_at" => "t1"}])
+      :ok = HostRun.notify_runner_heard("run-host-heard")
+      assert_receive {:host_run_setup, "issue-host", "run-host-heard", %{phase: "setting_up", step: "Start the runner"}}
+      assert_receive {:host_run_setup, "issue-host", "run-host-heard", %{phase: "setting_up"}}
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 150
+
+      assert [%{payload: %{state: "running"}}, %{payload: %{state: "done"}}] = RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+      :ok = HostRun.notify_end("run-host-heard", :decided)
+      assert Task.await(task) == :ok
+    end
+
     test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
       ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
