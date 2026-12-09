@@ -537,6 +537,21 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(rows[1].dot, .problem)
     }
 
+    func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {
+        let limits = InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480)
+        let current = InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100)
+        let wanted = InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 100)
+        var draft = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, waiting: wanted, limits: limits, chosen: wanted)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        draft.chosen = current
+        XCTAssertNil(draft.waitReason, "the VM's own settings withdraw the change waiting")
+        XCTAssertEqual(draft.control, .changeVMSettings(hostID: "m", settings: current))
+
+        // With nothing waiting, the VM's settings are what nothing changed means.
+        let idle = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, limits: limits, chosen: current)
+        XCTAssertEqual(idle.waitReason, "Nothing changed")
+    }
+
     func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()

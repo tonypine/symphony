@@ -481,6 +481,8 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public let hostID: String
     public let machineName: String
     public let current: InfrastructureVMSettings?
+    /// The change waiting for the VM's runs, nil when none waits (a failed one doesn't).
+    public let waiting: InfrastructureVMSettings?
     public let limits: InfrastructureVMSettingsLimits
     public var chosen: InfrastructureVMSettings
     public var phase: Phase = .editing
@@ -491,10 +493,14 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public static let saveTitle = "Save"
     public static let savingTitle = "Saving…"
 
-    public init(hostID: String, machineName: String, current: InfrastructureVMSettings?, limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings) {
+    public init(
+        hostID: String, machineName: String, current: InfrastructureVMSettings?, waiting: InfrastructureVMSettings? = nil,
+        limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings
+    ) {
         self.hostID = hostID
         self.machineName = machineName
         self.current = current
+        self.waiting = waiting
         self.limits = limits
         self.chosen = chosen
     }
@@ -502,11 +508,13 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     /// "Host VM · tony-pc".
     public var title: String { "Host VM · \(machineName)" }
 
-    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way.
+    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way. Nothing
+    /// changed is measured against what the engine will apply: the change waiting, else the VM's settings. So choosing
+    /// the VM's own settings while a change waits withdraws it.
     public var waitReason: String? {
         if phase == .saving { return "Saving" }
         if !limits.allows(chosen) { return "Outside what this machine allows" }
-        if chosen == current { return "Nothing changed" }
+        if chosen == (waiting ?? current) { return "Nothing changed" }
         return nil
     }
 
@@ -738,7 +746,10 @@ public final class InfrastructureSettings: ObservableObject {
         guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
         let chosen = host.vmSettingsWanted ?? host.vmSettings
             ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
-        var draft = InfrastructureVMSettingsDraft(hostID: hostID, machineName: host.name, current: host.vmSettings, limits: limits, chosen: chosen)
+        let waiting = host.vmSettingsFailed == nil ? host.vmSettingsWanted : nil
+        var draft = InfrastructureVMSettingsDraft(
+            hostID: hostID, machineName: host.name, current: host.vmSettings, waiting: waiting, limits: limits, chosen: chosen
+        )
         if let failure = host.vmSettingsFailed { draft.phase = .refused(failure) }
         sheet = .vmSettings(draft)
     }
