@@ -61,6 +61,8 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{UsageLimit, Workspace}
 
   @session_event_kind "session"
+  # The most of one message or tool result a run on a host forwards as its activity.
+  @activity_text_max 4_000
   @usage_keys ~w(input_tokens uncached_input_tokens cached_input_tokens cache_creation_input_tokens output_tokens total_tokens usage_series)a
   @prepare_step "prepare"
   @handoff_step "handoff"
@@ -589,11 +591,25 @@ defmodule SymphonyElixir.Runner.Walk do
   @spec report_agent_message(term(), map()) :: :ok
   def report_agent_message(message, context), do: report_update(AppServer.event_to_update(message) || message, nil, context)
 
-  defp report_update(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
+  defp report_update(%{event: :session_started, session_id: session_id} = update, owner, context) when is_binary(session_id) do
     if owner, do: send(owner, {__MODULE__, :session, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
-    :ok
+    report_activity(update, %{session_id: session_id}, context)
+  end
+
+  # What the agent says and does, as the Mac's orchestrator reads it from its harness: Symphony gives
+  # it to the run's entry (`RemoteRuns.HostRun.notify_activity/2`), so a run on a host shows its turns,
+  # its last message and its live lines as a run on the Mac does.
+  defp report_update(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}} = update, _owner, context) when is_binary(text),
+    do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
+
+  defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
+    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file])), context)
+
+  defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
+    fields = %{text: bound(text, @activity_text_max)}
+    report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end
 
   # The agent's token usage, as the harness counts it: Symphony records it on the run as it does
@@ -605,6 +621,15 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp report_update(_update, _owner, _context), do: :ok
+
+  defp report_activity(%{event: event} = update, fields, context) do
+    at = Map.get(update, :timestamp) || DateTime.utc_now()
+    payload = Map.merge(fields, %{event: Atom.to_string(event), at: DateTime.to_iso8601(at)})
+    _seq = ReportBuffer.append("agent.activity", payload, nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp bound(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max), else: text)
 
   defp last_session_id(known) do
     receive do

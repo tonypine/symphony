@@ -73,6 +73,11 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       :ok = HostRun.notify_usage("run-host-usage", :turn_completed, usage)
       assert_receive {:codex_worker_update, "issue-host", %{event: :turn_completed}}
 
+      # What the agent said and did goes the same way, for the run's turns, last message and live lines.
+      said = %{event: :agent_text, timestamp: DateTime.utc_now(), payload: %{params: %{msg: %{content: "Writing the change."}}}}
+      :ok = HostRun.notify_activity("run-host-usage", said)
+      assert_receive {:codex_worker_update, "issue-host", ^said}
+
       :ok = HostRun.notify_end("run-host-usage", :decided)
       assert Task.await(task) == :ok
       assert HostRun.notify_usage("run-host-usage", :token_count, usage) == :ok

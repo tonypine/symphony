@@ -5213,8 +5213,12 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`,
-  `agent.event`, `agent.usage`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
-  report refuses the batch (`422`). A `protocol` other than this engine's or the one before it is
+  `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
+  (what it said and did: a session started, a message, a tool's call or result, each with its time,
+  texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
+  the Mac's harness updates are, so a run on a host shows its tokens, turns, last message and live
+  lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step.

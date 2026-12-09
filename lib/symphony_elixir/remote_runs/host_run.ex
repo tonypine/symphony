@@ -181,7 +181,19 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @spec notify_usage(String.t(), :token_count | :turn_completed, map()) :: :ok
   def notify_usage(run_id, event, usage) when is_binary(run_id) and is_map(usage) do
     update = usage_update(event, usage)
-    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :usage, run_id, update})
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :harness_update, run_id, update})
+    :ok
+  end
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, what its agent said or did (`update`, as the
+  Mac's harness gives it: a session started, a message, a tool's call or result), which the task
+  hands to the orchestrator as it does the run's usage, so the run's turns, last message and live
+  lines read as a run's on the Mac.
+  """
+  @spec notify_activity(String.t(), map()) :: :ok
+  def notify_activity(run_id, %{event: _event} = update) when is_binary(run_id) do
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :harness_update, run_id, update})
     :ok
   end
 
@@ -325,7 +337,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       {__MODULE__, ^run_id, run_end} ->
         result(wait.host_id, run_end)
 
-      {__MODULE__, :usage, ^run_id, update} ->
+      {__MODULE__, :harness_update, ^run_id, update} ->
         if is_pid(wait.recipient), do: send(wait.recipient, {:codex_worker_update, wait.issue_id, update})
         await_end(wait, orphaned_before?)
 
