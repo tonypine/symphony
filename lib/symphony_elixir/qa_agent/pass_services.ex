@@ -46,11 +46,11 @@ defmodule SymphonyElixir.QaAgent.PassServices do
   @callback design_checks(job :: map()) :: [map()]
 
   @doc "The pages the app opens on, as the plan's facts list them."
-  @callback pages_text() :: String.t()
+  @callback pages_text(job :: map()) :: String.t()
 
   @doc "Where a setting's `page` opens the app (`%{view: name}`, `%{ticket: identifier}` or both), nil when it names nowhere."
-  @callback page_start(page :: term()) :: map() | nil
+  @callback page_start(job :: map(), page :: term()) :: map() | nil
 
-  @doc "A start place (`page_start/1`) as a person reads it."
-  @callback page_start_text(start :: map()) :: String.t()
+  @doc "A start place (`page_start/2`) as a person reads it."
+  @callback page_start_text(job :: map(), start :: map()) :: String.t()
 end

@@ -66,11 +66,11 @@ defmodule SymphonyElixir.QaAgent.PassServices.Local do
   def design_checks(job), do: TicketJourney.design_checks(job.issue)
 
   @impl true
-  def pages_text, do: PlanFacts.pages()
+  def pages_text(_job), do: PlanFacts.pages()
 
   @impl true
-  def page_start(page), do: Pages.start(page)
+  def page_start(_job, page), do: Pages.start(page)
 
   @impl true
-  def page_start_text(start), do: Pages.start_text(start)
+  def page_start_text(_job, start), do: Pages.start_text(start)
 end

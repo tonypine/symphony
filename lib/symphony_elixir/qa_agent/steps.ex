@@ -328,8 +328,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver` and
   `:qa_android_driver`, `:qa_parent` (the parent as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent message, as the
-  pass forwards them), `:qa_driver_module` (default `SymphonyElixir.QaDriver`) and
-  `:qa_launch_settle_ms`.
+  pass forwards them), `:qa_driver_module` (default `SymphonyElixir.QaDriver`),
+  `:qa_launch_settle_ms`, and for a pass that runs elsewhere than the Mac (a host's sandbox,
+  `SymphonyElixir.Runner.QaSteps`): `:qa_tools` (the driver's tool names the plan checks needs
+  against), `:qa_pass_services` (`SymphonyElixir.QaAgent.PassServices`, `PassServices.Local` by
+  default), `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
+  its context needs besides the pass's) and `:qa_session_options` (added to every agent session's
+  options, which name the step as `step_id`).
   """
   @spec run(module(), QaAgent.job(), Path.t(), Schema.t(), [Step.t()], keyword()) :: {:ok, run_result()} | {:error, term(), map()}
   def run(agent_module, job, worktree, %Schema{} = qa_settings, [_ | _] = steps, opts) do
@@ -872,14 +877,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # Where a start place opens the app, as the session reads it: a page of the window as "its <page>
   # page", a ticket's page by its own text.
   defp start_phrase(_state, nil), do: nil
-  defp start_phrase(state, %{view: _view} = start) when not is_map_key(start, :ticket), do: "its #{state.services.page_start_text(start)} page"
-  defp start_phrase(state, start), do: state.services.page_start_text(start)
+  defp start_phrase(state, %{view: _view} = start) when not is_map_key(start, :ticket), do: "its #{state.services.page_start_text(state.job, start)} page"
+  defp start_phrase(state, start), do: state.services.page_start_text(state.job, start)
 
   # `qa_launch_app`'s arguments for a setting, and where its page opens the app.
   defp launch_args(_state, nil), do: {%{}, nil}
 
   defp launch_args(state, %{} = setting) do
-    page = state.services.page_start(Map.get(setting, :page))
+    page = state.services.page_start(state.job, Map.get(setting, :page))
 
     args =
       case setting do
@@ -1425,8 +1430,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
       qa_android_driver: Keyword.get(state.opts, :qa_android_driver),
       qa_verdict_sink: if(match?(%Step{id: @review}, step), do: self()),
       agent_tmp_dir: state.tmp_dir,
-      extra_env: Map.merge(AgentTmpDir.env(state.settings.execution.harness, state.tmp_dir), host_ports_env(Map.get(job, :host_ports, [])))
-    ]
+      extra_env: Map.merge(AgentTmpDir.env(state.settings.execution.harness, state.tmp_dir), host_ports_env(Map.get(job, :host_ports, []))),
+      step_id: step.id
+    ] ++ Keyword.get(state.opts, :qa_session_options, [])
   end
 
   defp host_ports_env([]), do: %{}
@@ -1816,7 +1822,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "The app's fixtures, pages and Gallery, read by Symphony for this pass (use them as given; the element names are the " <>
         "\"QA names\" in the screen rules below):",
       PlanFacts.fixtures(state.facts.worktree),
-      state.services.pages_text(),
+      state.services.pages_text(state.job),
       PlanFacts.gallery(tool(state, "qa_gallery", %{})),
       "- The design check: Symphony draws the Gallery from the change's app and from its base's, and hands the design check the pictures " <>
         "that changed. Name no gallery entry in `screens`."
@@ -1862,10 +1868,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the walk starts, as a person reads it; a plan's free text that names nowhere, as written.
   defp page_fact(state, page) do
-    case state.services.page_start(page) do
+    case state.services.page_start(state.job, page) do
       nil when is_binary(page) -> page
       nil -> "none named"
-      start -> state.services.page_start_text(start)
+      start -> state.services.page_start_text(state.job, start)
     end
   end
 
