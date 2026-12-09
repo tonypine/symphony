@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, Placement, RunSpec, RunToken}
-  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -903,6 +903,39 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
     end
 
+    test "reads the WORKFLOW.md pushed to the base into the snapshot and the store before the cycle", %{root: root} do
+      {:ok, repo} = Config.repo("web")
+      store = start_supervised!({WorkflowStore, name: nil, path_resolver: fn -> WorkflowSource.read_path(repo) end})
+      assert {:ok, %{prompt: "Work the ticket."}} = WorkflowStore.current(store)
+
+      pushed = push_workflow!(root, "Work the ticket, now fixed.\n")
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}
+
+      assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1, File.read!(WorkflowSource.read_path(repo))})) == ["web"]
+      assert_receive {:refresh, "web", "Work the ticket, now fixed.\n"}, 5_000
+      assert {:ok, %{prompt: "Work the ticket, now fixed."}} = WorkflowStore.current(store)
+      assert {:ok, %{prompt: "Work the ticket, now fixed."}} = Config.workflow_for_repo("web")
+    end
+
+    test "a WORKFLOW.md pushed to the base that does not load keeps the last good one and its error", %{root: root} do
+      {:ok, repo} = Config.repo("web")
+      pushed = push_workflow!(root, "---\nfoo: [\n---\nBroken\n")
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}
+
+      log =
+        capture_log(fn ->
+          assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1})) == ["web"]
+          assert_receive {:refresh, "web"}, 5_000
+        end)
+
+      assert log =~ "keeping last known good workflow"
+      assert File.read!(WorkflowSource.read_path(repo)) == "Work the ticket.\n"
+      assert {:workflow_parse_error, _reason} = WorkflowSource.ref_error(repo)
+      assert {:ok, %{prompt: "Work the ticket."}} = Config.workflow_for_repo("web")
+    end
+
     @tag manifest: nil
     test "a push to another branch, or of a repository no configuration names, fetches nothing", %{root: root, clone: clone, base_commit: base_commit} do
       _pushed = push_manifest!(root)
@@ -931,6 +964,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       eventually(fn -> Task.Supervisor.children(supervisor) == [] end)
       refute_received {:refresh, _repo_key}
       refute File.exists?(clone)
+
+      # Its workflow is read from that clone, so it keeps the last snapshot, with no error.
+      {:ok, repo} = Config.repo("web")
+      assert File.read!(WorkflowSource.read_path(repo)) == "Work the ticket.\n"
+      assert WorkflowSource.ref_error(repo) == nil
     end
 
     @tag manifest: nil
@@ -1181,6 +1219,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     File.cp!(Path.join(@manifests, "cal_com.yml"), Path.join(seed, ".symphony/manifest.yml"))
     git!(seed, ["add", "."])
     git!(seed, ["commit", "-q", "-m", "manifest"])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
+  end
+
+  defp push_workflow!(root, content) do
+    seed = Path.join(root, "seed")
+    File.write!(Path.join(seed, "WORKFLOW.md"), content)
+    git!(seed, ["commit", "-q", "-am", "workflow"])
     git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
     git_output!(seed, ["rev-parse", "HEAD"])
   end
