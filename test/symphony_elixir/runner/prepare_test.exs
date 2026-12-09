@@ -98,6 +98,26 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
+  test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
+       %{spec: spec, workspace: workspace, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    identity = %{"name" => "Pat Example", "email" => "pat@example.com"}
+
+    assert Prepare.run(Map.put(spec, "commit_identity", identity), options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+    assert workspace |> git!(["config", "--local", "user.email"]) |> String.trim() == "pat@example.com"
+
+    File.write!(Path.join(workspace, "change.txt"), "change\n")
+    git!(workspace, ["add", "change.txt"])
+    no_user_config = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+    {_output, 0} = System.cmd("git", ["commit", "-q", "-m", "change"], cd: workspace, env: no_user_config)
+    assert workspace |> git!(["log", "-1", "--format=%an <%ae> %cn <%ce>"]) |> String.trim() == "Pat Example <pat@example.com> Pat Example <pat@example.com>"
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+  end
+
   test "a branch origin has is checked out from origin", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
     git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
     File.write!(Path.join(seed, "change.txt"), "change\n")

@@ -189,6 +189,27 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert [%{id: "qa_pass"}] = RunSpec.build(@ticket, :qa, manifest, options()).steps
   end
 
+  test "a spec carries the identity the run commits with, Symphony AI's when none is given", %{manifest: manifest} do
+    identity = %{name: "Pat Example", email: "pat@example.com"}
+    assert RunSpec.build(@ticket, :implementation, manifest, options(commit_identity: identity)).commit_identity == identity
+    assert RunSpec.build(@ticket, :implementation, manifest, options()).commit_identity == %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
+  end
+
+  test "the commit identity is the one git reads in Symphony's clone, Symphony AI's for what git has none of" do
+    clone = Path.join(System.tmp_dir!(), "run-spec-identity-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(clone) end)
+    {_output, 0} = System.cmd("git", ["init", "-q", clone])
+    no_user_config = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+
+    assert RunSpec.commit_identity(clone, no_user_config) == %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
+
+    {_output, 0} = System.cmd("git", ["-C", clone, "config", "user.name", "Pat Example"])
+    assert RunSpec.commit_identity(clone, no_user_config) == %{name: "Pat Example", email: "symphony-ai@users.noreply.github.com"}
+
+    {_output, 0} = System.cmd("git", ["-C", clone, "config", "user.email", "pat@example.com"])
+    assert RunSpec.commit_identity(clone) == %{name: "Pat Example", email: "pat@example.com"}
+  end
+
   test "this engine speaks protocol 1 and accepts the one before it" do
     assert RunSpec.protocol() == 1
     assert RunSpec.accepted_protocols() == [1, 0]
