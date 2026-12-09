@@ -39,7 +39,7 @@ public enum EditRepo {
         /// The sheet's fixed size. At most 520pt tall, so its footer stays on a 1024×768 screen.
         public var sheetSize: CGSize {
             switch self {
-            case .source: return CGSize(width: 480, height: 460)
+            case .source: return CGSize(width: 480, height: 420)
             case .routing: return CGSize(width: 480, height: 500)
             case .review: return CGSize(width: 440, height: 360)
             }

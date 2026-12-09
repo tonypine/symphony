@@ -597,6 +597,8 @@ public struct RepoDetail: Equatable, Identifiable {
     public var live: Live
     /// `manual_review`, nil for a repo `symphony.yml` doesn't have.
     public var manualReview: RepoField?
+    /// `internet_access` as `symphony.yml` has it; Strict, the default, for a repo it doesn't have or sets no key for.
+    public var internetAccess: InternetAccessChoice = .strict
     public var actions: RepoActions
     public var health: RepoHealth
     /// Pause and Resume for the repo, nil while Symphony isn't answering or predates the pause of one repository.
@@ -726,6 +728,7 @@ public enum ReposList {
             details = repos.map { repo in
                 detail(repo, warning: warning, runs: runs, pending: pending(repo.key), now: now)
                     .withManualReview(entries)
+                    .withInternetAccess(entries)
             }
         } else {
             switch config.repos {
@@ -741,6 +744,7 @@ public enum ReposList {
                     )
                     return detail(entry, live: live, health: health, config: config, isDirectory: isDirectory)
                         .withManualReview(entries)
+                        .withInternetAccess(entries)
                 }
             }
         }
@@ -1034,6 +1038,13 @@ private extension RepoDetail {
         var detail = self
         let entry = entries.first { $0.key == key }
         detail.manualReview = entry.map { ManualReview.repoField($0) }
+        return detail
+    }
+
+    /// The detail with its internet access from `symphony.yml`'s `entries`.
+    func withInternetAccess(_ entries: [RepositoryEntry]) -> RepoDetail {
+        var detail = self
+        detail.internetAccess = InternetAccessChoice(override: entries.first { $0.key == key }?.internetAccess)
         return detail
     }
 }

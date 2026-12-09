@@ -9,17 +9,6 @@ public enum InternetAccessChoice: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    /// One line on what the choice lets a run's sandbox reach.
-    public var explanation: String {
-        switch self {
-        case .strict:
-            return "Runs reach only the model's API, Symphony, GitHub, their runtimes' package registries "
-                + "and the hosts the repository manifest names."
-        case .open:
-            return "Runs reach any public host. The host's own network stays out of reach."
-        }
-    }
-
     /// The choice for the value in the file: nil or an unknown value is Strict, the default.
     public init(override: String?) {
         self = override.flatMap(InternetAccessChoice.init(rawValue:)) ?? .strict
@@ -35,4 +24,9 @@ public enum InternetAccessChoice: String, CaseIterable, Identifiable {
 public enum InternetAccess {
     /// The Source sheet's checkbox, on for `open`.
     public static let checkboxTitle = "Let runs reach any host on the internet"
+
+    /// The repo's Internet access row in the Repos page's Source, shown only while it is open: the default draws none.
+    public static func sourceRow(_ choice: InternetAccessChoice) -> RepoRow? {
+        choice == .open ? RepoRow("Internet access", value: "Open") : nil
+    }
 }

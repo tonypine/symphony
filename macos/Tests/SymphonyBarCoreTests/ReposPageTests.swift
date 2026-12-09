@@ -399,6 +399,27 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(worker[1].rows.first?.actions.map(\.kind), [.stop(issueIdentifier: "TP-7")])
     }
 
+    func testSourceShowsInternetAccessOnlyWhileItIsOpen() throws {
+        let fixture = try String(contentsOf: Self.fixture.appendingPathComponent("config/symphony.yml"), encoding: .utf8)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("symphony.yml")
+        try fixture.replacingOccurrences(of: "  - key: docs-site\n", with: "  - key: docs-site\n    internet_access: open\n")
+            .write(to: path, atomically: true, encoding: .utf8)
+        let window = ReposList.window(
+            status: .stopped, poll: nil, config: ReposConfig.read(path: path.path), now: now, isDirectory: { _ in false }
+        ) { _ in .blocked("") }
+        let page = ReposPage(window: window)
+
+        let open = try repo(page, "docs-site")
+        XCTAssertEqual(open.internetAccess, .open)
+        let row = try XCTUnwrap(ReposPage.sourceGroups(open)[0].rows.last)
+        XCTAssertEqual(row.label, "Internet access")
+        XCTAssertEqual(row.value, "Open")
+        XCTAssertFalse(ReposPage.sourceGroups(try repo(page, "web-shop"))[0].rows.map(\.label).contains("Internet access"))
+    }
+
     func testWhileSymphonyIsStoppedWorkflowFoldsIntoOneLineWithStartSymphony() throws {
         let window = ReposList.window(status: .stopped, poll: nil, config: config, now: now, isDirectory: { _ in false }) { _ in .blocked("") }
         let web = try repo(ReposPage(window: window), "web-shop")

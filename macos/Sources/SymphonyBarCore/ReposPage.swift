@@ -356,6 +356,7 @@ public struct ReposPage: Equatable {
             rows.append(RepoRow("Clone", value: ReposList.notClonedLine))
         }
         rows.append(RepoRow("Base branch", value: source.baseBranch, mono: source.baseBranch != ReposList.defaultBranchLine))
+        if let internetAccess = InternetAccess.sourceRow(repo.internetAccess) { rows.append(internetAccess) }
         var groups = [RepoGroup(EditRepo.Section.source.rawValue, edit: .source, rows: rows)]
         if let removal = repo.actions.cloneRemoval, !source.notCloned {
             let blocked: String? = if case let .blocked(reason) = removal { reason } else { nil }

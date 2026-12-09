@@ -132,7 +132,6 @@ private struct EditSourceForm: View {
                 Toggle(InternetAccess.checkboxTitle, isOn: internetAccess)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("repo-internet-access")
-                caption(model.draft.internetAccess.explanation)
             }
             EditSaveErrorSection(message: model.saveError)
         }

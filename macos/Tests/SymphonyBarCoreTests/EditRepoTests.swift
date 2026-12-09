@@ -230,8 +230,9 @@ final class EditRepoTests: XCTestCase {
         XCTAssertEqual(EditRepo.draft(for: rejected).internetAccess, .strict)
         XCTAssertEqual(InternetAccessChoice.open.override, "open")
         XCTAssertEqual(InternetAccess.checkboxTitle, "Let runs reach any host on the internet")
-        XCTAssertTrue(InternetAccessChoice.open.explanation.contains("any public host"))
-        XCTAssertTrue(InternetAccessChoice.strict.explanation.contains("only"))
+        XCTAssertNil(InternetAccess.sourceRow(.strict))
+        XCTAssertEqual(InternetAccess.sourceRow(.open)?.label, "Internet access")
+        XCTAssertEqual(InternetAccess.sourceRow(.open)?.value, "Open")
     }
 
     func testTheBuiltInTicketPatternsPickerWritesTheReposOverride() throws {

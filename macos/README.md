@@ -651,7 +651,7 @@ stay. A new route, default or review setting applies without a restart; a new so
 restarts Symphony as Add Repo does, asking first while agents run. The banner at the top of the detail says
 which.
 
-- **Source** (480×460): **GitHub URL** or **Local folder**, in either direction, with the same check as Add
+- **Source** (480×420): **GitHub URL** or **Local folder**, in either direction, with the same check as Add
   Repo's Source step once you pick another repo or folder, and the base branch (empty uses `origin`'s default
   branch). A caption says what switching does on disk: Symphony makes its own clone on the next start and
   your folder stays as it is, or agents work in worktrees of the new folder and Symphony's old clone stays on
@@ -659,8 +659,8 @@ which.
   drops `repo`, `strategy` and `workflow` (Symphony reads `WORKFLOW.md` from its clone); switching to a folder
   sets them as Add Repo does, and refuses a checkout without a `WORKFLOW.md` at its top (only Add Repo drafts
   one). **Let runs reach any host on the internet** sets the repo's `internet_access` (`open` when on; off
-  removes the key, leaving `strict`, the default), with what the runs reach under it; it applies to the next
-  run without a restart.
+  removes the key, leaving `strict`, the default); it applies to the next run without a restart. The detail's
+  Source shows an **Internet access: Open** row while it is open, and none for the default.
 - **Linear routing** (480×420): the project, the labels (the token field of Add Repo, completing from the
   project's labels), the route preview, and **Default repo** ("Take the issues no other repo's route
   matches."). A project or label Linear doesn't list stays selectable; **No project** is allowed while
