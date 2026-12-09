@@ -291,8 +291,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp texts(session), do: session |> found(%{"role" => "text"}) |> Enum.filter(&(:visible in &1.states))
 
   # A text by its words, through the platform's own query: a find answers only its first
-  # `Protocol.find_limit/0` matches, so listing every text and picking one misses a row past them,
-  # and on macOS it reads each of those texts' attributes besides.
+  # `Protocol.find_limit/0` matches, so listing every text and picking one misses a row past them.
   defp text_element(session, wanted) do
     session |> found(%{"role" => "text", "text" => wanted}) |> Enum.find(&(:visible in &1.states and text_of(&1) == wanted))
   end

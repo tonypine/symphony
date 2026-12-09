@@ -3,20 +3,18 @@
 // the app by its bundle id, `stop` ends the app and the session. `servers` holds the servers
 // (host.mjs startedEarly), the same ones for the adapter's life; `close` stops them.
 //
-// A find is WebDriverAgentMac's own: an NSPredicate (source_model.mjs predicateOf) matched from the
-// app, or from the `within` element, and each of the first FIND_LIMIT elements found is read
-// through its own attributes. WebDriverAgentMac has no call that reads several attributes or
-// elements at once, and answers one request at a time: a find reads only the attributes the
-// element's description needs (source_model.mjs remainingAttributes), a few reads in flight at
-// once, and the stage log has each find's calls and time.
-// Handles are "<generation>.<id>": the id stands for the element's WebDriver element id, which
-// every later call acts on. A handle of a look stands for the look's node until its first use, when
-// WebDriverAgentMac's XPath finds it (boundQueryOf) and its element id is kept. The generation
-// moves on whenever the view is replaced (start, open, relaunch, appearance): XCTest finds an
-// element again by its query, so after a relaunch an old id would act on the new app's element;
-// a handle of an earlier generation is stale. An element WebDriverAgentMac no longer finds answers
-// as it reports it: stale. Handles of the app's own element report are "<generation>.r<n>" and stand
-// for the element's frame.
+// Look, find and read read one page source each (source_model.mjs). WebDriverAgentMac snapshots the
+// whole app for every request it answers, one request at a time, so a page source, which carries
+// every element, costs what one attribute read of one element costs: a find matches its fields
+// against the source's nodes (matchesFind) and describes the first FIND_LIMIT with no further call,
+// and the stage log has each find's time. An element shows in a find as in a look (isVisible).
+// Handles are "<generation>.<id>": the id stands for a node of the view, by its path in the page
+// source and the identifier it had. Its element id is found only when an action needs one, by
+// WebDriverAgentMac's XPath (boundQueryOf), and kept. The generation moves on whenever the view is
+// replaced (start, open, relaunch, appearance): XCTest finds an element again by its query, so
+// after a relaunch an old id would act on the new app's element; a handle of an earlier generation
+// is stale. Handles of the app's own element report are "<generation>.r<n>" and stand for the
+// element's frame.
 //
 // `stop` and `status` go by the app's pid, never through WebDriverAgentMac, so they answer while a
 // call waits on an app that does not respond.
@@ -48,7 +46,7 @@ import { FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, attributesFixedBy, boundQueryOf, describe, describeNative, flatten, frameOf, isVisible, nodeAt, nodeMatching, parseSource, predicateOf, remainingAttributes, roleOf, scrollAreaOf, typeCodesOf } from "./source_model.mjs";
+import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -58,12 +56,9 @@ const SESSION_END_MS = 5_000;
 const INSTANCES_END_MS = 3_000;
 const SETTLE_MS = 300;
 const REVEAL_TRIES = 20;
-// The element reads a find has in flight at once (elementReads).
-const READS_AT_ONCE = 4;
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
-const PREDICATE = "-ios predicate string";
-const MENU_TYPES = ["MenuItem"];
-const MENU_BAR_TYPES = ["MenuBarItem", "StatusItem"];
+const MENU_TYPES = new Set(["MenuItem"]);
+const MENU_BAR_TYPES = new Set(["MenuBarItem", "StatusItem"]);
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
 // Where the desktop user's appearance from before the session's first change is recorded.
 const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearance.json");
@@ -121,22 +116,6 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-// A queue that runs at most `size` tasks at once, each when it is its turn.
-export function pool(size) {
-  let running = 0;
-  const waiting = [];
-  return async (task) => {
-    if (running >= size) await new Promise((resolve) => waiting.push(resolve));
-    running += 1;
-    try {
-      return await task();
-    } finally {
-      running -= 1;
-      waiting.shift()?.();
-    }
-  };
-}
-
 export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
@@ -146,7 +125,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let qaRootFolder = null;
   let stops = 0;
   let generation = 0;
-  // What each handle of the view stands for: an element id, or a look's node until its first use.
+  // What each handle of the view stands for: a node's path and identifier, and its element id once
+  // an action needed it.
   let handles = [];
   let lookHandles = new Map();
   let report = [];
@@ -163,11 +143,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let relaunchStandIn = null;
   let relaunchRequests = null;
   let screenScale = null;
-
-  // WebDriverAgentMac answers one request at a time: reads sent past a few only wait in its queue,
-  // where their own timers would run out.
-  const elementReads = pool(READS_AT_ONCE);
-  let readsSent = 0;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -224,9 +199,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  // A node's handle: one per node of the view, bound to its element when an action first needs it.
   function lookHandleOf(node) {
-    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path, identifier: node.attributes.identifier ?? null }));
     return lookHandles.get(node.path);
   }
 
@@ -247,15 +222,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return { fromReport: match[2] === "r", index: Number(match[3]) };
   }
 
-  // The WebDriver element id a handle stands for: kept since its find, or found by a look's XPath.
-  async function elementIdOf(handle) {
+  // What an element's handle stands for; a handle of the app's report stands for a frame only.
+  function entryOf(handle) {
     const { fromReport, index } = parseHandle(handle);
     if (fromReport) throw new AdapterError("invalid_params", `${handle} is from the app's report: it has a frame, not an element; use it as a target`);
     const entry = handles[index];
     if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
+    return entry;
+  }
+
+  // The WebDriver element id a handle stands for: found by its XPath the first time, then kept.
+  async function elementIdOf(handle) {
+    const entry = entryOf(handle);
     if (!entry.elementId) {
-      const id = idOfFound(await bounded(running().findElement("xpath", entry.query)));
-      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      const found = await bounded(running().findElement("xpath", entry.query)).catch((error) => {
+        if (error.code === "not_found") return null;
+        throw error;
+      });
+      const id = idOfFound(found);
+      if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
       entry.elementId = id;
     }
     return entry.elementId;
@@ -266,69 +251,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return found?.[ELEMENT_KEY] ?? found?.ELEMENT ?? null;
   }
 
-  // The elements WebDriverAgentMac's predicate matches, from the app or from an element.
-  async function elementsMatching(predicate, withinId = null) {
-    const found = withinId === null ? await bounded(running().findElements(PREDICATE, predicate)) : await bounded(running().findElementsFromElement(withinId, PREDICATE, predicate));
-    return (Array.isArray(found) ? found : []).map(idOfFound).filter(Boolean);
-  }
-
-  // One read of an element through WebDriverAgentMac, queued in elementReads; its timer starts
-  // when it is sent. The read of a find that failed is never sent: a find fails when one of its
-  // reads did, or when Symphony cancelled the call (its signal). WebDriverAgentMac answers one
-  // request at a time, so a failed find's reads left in the queue would hold every later call (on
-  // ci-macos, the next tests' calls timed out behind one).
-  function readOf(elementId, name, findState = null) {
-    return elementReads(async () => {
-      if (findState?.failed) throw findState.failed;
-      readsSent += 1;
-      const session = running();
-      try {
-        return await bounded(name === "rect" ? session.getElementRect(elementId) : session.getElementAttribute(elementId, name));
-      } catch (error) {
-        if (findState) findState.failed ??= error;
-        throw error;
-      }
-    });
-  }
-
-  // One element as the protocol's, from its own attributes and rect: the ones every element needs,
-  // but those its find fixed (attributesFixedBy), then the ones its role and those leave open
-  // (remainingAttributes).
-  async function nativeElement(elementId, findState = null, fixed = {}) {
-    const read = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readOf(elementId, name, findState)])));
-    const { rect, ...firstRead } = await read(["rect", ...FIRST_ATTRIBUTES.filter((name) => !(name in fixed))]);
-    const first = { ...fixed, ...firstRead };
-    const rest = await read(remainingAttributes(first));
-    return describeNative({ ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...rest }, rect);
-  }
-
-  async function rectOf(elementId) {
-    const rect = await bounded(running().getElementRect(elementId));
-    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-  }
-
-  // The first `limit` elements a predicate finds, each with a handle on its element id, and how
-  // many it found. The stage log gets each find's calls and time, as WebDriverAgentMac spends them.
-  async function findElements(predicate, { withinId = null, limit = FIND_LIMIT, fixed = {}, signal = null } = {}) {
-    const startedAt = Date.now();
-    const readsBefore = readsSent;
-    const found = await elementsMatching(predicate, withinId);
-    const findState = { failed: null };
-    const cancelled = () => (findState.failed ??= new AdapterError("timeout", "Symphony gave up on this find"));
-    if (signal?.aborted) cancelled();
-    signal?.addEventListener("abort", cancelled, { once: true });
-    const elements = await Promise.all(found.slice(0, limit).map(async (elementId) => ({ ...(await nativeElement(elementId, findState, fixed)), handle: handleFor({ elementId }) }))).finally(() => signal?.removeEventListener("abort", cancelled));
-    stage(`find: ${found.length} matched, ${elements.length} described with 1 + ${readsSent - readsBefore} calls in ${Date.now() - startedAt} ms`);
-    return { elements, matched: found.length };
-  }
-
-  // The page source's node of a handle's element, for the calls that read a page source: a look's
-  // node by its path, a found element by what it reads as (nodeMatching).
-  async function nodeOf(handle, root) {
-    const { index } = parseHandle(handle);
-    const path = handles[index]?.path;
-    const node = path ? nodeAt(root, path) : nodeMatching(root, await nativeElement(await elementIdOf(handle)));
-    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+  // The node of a handle's element in a page source: the node at its path, while it has the
+  // identifier it had.
+  function nodeOf(handle, root) {
+    const entry = entryOf(handle);
+    const node = nodeAt(root, entry.path);
+    if (!node || (node.attributes.identifier ?? null) !== entry.identifier) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -351,7 +279,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function pointOf(where) {
     if (where.point) return where.point;
     if (parseHandle(where.handle).fromReport) return located(where);
-    return center(await rectOf(await elementIdOf(where.handle)));
+    return center(frameOf(nodeOf(where.handle, await source())));
   }
 
   async function evidenceFile(prefix, extension) {
@@ -481,7 +409,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // The scroll area a scroll acts on: the element's own, or the innermost one under the point.
   async function scrollAreaAt(where, root) {
     if (where.handle) {
-      const node = await nodeOf(where.handle, root);
+      const node = nodeOf(where.handle, root);
       const area = CLIPPING_TYPES.has(node.type) ? node : scrollAreaOf(node);
       if (!area) throw new AdapterError("not_found", `${where.handle} is not in a scroll area`);
       return area;
@@ -587,25 +515,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     }
   }
 
-  // XCTest has no scroll into view on macOS: the element's scroll area (from one page source, as
-  // XCTest answers no element's parent) is scrolled toward it until XCTest can hit it.
+  // XCTest has no scroll into view on macOS: the element's scroll area, as a page source shows it
+  // (XCTest answers no element's parent), is scrolled toward it until the source shows it.
   async function revealElement(handle) {
-    const elementId = await elementIdOf(handle);
-    const hittable = async () => String(await bounded(running().getElementAttribute(elementId, "hittable"))) === "true";
-    if (await hittable()) return;
-    const area = scrollAreaOf(await nodeOf(handle, await source()));
-    if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
-    const areaId = idOfFound(await bounded(running().findElement("xpath", boundQueryOf(area))));
-    if (!areaId) throw new AdapterError("not_found", `${handle}'s scroll area is no longer in the view`);
-    for (let tries = 0; tries < REVEAL_TRIES; tries += 1) {
-      const [shown, frame] = [await rectOf(elementId), await rectOf(areaId)];
-      const distance = center(shown).y - center(frame).y;
+    for (let tries = 0; ; tries += 1) {
+      const node = nodeOf(handle, await source());
+      if (isVisible(node)) return;
+      const area = scrollAreaOf(node);
+      if (!area) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show`);
+      const frame = frameOf(area);
+      const distance = center(frameOf(node)).y - center(frame).y;
+      if (tries >= REVEAL_TRIES || distance === 0) throw new AdapterError("timeout", `${handle} did not show after ${tries} scrolls`);
       const step = Math.sign(distance) * Math.min(Math.abs(distance), frame.height * 0.8);
-      await execute("macos: scroll", { elementId: areaId, deltaX: 0, deltaY: -step });
+      await execute("macos: scroll", { ...center(frame), deltaX: 0, deltaY: -step });
       await pause(SETTLE_MS / 3);
-      if (await hittable()) return;
     }
-    throw new AdapterError("timeout", `${handle} did not show after ${REVEAL_TRIES} scrolls`);
   }
 
   // A point drag ends in, or starts from, must be on one of the app's windows: anywhere else it
@@ -618,10 +542,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     if (off) throw new AdapterError("not_found", `(${off.x}, ${off.y}) is outside the app's windows: a drag there would reach another app`);
   }
 
-  // The elements of the types given that have a size: an open menu's items, the menu bar's.
+  // The elements of the types given that have a size, as one page source shows them: an open
+  // menu's items, the menu bar's.
   async function visibleOfTypes(types) {
-    const predicate = `elementType IN {${typeCodesOf(types).join(", ")}} AND amRect.width > 0 AND amRect.height > 0`;
-    return (await findElements(predicate, { limit: Infinity })).elements;
+    return flatten(await source())
+      .filter((node) => types.has(node.type) && frameOf(node).width > 0 && frameOf(node).height > 0)
+      .map((node) => toWire(node, 1));
   }
 
   return {
@@ -717,7 +643,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     async look({ within, depth, crop, app_report: appReport }) {
       const root = await source();
-      const node = within ? await nodeOf(within, root) : root;
+      const node = within ? nodeOf(within, root) : root;
       const tree = toWire(node, depth ?? Infinity);
       if (appReport) {
         report = (await readReport()).elements ?? [];
@@ -726,15 +652,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { ...(await screenshot(crop)), tree };
     },
 
-    async find({ role, name, test_id: testId, text, within }, { signal } = {}) {
+    async find({ role, name, test_id: testId, text, within }) {
+      const startedAt = Date.now();
       const wanted = { role, name, test_id: testId, text };
-      const { elements, matched } = await findElements(predicateOf(wanted), { withinId: within ? await elementIdOf(within) : null, fixed: attributesFixedBy(wanted), signal });
-      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
-      return findResult(elements, matched);
+      const root = await source();
+      const matched = nodesMatching(within ? nodeOf(within, root) : root, wanted);
+      stage(`find: ${matched.length} matched in one page source in ${Date.now() - startedAt} ms`);
+      if (matched.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      return findResult(matched.slice(0, FIND_LIMIT).map((node) => toWire(node, 1)), matched.length);
     },
 
     async read({ handle }) {
-      return { element: { ...(await nativeElement(await elementIdOf(handle))), handle } };
+      return { element: { ...toWire(nodeOf(handle, await source()), 1), handle } };
     },
 
     async click({ target: clickTarget, button = "left", count = 1 }) {

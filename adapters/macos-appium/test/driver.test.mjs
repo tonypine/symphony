@@ -7,12 +7,11 @@ import { createDriver, pngSize } from "../lib/driver.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
-import { FIRST_ATTRIBUTES, NATIVE_ATTRIBUTES, attributesFixedBy, describeNative, flatten, frameOf, isVisible, nodeAt, parseSource, remainingAttributes, typeCodesOf } from "../lib/source_model.mjs";
+import { flatten, frameOf, nodeAt, parseSource } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const BUTTON = "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]";
-const ITEMS = "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]";
 
 function png(width, height) {
   const bytes = Buffer.alloc(24);
@@ -35,87 +34,12 @@ function findByXPath(world, xpath) {
   return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
 }
 
-// An NSPredicate of the grammar predicateOf writes, matched as XCTest matches it against an
-// element: comparisons (==, >, IN {…}) of a key path, joined by AND, OR, NOT and parentheses.
-function matchesPredicate(predicate, node) {
-  const tokens = predicate.match(/"(?:[^"\\]|\\.)*"|[A-Za-z][\w.]*|-?\d+(?:\.\d+)?|==|[(){},>]/g);
-  let at = 0;
-  const next = () => tokens[at++];
-  const peek = () => tokens[at];
-  const valueOf = (keyPath) => {
-    if (keyPath === "elementType") return typeCodesOf([node.type])[0] ?? 1;
-    if (keyPath.startsWith("amRect.")) return frameOf(node)[keyPath.slice("amRect.".length)];
-    return node.attributes[keyPath] ?? "";
-  };
-  const literal = (token) => (token.startsWith('"') ? JSON.parse(token) : Number(token));
-  function primary() {
-    const token = next();
-    if (token === "(") {
-      const inner = or();
-      next();
-      return inner;
-    }
-    if (token === "NOT") return !primary();
-    if (token === "TRUEPREDICATE") return true;
-    if (token === "FALSEPREDICATE") return false;
-    const operator = next();
-    if (operator === "IN") {
-      next();
-      const values = [];
-      while (peek() !== "}") {
-        const each = next();
-        if (each !== ",") values.push(literal(each));
-      }
-      next();
-      return values.includes(valueOf(token));
-    }
-    const value = literal(next());
-    return operator === ">" ? valueOf(token) > value : valueOf(token) === value;
-  }
-  function and() {
-    let result = primary();
-    while (peek() === "AND") {
-      next();
-      result = primary() && result;
-    }
-    return result;
-  }
-  function or() {
-    let result = and();
-    while (peek() === "OR") {
-      next();
-      result = and() || result;
-    }
-    return result;
-  }
-  return or();
-}
-
 // The element an id stands for, as WebDriverAgentMac resolves a cached element: gone from the view,
 // it is stale.
 function elementNode(world, elementId) {
   const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, ""));
   if (!node) throw Object.assign(new Error(`The element identified by "${elementId}" is not present on the current view`), { name: "stale element reference" });
   return node;
-}
-
-// Elements a predicate matches under (and with) an element, as WebDriverAgentMac's predicate
-// strategy finds them.
-function findByPredicate(world, using, predicate, from) {
-  world.finds.push([using, predicate, from?.path ?? null]);
-  return flatten(from ?? parseSource(world.source))
-    .filter((node) => matchesPredicate(predicate, node))
-    .map((node) => ({ [ELEMENT_KEY]: `id:${node.path}` }));
-}
-
-// An attribute as WebDriverAgentMac answers it: elementType as its number, hittable as whether it shows.
-function attributeOf(node, name) {
-  if (name === "elementType") return String(typeCodesOf([node.type])[0] ?? 1);
-  if (name === "hittable") return String(isVisible(node));
-  if (name === "focused") return "false";
-  if (name === "enabled") return node.attributes.enabled ?? "true";
-  if (name === "selected") return node.attributes.selected ?? "false";
-  return node.attributes[name] ?? null;
 }
 
 // Refuses pointer actions as XCTest refused them on ci-macos. A move of 1 ms or less fails
@@ -163,42 +87,25 @@ function fakeSession(world) {
     },
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
-    findElement: async (using, query) => (using === "class name" ? { [ELEMENT_KEY]: `id:${parseSource(world.source).path}` } : findByXPath(world, query)),
-    findElements: async (using, value) => (world.hang ? new Promise(() => {}) : using === "-ios predicate string" ? findByPredicate(world, using, value) : []),
-    findElementsFromElement: async (elementId, using, value) => findByPredicate(world, using, value, elementNode(world, elementId)),
-    getElementAttribute: (elementId, name) => elementRead(world, () => attributeOf(elementNode(world, elementId), name)),
-    // The app's element has no frame: WebDriverAgentMac cannot write its CGRectNull rect.
-    getElementRect: (elementId) =>
-      elementRead(world, () => {
-        const node = elementNode(world, elementId);
-        if (node.type === "Application") throw new Error('Invalid number value (infinite) in JSON write when running "element/rect" with method "GET"');
-        return frameOf(node);
-      }),
+    findElement: async (using, query) => {
+      world.elementFinds.push([using, query]);
+      return using === "class name" ? { [ELEMENT_KEY]: `id:${parseSource(world.source).path}` } : findByXPath(world, query);
+    },
+    findElements: async () => (world.hang ? new Promise(() => {}) : []),
+    getElementAttribute: async (elementId, name) => {
+      world.elementReads += 1;
+      return elementNode(world, elementId).attributes[name] ?? null;
+    },
     takeScreenshot: async () => (world.picture ?? png(2880, 1800)).toString("base64"),
     deleteSession: async () => world.ended.push(true),
   };
-}
-
-// One element read, as WebDriverAgentMac answers it a moment later; the world counts the reads and
-// the most it had in flight at once.
-async function elementRead(world, answer) {
-  world.elementReads += 1;
-  world.readsInFlight += 1;
-  world.mostReadsInFlight = Math.max(world.mostReadsInFlight, world.readsInFlight);
-  try {
-    await new Promise((resolve) => setImmediate(resolve));
-    if (world.failReads) throw new Error("timed out waiting for the element's attribute");
-    return answer();
-  } finally {
-    world.readsInFlight -= 1;
-  }
 }
 
 async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], finds: [], sourceReads: 0, elementReads: 0, readsInFlight: 0, mostReadsInFlight: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async () => 4242,
@@ -333,88 +240,48 @@ test("an element found is clicked by its id; after a view change its handle is s
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
 });
 
-test("a find reads the first FIND_LIMIT elements it matched, and says more matched", async () => {
+test("a find describes the first FIND_LIMIT elements one page source matched, and says more matched", async () => {
   const { driver, world, stages } = await fixture();
   const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
   world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
   await driver.start({ target });
   const [items] = (await driver.find({ test_id: "items" })).elements;
-  const readsBefore = world.elementReads;
+  const [sourcesBefore, readsBefore] = [world.sourceReads, world.elementReads];
 
   const found = await driver.find({ role: "text", within: items.handle });
   assert.equal(found.elements.length, FIND_LIMIT);
   assert.equal(found.more, true);
   assert.equal(found.elements[0].name, "Item 1");
-  assert.equal(world.elementReads - readsBefore, FIND_LIMIT * 5, "a labelled text costs its rect, test id, label, hittable and value: its role fixed its type, and a text is never disabled");
-  assert.ok(world.mostReadsInFlight <= 4, `at most 4 reads in flight at once, not ${world.mostReadsInFlight}`);
-  assert.match(stages.at(-1), /^find: 42 matched, 20 described with 1 \+ 100 calls in \d+ ms$/);
+  assert.equal(world.sourceReads - sourcesBefore, 1, "a find reads one page source");
+  assert.equal(world.elementReads - readsBefore, 0, "and no element's attribute");
+  assert.deepEqual(world.elementFinds, [], "nor finds an element id: no action needed one");
+  assert.match(stages.at(-1), /^find: 42 matched in one page source in \d+ ms$/);
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
-test("a find whose read failed sends none of its reads still queued, so later calls do not wait behind them", async () => {
-  const { driver, world } = await fixture();
-  const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
-  world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
+test("a find and a look agree on what shows: a row scrolled out of its list is found, not visible", async () => {
+  const { driver } = await fixture();
   await driver.start({ target });
-  const [items] = (await driver.find({ test_id: "items" })).elements;
-  const readsBefore = world.elementReads;
-
-  world.failReads = true;
-  await assert.rejects(driver.find({ role: "text", within: items.handle }), (error) => error.code === "timeout");
-  assert.ok(world.elementReads - readsBefore <= 4, `only the reads already in flight were sent, not ${world.elementReads - readsBefore}`);
+  const [hidden] = (await driver.find({ name: "Item 30 & more" })).elements;
+  const shown = (await driver.look({})).tree.children[0].children.at(-1).children.at(-1);
+  assert.equal(shown.handle, hidden.handle, "the look's node is the found element");
+  assert.deepEqual(shown.states, hidden.states);
+  assert.ok(!hidden.states.includes("visible"));
 });
 
-test("a find Symphony cancels sends none of its reads still queued", async () => {
-  const { driver, world } = await fixture();
-  const lines = Array.from({ length: 40 }, (_, index) => `<XCUIElementTypeStaticText identifier="" label="Line ${index + 1}" value="Line ${index + 1}" enabled="true" x="120" y="240" width="200" height="20"/>`);
-  world.source = SOURCE.replace("</XCUIElementTypeScrollView>", `${lines.join("\n")}</XCUIElementTypeScrollView>`);
-  await driver.start({ target });
-  const [items] = (await driver.find({ test_id: "items" })).elements;
-  const readsBefore = world.elementReads;
-
-  const cancel = new AbortController();
-  const finding = driver.find({ role: "text", within: items.handle }, { signal: cancel.signal });
-  await new Promise((resolve) => setImmediate(resolve));
-  cancel.abort();
-  await assert.rejects(finding, (error) => error.code === "timeout" && /gave up/.test(error.message));
-  assert.ok(world.elementReads - readsBefore <= 8, `only the reads already in flight were sent, not ${world.elementReads - readsBefore}`);
-});
-
-test("what a find's fields fix of an element is not read, and describes it as the read would", () => {
-  assert.deepEqual(attributesFixedBy({ role: "text", test_id: "status" }), { elementType: String(typeCodesOf(["StaticText"])[0]), identifier: "status" });
-  assert.deepEqual(attributesFixedBy({ role: "button", name: "Save" }), {}, "a button is one of several element types");
-  for (const node of flatten(parseSource(SOURCE)).filter((each) => each.type === "StaticText")) {
-    const all = Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, attributeOf(node, name)]));
-    const fixed = attributesFixedBy({ role: "text", test_id: all.identifier ?? undefined });
-    const first = { ...fixed, ...Object.fromEntries(FIRST_ATTRIBUTES.filter((name) => !(name in fixed)).map((name) => [name, all[name]])) };
-    const read = { ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...Object.fromEntries(remainingAttributes(first).map((name) => [name, all[name]])) };
-    assert.deepEqual(describeNative(read, frameOf(node)), describeNative(all, frameOf(node)), node.attributes.label);
-  }
-});
-
-test("the attributes a description reads describe every element as all its attributes do", () => {
-  for (const node of flatten(parseSource(SOURCE))) {
-    const all = Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, attributeOf(node, name)]));
-    const first = Object.fromEntries(FIRST_ATTRIBUTES.map((name) => [name, all[name]]));
-    const read = { ...Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, null])), ...first, ...Object.fromEntries(remainingAttributes(first).map((name) => [name, all[name]])) };
-    assert.deepEqual(describeNative(read, frameOf(node)), describeNative(all, frameOf(node)), node.type);
-  }
-});
-
-test("a find is WebDriverAgentMac's predicate, from the app or from the element within, and reads no page source", async () => {
+test("a find within an element matches only below it, and a handle found is read from the page source", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
-  const readsBefore = world.sourceReads;
 
   const [items] = (await driver.find({ test_id: "items" })).elements;
   const found = await driver.find({ name: "Item 1", within: items.handle });
   assert.deepEqual(found.elements.map((each) => [each.role, each.name, each.text]), [["text", "Item 1", "Item 1"]]);
-  assert.deepEqual(world.finds.map(([using, predicate, from]) => [using, predicate, from]), [
-    ["-ios predicate string", 'identifier == "items"', null],
-    ["-ios predicate string", '(label == "Item 1" OR title == "Item 1" OR (elementType IN {49, 50, 45, 52, 15} AND placeholderValue == "Item 1"))', ITEMS],
-  ]);
   await assert.rejects(driver.find({ name: "Save", within: items.handle }), (error) => error.code === "not_found");
-  assert.equal(world.sourceReads, readsBefore, "a find reads no page source");
+
+  const [status] = (await driver.find({ test_id: "status" })).elements;
+  world.source = SOURCE.replace('value="Ready"', 'value="Saved"');
+  assert.equal((await driver.read({ handle: status.handle })).element.text, "Saved");
+  assert.equal(world.elementReads, 0, "a read reads no element's attribute");
 });
 
 test("an element WebDriverAgentMac no longer finds is stale, as it reports it", async () => {
@@ -436,7 +303,7 @@ test("a look's handle finds its element by the look's XPath at its first use, na
   assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${BUTTON}` }]);
 
   world.source = SOURCE.replace('identifier="status"', 'identifier="state"');
-  await assert.rejects(driver.click({ target: { handle: status.handle } }), (error) => error.code === "not_found");
+  await assert.rejects(driver.click({ target: { handle: status.handle } }), (error) => error.code === "stale");
 });
 
 test("typing with replace selects all and deletes before typing", async () => {
@@ -480,8 +347,9 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
 
   const [method, args] = world.executed.at(-1);
   assert.equal(method, "macos: scroll");
-  assert.equal(args.elementId, `id:${ITEMS}`);
+  assert.deepEqual([args.x, args.y], [220, 270], "at the scroll area's centre");
   assert.ok(args.deltaY < 0, "content below is revealed by a negative delta");
+  assert.deepEqual(world.elementFinds, [], "no element id was needed");
   assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
 });
 
