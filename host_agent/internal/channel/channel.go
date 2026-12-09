@@ -206,8 +206,19 @@ func (c *Client) RefuseImagePullCredential(ctx context.Context, runID, setAt str
 // tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,
 // cancelled once no byte came for RunnerStall (download.Guarded).
 func (c *Client) Runner(ctx context.Context, tree, platform string, out io.Writer) error {
-	path := "/runner/" + url.PathEscape(tree) + "/" + url.PathEscape(platform)
-	return download.Guarded(ctx, c.RunnerStall, "the runner download", func(ctx context.Context, moved func()) error {
+	return c.stream(ctx, "/runner/"+url.PathEscape(tree)+"/"+url.PathEscape(platform), "the runner download", out)
+}
+
+// AgentBinary writes the agent's binary for arch (amd64, arm64, windows-amd64: as Symphony serves
+// it, GET /agent/binary/<arch>) to out, bounded as Runner's download is.
+func (c *Client) AgentBinary(ctx context.Context, arch string, out io.Writer) error {
+	return c.stream(ctx, "/binary/"+url.PathEscape(arch), "the agent's download", out)
+}
+
+// stream writes what GET path answers to out: bounded by ctx and by its progress, cancelled once no
+// byte came for RunnerStall (download.Guarded).
+func (c *Client) stream(ctx context.Context, path, what string, out io.Writer) error {
+	return download.Guarded(ctx, c.RunnerStall, what, func(ctx context.Context, moved func()) error {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 		if err != nil {
 			return err

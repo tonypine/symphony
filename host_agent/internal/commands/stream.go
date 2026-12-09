@@ -1,6 +1,7 @@
 // Package commands is the agent's side of the host's command stream on Symphony's agent channel:
 // GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
-// host (run.start, run.stop, run.remove, run.steer, answer), POST /agent/commands/<id>/ack once a
+// host (run.start, run.stop, run.remove, run.steer, answer), a machine's host VM (vm.restart,
+// vm.recreate, vm.reconfigure) and the agent itself (agent.update), POST /agent/commands/<id>/ack once a
 // command was accepted, and POST /agent/commands/<id>/decline with the reason once the handler
 // declined it (Decline: no runner on the host will take it), whether the decline is permanent
 // (DeclinePermanently: the command cannot succeed on this host until a person acts), and when the
@@ -50,6 +51,10 @@ type Stream struct {
 	// AgentStartedAt is when the agent started (RFC 3339), sent with every decline: a permanent
 	// one lasts until an agent that started at another time reports.
 	AgentStartedAt string
+	// Answered, when set, is told of each command Symphony took the answer to: the command and what
+	// the handler said of it (nil when accepted, else a *Declined). An agent that installed its update
+	// exits there, once Symphony knows.
+	Answered func(command Command, outcome error)
 
 	// lastEventID is the last command handled, or refused; acceptedID one handled whose answer
 	// failed, and outcome what the handler said of it (nil, or a *Declined).
@@ -194,6 +199,9 @@ func (s *Stream) dispatch(ctx context.Context, data string, handler func(Command
 		return fmt.Errorf("answer %d: %w", command.ID, err)
 	}
 	s.lastEventID = command.ID
+	if s.Answered != nil {
+		s.Answered(command, s.outcome)
+	}
 	return nil
 }
 

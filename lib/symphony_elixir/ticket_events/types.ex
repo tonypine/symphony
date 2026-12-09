@@ -1304,6 +1304,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    "infrastructure.agent_update" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, from: :string, to: :string, outcome: {:enum, ~w(sent updated failed refused)}],
+      optional: [error: :string] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_recovered" => %{
       writers: [:machine],
       run_kinds: [],

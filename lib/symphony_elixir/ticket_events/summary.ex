@@ -440,6 +440,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
   defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
   defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
+  defp summary("infrastructure.agent_update", payload, _event), do: {agent_update_title(text(payload, :outcome)), [text(payload, :error)]}
   defp summary("infrastructure.pairing_code_minted", payload, _event), do: {"Pairing code minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.machine_paired", payload, _event), do: {"Machine paired", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
@@ -898,6 +899,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp host_vm_failure_title("recreate"), do: "Host recreate failed"
   defp host_vm_failure_title(_step), do: "Host restart failed"
+
+  defp agent_update_title("sent"), do: "Agent update sent"
+  defp agent_update_title("updated"), do: "Agent updated"
+  defp agent_update_title("refused"), do: "Agent update refused"
+  defp agent_update_title(_failed), do: "Agent update failed"
 
   # "6 cores · 16 GB memory · 100 GB disk".
   defp vm_settings_line(payload),

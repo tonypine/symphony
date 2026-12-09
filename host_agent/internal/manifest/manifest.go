@@ -43,6 +43,11 @@ type Report struct {
 	Machine        Machine           `json:"machine"`
 	Capacity       *Capacity         `json:"capacity,omitempty"`
 	AgentVersion   string            `json:"agent_version"`
+	// AgentDigest is the SHA-256 (lowercase hex) of the agent's own program, and AgentArch the
+	// architecture it was built for, as Symphony serves the agent's binary (amd64, arm64,
+	// windows-amd64, darwin-arm64): Symphony sends agent.update when the digest is not its build's.
+	AgentDigest string `json:"agent_digest,omitempty"`
+	AgentArch   string `json:"agent_arch,omitempty"`
 	// AgentStartedAt is when the agent started (RFC 3339): Symphony ends a host's recovery on a
 	// report from an agent started after the step.
 	AgentStartedAt string `json:"agent_started_at,omitempty"`

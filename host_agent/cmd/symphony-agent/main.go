@@ -30,6 +30,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/service"
 	"github.com/tonypine/symphony/host_agent/internal/setup"
 	"github.com/tonypine/symphony/host_agent/internal/status"
@@ -72,6 +73,7 @@ func main() {
 			return runMachine(ctx, *configDir, *stateDir, *vmDir, *logPath, *interval)
 		}
 		logger := log.New(os.Stderr, "", 0)
+		executable, digest, onTrial := ownProgram(logger)
 		proxy := egress.New(logger)
 		defer proxy.Close()
 		driver, runners := sandboxes(proxy, logger)
@@ -89,6 +91,9 @@ func main() {
 			HostKind:        capacity.HostKind(runtime.GOOS),
 			EnvironmentsOff: runtime.GOOS == "darwin",
 			Log:             logger,
+			Executable:      executable,
+			Digest:          digest,
+			OnTrial:         onTrial,
 		}
 		return a.Run(ctx)
 	})
@@ -111,22 +116,26 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		output = file
 	}
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
+	executable, digest, onTrial := ownProgram(logger)
 	// The steps of making the host VM, and the image's bytes as they download, are on the board:
 	// the installer's window shows them.
 	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
 	vm.Stage = board.AtVMStage
 	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
 	a := &agent.Agent{
-		ConfigDir: configDir,
-		StateDir:  stateDir,
-		Interval:  interval,
-		Version:   version,
-		Hostname:  os.Hostname,
-		Machine:   machine.New(),
-		Kind:      "machine",
-		VM:        vm,
-		Board:     board,
-		Log:       logger,
+		ConfigDir:  configDir,
+		StateDir:   stateDir,
+		Interval:   interval,
+		Version:    version,
+		Hostname:   os.Hostname,
+		Machine:    machine.New(),
+		Kind:       "machine",
+		VM:         vm,
+		Board:      board,
+		Log:        logger,
+		Executable: executable,
+		Digest:     digest,
+		OnTrial:    onTrial,
 	}
 	board.Setup = setup.Page{Machine: a, Address: status.Address}.Handler()
 	go func() {
@@ -135,6 +144,31 @@ func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string,
 		}
 	}()
 	return a.Run(ctx)
+}
+
+// ownProgram is the agent's own program and its SHA-256, read at start: an agent.update swaps the
+// file later. A new build on trial counts this start (selfupdate.Settle); one that started
+// selfupdate.MaxStarts times without reporting is rolled back, and the agent exits for its
+// supervisor to start the old program again.
+func ownProgram(logger *log.Logger) (executable, digest string, onTrial bool) {
+	executable, err := os.Executable()
+	if err != nil {
+		logger.Printf("the agent's own program: %v; the agent cannot update itself", err)
+		return "", "", false
+	}
+	digest = status.ExecutableDigest()
+	start, err := selfupdate.Settle(executable)
+	if err != nil {
+		logger.Printf("agent.update: %v", err)
+	}
+	switch start {
+	case selfupdate.RolledBack:
+		logger.Printf("agent.update outcome=rolled_back: the new build started %d times without reporting; the old program is back", selfupdate.MaxStarts)
+		os.Exit(selfupdate.ExitCode)
+	case selfupdate.Trial:
+		logger.Printf("agent.update: build %s on trial until Symphony takes its report", digest)
+	}
+	return executable, digest, start == selfupdate.Trial
 }
 
 // openLog appends to the log at path, starting it afresh (the old one kept beside it as .1) past

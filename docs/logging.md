@@ -48,6 +48,11 @@ When logging Codex execution lifecycle events, include:
 - `WorkspaceCleanup`: removes ended issues' workspaces outside the orchestrator. A removal task that crashes logs `Workspace cleanup failed:`, and one that cannot start logs `Failed to start workspace cleanup:`, both with issue context, `worker_host=` and `reason=`.
 - `PrWatch.Repo`: a ticket that turns silent logs one `pr_watch.silent_wait` line with issue context, `repo_key=`, `phase=`, `since=`, `rule=`, `bound=` and `reason=` (`docs/pr-ci-decisions.md#silent-waits`); a read that leaves under a tenth of GitHub's rate limit logs `pr_watch.rate_limit_low`.
   Each branch upkeep action the watcher applies or fails (`docs/pr-ci-decisions.md#upkeep`) logs one `pr_watch.upkeep` line with issue context, `repo_key=`, `phase=`, `rule=` (`U1` or `U2`), `action=` (`update_branch` or `rerun_failed`), `head_sha=`, `outcome=` (`applied` or `error`) and `reason=`; an upkeep already applied (on the head, or for U2 on the cancellation) logs nothing.
+- `Infrastructure.AgentUpdate` (Symphony keeping a host's agent on the build it serves): one
+  `agent_update` line per step, with `outcome=` (`sent` and `updated` at info, `failed` and `refused` at
+  warning), `host_id=`, `from=` and `to=` (the agent's build before and after, SHA-256) and `reason=` (why it
+  failed or was refused, `none` otherwise). The host agent logs its side as `agent.update ... outcome=`
+  (`declined`, `installed`, `committed`, `rolled_back`) with `from=` and `to=`.
 - `Infrastructure.RunnerBuild` (Symphony's build of a runner it lacks): `runner_build.started` and
   `runner_build.done` at info, `runner_build.failed` at warning with `cause=` (`dirty_checkout`,
   `docker_unavailable`, `timeout` or `failed`), `exit_status=` and `output_tail=` (the build's last

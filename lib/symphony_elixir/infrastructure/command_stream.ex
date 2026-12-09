@@ -8,7 +8,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer` or `answer`), the
   `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart` or `vm.recreate`
   with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
-  `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`). `send/3` gives it an id, keeps it, and hands it
+  `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
+  agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
+  (`SymphonyElixir.Infrastructure.AgentUpdate`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -27,7 +29,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   import Kernel, except: [send: 2]
 
   @run_types ~w(run.start run.stop run.remove run.steer answer)
-  @host_vm_types ~w(vm.restart vm.recreate vm.reconfigure)
+  @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{
@@ -74,7 +76,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
     do: GenServer.call(server, {:pending?, host_id, run_id, type})
 
   defp valid?(%{type: type, run_id: run_id}) when type in @run_types and is_binary(run_id), do: run_id != ""
-  defp valid?(%{type: type, host_id: host_id}) when type in @host_vm_types and is_binary(host_id), do: host_id != ""
+  defp valid?(%{type: type, host_id: host_id}) when type in @host_types and is_binary(host_id), do: host_id != ""
   defp valid?(_command), do: false
 
   @impl true

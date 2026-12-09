@@ -91,6 +91,9 @@ type Runs struct {
 	// run.start the agent's restart cut short was not acked, and Symphony sends it again to the
 	// agent's next start.
 	starting map[string]bool
+
+	// updating: an agent.update holds the host (HoldForUpdate); a run.start waits for the new build.
+	updating bool
 }
 
 // PullCredentialSource is the credential of the pull run runID's image needs, which Symphony
@@ -138,6 +141,10 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 	defer r.mu.Unlock()
 	if r.Sandboxes == nil {
 		return errors.New("this host has no sandbox driver")
+	}
+	if r.updating && command.Type == commandRunStart {
+		// Refused, not declined: Symphony sends it again to the new build's stream.
+		return errors.New("the agent is updating itself: the run starts on its new build")
 	}
 	switch command.Type {
 	case commandRunStart:
@@ -481,6 +488,42 @@ func (r *Runs) markAnswered(questionID string) {
 		r.answered = map[string]bool{}
 	}
 	r.answered[questionID] = true
+}
+
+// HoldForUpdate holds the host for an agent.update: declined while a run is starting or a
+// sandbox's runner is running (or its state cannot be read); held, every run.start is refused until
+// ReleaseUpdateHold, and comes again to the new build. A sandbox kept without a runner does not
+// hold the update: the new agent sets it up again (Restore).
+func (r *Runs) HoldForUpdate(ctx context.Context) error {
+	if starting := r.startingRuns(); len(starting) > 0 {
+		return commands.Decline("run " + starting[0] + " is starting")
+	}
+	// A run's command being carried out (a start pulling its image) holds mu: declined, not waited.
+	if !r.mu.TryLock() {
+		return commands.Decline("the host is carrying out a run's command")
+	}
+	defer r.mu.Unlock()
+	if r.Sandboxes != nil {
+		keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+		for _, key := range keys {
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
+			if err != nil {
+				return commands.Decline(fmt.Sprintf("sandbox %s: its runner's state is unknown: %v", key.Name(), err))
+			}
+			if state == sandbox.StateRunning {
+				return commands.Decline("a runner is running in sandbox " + key.Name())
+			}
+		}
+	}
+	r.updating = true
+	return nil
+}
+
+// ReleaseUpdateHold ends the hold of an agent.update that failed: runs start again.
+func (r *Runs) ReleaseUpdateHold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updating = false
 }
 
 // SlotsUsed is the number of sandboxes on this host. It reads Dir without waiting for
