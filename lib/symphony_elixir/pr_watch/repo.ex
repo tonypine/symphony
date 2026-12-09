@@ -135,6 +135,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
+  alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -1036,6 +1037,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
       watch = silence(watch, entry, previous, now, state, settings)
       store(state).put_ticket_pr_watch(state.repo_key, entry.issue.id, entry.issue.identifier, watch) |> log_write(entry)
       settle_holds(entry, watch, state)
+      report_ci_result(watch, previous)
       announce_dispatch(watch, previous, entry, state)
       announce_situation(watch, previous, entry)
       request_qa_build(watch, previous, entry, state)
@@ -1173,6 +1175,19 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp observe(health, _read, _watches, _seen, _state, _settings), do: health
+
+  # A read that brings a CI result on a head (now green or red) is what a host run's end may wait on,
+  # as a GitHub delivery is: runs waiting on that head or that PR are decided again. A repository
+  # that sends no deliveries is read only here.
+  defp report_ci_result(%{pr_url: pr_url} = watch, previous) when is_binary(pr_url) do
+    before = previous && (previous.read_ci || previous.facts.ci)
+
+    if Health.new_result?(before, watch.read_ci),
+      do: FinishedRun.start_redecide_reported(%{head: watch.head_sha, pr_urls: [pr_url]}),
+      else: :ok
+  end
+
+  defp report_ci_result(_watch, _previous), do: :ok
 
   # The decision keeps since when it stands while the watcher makes the same one on the same head,
   # and an action applied joins the last five.
