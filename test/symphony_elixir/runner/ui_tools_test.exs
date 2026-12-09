@@ -117,6 +117,23 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "look" in methods(fake)
   end
 
+  test "a gap the adapter answers is the variant's the call asks for and the adapter limits; a false param asks for none", context do
+    capabilities = FakeAdapter.capabilities(%{"ui_appearance.reduced_motion" => %{"status" => "limited", "limit" => "Chromium only"}})
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello(capabilities)}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"appearance", {:error, :gap, "this browser cannot reduce motion"}},
+        {"appearance", {:error, :gap, "the app cannot be dark"}}
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"gap" => "ui_appearance.reduced_motion"}, true, state} = call!(state, "ui_appearance", %{"mode" => "dark", "reduced_motion" => true})
+    {%{"gap" => "ui_appearance"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark", "reduced_motion" => false})
+  end
+
   test "ui_wait_for gives up at its bound with timeout", context do
     {_fake, state} = started(context)
     started_at = System.monotonic_time(:millisecond)

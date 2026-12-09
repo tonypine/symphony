@@ -58,19 +58,27 @@ export const TOOLS = {
   tabs: "ui_tabs",
 };
 
-// The tools a request asks for: its method's, and each variant its params name.
+// Each variant tool, with the method and the param that ask for it (protocol.schema.json, variants).
+export const VARIANTS = {
+  "ui_look.crop": { method: "look", param: "crop" },
+  "ui_look.app_report": { method: "look", param: "app_report" },
+  "ui_open.catalog": { method: "open", param: "component" },
+  "ui_open.back": { method: "open", param: "back" },
+  "ui_appearance.reduced_motion": { method: "appearance", param: "reduced_motion" },
+  "ui_scroll.edge": { method: "scroll", param: "to" },
+  "ui_scroll.lines": { method: "scroll", param: "lines" },
+  "ui_install.feed": { method: "install", param: "feed" },
+  "ui_relaunch.follow_update": { method: "relaunch", param: "follow_update" },
+};
+
+// Whether a param's value asks for its variant: given, and neither null nor false. Symphony reads a
+// call's params by the same rule (ui_tools.ex, variants_of), so both gate a request alike.
+const asks = (value) => value !== undefined && value !== null && value !== false;
+
+// The tools a request asks for: its method's, and each variant its params ask for.
 export function toolsOf(method, params = {}) {
-  const tools = [TOOLS[method]];
-  if (method === "look" && "crop" in params) tools.push("ui_look.crop");
-  if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
-  if (method === "open" && "component" in params) tools.push("ui_open.catalog");
-  if (method === "open" && "back" in params) tools.push("ui_open.back");
-  if (method === "appearance" && "reduced_motion" in params) tools.push("ui_appearance.reduced_motion");
-  if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
-  if (method === "scroll" && "lines" in params) tools.push("ui_scroll.lines");
-  if (method === "install" && "feed" in params) tools.push("ui_install.feed");
-  if (method === "relaunch" && "follow_update" in params) tools.push("ui_relaunch.follow_update");
-  return tools;
+  const variants = Object.entries(VARIANTS).filter(([, variant]) => variant.method === method && asks(params[variant.param]));
+  return [TOOLS[method], ...variants.map(([tool]) => tool)];
 }
 
 // The reason the first unsupported tool of a request gives, or null.

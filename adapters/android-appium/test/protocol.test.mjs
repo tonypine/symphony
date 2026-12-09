@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
-import { FIND_LIMIT, PROTOCOL, answer, serve, TOOLS } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, serve } from "../lib/protocol.mjs";
 
 const capabilities = JSON.parse(readFileSync(new URL("../capabilities.json", import.meta.url), "utf8"));
 const identity = { adapter: "android-appium", version: "1.0.0", capabilities };
@@ -73,4 +73,24 @@ test("a cancelled request in progress has its signal aborted, and one not yet st
   assert.equal(lookSignal.aborted, true);
   assert.deepEqual(ran, ["read"]);
   assert.deepEqual(lines.map((line) => JSON.parse(line)).map(({ id, result, error }) => [id, result ? "result" : error.message]), [[1, "result"], [2, "timeout"], [3, "result"]]);
+});
+
+test("each method's tool and each variant's method and param are the schema's", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
+  assert.deepEqual(TOOLS, Object.fromEntries(Object.entries(schema.methods).map(([method, { tool }]) => [method, tool])));
+  assert.deepEqual(VARIANTS, Object.fromEntries(Object.entries(schema.variants).map(([tool, { method, param }]) => [tool, { method, param }])));
+});
+
+test("a variant param of null or false asks for no variant, as Symphony reads it; any other value asks for it", () => {
+  assert.deepEqual(toolsOf("appearance", { mode: "dark", reduced_motion: false }), ["ui_appearance"]);
+  assert.deepEqual(toolsOf("scroll", { lines: null }), ["ui_scroll"]);
+  assert.deepEqual(toolsOf("appearance", { mode: "dark", reduced_motion: true }), ["ui_appearance", "ui_appearance.reduced_motion"]);
+  assert.deepEqual(toolsOf("scroll", { to: "bottom", lines: 0 }), ["ui_scroll", "ui_scroll.edge", "ui_scroll.lines"]);
+});
+
+test("the three adapters carry the same protocol module", () => {
+  const copies = ["web-playwright", "macos-appium", "android-appium"].map((adapter) =>
+    readFileSync(new URL(`../../${adapter}/lib/protocol.mjs`, import.meta.url), "utf8"),
+  );
+  assert.equal(new Set(copies).size, 1);
 });

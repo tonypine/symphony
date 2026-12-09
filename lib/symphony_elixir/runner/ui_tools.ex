@@ -431,7 +431,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # The variants a call asks for: those whose param it gives, with a value other than false.
+  # The variants a call asks for: those whose param it gives, with a value other than false (the
+  # adapters' `toolsOf` reads a request's params by the same rule).
   defp variants_of(method, arguments) do
     for {param, variant} <- Map.get(@variants_by_method, method, []), arguments[param] not in [nil, false], do: variant
   end
@@ -460,9 +461,15 @@ defmodule SymphonyElixir.Runner.UiTools do
     case Session.call(entry.session, method, params, timeout_ms || call_timeout_ms(state, entry, method)) do
       {:ok, result} -> {{:ok, result}, state}
       {:error, %{code: :environment_fault} = error} -> add_fault(state, entry.product.name, adapter_fault_kind(error), error)
-      {:error, %{code: :gap, detail: reason}} -> add_gap(state, %{"gap" => Protocol.tool(method), "adapter" => entry.adapter, "reason" => reason})
+      {:error, %{code: :gap, detail: reason}} -> add_gap(state, %{"gap" => gap_tool(entry, method, params), "adapter" => entry.adapter, "reason" => reason})
       {:error, %{code: code, detail: detail}} -> {{:error, Atom.to_string(code), detail}, state}
     end
+  end
+
+  # The tool a gap the adapter answers is of: the first variant the request asks for that the adapter
+  # does not declare supported, else the method's own tool.
+  defp gap_tool(entry, method, params) do
+    Enum.find(variants_of(method, params), Protocol.tool(method), &(Capabilities.status(entry.capabilities, &1) != :supported))
   end
 
   # A call's bound: the pass's, or the longest one call takes when the adapter declares the tool
