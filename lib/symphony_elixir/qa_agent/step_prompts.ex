@@ -28,15 +28,24 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
     @external_resource file
   end
 
-  # The playbook kinds whose prompts are built from the terms' definitions.
-  @built_kinds ~w(macos_app)
-  @terms PromptTerms.terms()
+  # The playbook kinds whose prompts are built from the terms' definitions: the Mac's, with the QA
+  # driver's tools, and a host's (`<kind>_host`, a pass the runner walks in a host's sandbox,
+  # `SymphonyElixir.RemoteRuns.SteppedQa`), with the runner's `ui_*` tools.
+  @built_terms %{
+    "macos_app" => PromptTerms.terms(),
+    "macos_app_host" => PromptTerms.terms(tools: SymphonyElixir.Runner.UiTools.tool_names(), tool_prefix: "ui_")
+  }
 
   @prompts (for file <- @files, into: %{} do
               kind = file |> Path.dirname() |> Path.basename()
               text = File.read!(file)
               name = Path.relative_to(file, Path.dirname(Path.dirname(@source_root)))
-              {{kind, Path.basename(file, ".md")}, if(kind in @built_kinds, do: PromptTerms.build!(name, text, @terms), else: text)}
+
+              {{kind, Path.basename(file, ".md")},
+               case Map.fetch(@built_terms, kind) do
+                 {:ok, terms} -> PromptTerms.build!(name, text, terms)
+                 :error -> text
+               end}
             end)
 
   # The plan's share of the `macos_app` playbook: from the element names ("QA names", which a Swift

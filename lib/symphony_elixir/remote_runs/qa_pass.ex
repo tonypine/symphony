@@ -318,8 +318,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   end
 
   # What the run reported of its pass: the verdict it held (string keys, as the agent sent it), the
-  # gaps, whether an app started, what its host could not give it (`faults`), why it ended without
-  # a verdict, and the files of its evidence as
+  # gaps, whether an app started, what its host could not give it (`faults`), the end of a pass
+  # walked in steps (`stepped`, `SteppedQa.result/1`), why it ended without a verdict, and the files of its evidence as
   # this Mac keeps them: each note the runner recorded with a picture or report names its path as
   # the tool answered it, which a step's `evidence` names, and carries its artifact. Each file is
   # found by that whole path and by its artifact id, never by its file name alone: two products'
@@ -332,6 +332,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       gaps: Enum.map(List.wrap(field(qa, :gaps)), &%{tool: field(&1, :tool), adapter: field(&1, :adapter), reason: field(&1, :reason)}),
       app_started: field(qa, :app_started) == true,
       faults: List.wrap(field(qa, :faults)),
+      stepped: stringify(field(qa, :stepped)),
       error: field(payload, :error),
       files: evidence_files(run_id, issue_id)
     }

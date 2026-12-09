@@ -4,7 +4,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{AgentProcesses, PhaseSteps, RepoManifest, StepList}
-  alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
+  alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -554,6 +556,69 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
     assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => []}
     refute Map.has_key?(payload, "workspace")
+  end
+
+  describe "a stepped QA pass" do
+    defp stepped_spec(context, steps) do
+      job = %{
+        issue: %Issue{id: "issue-1", identifier: "TP-1", title: "A page", description: "1. Open it.", state: "QA"},
+        sha: "abc123",
+        repo_key: "repo",
+        run_id: "run-1",
+        on_host: true,
+        playbooks: [%{kind: "web", prompt: "Intro."}],
+        journey: %{source: "the ticket", text: "1. Open it.", steps: []},
+        proofs: [],
+        token_limit: nil,
+        run_profile: nil,
+        prompt_parts: %{intro: "You verify TP-1.", issue: "The ticket."},
+        design_checks: [],
+        pages: ["home"]
+      }
+
+      blob = %{job: job, steps: steps, parent: nil} |> :erlang.term_to_binary() |> Base.encode64()
+      spec = qa_spec(context, [])
+      Map.put(spec, "qa", %{"stepped" => %{"pass" => blob}})
+    end
+
+    defp review_step do
+      %Phases.Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
+    end
+
+    test "walks Symphony's steps with the run's tools, and its end rides on run.finished", context do
+      verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
+      test = self()
+
+      script = fn _step, prompt, session, turn_options ->
+        send(test, {:stepped_turn, prompt, session.options})
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-review"})
+        %{call: call} = session.options[:runner_tools]
+        assert %{"success" => true} = call.("qa_verdict", verdict)
+        {:ok, %{session_id: "session-review"}}
+      end
+
+      assert run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script) == {:done, :handed_off}
+      assert_received {:stepped_turn, prompt, options}
+      assert prompt =~ "Give the verdict."
+      assert options[:sandbox] == :host_provided
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => %{"stepped" => stepped}}} = List.last(journal)
+      assert %{"result" => %{"verdict" => "pass"}} = stepped
+      assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"}]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
+      assert Enum.any?(journal, &(&1["type"] == "agent.event"))
+    end
+
+    test "a pass that cannot end, or cannot be read, fails the run", context do
+      script = fn _step, _prompt, _session, _turn_options -> {:error, :port_exit} end
+      assert {:failed, "qa", reason} = run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script)
+      assert reason =~ "The QA pass could not end"
+      assert %{"payload" => %{"qa" => %{"stepped" => %{"error" => error}}}} = List.last(ReportBuffer.journal(context.names.buffer))
+      assert error =~ "port_exit"
+
+      unread = put_in(qa_spec(context, []), ["qa"], %{"stepped" => %{"pass" => "not base64!"}})
+      assert run_walk(%{context | spec: unread}, nil) == {:failed, "qa", "The spec's stepped QA pass could not be read."}
+    end
   end
 
   test "a pass that ends on what its host could not give it reports the fault, and whose it is", context do

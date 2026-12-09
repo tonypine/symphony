@@ -1,0 +1,343 @@
+defmodule SymphonyElixir.Runner.QaStepDriver do
+  @moduledoc """
+  The QA driver of a stepped QA pass (`SymphonyElixir.QaAgent.Steps`) in a host's sandbox: the
+  pass's machine steps call the Mac driver's tools (`SymphonyElixir.QaDriver`), and this answers
+  them with the runner's `ui_*` tools (`SymphonyElixir.Runner.UiSessions`) on the pass's product.
+
+    * `qa_build`: `ui_start_app` in the product's default launch settings, which builds the change
+      once per tree, then `ui_stop_app`; a start that fails is the build's failure, its answer the
+      output.
+    * `qa_launch_app`: `ui_stop_app` when an app of the pass runs, then `ui_start_app` with the
+      arguments the product declares as launch settings (`environment`, `api_fixtures`,
+      `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
+      left out. Its `pid` is the driver's count of the starts, so a session is told which start it
+      drives, and `root` is always 1.
+    * `qa_resize_window`: `ui_resize` to the size asked, or to the QA target's (`target`).
+    * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
+      and crash reports as the problems.
+    * `qa_quit_app`: `ui_stop_app`.
+    * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per
+      component with its states as `variations`.
+
+  `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
+  the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
+  workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
+  own build is made as the change's is. Every catalog entry and state is drawn on both at the QA
+  target's width and appearance, without keeping a picture as evidence; the pairs are compared by
+  bytes, then by pixels (`SymphonyElixir.QaDriver.Picture`), and the change's pictures that
+  changed or are new are copied into `qa-evidence/` for the design check.
+
+  Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
+  nil for the manifest's only one), `launch_settings` (the names the product declares), `target`
+  (`{width, height}`), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
+  base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
+  a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
+  default).
+  """
+
+  use Agent
+
+  alias SymphonyElixir.GitConfigCommands
+  alias SymphonyElixir.QaDriver.Picture
+  alias SymphonyElixir.Runner.UiSessions
+
+  @evidence_dir "qa-evidence"
+  @launch_arguments ~w(environment api_fixtures appearance page ticket)
+
+  @type t :: pid()
+
+  @doc "Starts the driver (see the moduledoc for the options)."
+  @spec start_link(keyword()) :: Agent.on_start()
+  def start_link(options) do
+    Agent.start_link(fn ->
+      %{
+        ui_sessions: Keyword.fetch!(options, :ui_sessions),
+        product: Keyword.get(options, :product),
+        launch_settings: Keyword.get(options, :launch_settings, @launch_arguments),
+        target: Keyword.fetch!(options, :target),
+        appearance: Keyword.fetch!(options, :appearance),
+        workspace: Keyword.fetch!(options, :workspace),
+        base_branch: Keyword.get(options, :base_branch, "main"),
+        open_base: Keyword.fetch!(options, :open_base),
+        command: Keyword.get(options, :command, &command/3),
+        starts: 0,
+        running: nil
+      }
+    end)
+  end
+
+  @doc "Answers the Mac driver's tool `name` with `arguments` (see the moduledoc)."
+  @spec call_tool(t(), String.t(), map()) :: {:ok, map()} | {:error, {:qa_tool, String.t(), String.t()}}
+  def call_tool(driver, name, arguments) do
+    state = Agent.get(driver, & &1)
+    {answer, state} = tool(name, arguments || %{}, state)
+    Agent.update(driver, fn _old -> state end)
+    answer
+  end
+
+  @doc "The app the pass started and has not stopped, by its start's number."
+  @spec launched_pids(t()) :: [pos_integer()]
+  def launched_pids(driver), do: driver |> Agent.get(& &1.running) |> List.wrap()
+
+  @doc "The app running at this moment: the one the pass started, while it is running."
+  @spec running_pids(t()) :: [pos_integer()]
+  def running_pids(driver) do
+    case launched_pids(driver) do
+      [] -> []
+      started -> if healthy?(status(Agent.get(driver, & &1))), do: started, else: []
+    end
+  end
+
+  @doc "The catalog of the change compared with its base's (see the moduledoc)."
+  @spec gallery_changes(t()) :: {:ok, map()} | {:error, {:qa_tool, String.t(), String.t()}}
+  def gallery_changes(driver) do
+    state = Agent.get(driver, & &1)
+    {width, _height} = state.target
+
+    with {:ok, base} <- merge_base(state),
+         {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)),
+         {:ok, head} <- draw_all(state.ui_sessions, entries, width, state.appearance),
+         {:ok, base_drawn} <- base_pictures(state, base, width) do
+      compared = compare(head, base_drawn)
+      files = save(state.workspace, head, compared.changed ++ compared.new)
+
+      {:ok,
+       %{
+         "base" => base,
+         "appearance" => state.appearance,
+         "width" => width,
+         "changed" => compared.changed,
+         "new" => compared.new,
+         "removed" => compared.removed,
+         "same" => compared.same,
+         "files" => files
+       }}
+    end
+  end
+
+  # -- the tools ------------------------------------------------------------------
+
+  defp tool("qa_build", _arguments, state) do
+    case ui(state, "ui_start_app", product_arguments(state)) do
+      {:ok, _started} ->
+        _stopped = ui(state, "ui_stop_app", %{})
+        {{:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}, %{state | running: nil}}
+
+      {:error, {:qa_tool, code, detail}} ->
+        {{:ok, %{"exit_status" => 1, "output" => "#{code}: #{detail}"}}, %{state | running: nil}}
+    end
+  end
+
+  defp tool("qa_launch_app", arguments, state) do
+    state = stop_running(state)
+    settings = arguments |> Map.take(state.launch_settings) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
+
+    case ui(state, "ui_start_app", Map.put(product_arguments(state), "settings", settings)) do
+      {:ok, _started} ->
+        start = state.starts + 1
+        {{:ok, Map.merge(%{"pid" => start, "root" => 1}, Map.take(settings, ["environment"]))}, %{state | starts: start, running: start}}
+
+      {:error, _error} = error ->
+        {error, state}
+    end
+  end
+
+  defp tool("qa_resize_window", arguments, state) do
+    {width, height} = state.target
+    size = %{"width" => Map.get(arguments, "width", width), "height" => Map.get(arguments, "height", height)}
+    {ui(state, "ui_resize", size), state}
+  end
+
+  defp tool("qa_check_app", _arguments, state) do
+    case status(state) do
+      {:ok, status} ->
+        problems = [status["detail"] | List.wrap(status["crash_reports"])] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.map(&to_string/1)
+        {{:ok, %{"healthy" => healthy?({:ok, status}), "problems" => problems, "state" => status["state"]}}, state}
+
+      {:error, _error} = error ->
+        {error, state}
+    end
+  end
+
+  defp tool("qa_quit_app", _arguments, state) do
+    case ui(state, "ui_stop_app", %{}) do
+      {:ok, stopped} -> {{:ok, %{"quit" => true, "output" => Jason.encode!(stopped)}}, %{state | running: nil}}
+      {:error, _error} = error -> {error, %{state | running: nil}}
+    end
+  end
+
+  defp tool("qa_gallery", _arguments, state) do
+    case catalog(state.ui_sessions, product_arguments(state)) do
+      {:ok, entries} -> {{:ok, %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}}, state}
+      {:error, _error} = error -> {error, state}
+    end
+  end
+
+  defp tool(name, _arguments, state), do: {{:error, {:qa_tool, "qa_tool_unavailable", "#{name} is not a tool of a pass on a host"}}, state}
+
+  defp stop_running(%{running: nil} = state), do: state
+
+  defp stop_running(state) do
+    _stopped = ui(state, "ui_stop_app", %{})
+    %{state | running: nil}
+  end
+
+  defp status(state), do: ui(state, "ui_app_status", %{})
+
+  defp healthy?({:ok, %{"state" => "running"}}), do: true
+  defp healthy?(_status), do: false
+
+  defp product_arguments(%{product: nil}), do: %{}
+  defp product_arguments(%{product: product}), do: %{"product" => product}
+
+  defp ui(state, name, arguments), do: answer(UiSessions.call_tool(state.ui_sessions, name, arguments))
+
+  # A `ui_*` result as the Mac driver answers: the decoded output, or a tool error with the code
+  # and detail it gave (a gap and an environment fault are errors here: Symphony's own steps cannot
+  # go on without the tool).
+  defp answer(%{"output" => output, "success" => success}) do
+    case {Jason.decode(output), success} do
+      {{:ok, %{"error" => %{"code" => code, "detail" => detail}}}, _success} -> {:error, {:qa_tool, code, detail}}
+      {{:ok, %{"environment_fault" => fault}}, _success} -> {:error, {:qa_tool, "environment_fault", fault_text(fault)}}
+      {{:ok, %{"gap" => tool} = gap}, _success} -> {:error, {:qa_tool, "gap", "#{tool}: #{gap["reason"]}"}}
+      {{:ok, %{} = decoded}, true} -> {:ok, decoded}
+      _other -> {:error, {:qa_tool, "tool_failed", output}}
+    end
+  end
+
+  defp fault_text(%{"detail" => detail}), do: to_string(detail)
+  defp fault_text(fault), do: Jason.encode!(fault)
+
+  # -- the catalog ----------------------------------------------------------------
+
+  defp catalog(sessions, arguments) do
+    with {:ok, %{"entries" => entries}} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_list", arguments)) do
+      {:ok, for(%{"component" => name} = entry <- entries, is_binary(name), do: %{component: name, states: states(entry)})}
+    end
+  end
+
+  defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
+  defp states(_entry), do: ["default"]
+
+  # Every entry and state drawn, by a file name that pairs the change's picture with its base's:
+  # `<component>-<state>-<n>.png`, `n` counting the pictures one draw made.
+  defp draw_all(sessions, entries, width, appearance) do
+    directory = UiSessions.evidence_directory(sessions)
+    pairs = for entry <- entries, entry_state <- entry.states, do: {entry.component, entry_state}
+
+    Enum.reduce_while(pairs, {:ok, %{}}, fn pair, {:ok, drawn} ->
+      case draw(sessions, pair, width, appearance) do
+        {:ok, pictures} -> {:cont, {:ok, Map.merge(drawn, named_pictures(directory, pair, pictures))}}
+        {:error, _error} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp draw(sessions, {component, entry_state}, width, appearance) do
+    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance}
+
+    with {:ok, drawn} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_draw", arguments)) do
+      {:ok, List.wrap(drawn["pictures"])}
+    end
+  end
+
+  defp named_pictures(directory, {component, entry_state}, pictures) do
+    pictures |> Enum.with_index(1) |> Map.new(fn {path, n} -> {picture_name(component, entry_state, n), Path.join(directory, path)} end)
+  end
+
+  defp picture_name(component, entry_state, n), do: "#{slug(component)}-#{slug(entry_state)}-#{n}.png"
+  defp slug(text), do: text |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
+
+  # The base's catalog, drawn from its own checkout and build by a pass of sessions of its own,
+  # which is stopped and whose checkout is removed once drawn.
+  defp base_pictures(state, base, width) do
+    checkout = state.workspace <> ".qa-base"
+    _removed = git(state, ["worktree", "remove", "--force", checkout])
+    File.rm_rf(checkout)
+
+    case git(state, ["worktree", "add", "--detach", checkout, base]) do
+      {_output, 0} ->
+        try do
+          draw_base(state, checkout, width)
+        after
+          _removed = git(state, ["worktree", "remove", "--force", checkout])
+        end
+
+      {output, _status} ->
+        gallery_failed("the base #{short(base)} could not be checked out: #{String.trim(output)}")
+    end
+  end
+
+  defp draw_base(state, checkout, width) do
+    case state.open_base.(checkout) do
+      {:ok, sessions} ->
+        try do
+          with {:ok, _started} <- answer(UiSessions.call_tool_unkept(sessions, "ui_start_app", product_arguments(state))),
+               {:ok, entries} <- catalog(sessions, product_arguments(state)),
+               {:ok, drawn} <- draw_all(sessions, entries, width, state.appearance) do
+            {:ok, read_all(drawn)}
+          else
+            {:error, {:qa_tool, code, detail}} -> gallery_failed("the base's catalog could not be drawn (#{code}: #{detail})")
+          end
+        after
+          _stopped = UiSessions.call_tool_unkept(sessions, "ui_stop_app", %{})
+          GenServer.stop(sessions)
+        end
+
+      {:error, reason} ->
+        gallery_failed("the base's app could not be started: #{inspect(reason)}")
+    end
+  end
+
+  # The base's pictures are read before its sessions stop, as its directory goes with them.
+  defp read_all(drawn), do: Map.new(drawn, fn {name, path} -> {name, File.read(path)} end)
+
+  defp compare(head, base) do
+    common = head |> Map.keys() |> Enum.filter(&Map.has_key?(base, &1)) |> Enum.sort()
+    changed = Enum.reject(common, &same?(File.read(Map.fetch!(head, &1)), Map.fetch!(base, &1)))
+
+    %{
+      changed: changed,
+      new: head |> Map.keys() |> Enum.reject(&Map.has_key?(base, &1)) |> Enum.sort(),
+      removed: base |> Map.keys() |> Enum.reject(&Map.has_key?(head, &1)) |> Enum.sort(),
+      same: common -- changed
+    }
+  end
+
+  # The same bytes, or else the same decoded pixels, is the same picture.
+  defp same?({:ok, bytes}, {:ok, bytes}), do: true
+
+  defp same?({:ok, head}, {:ok, base}) do
+    with {:ok, head} <- Picture.decode(head),
+         {:ok, base} <- Picture.decode(base) do
+      Map.take(head, [:width, :height, :rgba]) == Map.take(base, [:width, :height, :rgba])
+    else
+      _undecoded -> false
+    end
+  end
+
+  defp same?(_head, _base), do: false
+
+  defp save(workspace, head, names) do
+    directory = Path.join(workspace, @evidence_dir)
+    File.mkdir_p!(directory)
+
+    for name <- names, :ok <- [File.cp(Map.fetch!(head, name), Path.join(directory, name))], do: Path.join(@evidence_dir, name)
+  end
+
+  defp merge_base(state) do
+    case git(state, ["merge-base", "origin/#{state.base_branch}", "HEAD"]) do
+      {output, 0} -> {:ok, String.trim(output)}
+      {output, _status} -> gallery_failed("the merge-base of origin/#{state.base_branch} and HEAD could not be read: #{String.trim(output)}")
+    end
+  end
+
+  defp short(sha), do: String.slice(sha, 0, 12)
+
+  defp gallery_failed(detail), do: {:error, {:qa_tool, "qa_gallery_failed", "The Component Gallery could not be compared: #{detail}."}}
+
+  # Every git call goes through the helper that keeps a diff driver from running.
+  defp git(state, arguments), do: state.command.("git", GitConfigCommands.subcommand_args(arguments), state.workspace)
+
+  defp command(program, arguments, directory), do: System.cmd(program, arguments, cd: directory, stderr_to_stdout: true)
+end

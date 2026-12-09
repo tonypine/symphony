@@ -6,11 +6,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
+  alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.{HostDispatchDouble, Infrastructure, QaVerification, TicketEvents, TicketPullRequest, UsageLimit}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
-  alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass}
+  alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass, SteppedQa}
 
   @repo_key "repo-qa-verification"
   @issue_id "issue-qa-verification"
@@ -250,6 +251,38 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
         assert report =~ "the QA run on its host ended without a verdict: #{why}", why
         flush_comments()
       end
+    end
+  end
+
+  describe "a pass walked in steps on a host" do
+    test "carries its steps to the host when phases.qa walks them" do
+      clone_at_head!()
+      review = %Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_step_list: [review]) end)
+
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+      assert {:ok, %{steps: [%{id: "review"}], job: %{on_host: true}}} = SteppedQa.read_pass(opts[:qa].stepped)
+
+      :ok = HostRun.notify_end(run_id, :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "its end is applied as a stepped pass on this Mac is, and one that could not end is a block naming why" do
+      stepped_pass = fn head -> Map.put(pass(head), :stepped, %{"pass" => "kept"}) end
+      opts = [settings: settings!(), repo_key: @repo_key, run_id: "run-qa", fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+      head = String.duplicate("c", 40)
+      passed = %{"result" => %{"verdict" => "pass", "summary" => "Every step worked.", "steps" => [%{"name" => "Open it", "status" => "pass"}]}, "tokens" => %{"total_tokens" => 40}}
+
+      assert :ok = QaVerification.apply_host_pass(issue(), stepped_pass.(head), pass_end(nil, %{stepped: passed}), opts)
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "**Verdict:** pass → Merging"
+
+      failed = %{"error" => "{:qa_agent_failed, :port_exit}", "tokens" => %{}}
+      assert :ok = QaVerification.apply_host_pass(issue(), stepped_pass.(head), pass_end(nil, %{stepped: failed}), opts)
+      refute_received {:memory_tracker_state_update, @issue_id, _state}
+      assert_received {:memory_tracker_comment, @issue_id, blocked}
+      assert blocked =~ "the QA run on its host could not end its pass"
     end
   end
 

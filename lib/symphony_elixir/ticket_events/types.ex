@@ -423,13 +423,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
      output: {:optional, {:string, 8_000}}
    ]}
   @run_qa {:map,
-           [
-             verdict: {:optional, :map},
-             gaps: {:list, {:map, [tool: {:string, 200}, adapter: {:string, 200}, reason: {:string, 2_000}]}, 200},
-             evidence: {:list, {:string, 100}, 1_000},
-             app_started: :boolean,
-             faults: {:optional, {:list, @run_qa_fault, 50}}
-           ]}
+   [
+     verdict: {:optional, :map},
+     gaps: {:list, {:map, [tool: {:string, 200}, adapter: {:string, 200}, reason: {:string, 2_000}]}, 200},
+     evidence: {:list, {:string, 100}, 1_000},
+     app_started: :boolean,
+     faults: {:optional, {:list, @run_qa_fault, 50}},
+     # A stepped pass's end (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`), read field by field there.
+     stepped: {:optional, :map}
+   ]}
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it
   # was recorded with.

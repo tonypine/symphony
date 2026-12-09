@@ -1,0 +1,322 @@
+defmodule SymphonyElixir.Runner.QaStepDriverTest do
+  # The stepped QA pass's driver on a host: the Mac driver's tools answered with the `ui_*` tools.
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.QaDriver.Picture
+  alias SymphonyElixir.Runner.QaStepDriver
+
+  # A pass's sessions as `UiSessions` answers: each tool's results from `answers` (a list is one
+  # per call, the last one repeating), every call sent to the test as `{:ui, label, kept?, name, arguments}`.
+  defmodule FakeSessions do
+    use GenServer
+
+    def start(label, answers, directory), do: GenServer.start(__MODULE__, %{label: label, answers: answers, directory: directory, test: self()})
+
+    @impl true
+    def init(state), do: {:ok, state}
+
+    @impl true
+    def handle_call(:evidence_directory, _from, state), do: {:reply, state.directory, state}
+    def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
+    def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
+
+    defp answer(state, kept?, name, arguments) do
+      send(state.test, {:ui, state.label, kept?, name, arguments})
+
+      {result, answers} =
+        case Map.get(state.answers, name, {:ok, %{}}) do
+          [one] -> {one, state.answers}
+          [one | rest] -> {one, Map.put(state.answers, name, rest)}
+          one -> {one, state.answers}
+        end
+
+      {:reply, encode(result), %{state | answers: answers}}
+    end
+
+    defp encode({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
+    defp encode({:error, code, detail}), do: %{"output" => Jason.encode!(%{"error" => %{"code" => code, "detail" => detail}}), "success" => false}
+    defp encode({:fault, fault}), do: %{"output" => Jason.encode!(%{"environment_fault" => fault}), "success" => true}
+    defp encode({:gap, gap}), do: %{"output" => Jason.encode!(gap), "success" => true}
+    defp encode({:raw, raw}), do: raw
+  end
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "qa-step-driver-#{System.unique_integer([:positive])}")
+    workspace = Path.join(root, "workspace")
+    File.mkdir_p!(workspace)
+    on_exit(fn -> File.rm_rf(root) end)
+    %{root: root, workspace: workspace}
+  end
+
+  defp driver(ctx, answers, options \\ []) do
+    directory = Path.join(ctx.root, "head-evidence")
+    File.mkdir_p!(directory)
+    {:ok, sessions} = FakeSessions.start(:head, answers, directory)
+
+    options =
+      Keyword.merge(
+        [
+          ui_sessions: sessions,
+          target: {1400, 900},
+          appearance: "dark",
+          workspace: ctx.workspace,
+          open_base: fn _checkout -> {:error, :no_base} end
+        ],
+        options
+      )
+
+    {:ok, driver} = QaStepDriver.start_link(options)
+    driver
+  end
+
+  defp calls, do: calls([])
+
+  defp calls(acc) do
+    receive do
+      {:ui, label, kept?, name, arguments} -> calls([{label, kept?, name, arguments} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  describe "the Mac driver's tools" do
+    test "a build starts the app in its default settings once, then stops it; a start that fails is the build's failure", ctx do
+      driver = driver(ctx, %{"ui_start_app" => [{:ok, %{"state" => "running"}}, {:error, "app_not_started", "the build failed: exit 65"}]}, product: "Symphony.app")
+
+      assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
+      assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app"}}, {:head, true, "ui_stop_app", %{}}] = calls()
+      assert QaStepDriver.launched_pids(driver) == []
+
+      assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 1, "output" => "app_not_started: the build failed: exit 65"}}
+    end
+
+    test "a launch stops the running app, then starts one in the launch settings the product declares, counting the starts", ctx do
+      driver = driver(ctx, %{"ui_app_status" => {:ok, %{"state" => "running"}}}, launch_settings: ~w(environment api_fixtures page))
+
+      arguments = %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "appearance" => "light", "page" => "inbox", "ticket" => ""}
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", arguments) == {:ok, %{"pid" => 1, "root" => 1, "environment" => "fixture"}}
+      assert [{:head, true, "ui_start_app", %{"settings" => %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox"}}}] = calls()
+      assert QaStepDriver.launched_pids(driver) == [1]
+      assert QaStepDriver.running_pids(driver) == [1]
+
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 2, "root" => 1}}
+      assert [{:head, true, "ui_app_status", _}, {:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"settings" => %{}}}] = calls()
+    end
+
+    test "a launch that fails answers the tool's error, with no app running", ctx do
+      driver = driver(ctx, %{"ui_start_app" => {:fault, %{"detail" => "no desktop session"}}})
+
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", "no desktop session"}}
+      # A fault that names no detail is said whole.
+      other = driver(ctx, %{"ui_start_app" => {:fault, %{"code" => "no_display"}}})
+      assert QaStepDriver.call_tool(other, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", ~s({"code":"no_display"})}}
+      assert QaStepDriver.launched_pids(driver) == []
+      assert QaStepDriver.running_pids(driver) == []
+    end
+
+    test "a resize sets the size asked, or the QA target's", ctx do
+      driver = driver(ctx, %{"ui_resize" => [{:ok, %{"width" => 1400}}, {:gap, %{"gap" => "ui_resize", "reason" => "fixed size"}}]})
+
+      assert QaStepDriver.call_tool(driver, "qa_resize_window", %{"pid" => 1}) == {:ok, %{"width" => 1400}}
+      assert [{:head, true, "ui_resize", %{"width" => 1400, "height" => 900}}] = calls()
+      assert QaStepDriver.call_tool(driver, "qa_resize_window", %{"width" => 800, "height" => 600}) == {:error, {:qa_tool, "gap", "ui_resize: fixed size"}}
+      assert [{:head, true, "ui_resize", %{"width" => 800, "height" => 600}}] = calls()
+    end
+
+    test "a check is healthy while the app runs; else its detail and crash reports are the problems", ctx do
+      statuses = [
+        {:ok, %{"state" => "running"}},
+        {:ok, %{"state" => "crashed", "detail" => "exited with status 1", "crash_reports" => ["crash.ips"]}},
+        {:error, "no_session", "No app is started"}
+      ]
+
+      driver = driver(ctx, %{"ui_app_status" => statuses})
+
+      assert QaStepDriver.call_tool(driver, "qa_check_app", %{"page" => "launch"}) == {:ok, %{"healthy" => true, "problems" => [], "state" => "running"}}
+
+      assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) ==
+               {:ok, %{"healthy" => false, "problems" => ["exited with status 1", "crash.ips"], "state" => "crashed"}}
+
+      assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) == {:error, {:qa_tool, "no_session", "No app is started"}}
+    end
+
+    test "a quit stops the app, whatever it answers", ctx do
+      driver = driver(ctx, %{"ui_stop_app" => [{:ok, %{"stopped" => ["Symphony.app"]}}, {:error, "tool_failed", "boom"}]})
+      {:ok, _launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{})
+
+      assert QaStepDriver.call_tool(driver, "qa_quit_app", %{"pid" => 1}) == {:ok, %{"quit" => true, "output" => ~s({"stopped":["Symphony.app"]})}}
+      assert QaStepDriver.launched_pids(driver) == []
+      assert QaStepDriver.running_pids(driver) == []
+      assert QaStepDriver.call_tool(driver, "qa_quit_app", %{}) == {:error, {:qa_tool, "tool_failed", "boom"}}
+    end
+
+    test "the gallery lists the catalog's components with their states", ctx do
+      entries = [%{"component" => "Button", "states" => ["default", "hover"]}, %{"component" => "Card"}, %{"name" => "not a component"}]
+      driver = driver(ctx, %{"ui_catalog_list" => [{:ok, %{"entries" => entries}}, {:error, "no_session", "start first"}]})
+
+      assert QaStepDriver.call_tool(driver, "qa_gallery", %{}) ==
+               {:ok,
+                %{
+                  "entries" => [
+                    %{"id" => "Button", "variations" => ["default", "hover"], "kind" => "component"},
+                    %{"id" => "Card", "variations" => ["default"], "kind" => "component"}
+                  ]
+                }}
+
+      assert [{:head, false, "ui_catalog_list", %{}}] = calls()
+      assert QaStepDriver.call_tool(driver, "qa_gallery", nil) == {:error, {:qa_tool, "no_session", "start first"}}
+    end
+
+    test "any other tool is not a host's, and an answer the driver cannot read is a failed call", ctx do
+      driver = driver(ctx, %{"ui_app_status" => {:raw, %{"output" => "not json", "success" => false}}})
+
+      assert QaStepDriver.call_tool(driver, "qa_screenshot", %{}) == {:error, {:qa_tool, "qa_tool_unavailable", "qa_screenshot is not a tool of a pass on a host"}}
+      assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) == {:error, {:qa_tool, "tool_failed", "not json"}}
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 1, "root" => 1}}
+      assert QaStepDriver.running_pids(driver) == []
+    end
+  end
+
+  describe "gallery_changes/1" do
+    defp png(pixel), do: Picture.encode(1, 1, pixel, 2)
+
+    # A draw answers its picture, written under the sessions' directory.
+    defp drawing(directory, pictures) do
+      for {name, bytes} <- pictures do
+        File.mkdir_p!(directory)
+        File.write!(Path.join(directory, name), bytes)
+        {:ok, %{"pictures" => [name]}}
+      end
+    end
+
+    test "draws every entry and state of the change and of its base, unkept, and saves the pictures that changed or are new", ctx do
+      head_dir = Path.join(ctx.root, "head-evidence")
+      base_dir = Path.join(ctx.root, "base-evidence")
+      red = png(<<255, 0, 0, 255>>)
+      # The same pixels written again (another compression) are the same picture.
+      red_again = Picture.encode(1, 1, <<255, 0, 0, 255>>, 1)
+      blue = png(<<0, 0, 255, 255>>)
+
+      head_answers = %{
+        "ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button", "states" => ["default", "Hover State"]}, %{"component" => "New"}]}},
+        "ui_catalog_draw" => drawing(head_dir, [{"h1.png", red}, {"h2.png", red}, {"h3.png", blue}])
+      }
+
+      base_answers = %{
+        "ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button", "states" => ["default", "Hover State"]}, %{"component" => "Gone"}]}},
+        "ui_catalog_draw" => drawing(base_dir, [{"b1.png", red_again}, {"b2.png", blue}, {"b3.png", red}])
+      }
+
+      test = self()
+
+      command = fn
+        "git", ["merge-base", "origin/dev", "HEAD"], _dir -> {"base1234567890abc\n", 0}
+        "git", ["worktree", "add", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
+        "git", ["worktree", "remove", "--force", _checkout], _dir -> {"", 0}
+      end
+
+      open_base = fn checkout ->
+        send(test, {:open_base, checkout})
+        FakeSessions.start(:base, base_answers, base_dir)
+      end
+
+      driver = driver(ctx, head_answers, base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app")
+
+      assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
+
+      assert changes == %{
+               "base" => "base1234567890abc",
+               "appearance" => "dark",
+               "width" => 1400,
+               "changed" => ["button-hover-state-1.png"],
+               "new" => ["new-default-1.png"],
+               "removed" => ["gone-default-1.png"],
+               "same" => ["button-default-1.png"],
+               "files" => ["qa-evidence/button-hover-state-1.png", "qa-evidence/new-default-1.png"]
+             }
+
+      checkout = ctx.workspace <> ".qa-base"
+      assert_received {:checkout, ^checkout}
+      assert_received {:open_base, ^checkout}
+      assert File.read!(Path.join(ctx.workspace, "qa-evidence/new-default-1.png")) == blue
+
+      recorded = calls()
+      # Nothing Symphony drew is kept as the pass's evidence.
+      assert Enum.all?(recorded, fn {_label, kept?, _name, _arguments} -> not kept? end)
+      assert {:head, false, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 1400, "appearance" => "dark"}} in recorded
+      assert {:base, false, "ui_start_app", %{"product" => "Symphony.app"}} in recorded
+      assert {:base, false, "ui_stop_app", %{}} in recorded
+    end
+
+    test "a base that cannot be found, checked out, started or drawn fails the comparison naming why", ctx do
+      no_base = fn
+        "git", ["merge-base" | _], _dir -> {"fatal: no merge base\n", 1}
+      end
+
+      assert QaStepDriver.gallery_changes(driver(ctx, %{}, command: no_base)) ==
+               {:error, {:qa_tool, "qa_gallery_failed", "The Component Gallery could not be compared: the merge-base of origin/main and HEAD could not be read: fatal: no merge base."}}
+
+      catalog = %{"ui_catalog_list" => {:ok, %{"entries" => []}}}
+
+      no_checkout = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree", "add" | _], _dir -> {"fatal: bad object\n", 128}
+        "git", ["worktree", "remove" | _], _dir -> {"", 1}
+      end
+
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, catalog, command: no_checkout))
+      assert detail =~ "the base abc could not be checked out: fatal: bad object"
+
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, catalog, command: checks_out))
+      assert detail =~ "the base's app could not be started: :no_base"
+
+      broken_base = fn _checkout -> FakeSessions.start(:base, %{"ui_start_app" => {:error, "app_not_started", "exit 65"}}, ctx.root) end
+      broken = driver(ctx, catalog, command: checks_out, open_base: broken_base)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(broken)
+      assert detail =~ "the base's catalog could not be drawn (app_not_started: exit 65)"
+    end
+
+    test "a draw that fails stops the comparison; a draw with no pictures adds none", ctx do
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      failing = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "crashed"}}, command: checks_out)
+      assert QaStepDriver.gallery_changes(failing) == {:error, {:qa_tool, "adapter_fault", "crashed"}}
+
+      empty_base = fn _checkout -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, ctx.root) end
+      blank = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, command: checks_out, open_base: empty_base)
+      assert {:ok, %{"changed" => [], "new" => [], "removed" => [], "same" => [], "files" => []}} = QaStepDriver.gallery_changes(blank)
+    end
+
+    test "pictures that are not PNGs and differ, or that cannot be read, are changed", ctx do
+      head_dir = Path.join(ctx.root, "head-evidence")
+      base_dir = Path.join(ctx.root, "base-evidence")
+      list = {:ok, %{"entries" => [%{"component" => "A"}, %{"component" => "B"}, %{"component" => "C"}]}}
+
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      base_draws = drawing(base_dir, [{"a.png", "not a png"}]) ++ [{:ok, %{"pictures" => ["missing.png"]}}] ++ drawing(base_dir, [{"c.png", "same bytes"}])
+      open_base = fn _checkout -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
+      head_draws = drawing(head_dir, [{"a.png", "other bytes"}, {"b.png", png(<<1, 2, 3, 255>>)}, {"c.png", "same bytes"}])
+      driver = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}, command: checks_out, open_base: open_base)
+
+      assert {:ok, %{"changed" => ["a-default-1.png", "b-default-1.png"], "same" => ["c-default-1.png"]}} = QaStepDriver.gallery_changes(driver)
+    end
+
+    test "git runs in the workspace when no command is given: a workspace with no base fails the comparison", ctx do
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, %{}))
+      assert detail =~ "the merge-base of origin/main and HEAD could not be read"
+    end
+  end
+end
