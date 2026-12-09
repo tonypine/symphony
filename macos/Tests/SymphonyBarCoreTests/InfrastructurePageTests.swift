@@ -114,6 +114,18 @@ final class InfrastructurePageTests: XCTestCase {
             id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
         )
         XCTAssertEqual(offline.dot, .problem)
+        // A step that failed will not proceed: a problem, never a step under way.
+        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
+            XCTAssertEqual(row.dot, .problem, failed)
+        }
+        XCTAssertEqual(["Restart failed", "Recreate failed", "Settings failed"], [
+            InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed,
+        ])
+        for working in ["Restarting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: working)
+            XCTAssertEqual(row.dot, .working, working)
+        }
         XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
 
         // A host VM whose machine isn't in the read stays in its place.

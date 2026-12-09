@@ -86,11 +86,11 @@ public struct InfrastructurePage: Equatable {
         /// A machine whose host VM settings can be changed here: it said what it has.
         public var vmSettingsEditable: Bool = false
 
-        /// Working while the engine restarts or recreates it, a problem while its machine is offline, done while it
-        /// reports, else idle.
+        /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
+        /// applies settings to it, done while it reports, else idle.
         public var dot: DesignTokens.Status {
             switch status {
-            case InfrastructurePage.machineOffline: .problem
+            case let status? where InfrastructurePage.problemStatuses.contains(status): .problem
             case .some: .working
             case nil: reporting ? .done : .idle
             }
@@ -98,6 +98,11 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let machineOffline = "Machine offline"
+    public static let restartFailed = "Restart failed"
+    public static let recreateFailed = "Recreate failed"
+    public static let settingsFailed = "Settings failed"
+    /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
+    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed]
     public static let restartHostTitle = "Restart"
     public static let recreateHostTitle = "Recreate…"
     public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
