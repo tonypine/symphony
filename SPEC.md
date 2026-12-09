@@ -3075,7 +3075,9 @@ not require recognizing or validating extension fields unless that extension is 
   list only; `open` reaches any public host besides, and the proxy MUST refuse a host outside the
   allow list that resolves to an address that is not public (loopback, private, link-local, the
   tailnet's). The run spec carries it (`internet_access`); it applies to every run kind on both
-  host kinds.
+  host kinds. The allow list includes the repo's
+  `execution.permissions.network.allowed_domains`, less its `denied_domains`, which the run spec
+  carries as `egress`.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`

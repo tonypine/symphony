@@ -499,8 +499,8 @@ repositories:
   or `open`, for every run kind and on both host kinds (a Linux container, a macOS sandbox user).
   Either way a sandbox's only way out is the host agent's egress proxy, which tunnels HTTPS
   `CONNECT` and nothing else. `strict` reaches only the run's allow list: the model's API, Symphony,
-  GitHub, the package registries of the manifest's runtimes and the hosts the repository manifest's
-  `toolchain.network` names. `open` reaches any public host on any port besides: the proxy resolves
+  GitHub, the package registries of the manifest's runtimes, the hosts the repository manifest's
+  `toolchain.network` names and the repo's `execution.permissions.network.allowed_domains`. `open` reaches any public host on any port besides: the proxy resolves
   a host the allow list does not name and refuses it when it resolves to an address that is not
   public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
   network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
@@ -945,6 +945,13 @@ execution:
 | `block` | Codex sandbox network switch off (`networkAccess: false`). |
 
 `denied_domains` always wins over built-in and user-provided `allowed_domains`.
+
+On a host run (a Linux container or a macOS sandbox user), `allowed_domains` less `denied_domains`
+is added to the run's allow list (see `repositories[].internet_access`), read at each dispatch;
+`mode: block` adds none. The built-in dev domains are not sent: the host agent allows the model's
+API, Symphony, GitHub and the registries of the manifest's runtimes by itself. Its proxy has no
+deny list, so `denied_domains` only removes a host from what the repository adds; it does not block
+one the host agent allows by itself.
 
 #### Codex-specific: sandbox
 

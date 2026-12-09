@@ -169,6 +169,26 @@ defmodule SymphonyElixir.Config do
     end
   end
 
+  @doc """
+  The hosts `repo_key`'s remote runs reach beside the host agent's own allow list (the model's API,
+  Symphony, GitHub and the registries of the manifest's runtimes): the repository's
+  `execution.permissions.network.allowed_domains`, less its `denied_domains`. None with
+  `mode: block`, or for a repository Symphony cannot read. Symphony's built-in dependency hosts are
+  not among them: the host agent allows a run's registries by its toolchain. The host agent's proxy
+  has no deny list, so a denied host is only left out of what Symphony sends; one the host agent
+  allows by itself stays reachable.
+  """
+  @spec host_run_allowed_domains(String.t() | nil) :: [String.t()]
+  def host_run_allowed_domains(repo_key) do
+    case settings_for_repo(repo_key) do
+      {:ok, %Schema{execution: %{network_access: %{mode: mode} = network}}} when mode != "block" ->
+        Schema.normalize_domain_list(network.allowed_domains) -- Schema.normalize_domain_list(network.denied_domains)
+
+      _blocked_or_unreadable ->
+        []
+    end
+  end
+
   @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
   def system do
     with {:ok, config} <- unwrap_cache_result(Cache.get()) do
