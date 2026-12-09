@@ -154,7 +154,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
           held_run_ids(Orchestrator.snapshot(orchestrator, setting(conn, :snapshot_timeout_ms) || 15_000), taken_at)
       end
 
-    with_live_specs(held, RunEnds.live_run_ids(setting(conn, :run_specs) || (&RunStore.list_run_specs/0)))
+    with_live_specs(held, RunEnds.live_run_ids(Map.get(conn.assigns, :run_specs, &RunStore.list_run_specs/0)))
   end
 
   defp with_live_specs({run_ids, taken_at}, {:ok, live}), do: {MapSet.union(run_ids, live), taken_at}
