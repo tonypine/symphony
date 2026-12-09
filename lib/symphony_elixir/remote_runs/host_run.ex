@@ -147,11 +147,12 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @doc """
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
   (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
-  start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), else `{:ended, outcome, error}`.
+  start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), else `{:ended, outcome, error}`. The
+  marker counts only on a `lost` run, the only end Symphony gives it.
   """
   @spec convert_run_finished_to_run_end(map()) :: run_end()
   def convert_run_finished_to_run_end(payload) when is_map(payload) do
-    if field(payload, :start_refused) == true,
+    if field(payload, :start_refused) == true and field(payload, :outcome) == "lost",
       do: {:start_refused, field(payload, :error)},
       else: {:ended, field(payload, :outcome), field(payload, :error)}
   end

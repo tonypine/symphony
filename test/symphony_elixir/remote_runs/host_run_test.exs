@@ -209,6 +209,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 did not start run: no cache", start_refused: true}) ==
                {:start_refused, "Host h1 did not start run: no cache"}
+
+      # The marker is honoured only on a lost run, the only end Symphony gives it.
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "failed", error: "step tests failed", start_refused: true}) ==
+               {:ended, "failed", "step tests failed"}
     end
 
     test "is not told the end of another run" do

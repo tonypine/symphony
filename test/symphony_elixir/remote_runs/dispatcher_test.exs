@@ -943,7 +943,23 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.qa_head(@ticket, nil) == {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
       assert {:error, {:qa_head_unreachable, "gone", _output}} = Dispatcher.qa_head(@ticket, "gone")
-      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, :no_clone}
+      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, {:host_held, :no_clone}}
+    end
+
+    test "is held, naming why, when the clone its guards read cannot be made, as a run's dispatch is: it never runs anywhere else",
+         %{root: root, clone: clone} do
+      File.rm_rf!(clone)
+      Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "missing") <> "/")
+
+      {result, _log} = with_log(fn -> Dispatcher.qa_head(@ticket, "feature") end)
+
+      assert {:error, {:host_held, {:clone_missing, ^clone, why}}} = result
+      assert why =~ "git exited with status"
+      refute File.exists?(clone)
+
+      # The gate says the same, so the ticket waits on it.
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:clone_missing, clone, why}
+      assert HostHold.describe({:clone_missing, clone, why}) == "its repository's clone #{clone} is not on this Mac: #{why}"
     end
 
     @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
