@@ -1,7 +1,7 @@
 // `install`: puts one of the product's builds in place of the app the session launches. The build's
 // artifact (target.builds, an absolute path the runner gives) is an .app bundle, a folder holding
-// one (a release pair: N/Symphony.app beside its feed), a .zip of one, or an update feed folder
-// (version.json beside the update's Symphony-<version>.zip, so installing it is installing the
+// one (a release pair: N/<App>.app beside its feed), a .zip of one, or an update feed folder
+// (version.json beside the update's <App>-<version>.zip, so installing it is installing the
 // update N+1). The app is copied into a folder of the adapter's own, registered with Launch
 // Services, and every later launch of the session opens that copy by its path.
 import { mkdir, mkdtemp, readFile, readdir, stat } from "node:fs/promises";
@@ -11,7 +11,7 @@ import { AdapterError } from "./errors.mjs";
 
 export const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const DITTO = "/usr/bin/ditto";
-// How deep a folder is searched for the app it holds: the release pair keeps it at N/Symphony.app.
+// How deep a folder is searched for the app it holds: the release pair keeps it at N/<App>.app.
 const APP_SEARCH_DEPTH = 2;
 
 async function kindOf(path) {

@@ -63,8 +63,10 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
-    attribute, the app.builds entry the session starts (`build`) and how QA drives the app's own
-    updater (`update`: `feed_url_env` and `relaunch_env`).
+    attribute, the app.builds entry the session starts (`build`), how QA drives the app's own
+    updater (`update`: `feed_url_env` and `relaunch_env`) and the folder a QA-mode launch of the
+    app writes its own reports in (`qa_root`: the variable it reads the folder from, `env`, and its
+    `element_report` and `request_logs` in it).
     """
     @type target :: %{
             optional(:base_url) => String.t(),
@@ -72,7 +74,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
             optional(:app_package) => String.t(),
             optional(:test_id_attribute) => String.t(),
             optional(:build) => String.t(),
-            optional(:update) => %{String.t() => String.t()}
+            optional(:update) => %{String.t() => String.t()},
+            optional(:qa_root) => %{String.t() => String.t() | [String.t()]}
           }
 
     @typedoc """
@@ -158,7 +161,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
   @platforms Map.new(~w(web android ios macos windows linux)a, &{Atom.to_string(&1), &1})
   @catalog_kinds Map.new(~w(storybook gallery url)a, &{Atom.to_string(&1), &1})
   @needs %{"desktop" => :desktop, "emulator" => :emulator}
-  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build update)a, &{Atom.to_string(&1), &1})
+  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build update qa_root)a, &{Atom.to_string(&1), &1})
 
   @doc "The test id attribute a web product's markup uses when its manifest names none."
   @spec default_test_id_attribute() :: String.t()

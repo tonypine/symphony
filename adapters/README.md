@@ -43,6 +43,12 @@ to `registry.yml`.
   in the run's workspace. `install {build}` installs that artifact once Symphony has built it.
 - `target.app_path`: the artifact of the build the product's `ui.target.build` names, the app the
   session starts.
+- `target.qa_root`: the folder a QA-mode launch of the app writes its own reports in, when the
+  product has one: the variable the app reads its path from (`env`), its element report
+  (`element_report`, `{pid}` filled in) and its request logs (`request_logs`). The adapter sets that
+  variable to a folder of its own at each start, reads the report for `look {app_report}` and the
+  logs for `requests`, and with no `qa_root` sets nothing and answers both `gap`. An adapter never
+  carries one product's names: every name the app reads or writes comes in the target.
 - `target.update`: the variables the app's own updater reads (`feed_url_env`, `relaunch_env`).
   `install {build, feed}` serves the `feed` build to that updater from a feed of the adapter's own,
   whose mode `update_feed` switches (`publish`, `none`, `forbidden`) and whose requests it lists;
@@ -113,7 +119,8 @@ are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fi
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>
---variation <state>` and `--shot`; its API requests logged under the QA root; its own updater,
+--variation <state>` and `--shot`; its element report and API requests under the QA root its
+target's `qa_root` names; its own updater,
 `FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
 build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac
 provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at

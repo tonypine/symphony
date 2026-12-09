@@ -28,6 +28,12 @@
 // (catalog.mjs); `requests` reads what the app logged under its QA root that no earlier call
 // returned (requests.mjs); `look {crop}` cuts the region out of a new screenshot (png.mjs).
 //
+// The QA root is the product's, never the adapter's: the target's `qa_root` names the variable the
+// app reads the folder from (`env`), its element report in it (`element_report`, `{pid}` filled in)
+// and its request logs (`request_logs`). The adapter makes the folder and sets that variable for
+// each start; a product whose target names no QA root gets no variable, and `look {app_report}` and
+// `requests` answer gap.
+//
 // Pointer input is the OS's: clicks, scrolls and drags go through XCTest's event synthesis, which
 // posts HID events as a mouse does, so a drag answers via "hid".
 import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -58,8 +64,6 @@ const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const PREDICATE = "-ios predicate string";
 const MENU_TYPES = ["MenuItem"];
 const MENU_BAR_TYPES = ["MenuBarItem", "StatusItem"];
-// The variable a QA-mode Symphony app (and the fixture) writes its element report under.
-const REPORT_ROOT = "SYMPHONY_BAR_QA_ROOT";
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
 // Where the desktop user's appearance from before the session's first change is recorded.
 const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearance.json");
@@ -109,6 +113,14 @@ export function reportElements(report, generation) {
   });
 }
 
+// The folder the app writes its QA reports in, for a target that names a QA root: the one its
+// environment already sets, else a new one; null for a target that names none.
+export async function prepareQaRootFolder(target) {
+  const variable = target.qa_root?.env;
+  if (!variable) return null;
+  return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
+}
+
 // A queue that runs at most `size` tasks at once, each when it is its turn.
 export function pool(size) {
   let running = 0;
@@ -131,7 +143,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let pid = null;
   let processName = null;
   let launchedAt = 0;
-  let reportRoot = null;
+  let qaRootFolder = null;
   let stops = 0;
   let generation = 0;
   // What each handle of the view stands for: an element id, or a look's node until its first use.
@@ -149,6 +161,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let roots = [];
   let feed = null;
   let relaunchStandIn = null;
+  let relaunchRequests = null;
   let screenScale = null;
 
   // WebDriverAgentMac answers one request at a time: reads sent past a few only wait in its queue,
@@ -380,7 +393,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   function environment() {
     const updater = feed ? { [target.update.feed_url_env]: feed.latestUrl, [target.update.relaunch_env]: relaunchStandIn } : {};
-    return { ...(target.environment ?? {}), ...updater, [REPORT_ROOT]: reportRoot };
+    const qaRoot = qaRootFolder ? { [target.qa_root.env]: qaRootFolder } : {};
+    return { ...(target.environment ?? {}), ...updater, ...qaRoot };
   }
 
   async function stopFeed() {
@@ -449,7 +463,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function followUpdate(waitSeconds) {
     session();
     if (!feed) throw new AdapterError("invalid_params", "no update feed is served: install a build with a feed first");
-    const app = await awaitRelaunch(reportRoot, waitSeconds);
+    const app = await awaitRelaunch(relaunchRequests, waitSeconds);
     const info = await bundleInfo(app, host.run);
     if (info.bundleId !== target.bundle_id) throw new AdapterError("not_found", `the update helper asked to start ${app}, which is not ${target.bundle_id}`);
     const until = Date.now() + QUIT_WAIT_MS;
@@ -556,11 +570,20 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return kept;
   }
 
+  // The QA root the target names, with the part asked for; gap when the product declares none.
+  function declaredQaRoot(part, tool) {
+    const declared = target?.qa_root;
+    if (!declared?.[part]) throw new AdapterError("gap", `${target?.bundle_id ?? "the app"}'s target names no ${part} in its qa_root (the product's ui.target.qa_root): the app writes nothing ${tool} can read`);
+    return declared;
+  }
+
   async function readReport() {
+    const { env, element_report: reportPath } = declaredQaRoot("element_report", "look with app_report");
+    const file = reportPath.replaceAll("{pid}", String(pid));
     try {
-      return JSON.parse(await readFile(join(reportRoot, "elements", `${pid}.json`), "utf8"));
+      return JSON.parse(await readFile(join(qaRootFolder, file), "utf8"));
     } catch (error) {
-      throw new AdapterError("not_found", `the app wrote no element report under ${REPORT_ROOT} (${error.code ?? error.message})`);
+      throw new AdapterError("not_found", `the app wrote no element report at ${file} under its QA root (${env}: ${error.code ?? error.message})`);
     }
   }
 
@@ -619,8 +642,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       stage(`start ${target.bundle_id}: waiting for the servers`);
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
-      reportRoot = target.environment?.[REPORT_ROOT] ?? (await mkdtemp(join(tmpdir(), "macos-appium-report-")));
-      roots.push(await rootReading(reportRoot));
+      qaRootFolder = await prepareQaRootFolder(target);
+      if (qaRootFolder) roots.push(await rootReading(qaRootFolder, target.qa_root.request_logs ?? []));
       let session;
       try {
         session = await remote({
@@ -829,6 +852,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // start, numbered from 1; the last start's by default).
     async requests({ method, path, root } = {}) {
       session();
+      declaredQaRoot("request_logs", "requests");
       const number = root ?? roots.length;
       const reading = roots[number - 1];
       if (!reading) throw new AdapterError("invalid_params", `the session has no root ${number}: its roots are 1 to ${roots.length}`);
@@ -849,7 +873,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       if (feedFolder) {
         await stopFeed();
         feed = await startFeed(feedFolder);
-        relaunchStandIn = await writeRelaunchStandIn(join(installs, "bin"));
+        relaunchRequests = join(installs, "relaunch-requests");
+        relaunchStandIn = await writeRelaunchStandIn(join(installs, "bin"), relaunchRequests);
       }
       if (feedFolder || host.alive(pid)) await relaunchApp();
       return feed && feedFolder ? { installed: build, feed: { mode: feed.mode(), url: feed.latestUrl } } : { installed: build };

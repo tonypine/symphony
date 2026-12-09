@@ -18,6 +18,8 @@
 # - QA drives Symphony.app's own updater (ui.target.update: the feed URL and relaunch variables the
 #   old QA driver set), and the gallery draws an entry with no window (catalog.draw_args). The gallery
 #   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place.
+# - Symphony.app's QA root (ui.target.qa_root, for both products, the gallery being the same QA app):
+#   QAMode's SYMPHONY_BAR_QA_ROOT, its element report (QAElementReport) and APIFixtures' request logs.
 version: 6
 status: mapped
 facts_hash: 390a0f77947812fe
@@ -84,6 +86,10 @@ products:
         update:
           feed_url_env: SYMPHONY_BAR_UPDATE_URL
           relaunch_env: SYMPHONY_UPDATE_OPEN
+        qa_root:
+          env: SYMPHONY_BAR_QA_ROOT
+          element_report: "elements/{pid}.json"
+          request_logs: [api-requests.jsonl, api-reads.jsonl]
       launch_settings:
         environment:
           description: "Which Symphony the app reads: its API fixtures, or the live QA server (the Symphony server product, seeded, at port 8090)"
@@ -159,6 +165,10 @@ products:
       target:
         bundle_id: com.tonypine.symphony.bar
         build: qa app
+        qa_root:
+          env: SYMPHONY_BAR_QA_ROOT
+          element_report: "elements/{pid}.json"
+          request_logs: [api-requests.jsonl, api-reads.jsonl]
 
 toolchain:
   host: linux

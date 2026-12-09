@@ -119,6 +119,16 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:ok, %RepoManifest{products: [%Product{catalog: %Product.Catalog{draw_args: []}}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
     end
 
+    test "a macOS target names its QA root: the variable, its element report and its request logs, each inside the folder" do
+      qa_root = "{env: APP_QA_FOLDER, element_report: 'reports/{pid}.json', request_logs: [moves.jsonl]}"
+      assert {:ok, %RepoManifest{products: [product]}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {bundle_id: dev.app, qa_root: #{qa_root}}}}"]))
+      assert product.ui.target.qa_root == %{"env" => "APP_QA_FOLDER", "element_report" => "reports/{pid}.json", "request_logs" => ["moves.jsonl"]}
+
+      for invalid <- ["{element_report: r.json}", "{env: X, element_report: /tmp/r.json}", "{env: X, request_logs: [../moves.jsonl]}", "{env: X, request_logs: []}"] do
+        assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {qa_root: #{invalid}}}}"])), invalid
+      end
+    end
+
     test "launch settings are read by name; each sets only what its platform takes at launch, and a pattern must compile" do
       settings =
         ", ui: {target: {bundle_id: dev.app}, launch_settings: {" <>

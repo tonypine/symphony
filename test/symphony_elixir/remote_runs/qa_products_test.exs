@@ -29,9 +29,48 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
     assert section =~ "  - Gap: `ui_find` limited: answers within 200000 ms: WebDriverAgentMac snapshots the whole app for every attribute read"
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
-    assert section =~ "  - Gap: `ui_requests` limited: the requests a QA-mode app logs under its QA root"
+    assert section =~ "  - Gap: `ui_requests` limited: only the requests the app itself logs"
+    assert section =~ "  - Gap: `ui_look.app_report` limited: only for an app that writes its own element report"
     assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
-    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) == ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_find ui_logs ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
+
+    assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
+             ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_find ui_logs ui_look.app_report ui_open.back ui_put_file ui_requests ui_select ui_tabs ui_upload)
+  end
+
+  test "a product's QA root lifts the limited gaps of the parts it names, and only those" do
+    manifest =
+      manifest!("""
+        - name: Mac
+          kind: frontend
+          platform: macos
+          path: macos
+          source: Makefile
+          app: {foreground: true}
+          ui: {target: {bundle_id: dev.app, qa_root: {env: APP_QA_FOLDER, element_report: "r/{pid}.json", request_logs: [moves.jsonl]}}}
+        - name: Reportless
+          kind: frontend
+          platform: macos
+          path: other
+          source: Makefile
+          app: {foreground: true}
+          ui: {target: {bundle_id: dev.other, qa_root: {env: APP_QA_FOLDER, request_logs: [moves.jsonl]}}}
+        - name: Web
+          kind: frontend
+          platform: web
+          path: web
+          source: package.json
+          app: {foreground: true}
+          ui: {target: {qa_root: {env: APP_QA_FOLDER, element_report: "r/{pid}.json"}}}
+      """)
+
+    [mac, reportless, web] = manifest |> QaProducts.prompt_section() |> String.split(~r/^- \*\*/m, trim: true) |> Enum.drop(1)
+
+    refute mac =~ "`ui_look.app_report`"
+    refute mac =~ "`ui_requests`"
+    assert mac =~ "  - Gap: `ui_find` limited:"
+    assert reportless =~ "  - Gap: `ui_look.app_report` limited:"
+    refute reportless =~ "`ui_requests`"
+    assert web =~ "  - Gap: `ui_look.app_report` unsupported:", "a tool the adapter does not offer stays a gap"
   end
 
   test "a product with no adapter, a catalog of its own and a product with no app environment" do

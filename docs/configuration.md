@@ -2112,6 +2112,16 @@ declares the signed release pair among its `app.builds` and its updater's variab
 to prove (XCUITest's update, restart and rollback test); QA only judges by sight what the app shows
 afterwards.
 
+#### The app's own reports
+
+A macOS app with a QA mode that writes its own reports into a folder declares it as
+`ui.target.qa_root`: the variable the app reads the folder from (`env`), its element report in it
+(`element_report`, `{pid}` its process id) and its request logs (`request_logs`, one JSON line a
+request). The adapter makes the folder and sets that variable at each start, and reads the report for
+`ui_look`'s `app_report` and the logs for `ui_requests`. A product that declares none gets no such
+variable, and those two answer that they are not available for it. Symphony.app declares
+`SYMPHONY_BAR_QA_ROOT`, `elements/{pid}.json` and `api-requests.jsonl`, `api-reads.jsonl`.
+
 QA needs `pull_requests.enabled: true` and `pull_requests.checks.enabled: true`: the `QA` run only
 dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-decisions.md)).
 

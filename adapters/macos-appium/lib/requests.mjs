@@ -1,7 +1,7 @@
-// The app's network requests to its API, for `requests`: what a QA-mode app logs under its QA root
-// (SYMPHONY_BAR_QA_ROOT), as SymphonyBarCore's APIFixtures writes it: the moves (POST, PUT, DELETE)
-// to api-requests.jsonl as {at, method, path, body}, the reads to api-reads.jsonl as {at, method,
-// path, query, status}.
+// The app's network requests to its API, for `requests`: what a QA-mode app logs under its QA root,
+// in the request logs the product's target names (target.qa_root.request_logs, paths relative to the
+// root). Each line of a log is one request as JSON: {at, method, path}, with the move's `body`, or
+// the read's `query` and `status`, when the app logs them.
 //
 // As the old QA driver's qa_api_requests did, a call answers only what no earlier call returned:
 // each root keeps where its logs were read up to and the requests read but not yet returned. A
@@ -11,14 +11,13 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-export const REQUEST_LOGS = ["api-requests.jsonl", "api-reads.jsonl"];
 export const MAX_REQUESTS = 500;
 
-// One root's reading: where its logs end now, so only what the app logs later is read.
-export async function rootReading(root) {
+// One root's reading of its request logs: where each ends now, so only what the app logs later is read.
+export async function rootReading(root, logs) {
   const ends = {};
-  for (const log of REQUEST_LOGS) ends[log] = (await stat(join(root, log)).catch(() => null))?.size ?? 0;
-  return { root, ends, held: [] };
+  for (const log of logs) ends[log] = (await stat(join(root, log)).catch(() => null))?.size ?? 0;
+  return { root, logs, ends, held: [] };
 }
 
 // One logged line as {path, request}: the protocol's request and the logged path; null for a line
@@ -45,7 +44,7 @@ export function requestOf(line) {
 // Reads what the logs gained since the last read into the reading's held requests, in time order.
 async function readNew(reading) {
   const read = [];
-  for (const log of REQUEST_LOGS) {
+  for (const log of reading.logs) {
     const bytes = await readFile(join(reading.root, log)).catch(() => Buffer.alloc(0));
     const from = Math.min(reading.ends[log] ?? 0, bytes.length);
     // Only whole lines: a line the app is still writing is read next time.

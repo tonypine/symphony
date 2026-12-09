@@ -36,6 +36,14 @@
         "update": {
           "feed_url_env": "QA_FIXTURE_UPDATE_URL",
           "relaunch_env": "QA_FIXTURE_UPDATE_OPEN"
+        },
+        "qa_root": {
+          "env": "SYMPHONY_BAR_QA_ROOT",
+          "element_report": "elements/{pid}.json",
+          "request_logs": [
+            "api-requests.jsonl",
+            "api-reads.jsonl"
+          ]
         }
       },
       "views": {

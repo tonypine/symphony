@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startFeed } from "../lib/feed.mjs";
+import { getOwnReleaseZipName, startFeed } from "../lib/feed.mjs";
 
 test("the feed serves the release's own files, never a name every object inherits", async () => {
   const folder = await mkdtemp(join(tmpdir(), "macos-appium-feed-"));
@@ -20,4 +20,10 @@ test("the feed serves the release's own files, never a name every object inherit
   } finally {
     await feed.stop();
   }
+});
+
+test("the app's own release's zip is named as the feed names its update's, else by the version alone", () => {
+  assert.equal(getOwnReleaseZipName({ version: "2.0", zip: "QaFixture-2.0.zip" }, "1.0"), "QaFixture-1.0.zip");
+  assert.equal(getOwnReleaseZipName({ version: "2.0" }, "1.0"), "app-1.0.zip");
+  assert.equal(getOwnReleaseZipName({ version: "2.0", zip: "latest.zip" }, "1.0"), "app-1.0.zip");
 });
