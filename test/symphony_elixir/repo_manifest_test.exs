@@ -119,6 +119,49 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:ok, %RepoManifest{products: [%Product{catalog: %Product.Catalog{draw_args: []}}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
     end
 
+    test "launch settings are read by name; each sets only what its platform takes at launch, and a pattern must compile" do
+      settings =
+        ", ui: {target: {bundle_id: dev.app}, launch_settings: {" <>
+          "environment: {description: Which API, values: {fixture: {}, live: {env: {CONTROL_URL: 'http://127.0.0.1:8090'}}}}, " <>
+          "fixtures: {description: The fixtures, directory: fixtures, effect: {env: {API_FIXTURES: '{value}'}, arguments: [--fixtures, '{value}']}}}}}"
+
+      assert {:ok, %RepoManifest{products: [mac]}} = RepoManifest.parse(v6([@mac <> settings]))
+
+      assert mac.ui.launch_settings == %{
+               "environment" => %{
+                 description: "Which API",
+                 values: %{
+                   "fixture" => %{env: %{}, arguments: [], route: nil},
+                   "live" => %{env: %{"CONTROL_URL" => "http://127.0.0.1:8090"}, arguments: [], route: nil}
+                 },
+                 pattern: nil,
+                 directory: nil,
+                 effect: nil
+               },
+               "fixtures" => %{
+                 description: "The fixtures",
+                 values: nil,
+                 pattern: nil,
+                 directory: "fixtures",
+                 effect: %{env: %{"API_FIXTURES" => "{value}"}, arguments: ["--fixtures", "{value}"], route: nil}
+               }
+             }
+
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> ", ui: {launch_settings: {page: {description: Where, values: {a: {env: {X: '1'}}}}}}}"]))
+      assert problem == "#/products/0/ui/launch_settings/page: env is taken at launch only by a macos product, not a web one"
+
+      assert {:error, {:invalid, [route, pattern]}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, pattern: '[', effect: {route: /x}}}}}"]))
+      assert route == "#/products/0/ui/launch_settings/page: route is taken at launch only by a web product, not a macos one"
+      assert pattern =~ "pattern \"[\" is not a regular expression"
+
+      assert {:ok, %RepoManifest{products: [%Product{ui: %Product.Ui{launch_settings: %{"ticket" => %{pattern: "[A-Z]+-[0-9]+"}}}}]}} =
+               RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {ticket: {description: T, pattern: '[A-Z]+-[0-9]+', effect: {arguments: ['{value}']}}}}}"]))
+
+      # A setting is closed (values) or open (pattern or directory, with an effect), never both.
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, values: {a: {}}, pattern: a, effect: {}}}}}"]))
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, directory: d}}}}"]))
+    end
+
     test "a test id attribute on a macOS or Android product is invalid, naming the key" do
       assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> "}", @mac <> ", ui: {target: {test_id_attribute: data-testid}}}"]))
       assert problem =~ "#/products/1/ui/target/test_id_attribute: only a web product names its test id attribute"

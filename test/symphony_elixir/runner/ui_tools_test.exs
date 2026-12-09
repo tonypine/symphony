@@ -227,6 +227,62 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "open", "look", "status", "catalog_list", "status", "open"] = methods(gallery_fake)
   end
 
+  test "ui_start_app starts the app in the launch settings the product allows, and refuses others", context do
+    File.mkdir_p!(Path.join(context.workspace, "fixtures/director/busy"))
+    effect = fn fields -> Map.merge(%{env: %{}, arguments: [], route: nil}, fields) end
+
+    settings = %{
+      "environment" => %{
+        description: "Which API",
+        values: %{"fixture" => effect.(%{}), "live" => effect.(%{env: %{"CONTROL_URL" => "http://127.0.0.1:8090"}})},
+        pattern: nil,
+        directory: nil,
+        effect: nil
+      },
+      "api_fixtures" => %{description: "The fixtures", values: nil, pattern: nil, directory: "fixtures/director", effect: effect.(%{env: %{"API_FIXTURES" => "{value}"}})},
+      "appearance" => %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: effect.(%{arguments: ["--appearance", "{value}"]})}
+    }
+
+    app = desktop("Symphony.app", app: %App{env: %{"API_FIXTURES" => "base"}}, ui: %Ui{target: %{bundle_id: "dev.symphony.app"}, launch_settings: settings})
+    fake = fixture(context)
+    state = new_state(context, [app], %{"Symphony.app" => fake})
+
+    picks = %{"environment" => "live", "api_fixtures" => "busy", "appearance" => "dark"}
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+
+    assert [{"hello", _}, {"start", %{"target" => target}}] = FakeAdapter.calls(fake)
+    # The folder a directory setting names rides as an absolute path, as app.env's do; the
+    # settings' variables override app.env's.
+    assert target["environment"] == %{"API_FIXTURES" => Path.join(context.workspace, "fixtures/director/busy"), "CONTROL_URL" => "http://127.0.0.1:8090"}
+    assert target["launch_arguments"] == ["--appearance", "dark"]
+    refute Map.has_key?(target, "start_route")
+
+    # The same settings answer the running app's status; other settings are refused until it stops.
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+    {%{"error" => %{"code" => "app_running"}}, false, state} = call!(state, "ui_start_app")
+    {_stopped, true, state} = call!(state, "ui_stop_app")
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"environment" => "fixture"}})
+    assert {"start", %{"target" => %{"environment" => %{"API_FIXTURES" => "base"}} = plain}} = fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "start")) |> List.last()
+    refute Map.has_key?(plain, "launch_arguments")
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => "speed is not a launch setting of Symphony.app: it takes `api_fixtures`, `appearance`, `environment`"}}, false, state} =
+      call!(state, "ui_start_app", %{"settings" => %{"speed" => "fast"}})
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => "settings is an object of launch settings by name"}}, false, _state} =
+      call!(state, "ui_start_app", %{"settings" => ["live"]})
+  end
+
+  test "a web app starts on the route a launch setting picks", context do
+    new_survey = %{env: %{}, arguments: [], route: "/surveys/new"}
+    route = %{description: "Where", values: %{"new" => new_survey}, pattern: nil, directory: nil, effect: nil}
+    product = web("Web", ui: %Ui{target: %{base_url: "http://fixture.test"}, launch_settings: %{"page" => route}})
+    fake = fixture(context)
+    state = new_state(context, [product], %{"Web" => fake})
+
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"settings" => %{"page" => "new"}})
+    assert [{"hello", _}, {"start", %{"target" => %{"start_route" => "/surveys/new", "base_url" => "http://fixture.test"}}}] = FakeAdapter.calls(fake)
+  end
+
   test "a catalog on another host is refused cross_host; a catalog the product draws opens on it; no catalog is a gap", context do
     web_app = web("Web", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
     state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})

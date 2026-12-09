@@ -38,6 +38,13 @@ the product itself:
   session starts that artifact, not the app the system knows by its id. `target.update` says how QA
   drives the app's own updater: the variable the app reads its update feed's URL from
   (`feed_url_env`) and the one its update helper runs in place of `open` (`relaunch_env`).
+  `launch_settings` is the allow-list of settings a QA pass may start the app in (`ui_start_app`'s
+  `settings`), by name: each has a `description` and either closed `values` (each with what it
+  sets) or an open value, one matching its `pattern` or naming a folder under its `directory`, with
+  one `effect` whose `{value}` is the value picked (a directory's: the folder's path from the
+  repository root). What a value sets is what the platform takes at launch: `env` (macOS: variables
+  over `app.env`), `arguments` (macOS and Android, which passes them on the start intent) and
+  `route` (web: the path the first page opens). A pass picks nothing outside the list.
 - `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
   draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an

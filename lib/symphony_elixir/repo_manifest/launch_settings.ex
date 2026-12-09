@@ -1,0 +1,121 @@
+defmodule SymphonyElixir.RepoManifest.LaunchSettings do
+  @moduledoc """
+  The settings a QA pass may start a product's app in (`products[].ui.launch_settings`): an
+  allow-list, so a pass picks only what the manifest declares, never a variable, an argument or a
+  route of its own.
+
+  `resolve/3` turns a pass's picks (`%{setting => value}`) into what they set when the app starts:
+  variables (`env`, macOS), launch arguments (`arguments`, macOS and Android) and the path the first
+  page opens (`route`, web). Settings are applied in their names' order; two that set one variable
+  to different values, or two routes, are refused. A closed setting takes one of its `values`; an
+  open one a value matching its `pattern` whole, or the name of a folder under its `directory` in the
+  repository (`{value}` is then the folder's path from the repository root, which the QA tools make
+  absolute, as they do `app.env`'s).
+
+  `describe/1` lists a product's settings for the QA agent's prompt.
+  """
+
+  alias SymphonyElixir.RepoManifest.Product
+
+  @typedoc "What a pass's picks set when the app starts."
+  @type effect :: Product.Ui.launch_effect()
+
+  @value_segment ~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/
+
+  @doc "A product's launch settings, by name; none for a product with no `ui`."
+  @spec settings(Product.t()) :: %{optional(String.t()) => Product.Ui.launch_setting()}
+  def settings(%Product{ui: %Product.Ui{launch_settings: settings}}), do: settings
+  def settings(%Product{}), do: %{}
+
+  @doc """
+  What `picks` set when `product`'s app starts, read against the repository at `repo_root` (an open
+  directory setting's folders). An empty `picks` sets nothing. Refused with why, in words the QA
+  agent can act on.
+  """
+  @spec resolve(Product.t(), map(), Path.t()) :: {:ok, effect()} | {:error, String.t()}
+  def resolve(%Product{} = product, picks, repo_root) when is_map(picks) do
+    settings = settings(product)
+
+    picks
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, empty()}, fn {name, value}, {:ok, effect} ->
+      with {:ok, setting} <- setting(product, settings, name),
+           {:ok, picked} <- pick(setting, name, value, repo_root),
+           {:ok, effect} <- merge(effect, picked, name) do
+        {:cont, {:ok, effect}}
+      else
+        {:error, _reason} = refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  @doc """
+  The lines naming `product`'s launch settings for a prompt, one per setting: its name, what it
+  chooses and the values it takes. Empty for a product with none.
+  """
+  @spec describe(Product.t()) :: [String.t()]
+  def describe(%Product{} = product) do
+    for {name, setting} <- Enum.sort(settings(product)), do: "`#{name}`: #{setting.description} (#{takes(setting)})"
+  end
+
+  @doc "The closed values a product's setting takes, in order; empty for an open setting or one it lacks."
+  @spec values(Product.t(), String.t()) :: [String.t()]
+  def values(%Product{} = product, name) do
+    case settings(product)[name] do
+      %{values: %{} = values} -> values |> Map.keys() |> Enum.sort()
+      _open_or_none -> []
+    end
+  end
+
+  defp takes(%{values: %{} = values}), do: "one of " <> Enum.map_join(Enum.sort(Map.keys(values)), ", ", &"`#{&1}`")
+  defp takes(%{pattern: pattern}) when is_binary(pattern), do: "a value matching `#{pattern}`"
+  defp takes(%{directory: directory}), do: "the name of a folder under `#{directory}`"
+
+  defp empty, do: %{env: %{}, arguments: [], route: nil}
+
+  defp setting(product, settings, name) do
+    case settings do
+      %{^name => setting} -> {:ok, setting}
+      none when none == %{} -> {:error, "#{product.name} declares no launch settings (ui.launch_settings in .symphony/manifest.yml): start it without settings"}
+      _other -> {:error, "#{name} is not a launch setting of #{product.name}: it takes #{Enum.map_join(Enum.sort(Map.keys(settings)), ", ", &"`#{&1}`")}"}
+    end
+  end
+
+  defp pick(_setting, name, value, _repo_root) when not is_binary(value), do: {:error, "#{name}'s value must be a string"}
+
+  defp pick(%{values: %{} = values}, name, value, _repo_root) do
+    case values do
+      %{^value => effect} -> {:ok, effect}
+      _other -> {:error, "#{name} takes " <> Enum.map_join(Enum.sort(Map.keys(values)), ", ", &"`#{&1}`") <> ", not `#{value}`"}
+    end
+  end
+
+  defp pick(%{pattern: pattern, effect: effect}, name, value, _repo_root) when is_binary(pattern) do
+    if Regex.match?(Regex.compile!("^(?:" <> pattern <> ")$"), value),
+      do: {:ok, fill(effect, value)},
+      else: {:error, "#{name} takes a value matching `#{pattern}`, not `#{value}`"}
+  end
+
+  defp pick(%{directory: directory, effect: effect}, name, value, repo_root) do
+    folder = Path.join(directory, value)
+
+    if Regex.match?(@value_segment, value) and File.dir?(Path.join(repo_root, folder)),
+      do: {:ok, fill(effect, folder)},
+      else: {:error, "#{name} takes the name of a folder under `#{directory}`, and `#{value}` is not one"}
+  end
+
+  defp fill(effect, value) do
+    put = &String.replace(&1, "{value}", value)
+    %{env: Map.new(effect.env, fn {key, text} -> {key, put.(text)} end), arguments: Enum.map(effect.arguments, put), route: effect.route && put.(effect.route)}
+  end
+
+  defp merge(effect, picked, name) do
+    clash = Enum.find(picked.env, fn {key, value} -> Map.has_key?(effect.env, key) and effect.env[key] != value end)
+
+    cond do
+      clash -> {:error, "#{name} sets #{elem(clash, 0)}, which another setting picked sets to another value"}
+      effect.route && picked.route -> {:error, "#{name} sets the start route, which another setting picked sets already"}
+      true -> {:ok, %{env: Map.merge(effect.env, picked.env), arguments: effect.arguments ++ picked.arguments, route: effect.route || picked.route}}
+    end
+  end
+end

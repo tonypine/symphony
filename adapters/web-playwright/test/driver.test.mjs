@@ -68,6 +68,16 @@ test("start sets the target's test id attribute before the first page opens", as
   assert.ok(names.indexOf("setTestIdAttribute") < names.indexOf("newPage"));
 });
 
+test("start opens the route a launch setting picked (start_route), else the app's root", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+
+  await driver.start({ target: { base_url: "http://app.test", start_route: "/surveys/new" } });
+  await driver.start({ target: { base_url: "http://app.test" } });
+
+  assert.deepEqual(playwright.calls.filter(([name]) => name === "goto").map(([, location]) => location), ["/surveys/new", "/"]);
+});
+
 test("start without a test id attribute reads data-testid, not the attribute of an earlier start", async () => {
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);

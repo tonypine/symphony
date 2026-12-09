@@ -12,6 +12,9 @@
 # - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
 #   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
 # - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
+# - QA starts Symphony.app in the settings ui.launch_settings allows (fixtures or the live QA server,
+#   the fixture set, appearance, start page or ticket), the env vars the old QA driver set at launch;
+#   the live server takes the fixed control token its start env names (loopback, seeded data only).
 # - QA drives Symphony.app's own updater (ui.target.update: the feed URL and relaunch variables the
 #   old QA driver set), and the gallery draws an entry with no window (catalog.draw_args). The gallery
 #   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place.
@@ -37,6 +40,7 @@ products:
         run: scripts/qa-server-start.sh
         env:
           SYMPHONY_VERIFICATION_PORT: "8090"
+          SYMPHONY_QA_CONTROL_TOKEN: "qa-live-control"
         source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
       foreground: true
       ready: "http://127.0.0.1:8090/api/v1/state"
@@ -80,6 +84,50 @@ products:
         update:
           feed_url_env: SYMPHONY_BAR_UPDATE_URL
           relaunch_env: SYMPHONY_UPDATE_OPEN
+      launch_settings:
+        environment:
+          description: "Which Symphony the app reads: its API fixtures, or the live QA server (the Symphony server product, seeded, at port 8090)"
+          values:
+            fixture: {}
+            live:
+              env:
+                SYMPHONY_BAR_CONTROL_URL: "http://127.0.0.1:8090"
+                SYMPHONY_BAR_CONTROL_TOKEN: "qa-live-control"
+        api_fixtures:
+          description: "The API fixture set the app reads, a folder of macos/Tests/Fixtures/director-app (default _base)"
+          directory: macos/Tests/Fixtures/director-app
+          effect:
+            env:
+              SYMPHONY_BAR_QA_API_FIXTURES: "{value}"
+        appearance:
+          description: "The app's appearance from launch"
+          values:
+            light: {env: {SYMPHONY_BAR_QA_APPEARANCE: light}}
+            dark: {env: {SYMPHONY_BAR_QA_APPEARANCE: dark}}
+        page:
+          description: "The page of the window the app opens on (macos/Sources/SymphonyBarCore/QAMode.swift, SymphonyView)"
+          values:
+            inbox: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: inbox}}
+            overview: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: overview}}
+            journal: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: journal}}
+            initiatives: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: initiatives}}
+            tickets: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: tickets}}
+            quality: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: quality}}
+            usage: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: usage}}
+            shipped: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: shipped}}
+            audit: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: audit}}
+            setup: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: setup}}
+            repos: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: repos}}
+            runs: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: runs}}
+            providers: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: providers}}
+            diagnostics: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: diagnostics}}
+            settings: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: settings}}
+        ticket:
+          description: "The ticket whose page the window opens on, by its identifier"
+          pattern: "[A-Za-z][A-Za-z0-9]*-[0-9]+"
+          effect:
+            env:
+              SYMPHONY_BAR_QA_OPEN_TICKET: "{value}"
     catalog:
       kind: gallery
       product: SymphonyGallery
