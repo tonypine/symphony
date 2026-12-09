@@ -23,7 +23,13 @@ const FORBIDDEN_BODY = {
   documentation_url: "https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting",
 };
 
-const zipName = (version) => `Symphony-${version}.zip`;
+// The zip of the app's own release (N), named as the feed folder names N+1's: its version.json's
+// zip with N+1's version swapped for N's, else app-<N's version>.zip.
+export function getOwnReleaseZipName(publishedInfo, version) {
+  const published = publishedInfo?.zip;
+  if (typeof published === "string" && publishedInfo.version && published.includes(publishedInfo.version)) return published.replace(publishedInfo.version, version);
+  return `app-${version}.zip`;
+}
 
 // The release the feed folder holds: every file in it, served from disk, under "/".
 export async function folderRelease(folder) {
@@ -55,7 +61,7 @@ export async function currentOf(folder) {
 // N as the latest release, under "/n/": its version.json names N's build, and it lists the app's
 // names without serving them, so a check never downloads them.
 export function currentRelease({ version, build }, publishedInfo) {
-  const name = zipName(version);
+  const name = getOwnReleaseZipName(publishedInfo, version);
   const info = { ...(publishedInfo ?? {}), version, build, zip: name };
   info.minisig = info.minisig ? `${name}.minisig` : null;
   const names = ["version.json", name, `${name}.sha256`, ...(info.minisig ? [info.minisig] : [])].sort();
