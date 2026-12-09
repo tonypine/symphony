@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
-  of the runner's own (`run.prepared`, `runtime.added`, `agent.event`, `run.finished`); the payload must pass the
+  of the runner's own (`run.prepared`, `runtime.added`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, which are no ticket event: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
   the events that name one set to the run's own, never the body's. Two more are the agent's: what
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
@@ -52,19 +52,30 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, RefusedReports, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed note run.prepared runtime.added agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
-  @sink_actions ~w(checks.refused step.transcript)
+  @sink_actions ~w(checks.refused step.transcript agent.usage)
   # The reportable types whose payload names the run: set from the path, never from the body.
   @run_types ~w(run.prepared runtime.added agent.event run.finished)
+  # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).
+  @usage_keys %{
+    "input_tokens" => :input_tokens,
+    "uncached_input_tokens" => :uncached_input_tokens,
+    "cached_input_tokens" => :cached_input_tokens,
+    "cache_creation_input_tokens" => :cache_creation_input_tokens,
+    "output_tokens" => :output_tokens,
+    "total_tokens" => :total_tokens,
+    "usage_series" => :usage_series
+  }
+  @usage_events %{"token_count" => :token_count, "turn_completed" => :turn_completed}
   @extension ~r/\A\.[a-z0-9]{1,10}\z/
   @head_sha ~r/\A[0-9a-f]{40}\z/
   @label_max 200
@@ -272,6 +283,12 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     :ok
   end
 
+  # The agent's token usage is not a ticket event: the run's waiting task hands it to the orchestrator
+  # as the Mac's harness updates are (`HostRun.notify_usage/3`).
+  defp keep(run_id, _progress, %{type: "agent.usage", payload: %{event: event, usage: usage}}) do
+    HostRun.notify_usage(run_id, event, usage)
+  end
+
   defp keep(run_id, %{applied_through: applied} = progress, %{type: "step.transcript", payload: payload} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
@@ -369,6 +386,14 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}, _actor) when is_binary(event_id) and is_binary(step_id),
     do: {:ok, %{event_id: event_id, step_id: step_id}}
+
+  defp check_payload(_run_id, "agent.usage", %{"event" => event, "usage" => %{} = usage}, _actor) when is_map_key(@usage_events, event) do
+    known = Map.take(usage, Map.keys(@usage_keys))
+
+    if map_size(known) == map_size(usage) and Enum.all?(known, fn {_key, count} -> is_integer(count) and count >= 0 end),
+      do: {:ok, %{event: Map.fetch!(@usage_events, event), usage: Map.new(known, fn {key, count} -> {Map.fetch!(@usage_keys, key), count} end)}},
+      else: {:error, ["usage needs non-negative whole token counts under #{Enum.join(Map.keys(@usage_keys), ", ")}"]}
+  end
 
   defp check_payload(_run_id, type, _payload, _actor) when type in @sink_actions, do: {:error, ["payload is invalid for #{type}"]}
 

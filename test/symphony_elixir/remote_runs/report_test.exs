@@ -48,6 +48,26 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert texts() == ["seq 1", "seq 2"]
   end
 
+  describe "the agent's token usage" do
+    @usage %{"event" => "turn_completed", "usage" => %{"input_tokens" => 12, "output_tokens" => 3, "usage_series" => 4}}
+
+    test "is no ticket event: it goes to the task waiting on the run as the counts the harness reported" do
+      {:ok, _owner} = Registry.register(SymphonyElixir.RemoteRuns.HostRun, @run_id, nil)
+
+      assert Report.apply(@run_id, [report(1, "agent.usage", @usage)]) == {:ok, 1}
+
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :usage, @run_id, %{event: :turn_completed, usage_series: 4, usage: %{input_tokens: 12, output_tokens: 3}}}
+      assert events() == []
+    end
+
+    test "is refused with an unknown event, a count that is no whole number, or a field no harness counts" do
+      assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "other", "usage" => %{}})])
+      assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => -1}})])
+      assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => "3"}})])
+      assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"secret" => 3}})])
+    end
+  end
+
   test "a gap stops the batch: 1 and 3 answer applied through 1 and 3 is not applied" do
     assert Report.apply(@run_id, [report(1), report(3)]) == {:ok, 1}
     assert texts() == ["seq 1"]
@@ -311,7 +331,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared runtime.added agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
+      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do

@@ -226,7 +226,8 @@ defmodule SymphonyElixir.QaDriver.Checks do
   just checked, so a path swapped after the check is refused. A refusal's code
   is `<tool>_refused`. A relative `local_path` is relative to `worktree`.
   """
-  @spec read_fixture([Path.t()], Path.t(), String.t(), String.t(), non_neg_integer()) :: {:ok, Path.t(), binary()} | tool_error()
+  @spec read_fixture([Path.t()], Path.t(), String.t(), String.t(), non_neg_integer()) ::
+          {:ok, Path.t(), binary()} | tool_error()
   def read_fixture(roots, worktree, local_path, tool, limit \\ @fixture_limit) do
     path = Path.expand(local_path, worktree)
 

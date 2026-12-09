@@ -98,6 +98,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
         else
           turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
           turn_options[:on_message].(%{event: :notification, message: "thinking"})
+          # The harness streams tuples; the walk reports each count the agent's usage reads as.
+          turn_options[:on_message].({:session_started, "session-1"})
+          turn_options[:on_message].({:token_usage, %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}})
+          turn_options[:on_message].({:turn_completed, %{input_tokens: 9, output_tokens: 2, usage_series: 5}})
           %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
           record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
         end
@@ -129,6 +133,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
     types = journal |> Enum.map(& &1["type"]) |> Enum.uniq()
     assert Enum.all?(types, &(&1 in Report.reportable_types()))
     assert %{"payload" => %{"kind" => "session", "data" => %{"session_id" => "session-1"}}} = Enum.find(journal, &(&1["type"] == "agent.event"))
+
+    assert [%{"payload" => %{"event" => "token_count", "usage" => %{"output_tokens" => 2, "usage_series" => 5} = counted}}, %{"payload" => %{"event" => "turn_completed"}}] =
+             Enum.filter(journal, &(&1["type"] == "agent.usage"))
+
+    refute Map.has_key?(counted, "other")
     assert %{"payload" => %{"outcome" => "passed", "head" => ^head, "workspace" => workspace}} = List.last(journal)
     assert %{"head" => ^head, "pushed_head" => ^head, "clean" => true, "unpushed_commits" => 0, "took_base" => false} = workspace
     assert is_binary(workspace["start_head"]) and workspace["start_head"] != head

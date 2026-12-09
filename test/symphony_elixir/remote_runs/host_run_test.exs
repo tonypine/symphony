@@ -59,6 +59,26 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "hands the token usage its agent reported to the orchestrator as the Mac's harness updates are, so the run's tokens are recorded" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-usage")) end)
+      assert_receive {:host_dispatched, "run-host-usage", _ticket, _kind, _opts}
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-usage"}}
+
+      usage = %{input_tokens: 30, uncached_input_tokens: 10, cached_input_tokens: 20, cache_creation_input_tokens: 0, output_tokens: 5, usage_series: 7}
+      :ok = HostRun.notify_usage("run-host-usage", :token_count, usage)
+      assert_receive {:codex_worker_update, "issue-host", %{event: :token_count, usage_series: 7} = update}
+      assert %{uncached_input_tokens: 10, output_tokens: 5} = update.usage
+
+      :ok = HostRun.notify_usage("run-host-usage", :turn_completed, usage)
+      assert_receive {:codex_worker_update, "issue-host", %{event: :turn_completed}}
+
+      :ok = HostRun.notify_end("run-host-usage", :decided)
+      assert Task.await(task) == :ok
+      assert HostRun.notify_usage("run-host-usage", :token_count, usage) == :ok
+      refute_receive {:codex_worker_update, _issue, _update}, 50
+    end
+
     test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
       ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
