@@ -37,8 +37,8 @@ How to drive the app:
   the app as `ui_app_status` does. Wherever a brief or this prompt says to wait, settle or sleep
   for some seconds, call it with those seconds. Never sleep in your shell: the harness blocks it,
   and a step that says the app was healthy after a wait quotes this call.
-- A file the app must open: write it under `qa-evidence/` or `$TMPDIR`, call `ui_put_state`, and
-  give the app the `path` it returns. A git checkout: `ui_put_state`.
+- A file the app must open: write it under `qa-evidence/` or `$TMPDIR`, call `ui_write_workspace_file`, and
+  give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
 - What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
   action, with `method` or `path` to narrow it.
 - A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of

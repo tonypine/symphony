@@ -66,7 +66,7 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
   test "the tools Symphony builds are always supported; other names are not tools" do
     {:ok, capabilities} = Capabilities.parse(FakeAdapter.capabilities())
     assert Capabilities.status(capabilities, "ui_wait_for") == :supported
-    assert Capabilities.status(capabilities, "ui_put_state") == :supported
+    assert Capabilities.status(capabilities, "ui_write_workspace_file") == :supported
     assert Capabilities.status(capabilities, "qa_click") == {:unsupported, "qa_click is not a QA tool"}
   end
 

@@ -457,7 +457,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
 - **Setup (TP-910):** pass `macos/Tests/Fixtures/director-app/setup` as `api_fixtures`. Its
   state has one error, `Team TP has no "Needs Decision" label` (**Create Label…**), and one
   warning, `symphony.yml sets auto_review.enabled, which is deprecated` (**Remove…**). Before
-  Remove, copy the fixture's `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, and type
+  Remove, copy the fixture's `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, and type
   the returned path into Settings' config field: Remove edits that file, and `symphony check`
   passes on it before and after.
   - Sidebar: **Setup** between Repos and Diagnostics with a red badge of 1; Overview's Needs
@@ -492,7 +492,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     launch, so judge the light welcome from the Component Gallery's `setup-first-launch` story in light
     alone until a launch can start from a fresh QA root (TP-1121). That a first launch without
     errors, or a later launch with errors, opens nothing is proved by `SetupOnStartTests`.
-  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, and type
+  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, and type
     the returned path into Settings' config field. Add `acme/widgets` (GitHub URL, key `widgets`),
     pick `QA Project`, and on WORKFLOW.md pick **Don't create one now**.
   - Review's **Route** line reads "Project ID p1 · team QA"; after **Connect**, the file's
@@ -574,7 +574,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     shows with the relay still picked and nothing sent. **Cancel** closes the sheet.
   - Step 7: start the app with `macos/Tests/Fixtures/director-app/github-updates-add-repo`
     (instant updates on). Copy its
-    `config/symphony.yml` to `qa-evidence/`, `ui_put_state` it, type the path into Settings' config
+    `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, type the path into Settings' config
     field, then add `acme/widgets` as for Add Repo's Check setup above. The step indicator ends
     with "Instant updates" and stays on one line on every page: acme/widgets has no WORKFLOW.md, so
     the sheet has six steps, and the indicator shows the steps done by their tick alone and the
@@ -727,7 +727,7 @@ step you proved, judge what the app shows.
    `ui_look` again to check the result. Use made-up values, never real credentials, and never
    write what you typed into a secure field (an API key) in the report, a comment or a file name.
    For every file the app must open (a config path in Settings, a `WORKFLOW.md`), write it with
-   `ui_put_state` and type the path it answers into the field rather than browsing for it in a
+   `ui_write_workspace_file` and type the path it answers into the field rather than browsing for it in a
    file picker.
    OpenRouter steps (Test connection, the Models list, the Effort note) run against the stub
    OpenRouter the app's environment starts: the app reaches it, and the Symphony the app runs
