@@ -105,6 +105,7 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 		return err
 	}
 	a.Board.Record("Agent started", "")
+	go a.watchTrial(ctx)
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
@@ -441,7 +442,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	a.commitUpdate()
+	a.reportTaken()
 	a.keepSettings(answer.VMSettings)
 	a.machine.mu.Lock()
 	if a.machine.lastCommand == sent {

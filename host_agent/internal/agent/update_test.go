@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
@@ -253,7 +255,7 @@ func TestAMachineReleasesItsVMWhenTheUpdateFails(t *testing.T) {
 	}
 }
 
-func TestTheReportCarriesTheBuildAndTheFirstOneTakenEndsTheTrial(t *testing.T) {
+func TestTheReportCarriesTheBuildAndTheTrialEndsOnceAReportWasTakenAndTheStreamHeard(t *testing.T) {
 	a, _, _, _, logs := updating(t)
 	if err := selfupdate.Install(context.Background(), a.Executable, sha(newBuild), func(_ context.Context, out io.Writer) error {
 		_, err := out.Write([]byte(newBuild))
@@ -271,8 +273,12 @@ func TestTheReportCarriesTheBuildAndTheFirstOneTakenEndsTheTrial(t *testing.T) {
 		t.Fatal("not on trial: the commit removed the old program")
 	}
 	a.OnTrial = true
-	a.commitUpdate()
-	a.commitUpdate()
+	a.reportTaken()
+	if _, err := os.Stat(a.Executable + ".old"); err != nil {
+		t.Fatal("a report alone ended the trial: the command stream was never heard")
+	}
+	a.commandStreamHeard()
+	a.reportTaken()
 	if _, err := os.Stat(a.Executable + ".old"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the trial did not end")
 	}
@@ -293,8 +299,38 @@ func TestAnEndOfTrialThatFailsIsLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.OnTrial = true
-	a.commitUpdate()
+	a.commandStreamHeard()
+	a.reportTaken()
 	if !strings.Contains(logs.String(), "ending the new build's trial") {
 		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+func TestANewBuildWhoseTrialDidNotEndInTimeExitsToBeStartedAgain(t *testing.T) {
+	a, _, _, exits, logs := updating(t)
+	a.OnTrial, a.TrialTimeout = true, time.Millisecond
+	a.reportTaken()
+	a.watchTrial(context.Background())
+	if fmt.Sprint(*exits) != fmt.Sprint([]int{selfupdate.ExitCode}) || !strings.Contains(logs.String(), "trial did not end within 1ms") {
+		t.Fatalf("exits %v logs %s", *exits, logs.String())
+	}
+
+	ended, _, _, endedExits, _ := updating(t)
+	ended.OnTrial, ended.TrialTimeout = true, time.Millisecond
+	ended.reportTaken()
+	ended.commandStreamHeard()
+	ended.watchTrial(context.Background())
+	if len(*endedExits) != 0 {
+		t.Fatalf("an ended trial exited: %v", *endedExits)
+	}
+
+	stopped, _, _, stoppedExits, _ := updating(t)
+	stopped.OnTrial = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stopped.watchTrial(ctx)
+	(&Agent{}).watchTrial(ctx)
+	if len(*stoppedExits) != 0 {
+		t.Fatalf("a stopped agent exited: %v", *stoppedExits)
 	}
 }

@@ -72,13 +72,16 @@ type Agent struct {
 	StartedAt time.Time
 	// Executable is the agent's own program and Digest its SHA-256, read at start (an update swaps
 	// the file later): Digest goes with every report, and agent.update swaps Executable (Update).
-	// OnTrial says this start runs a new build that has not reported yet (selfupdate.Settle): its
-	// first report Symphony takes ends the trial. Exit ends the process for the supervisor to start
-	// the new build (os.Exit when nil).
-	Executable string
-	Digest     string
-	OnTrial    bool
-	Exit       func(code int)
+	// OnTrial says this start runs a new build that has not reported yet (selfupdate.Settle): a
+	// report Symphony takes and a command stream that heard from Symphony end the trial
+	// (commitUpdate); one that has not ended within TrialTimeout (selfupdate.TrialTimeout when zero)
+	// exits, and its supervisor's next starts roll it back. Exit ends the process for the supervisor
+	// to start the new build (os.Exit when nil).
+	Executable   string
+	Digest       string
+	OnTrial      bool
+	TrialTimeout time.Duration
+	Exit         func(code int)
 
 	client *channel.Client
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
@@ -94,9 +97,13 @@ type Agent struct {
 	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
 	claudeCode *ClaudeCodeKeeper
 	// updateInstalled: an agent.update put the new build in place; the agent exits once Symphony has
-	// the ack. commitOnce ends a new build's trial once.
-	updateInstalled atomic.Bool
-	commitOnce      sync.Once
+	// the ack. commitOnce ends a new build's trial once, when Symphony took a report
+	// (reportWasTaken) and the command stream heard from Symphony (commandStreamWasHeard).
+	updateInstalled       atomic.Bool
+	commitOnce            sync.Once
+	trialEnded            atomic.Bool
+	reportWasTaken        atomic.Bool
+	commandStreamWasHeard atomic.Bool
 }
 
 // heartbeat is what the host last said of its environments and when it last reported, so a pass
@@ -121,6 +128,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.Start(ctx); err != nil {
 		return err
 	}
+	go a.watchTrial(ctx)
 	a.runs.Restore(ctx)
 	var stream sync.WaitGroup
 	stream.Add(1)
@@ -192,6 +200,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.commandStream.Answered = a.restartAfterUpdate
+	a.commandStream.Connected = a.commandStreamHeard
 	downloadClaudeCode := a.DownloadClaudeCode
 	if downloadClaudeCode == nil {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
@@ -410,7 +419,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.Log.Printf("report: %v", err)
 		return
 	}
-	a.commitUpdate()
+	a.reportTaken()
 	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)
 	}
