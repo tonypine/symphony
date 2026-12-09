@@ -179,12 +179,29 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp answer(conn, run, %{service: "git-receive-pack", stdin: spool} = request) do
     with {:ok, updates, capabilities} <- parse_commands(read_commands(spool), [], []),
          :ok <- guard(run, updates, capabilities) do
+      Enum.each(updates, fn {_old, _new, ref} -> detach_worktrees(run.clone, ref) end)
       run_backend(conn, run, request, &finish_push(&1, &2, run, {updates, capabilities}))
     else
       {:malformed, reason} -> send_resp(conn, 400, "Malformed receive-pack request: " <> reason)
       {:refused, updates, capabilities, reason} -> refuse_push(conn, updates, capabilities, reason)
     end
   end
+
+  # A worktree of the clone with the branch checked out (the Mac's Code Review workspace of the
+  # ticket) makes `git receive-pack` refuse to move it. That workspace only reads the head, so it is
+  # detached at the same commit, its files untouched, and the push moves the branch.
+  defp detach_worktrees(clone, "refs/heads/" <> _branch = ref) do
+    {listing, _status} = Workspace.safe_git(["worktree", "list", "--porcelain"], cd: clone, stderr_to_stdout: true)
+
+    listing
+    |> String.split("\n\n", trim: true)
+    |> Enum.filter(&String.contains?(&1, "\nbranch #{ref}"))
+    |> Enum.map(fn entry -> entry |> String.split("\n") |> hd() |> String.replace_prefix("worktree ", "") end)
+    |> Enum.reject(&(Path.expand(&1) == Path.expand(clone)))
+    |> Enum.each(&Workspace.safe_git(["switch", "--detach", "--quiet"], cd: &1, stderr_to_stdout: true))
+  end
+
+  defp detach_worktrees(_clone, _ref), do: :ok
 
   defp guard(%{spec: spec}, updates, capabilities) do
     with {:refused, reason} <- check_push(spec, updates), do: {:refused, updates, capabilities, reason}
