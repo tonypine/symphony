@@ -59,6 +59,8 @@ public struct QueueEpicChevron: View {
 /// The epic's done count (`.q-done`): "2 of 11 done" in quiet text, a control that shows and hides the epic's done
 /// sub-tickets. Pressed while they show, and under the pointer, it stands on the pressed surface in the secondary colour.
 public struct QueueDoneCount: View {
+    public var componentName = QAElementNames.queueDoneCount
+
     let done: Int
     let total: Int
     let pressed: Bool
@@ -102,9 +104,11 @@ public struct QueueDoneCount: View {
             .accessibilityValue(pressed ? "Shown" : "Hidden")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { toggle() }
-            .qaName(QAElementNames.queueDoneCount)
+            .qaName(componentName)
     }
 }
+
+extension QueueDoneCount: NamedComponent {}
 
 /// A queue number in its cell: the whole number centred in a column `whole` wide, and the part after the point
 /// ("." and the sub-ticket's place) hanging right after its digits, in a column `fraction` wide.

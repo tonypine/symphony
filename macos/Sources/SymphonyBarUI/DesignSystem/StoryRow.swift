@@ -8,6 +8,8 @@ import SymphonyBarCore
 /// its situation under its title (`under`). It shows hover and the focus ring; a click or Return calls `open`, and
 /// it takes keyboard focus, so Tab walks a story's rows. VoiceOver reads it as one button named by `label`.
 public struct StoryRow<Under: View, Trail: View>: View {
+    public var componentName = "story-row"
+
     let number: Int?
     let mark: RowLead
     let identifier: String
@@ -46,7 +48,9 @@ public struct StoryRow<Under: View, Trail: View>: View {
 
     var shown: DesignTokens.Interaction { state ?? DesignTokens.Interaction(hovered: hovered, focused: focused) }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let state = shown
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
         let inset = current ? DesignTokens.StoryRow.currentVerticalInset : DesignTokens.StoryRow.verticalInset
@@ -136,6 +140,8 @@ public struct StoryRow<Under: View, Trail: View>: View {
     }
 }
 
+extension StoryRow: NamedComponent {}
+
 extension StoryRow where Under == EmptyView {
     /// A row with nothing under its title.
     public init(
@@ -154,6 +160,8 @@ extension StoryRow where Under == EmptyView {
 /// ("20 more wait in line, in this order") and folds them again, in the accent's text with its chevron. VoiceOver reads
 /// it as a button with its state, expanded or collapsed.
 public struct StoryFold: View {
+    public var componentName = "story-fold"
+
     let title: String
     let open: Bool
     let leading: Double
@@ -171,7 +179,9 @@ public struct StoryFold: View {
         self.toggle = toggle
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Control.small.radius, style: .continuous)
         HStack(spacing: DesignTokens.Space.s2) {
             Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -207,3 +217,5 @@ public struct StoryFold: View {
         .accessibilityAction { toggle() }
     }
 }
+
+extension StoryFold: NamedComponent {}

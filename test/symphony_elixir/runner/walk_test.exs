@@ -1,0 +1,866 @@
+defmodule SymphonyElixir.Runner.WalkTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias SymphonyElixir.{AgentProcesses, PhaseSteps, RepoManifest, StepList}
+  alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
+  alias SymphonyElixir.TicketEvents.Event
+
+  # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
+  # options (the forwarded tools among them) and the turn's.
+  defmodule FakeHarness do
+    def start_session(workspace, options), do: {:ok, %{workspace: workspace, options: options}}
+
+    def run_turn(session, prompt, _issue, turn_options) do
+      send(session.options[:test], {:turn, step_of(prompt), turn_options[:resume_session_id], prompt})
+      session.options[:script].(step_of(prompt), prompt, session, turn_options)
+    end
+
+    def stop_session(_session), do: :ok
+
+    defp step_of(prompt), do: prompt |> then(&Regex.run(~r/This turn is the `([a-z_]+)` step/, &1)) |> List.last()
+  end
+
+  setup do
+    unique = System.unique_integer([:positive])
+    root = Path.join(System.tmp_dir!(), "runner-walk-#{unique}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    origin = Path.join(root, "origin.git")
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(seed)
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(seed, ["init", "-q", "-b", "main"])
+    File.write!(Path.join(seed, "README.md"), "base\n")
+    commit!(seed, "base")
+    git!(seed, ["push", "-q", origin, "main"])
+    base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    names = %{buffer: :"walk_buffer_#{unique}", client: :"walk_client_#{unique}", answers: :"walk_answers_#{unique}", steers: :"walk_steers_#{unique}", socket: :"walk_socket_#{unique}"}
+    {:ok, walker} = Agent.start_link(fn -> nil end)
+    {:ok, questions} = Agent.start_link(fn -> 0 end)
+    test = self()
+
+    start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: names.buffer, on_append: fn -> RunApiClient.flush(names.client) end}, id: names.buffer)
+
+    start_supervised!(
+      {RunApiClient,
+       name: names.client,
+       buffer: names.buffer,
+       api_url: "https://symphony.test/run-api/run-1",
+       run_token: fn -> "token" end,
+       on_stop: fn _reason -> :ok end,
+       req_options: [plug: &run_api(&1, test, questions)]},
+      id: names.client
+    )
+
+    start_supervised!({Answers, name: names.answers}, id: names.answers)
+    start_supervised!({Steers, name: names.steers}, id: names.steers)
+    control = "/tmp/symphony-walk-#{unique}.sock"
+
+    start_supervised!(
+      {ControlSocket,
+       path: control,
+       name: names.socket,
+       on_answer: &Answers.deliver(&1, &2, names.answers),
+       on_steer: &Steers.deliver(&1, names.steers),
+       on_stop: fn -> Walk.stop(Agent.get(walker, & &1)) end,
+       on_cancel: fn -> :ok end},
+      id: names.socket
+    )
+
+    manifest = %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => %{"host" => "linux"}}
+
+    spec = %{
+      "run_id" => "run-1",
+      "kind" => "implementation",
+      "prompt" => "Change the README.",
+      "ticket" => %{"repo_key" => "repo", "issue_id" => "issue-1", "identifier" => "TP-1"},
+      "repo" => %{"git_url" => origin, "base_commit" => base_commit, "branch" => "tp-1-change"},
+      "manifest" => manifest,
+      "steps" => encoded_steps(:implementation, manifest),
+      "session" => %{"resume_id" => nil},
+      "context" => nil
+    }
+
+    %{root: root, origin: origin, workspace: Path.join(root, "workspace"), names: names, walker: walker, control: control, spec: spec}
+  end
+
+  test "an agent's question blocks the walk until its answer comes on the socket; the walk then goes on to handoff", context do
+    script = fn
+      "code", prompt, session, turn_options ->
+        if prompt =~ "Answer: Use A" do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+          turn_options[:on_message].(%{event: :notification, message: "thinking"})
+          # The harness streams tuples; the walk reports each count the agent's usage reads as.
+          turn_options[:on_message].({:session_started, "session-1"})
+          counted = %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}
+          turn_options[:on_message].({:token_usage, counted})
+          turn_options[:on_message].({:turn_completed, %{input_tokens: 9, output_tokens: 2, usage_series: 5}})
+          %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
+        end
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+
+    assert_receive {:turn, "code", nil, _prompt}, 5_000
+    assert_receive {:question, %{"step_id" => "code", "question" => "Which wording?"}}, 5_000
+    refute Task.yield(task, 200)
+
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Use A", option: 1, label: "A"}})
+
+    assert_receive {:turn, "code", "session-1", prompt}, 5_000
+    assert prompt =~ "Answer: Use A"
+    refute prompt =~ "already pushed"
+    assert prompt =~ "never run git push"
+    assert_receive {:turn, "handoff", "session-1", handoff_prompt}, 10_000
+    assert handoff_prompt =~ "Symphony has already pushed the branch tp-1-change to GitHub"
+    assert Task.await(task, 10_000) == {:done, :handed_off}
+
+    head = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert context.origin |> git!(["rev-parse", "refs/heads/tp-1-change"]) |> String.trim() == head
+
+    journal = ReportBuffer.journal(context.names.buffer)
+    types = journal |> Enum.map(& &1["type"]) |> Enum.uniq()
+    assert Enum.all?(types, &(&1 in Report.reportable_types()))
+    assert %{"payload" => %{"kind" => "session", "data" => %{"session_id" => "session-1"}}} = Enum.find(journal, &(&1["type"] == "agent.event"))
+
+    assert [%{"payload" => %{"event" => "token_count", "usage" => %{"output_tokens" => 2, "usage_series" => 5} = counted}}, %{"payload" => %{"event" => "turn_completed"}}] =
+             Enum.filter(journal, &(&1["type"] == "agent.usage"))
+
+    refute Map.has_key?(counted, "other")
+    assert %{"payload" => %{"outcome" => "passed", "head" => ^head, "workspace" => workspace}} = List.last(journal)
+    assert %{"head" => ^head, "pushed_head" => ^head, "clean" => true, "unpushed_commits" => 0, "took_base" => false} = workspace
+    assert is_binary(workspace["start_head"]) and workspace["start_head"] != head
+    assert Enum.count(journal, &(&1["type"] == "run.finished")) == 1
+    assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
+  end
+
+  test "a steer that comes down the socket mid-turn opens the next agent turn's prompt, once", context do
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+        wait_for_steer(context.names.steers)
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", nil, code_prompt}, 5_000
+    refute code_prompt =~ "Guidance from the Conductor"
+
+    assert_receive {:turn, next_step, _session, steered_prompt}, 10_000
+    assert next_step != "code"
+    assert steered_prompt =~ ~r/\AGuidance from the Conductor/
+    assert steered_prompt =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
+    assert steered_prompt =~ "Change the README."
+
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    refute_received {:turn, _later_step, _session, "Guidance from the Conductor" <> _rest}
+  end
+
+  test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
+      send(test, :working)
+      Process.sleep(:infinity)
+    end
+
+    task = start_walk(context, script)
+    assert_receive :working, 5_000
+    head = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    capture_log(fn ->
+      send_line(context.control, %{type: "stop"})
+      assert Task.await(task, 5_000) == {:stopped, "code"}
+    end)
+
+    assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
+    parked = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert parked != head
+    assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
+    refute context.origin |> git!(["branch", "--list", "tp-1-change"]) =~ "tp-1-change"
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "head" => ^parked, "workspace" => workspace}} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert workspace == %{"start_head" => head, "head" => parked, "clean" => true, "unpushed_commits" => 1, "took_base" => false}
+  end
+
+  test "a stop waits for the agent's process group to exit before it commits the run's work", context do
+    server = start_agent_processes(context, [])
+    os_pid = stop_with_agent_running(context, server)
+
+    assert {_output, status} = System.cmd("kill", ["-0", Integer.to_string(os_pid)], stderr_to_stdout: true)
+    assert status != 0
+  end
+
+  test "a stop whose agent outlives the wait says so, and commits the run's work all the same", context do
+    # A tracker that never sees the group exit.
+    server = start_agent_processes(context, signal: fn _os_pid, _signal -> {"", 0} end)
+
+    log =
+      capture_log(fn ->
+        os_pid = stop_with_agent_running(context, server, harness_exit_ms: 100)
+        System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end)
+
+    assert log =~ "Runner walk of run run-1 stopped while its agent process groups still ran"
+    assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
+  end
+
+  defp start_agent_processes(context, options) do
+    server = :"walk_agent_processes_#{System.unique_integer([:positive])}"
+    start_supervised!({AgentProcesses, [name: server, ledger_path: Path.join(context.root, "#{server}.json"), grace_ms: 200] ++ options}, id: server)
+    server
+  end
+
+  # Walks to the code step, whose agent leaves a process that outlives its pipes until its group is
+  # signalled, then stops the walk; answers the agent's OS pid.
+  defp stop_with_agent_running(context, server, options \\ []) do
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
+      port = Port.open({:spawn_executable, System.find_executable("sh")}, [:binary, args: ["-c", "trap '' HUP; sleep 30"]])
+      :ok = AgentProcesses.track(port, workspace: session.workspace, server: server)
+      {:os_pid, os_pid} = Port.info(port, :os_pid)
+      send(test, {:working, os_pid})
+      Process.sleep(:infinity)
+    end
+
+    walk_options = walk_options(context, script) ++ [agent_processes: server] ++ options
+    task = Task.async(fn -> Walk.run(context.spec, walk_options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert_receive {:working, os_pid}, 5_000
+
+    capture_log(fn ->
+      send_line(context.control, %{type: "stop"})
+      assert Task.await(task, 5_000) == {:stopped, "code"}
+    end)
+
+    os_pid
+  end
+
+  test "a machine step's question resumes it as the answer says: again, back to the code, or on past it", context do
+    manifest = put_in(context.spec["manifest"], ["toolchain", "lint"], [%{"name" => "slow", "check" => "sleep 5", "files" => ["**/*.txt"], "cost" => "fast", "tool" => "other", "source" => "test"}])
+    steps = manifest |> encoded_steps() |> limit_step("fast_checks", %{"timeout_ms" => 300, "no_result_limit" => 1})
+    spec = %{context.spec | "manifest" => manifest, "steps" => steps}
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "notes.txt"), "notes\n")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: spec}, script)
+
+    assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
+    send_answer(context, "q-1", %{text: "Again", option: 1, label: PhaseSteps.run_again()})
+
+    assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: %{text: "Make the check fast"}})
+    assert_receive {:turn, "code", _session, _first}, 10_000
+    assert_receive {:turn, "code", _session, prompt}, 10_000
+    assert prompt =~ "Make the check fast"
+
+    assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
+    send_answer(context, "q-3", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
+
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
+  test "a list that ends on a machine step ends handed off past it, also when its question says to go on", context do
+    steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "types"]))
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+    assert run_walk(%{context | spec: %{context.spec | "steps" => steps}}, script) == {:done, :handed_off}
+
+    manifest = put_in(context.spec["manifest"], ["toolchain", "lint"], [%{"name" => "slow", "check" => "sleep 5", "files" => ["**/*.txt"], "cost" => "fast", "tool" => "other", "source" => "test"}])
+    steps = manifest |> encoded_steps() |> Enum.filter(&(&1["id"] in ["prepare", "code", "fast_checks"])) |> limit_step("fast_checks", %{"timeout_ms" => 300, "no_result_limit" => 1})
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "notes.txt"), "notes\n")
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
+    assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
+    send_answer(context, "q-1", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
+    assert Task.await(task, 10_000) == {:done, :handed_off}
+  end
+
+  test "a machine step that fails with nowhere to go fails the walk, and run.finished says so", context do
+    red = %{"name" => "red", "check" => "ls /nonexistent-symphony-path", "files" => ["**/*.txt"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "lint"], [red])
+    steps = manifest |> encoded_steps() |> Enum.filter(&(&1["id"] in ["code", "fast_checks"])) |> limit_step("fast_checks", %{"on_fail" => nil})
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "notes.txt"), "notes\n")
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert {:failed, "fast_checks", _reason} = run_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => _error}} = List.last(ReportBuffer.journal(context.names.buffer))
+  end
+
+  test "an agent that fails a step back to one the list lacks, or records no end twice, fails the walk", context do
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "failed", returns_to: "nowhere"}) end
+    assert {:failed, "code", reason} = run_walk(context, script)
+    assert reason =~ "nowhere"
+
+    assert_received {:turn, "code", nil, _failing}
+
+    silent = fn "code", _prompt, _session, _turn_options -> {:ok, %{}} end
+    assert {:failed, "code", reason} = run_walk(context, silent)
+    assert reason =~ "without recording how it ended"
+    assert_received {:turn, "code", nil, first}
+    refute first =~ "Reminder"
+    assert_received {:turn, "code", nil, reminded}
+    assert reminded =~ "Reminder"
+  end
+
+  test "an agent that fails a step back to an earlier one, or skips it, walks on from there", context do
+    {:ok, turns} = Agent.start_link(fn -> 0 end)
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        if Agent.get_and_update(turns, &{&1, &1 + 1}) == 0,
+          do: record_step(session, "code", %{outcome: "skipped", reason: "nothing to change"}),
+          else: record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        if Agent.get_and_update(turns, &{&1, &1 + 1}) == 1,
+          do: record_step(session, "handoff", %{outcome: "failed", returns_to: "code"}),
+          else: record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(context, script) == {:done, :handed_off}
+  end
+
+  test "a turn the harness fails, a branch that cannot be pushed, and a failed prepare fail the walk", context do
+    failing = fn "code", _prompt, _session, _turn_options -> {:error, :port_exit} end
+    assert {:failed, "code", "The agent's turn failed: :port_exit"} = run_walk(context, failing)
+    assert %{"type" => "run.finished", "payload" => finished} = List.last(ReportBuffer.journal(context.names.buffer))
+    refute Map.has_key?(finished, "usage_limit")
+
+    steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "handoff"]))
+    hook = Path.join([context.origin, "hooks", "pre-receive"])
+    File.write!(hook, "#!/bin/sh\necho refused\nexit 1\n")
+    File.chmod!(hook, 0o755)
+
+    assert {:failed, "handoff", "The branch could not be pushed: " <> _output} =
+             run_walk(%{context | spec: %{context.spec | "steps" => steps}}, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
+
+    File.rm_rf!(context.workspace)
+    File.rm_rf!(context.origin)
+    assert {:failed, "clone", _output} = run_walk(context, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
+  end
+
+  test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do
+    marker = Path.join(context.root, "refuse-push")
+    File.write!(marker, "")
+    hook = Path.join([context.origin, "hooks", "pre-receive"])
+    File.write!(hook, "#!/bin/sh\nif [ -e #{marker} ]; then echo 'changes protected paths (.github/workflows/ci.yml)'; exit 1; fi\n")
+    File.chmod!(hook, 0o755)
+    test = self()
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        send(test, {:code_prompt, prompt})
+        if prompt =~ "was refused", do: File.rm!(marker)
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(context, script) == {:done, :handed_off}
+    assert_received {:code_prompt, first}
+    refute first =~ "was refused"
+    assert_received {:code_prompt, refused}
+    assert refused =~ "Symphony's push of the branch to GitHub was refused"
+    assert refused =~ ".github/workflows/ci.yml"
+
+    File.write!(marker, "")
+    # Each code turn commits, so every handoff has something new to push.
+    always = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "turn-#{System.unique_integer([:positive])}.txt"), "")
+        {_output, 0} = System.cmd("git", ["add", "-A"], cd: session.workspace)
+        {_output, 0} = System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "turn"], cd: session.workspace)
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    assert {:failed, "handoff", "The branch could not be pushed: " <> output} = run_walk(context, always)
+    assert output =~ "changes protected paths"
+  end
+
+  test "a turn a usage limit ended fails the walk, and run.finished carries the limit for Symphony to hold", context do
+    info = %{provider: "anthropic", scope: :all, source: :rate_limit_event, window: "seven_day", resets_at: ~U[2026-10-19 16:00:00Z], utilization: nil}
+    limited = fn "code", _prompt, _session, _turn_options -> {:error, {:usage_limited, info}} end
+    assert {:failed, "code", _reason} = run_walk(context, limited)
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "usage_limit" => reported}} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert reported == %{"provider" => "anthropic", "scope" => "all", "source" => "rate_limit_event", "window" => "seven_day", "resets_at" => "2026-10-19T16:00:00Z"}
+  end
+
+  test "a run whose reports Symphony refuses fails at the handoff, and nothing is pushed", context do
+    unique = System.unique_integer([:positive])
+    buffer = :"walk_refused_buffer_#{unique}"
+    client = :"walk_refused_client_#{unique}"
+    test = self()
+    {:ok, questions} = Agent.start_link(fn -> 0 end)
+
+    refusing = fn conn ->
+      if String.ends_with?(conn.request_path, "/reports"),
+        do: conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => %{}}),
+        else: run_api(conn, test, questions)
+    end
+
+    start_supervised!({ReportBuffer, directory: Path.join(context.root, "refused-buffer"), name: buffer, on_append: fn -> RunApiClient.flush(client) end}, id: buffer)
+
+    api = [api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end, req_options: [plug: refusing]]
+    start_supervised!({RunApiClient, [name: client, buffer: buffer, on_stop: fn _reason -> :ok end] ++ api}, id: client)
+
+    steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "handoff"]))
+    options = context |> walk_options(fn _step, _prompt, _session, _options -> {:ok, %{}} end) |> Keyword.merge(report_buffer: buffer, run_api: client)
+
+    capture_log(fn ->
+      assert {:failed, "handoff", "The branch could not be pushed: Symphony did not take the run's reports: :unknown_run"} = Walk.run(%{context.spec | "steps" => steps}, options)
+    end)
+
+    assert {_output, status} = System.cmd("git", ["--git-dir", context.origin, "rev-parse", "--verify", "--quiet", "refs/heads/tp-1-change"])
+    assert status != 0
+  end
+
+  test "a spec whose steps or manifest cannot be read fails at prepare; a list with nothing past prepare is handed off", context do
+    assert {:failed, "prepare", "The spec's step list could not be read" <> _rest} = run_walk(%{context | spec: %{context.spec | "steps" => [%{"id" => "x"}]}}, nil)
+    assert {:failed, "prepare", "The spec carries no step list."} = run_walk(%{context | spec: Map.delete(context.spec, "steps")}, nil)
+    assert {:failed, "prepare", "The spec's manifest could not be read" <> _rest} = run_walk(%{context | spec: %{context.spec | "manifest" => %{"version" => 5}}}, nil)
+
+    only_prepare = Enum.filter(context.spec["steps"], &(&1["id"] == "prepare"))
+    assert run_walk(%{context | spec: %{context.spec | "steps" => only_prepare}}, nil) == {:done, :handed_off}
+  end
+
+  test "the agent starts with the spec's model and effort; a spec naming another harness than Claude Code fails at prepare", context do
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    spec = Map.put(spec, "agent", %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"})
+
+    script = fn "code", _prompt, session, _turn_options ->
+      assert session.options[:run_profile] == %{model: "claude-test-model", effort: "high"}
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+
+    codex = put_in(spec, ["agent", "harness"], "codex")
+    assert {:failed, "prepare", reason} = run_walk(%{context | spec: codex}, nil)
+    assert reason == "The runner runs Claude Code only, and the run's agent is codex: set runs.implementation.harness to claude."
+  end
+
+  test "a QA run's agent gets the runner's ui_* tools, answered by one pass of UI sessions that ends with the walk", context do
+    web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+    manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
+    spec = %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      %{specs: specs, call: call} = session.options[:runner_tools]
+      assert "ui_look" in Enum.map(specs, & &1["name"])
+      # The run carries no adapter: the fault is answered, and kept as the run's evidence.
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "the run carries no web-playwright adapter for this host"
+      # The call holds the pass's process: the test watches it end with the walk.
+      {:env, environment} = :erlang.fun_info(call, :env)
+      send(test, {:ui_sessions, Enum.find(List.flatten(environment), &is_pid/1)})
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:ui_sessions, ui_sessions}
+    monitor = Process.monitor(ui_sessions)
+    assert_receive {:DOWN, ^monitor, :process, ^ui_sessions, _reason}
+
+    # Another kind of run has only runtime_add.
+    script = fn "code", _prompt, session, _turn_options ->
+      assert Enum.map(session.options[:runner_tools].specs, & &1["name"]) == ["runtime_add"]
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, script) == {:done, :handed_off}
+  end
+
+  # The host agent's app services, as the walk asks for them: each call told to the test.
+  defmodule FakeAppServices do
+    def start(socket, services, pass_id) do
+      send(:walk_test, {:services_started, socket, services, pass_id})
+      if Enum.any?(services, &(&1.name == "nosuch")), do: {:error, "the host could not start the app services nosuch (501): no Linux host"}, else: :ok
+    end
+
+    def stop(socket, pass_id) do
+      send(:walk_test, {:services_stopped, socket, pass_id})
+      if pass_id == "run-1", do: :ok, else: {:error, "gone"}
+    end
+  end
+
+  defp qa_spec(context, services) do
+    app = %{"services" => Enum.map(services, & &1["name"])}
+    web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "app" => app, "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+    manifest = Map.merge(context.spec["manifest"], %{"version" => 6, "status" => "empty", "products" => [web], "services" => services})
+    qa_pass = %{"id" => "qa_pass", "title" => "QA pass", "mode" => "delegated"}
+    %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => [hd(context.spec["steps"]), qa_pass]}
+  end
+
+  test "a QA run starts its products' app services before the walk, passes on the verdict it holds, and reports the pass", context do
+    Process.register(self(), :walk_test)
+    postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = qa_spec(context, [postgres])
+    verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Save", "status" => "pass"}]}
+
+    script = fn "qa_pass", prompt, session, _turn_options ->
+      assert prompt =~ "the `qa_pass` step"
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => true} = call.("qa_verdict", verdict)
+      {:ok, %{}}
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices, agent_socket: Path.join(context.root, "agent.sock"))
+    assert Walk.run(spec, options) == {:done, :handed_off}
+    socket = Path.join(context.root, "agent.sock")
+    assert_received {:services_started, ^socket, [%{name: "postgres", image: "postgres:16"}], "run-1"}
+    assert_received {:services_stopped, ^socket, "run-1"}
+
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
+    assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => []}
+    refute Map.has_key?(payload, "workspace")
+  end
+
+  describe "a stepped QA pass" do
+    defp stepped_spec(context, steps) do
+      job = %{
+        issue: %Issue{id: "issue-1", identifier: "TP-1", title: "A page", description: "1. Open it.", state: "QA"},
+        sha: "abc123",
+        repo_key: "repo",
+        run_id: "run-1",
+        on_host: true,
+        playbooks: [%{kind: "web", prompt: "Intro."}],
+        journey: %{source: "the ticket", text: "1. Open it.", steps: []},
+        proofs: [],
+        token_limit: nil,
+        run_profile: nil,
+        prompt_parts: %{intro: "You verify TP-1.", issue: "The ticket."},
+        design_checks: [],
+        pages: ["home"]
+      }
+
+      blob = %{job: job, steps: steps, parent: nil} |> :erlang.term_to_binary() |> Base.encode64()
+      spec = qa_spec(context, [])
+      Map.put(spec, "qa", %{"stepped" => %{"pass" => blob}})
+    end
+
+    defp review_step do
+      %Phases.Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
+    end
+
+    test "walks Symphony's steps with the run's tools, and its end rides on run.finished", context do
+      verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
+      test = self()
+
+      script = fn _step, prompt, session, turn_options ->
+        send(test, {:stepped_turn, prompt, session.options})
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-review"})
+        %{call: call} = session.options[:runner_tools]
+        assert %{"success" => true} = call.("qa_verdict", verdict)
+        {:ok, %{session_id: "session-review"}}
+      end
+
+      assert run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script) == {:done, :handed_off}
+      assert_received {:stepped_turn, prompt, options}
+      assert prompt =~ "Give the verdict."
+      assert options[:sandbox] == :host_provided
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => %{"stepped" => stepped}}} = List.last(journal)
+      assert %{"result" => %{"verdict" => "pass"}} = stepped
+      assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"}]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
+      assert Enum.any?(journal, &(&1["type"] == "agent.event"))
+    end
+
+    test "a pass that cannot end, or cannot be read, fails the run", context do
+      script = fn _step, _prompt, _session, _turn_options -> {:error, :port_exit} end
+      assert {:failed, "qa", reason} = run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script)
+      assert reason =~ "The QA pass could not end"
+      assert %{"payload" => %{"qa" => %{"stepped" => %{"error" => error}}}} = List.last(ReportBuffer.journal(context.names.buffer))
+      assert error =~ "port_exit"
+
+      unread = put_in(qa_spec(context, []), ["qa"], %{"stepped" => %{"pass" => "not base64!"}})
+      assert run_walk(%{context | spec: unread}, nil) == {:failed, "qa", "The spec's stepped QA pass could not be read."}
+    end
+  end
+
+  test "a pass that ends on what its host could not give it reports the fault, and whose it is", context do
+    Process.register(self(), :walk_test)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      call.("ui_start_app", %{})
+      {:ok, %{}}
+    end
+
+    capture_log(fn -> Walk.run(qa_spec(context, [nosuch]), Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+
+    assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
+             context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+
+    assert %{"kind" => "services", "product" => "Web", "detail" => "Web (nosuch) need app.services the host did not start: " <> _why} = fault
+  end
+
+  test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => false, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "build_failed"
+      {:ok, %{}}
+    end
+
+    spec = update_in(qa_spec(context, []), ["manifest", "products"], fn [web] -> [put_in(web, ["app", "prepare"], [%{"run" => "exit 3", "source" => "test"}])] end)
+    capture_log(fn -> Walk.run(spec, walk_options(context, script)) end)
+
+    finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+    assert %{"payload" => %{"qa" => %{"faults" => [%{"kind" => "build", "command" => "exit 3", "exit_status" => 3} = fault]}}} = finished
+    refute Map.has_key?(fault, "output")
+    assert {:ok, [_report]} = Report.validate("run-1", [finished])
+  end
+
+  test "app services the host cannot start leave the products a fault; a stop removes them; a QA run with none asks nothing", context do
+    Process.register(self(), :walk_test)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = %{qa_spec(context, [nosuch]) | "run_id" => "run-2"}
+    test = self()
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      %{call: call} = session.options[:runner_tools]
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert output =~ "need app.services the host did not start: the host could not start the app services nosuch"
+      send(test, :working)
+      Process.sleep(:infinity)
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices)
+
+    log =
+      capture_log(fn ->
+        task = Task.async(fn -> Walk.run(spec, options) end)
+        Agent.update(context.walker, fn _old -> task.pid end)
+        assert_receive :working, 10_000
+        send_line(context.control, %{type: "stop"})
+        assert Task.await(task, 10_000) == {:stopped, "qa_pass"}
+      end)
+
+    assert log =~ "could not start its app services"
+    assert_received {:services_started, nil, [%{name: "nosuch", image: "nosuch:latest"}], "run-2"}
+    assert log =~ "could not remove its app services: gone"
+    assert_received {:services_stopped, nil, "run-2"}
+    # A stopped pass reached no verdict: its end carries none.
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped"} = stopped} = List.last(ReportBuffer.journal(context.names.buffer))
+    refute Map.has_key?(stopped, "qa")
+
+    # A QA run whose products name none asks the host for nothing.
+    spec = qa_spec(context, [])
+
+    script = fn "qa_pass", _prompt, _session, _turn_options -> {:ok, %{}} end
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    refute_received {:services_started, _socket, _services, _pass}
+    refute_received {:services_stopped, _socket, _pass}
+  end
+
+  test "a ticket whose last run stopped mid-step goes on at that step, resuming its session", context do
+    started = %Event{id: "event-0", seq: 1, at: DateTime.utc_now(), type: "step.started", actor: %{kind: :machine}, run_id: "run-0"}
+    started = %{started | payload: %{step_id: "code"}}
+    ticket_context = TicketContext.empty() |> Map.merge(%{events: [started], interrupted_run: %{run_id: "run-0", session_id: "session-0", state: "In Progress"}}) |> TicketContext.encode()
+    spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "Symphony restarted"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", "session-0", _prompt}
+  end
+
+  test "a spec that resumes a question a lost run asked enters at its step with the answer, in that run's session, and asks nothing", context do
+    resume = %{"entry_step" => "code", "answer" => %{"text" => "Use A", "option" => 1, "label" => "A"}, "session_id" => "session-0"}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "Answer: Use A"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", "session-0", _prompt}
+    refute_received {:question, _body}
+  end
+
+  test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do
+    steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))
+    resume = %{"entry_step" => "fast_checks", "answer" => %{"text" => "Make the check fast"}, "session_id" => nil}
+    spec = context.spec |> Map.put("steps", steps) |> Map.put("resume", resume)
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "Make the check fast"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+    refute_received {:question, _body}
+  end
+
+  test "a spec that resumes a step its list does not have walks from where the last run stopped", context do
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", %{"entry_step" => "gone"})
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+  end
+
+  test "the walk runs in the runner by default with Claude Code and the real prepare", context do
+    assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer)
+  end
+
+  defp start_walk(context, script) do
+    options = walk_options(context, script)
+    task = Task.async(fn -> Walk.run(context.spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    task
+  end
+
+  defp run_walk(context, script), do: context |> start_walk(script) |> Task.await(20_000)
+
+  defp walk_options(context, script) do
+    [
+      workspace: context.workspace,
+      harness: FakeHarness,
+      session_options: [script: script, test: self()],
+      run_token: nil,
+      report_buffer: context.names.buffer,
+      run_api: context.names.client,
+      answers: context.names.answers,
+      steers: context.names.steers,
+      # No host agent serves one here: a desktop end-to-end suite could not run.
+      desktop_socket: Path.join(context.root, "desktop.sock")
+    ]
+  end
+
+  # The agent's end of a step, recorded through the forwarded ledger tool as the agent would.
+  defp record_step(session, step_id, fields) do
+    payload = Map.merge(%{step_id: step_id, mode: "delegated", title: step_id}, fields)
+    %{"success" => true} = session.options[:forward_tool].("ticket_record", %{"type" => "step.completed", "payload" => payload})
+    {:ok, %{}}
+  end
+
+  defp question_arguments do
+    %{
+      "title" => "Pick the wording",
+      "why" => "Two fit",
+      "decision" => %{"question" => "Which wording?", "options" => [%{"label" => "A", "effect" => "Uses A", "recommended" => true}, %{"label" => "B", "effect" => "Uses B"}]}
+    }
+  end
+
+  # Symphony's Run API, as the runner sees it.
+  defp run_api(conn, test, questions) do
+    {:ok, raw, conn} = Plug.Conn.read_body(conn)
+    body = if raw == "", do: nil, else: Jason.decode!(raw)
+
+    reply =
+      case {conn.method, conn.request_path} do
+        {"POST", "/run-api/run-1/reports"} ->
+          %{"applied_through" => body["reports"] |> List.last() |> Map.fetch!("seq")}
+
+        {"POST", "/run-api/run-1/questions"} ->
+          send(test, {:question, body})
+          %{"question_id" => "q-#{Agent.get_and_update(questions, &{&1 + 1, &1 + 1})}", "answer" => nil}
+
+        {"GET", "/run-api/run-1/unproved_checks"} ->
+          %{"unproved_checks" => [], "refused_checks_answer" => "retry"}
+
+        {"POST", "/run-api/run-1/tools/ticket_record"} ->
+          event = %{
+            "id" => "agent-#{System.unique_integer([:positive])}",
+            "seq" => nil,
+            "at" => DateTime.to_iso8601(DateTime.utc_now()),
+            "type" => body["type"],
+            "actor" => %{"kind" => "agent", "run_id" => "run-1", "run_kind" => "implementation"},
+            "run_id" => "run-1",
+            "head_sha" => nil,
+            "parent" => nil,
+            "summary" => nil,
+            "payload" => body["payload"],
+            "artifacts" => []
+          }
+
+          %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"event" => event})}], "isError" => false}
+      end
+
+    Req.Test.json(conn, reply)
+  end
+
+  defp encoded_steps(kind \\ :implementation, manifest) do
+    {:ok, manifest} = RepoManifest.from_document(manifest)
+    kind |> StepList.steps(manifest) |> Enum.map(&Map.from_struct/1) |> Jason.encode!() |> Jason.decode!()
+  end
+
+  defp limit_step(steps, id, fields), do: Enum.map(steps, &if(&1["id"] == id, do: Map.merge(&1, fields), else: &1))
+
+  defp send_answer(context, question_id, answer), do: send_line(context.control, %{type: "answer", question_id: question_id, answer: answer})
+
+  defp wait_for_steer(steers, tries \\ 200) do
+    cond do
+      Agent.get(steers, & &1) != [] -> :ok
+      tries == 0 -> flunk("the steer never reached the runner's queue")
+      true -> Process.sleep(10) && wait_for_steer(steers, tries - 1)
+    end
+  end
+
+  defp send_line(path, command) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, Jason.encode!(command) <> "\n")
+    :gen_tcp.close(socket)
+  end
+
+  defp commit!(directory, message) do
+    git!(directory, ["add", "."])
+    git!(directory, ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", message])
+  end
+
+  defp git!(directory, args) do
+    {output, 0} = System.cmd("git", args, cd: directory, stderr_to_stdout: true)
+    output
+  end
+end

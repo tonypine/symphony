@@ -1,0 +1,245 @@
+version: 3
+status: mapped
+
+environments:
+  workspace:
+    runtimes:
+      python: "3.14"
+      bun: "1.3.12"
+    install:
+      - run: "uv sync --all-packages"
+        source: ".github/workflows/pre-commit.yml jobs.pre-commit steps.Install backend dependencies"
+      - run: "bun ci"
+        source: ".github/workflows/pre-commit.yml jobs.pre-commit steps.Install frontend dependencies"
+  app:
+    host: linux
+    requires:
+      - docker
+    prepare:
+      - run: "docker compose run --rm backend bash scripts/prestart.sh"
+        source: ".github/workflows/test-docker-compose.yml jobs.test-docker-compose"
+    start:
+      run: "docker compose up -d --wait backend mailpit"
+      source: "compose.override.yml services; .github/workflows/playwright.yml jobs.test-playwright"
+    ready: "http://localhost:8000/api/v1/utils/health-check"
+    stop:
+      run: "docker compose down -v --remove-orphans"
+      source: ".github/workflows/test-docker-compose.yml jobs.test-docker-compose"
+
+projects:
+  - name: fastapi-full-stack-template
+    path: "."
+    host: linux
+    format:
+      - tool: ruff
+        cost: fast
+        check: "uv run ruff format --check --force-exclude {files}"
+        fix: "uv run ruff format --force-exclude {files}"
+        source: ".pre-commit-config.yaml hooks.local-ruff-format"
+    lint:
+      - tool: ruff
+        cost: fast
+        check: "uv run ruff check --force-exclude {files}"
+        fix: "uv run ruff check --force-exclude --fix {files}"
+        source: ".pre-commit-config.yaml hooks.local-ruff-check"
+      - tool: other
+        name: zizmor
+        cost: slow
+        check: "uv run zizmor ."
+        files: [".github/workflows/**"]
+        source: ".pre-commit-config.yaml hooks.zizmor"
+
+  - name: app
+    path: backend
+    host: linux
+    requires:
+      - docker
+    ignore:
+      - "app/alembic/**"
+    format:
+      - tool: ruff
+        cost: fast
+        check: "uv run ruff format --check --force-exclude {files}"
+        fix: "uv run ruff format --force-exclude {files}"
+        source: "backend/scripts/lint.sh"
+    lint:
+      - tool: ruff
+        cost: fast
+        check: "uv run ruff check --force-exclude {files}"
+        fix: "uv run ruff check --force-exclude --fix {files}"
+        source: "backend/scripts/lint.sh"
+    types:
+      - tool: mypy
+        cost: slow
+        check: "uv run mypy app"
+        source: "backend/scripts/lint.sh"
+      - tool: ty
+        cost: slow
+        check: "uv run ty check app"
+        source: "backend/scripts/lint.sh"
+    tests:
+      - name: pytest
+        test_files: ["tests/**/test_*.py"]
+        run: "uv run bash scripts/tests-start.sh"
+        tool: pytest
+        before:
+          - run: "uv run bash scripts/prestart.sh"
+            dir: backend
+            source: ".github/workflows/test-backend.yml jobs.test-backend steps.Migrate DB"
+        source: ".github/workflows/test-backend.yml jobs.test-backend steps.Run tests"
+    produces:
+      - kind: backend
+        name: app
+        roles: [api]
+        port: 8000
+        build: "backend/Dockerfile"
+        artifact: "backend:latest image (compose.yml services.backend)"
+        source: "backend/pyproject.toml project.name; compose.yml services.backend"
+
+  - name: frontend
+    path: frontend
+    host: linux
+    ignore:
+      - "src/client/**"
+      - "src/routeTree.gen.ts"
+    lint:
+      - tool: biome
+        cost: fast
+        check: "bunx biome check --no-errors-on-unmatched --files-ignore-unknown=true {files}"
+        fix: "bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {files}"
+        source: "frontend/package.json scripts.lint"
+    types:
+      - tool: tsc
+        cost: slow
+        check: "bunx tsc -p tsconfig.build.json"
+        source: "frontend/package.json scripts.build"
+    generated:
+      - run: "bash scripts/generate-client.sh"
+        dir: root
+        paths: ["src/client/**"]
+        when: ["backend/app/**/*.py", "backend/pyproject.toml", "uv.lock", "frontend/openapi-ts.config.ts", "scripts/generate-client.sh"]
+        source: ".pre-commit-config.yaml hooks.generate-frontend-sdk"
+    produces:
+      - kind: frontend
+        platform: web
+        name: frontend
+        build: "bun run build"
+        artifact: "backend/app/frontend"
+        source: "frontend/package.json name; frontend/vite.config.ts build.outDir"
+
+  - name: emails
+    path: packages/react-email
+    host: linux
+    lint:
+      - tool: biome
+        cost: fast
+        check: "bunx biome check --no-errors-on-unmatched --files-ignore-unknown=true {files}"
+        fix: "bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {files}"
+        source: "packages/react-email/package.json scripts.lint"
+    produces:
+      - kind: tooling
+        name: emails
+        source: "packages/react-email/package.json scripts.export"
+
+actions:
+  - name: regenerate-client
+    run: "bash scripts/generate-client.sh"
+    when_to_use: "After changing an API route, model or schema in backend/app, so the frontend SDK matches."
+    source: "scripts/generate-client.sh"
+  - name: create-migration
+    run: "uv run alembic revision --autogenerate"
+    dir: backend
+    when_to_use: "After changing a model in backend/app/models.py. Add -m with a message; needs the database running."
+    source: "backend/README.md"
+  - name: apply-migrations
+    run: "uv run alembic upgrade head"
+    dir: backend
+    when_to_use: "To bring the database up to the latest revision after a new migration is added."
+    source: "backend/README.md"
+  - name: export-email-templates
+    run: "bun run email:export"
+    when_to_use: "After editing packages/react-email, to write the templates into backend/app/email-templates."
+    source: "package.json scripts.email:export"
+
+ci:
+  - name: pre-commit
+    projects: [fastapi-full-stack-template, app, frontend, emails]
+    trigger: "always"
+    pushes_commits: true
+    boxes: [format, lint, types, generated, unmapped]
+    source: ".github/workflows/pre-commit.yml jobs.pre-commit"
+  - name: pre-commit-alls-green
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/pre-commit.yml jobs.pre-commit-alls-green"
+  - name: test-backend
+    projects: [app]
+    trigger: "always"
+    boxes: [tests]
+    source: ".github/workflows/test-backend.yml jobs.test-backend"
+  - name: test-docker-compose
+    projects: [app, frontend]
+    trigger: "always"
+    boxes: [app]
+    source: ".github/workflows/test-docker-compose.yml jobs.test-docker-compose"
+  - name: test-playwright
+    projects: [frontend]
+    trigger: "paths: backend/**, frontend/**, .env, compose*.yml, .github/workflows/playwright.yml"
+    boxes: [app]
+    shards: 4
+    source: ".github/workflows/playwright.yml jobs.test-playwright"
+  - name: merge-playwright-reports
+    trigger: "paths: backend/**, frontend/**, .env, compose*.yml, .github/workflows/playwright.yml"
+    boxes: [none]
+    source: ".github/workflows/playwright.yml jobs.merge-playwright-reports"
+  - name: alls-green-playwright
+    trigger: "paths: backend/**, frontend/**, .env, compose*.yml, .github/workflows/playwright.yml"
+    boxes: [none]
+    source: ".github/workflows/playwright.yml jobs.alls-green-playwright"
+  - name: zizmor
+    projects: [fastapi-full-stack-template]
+    trigger: "always"
+    boxes: [lint]
+    source: ".github/workflows/zizmor.yml jobs.zizmor"
+  - name: check-author
+    trigger: "paths: pyproject.toml, uv.lock"
+    boxes: [none]
+    source: ".github/workflows/guard-dependencies.yml jobs.check-author"
+  - name: main
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/detect-conflicts.yml jobs.main"
+
+unmapped:
+  - what: "typos spelling check"
+    source: ".pre-commit-config.yaml repos crate-ci/typos"
+    reason: "Pinned pre-commit hook; no repository command runs it outside prek. Config is in pyproject.toml tool.typos."
+  - what: "pre-commit-hooks hygiene: check-added-large-files, check-toml, check-yaml, end-of-file-fixer, trailing-whitespace"
+    source: ".pre-commit-config.yaml repos pre-commit/pre-commit-hooks"
+    reason: "Pinned pre-commit hooks, run by prek only; no repository command of its own."
+  - what: "add date to latest release header in release-notes.md"
+    source: ".pre-commit-config.yaml hooks.add-release-date"
+    reason: "A fixer for release notes, not a check; belongs to the release flow."
+  - what: "Playwright end-to-end suite, 4 shards (frontend/tests)"
+    source: "frontend/package.json scripts.test; .github/workflows/playwright.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "backend coverage gate: coverage report --fail-under=90 over the whole suite"
+    source: ".github/workflows/test-backend.yml jobs.test-backend steps.Coverage report"
+    reason: "Repo-wide threshold; the coverage flag on a test runner only checks changed lines."
+
+services:
+  - name: postgres
+    version: "18"
+    port: 5432
+    required_by:
+      - stage: tests
+        projects: [app]
+      - stage: qa
+    source: "compose.yml services.db (postgres:18); compose.override.yml services.db ports"
+  - name: mailpit
+    port: 1025
+    required_by:
+      - stage: tests
+        projects: [app]
+      - stage: qa
+    source: "compose.override.yml services.mailpit; .github/workflows/test-backend.yml jobs.test-backend (docker compose up --wait db mailpit)"

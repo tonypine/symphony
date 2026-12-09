@@ -111,6 +111,32 @@ defmodule SymphonyElixir.AgentEnvTest do
       assert {~c"HEX_HOME", ~c"/opt/hex"} in result
     end
 
+    test "passes the proxy variables through when set, and lists none when unset" do
+      env = %{"HTTPS_PROXY" => "http://proxy:3128", "http_proxy" => "http://proxy:3128", "NO_PROXY" => "localhost"}
+      result = AgentEnv.build(env)
+
+      assert {~c"HTTPS_PROXY", ~c"http://proxy:3128"} in result
+      assert {~c"http_proxy", ~c"http://proxy:3128"} in result
+      assert {~c"NO_PROXY", ~c"localhost"} in result
+
+      assert AgentEnv.build(%{"PATH" => "/bin"}) |> Enum.map(&elem(&1, 0)) |> Enum.filter(&(to_string(&1) =~ ~r/proxy/i)) == []
+    end
+
+    test "drops a proxy URL that carries userinfo, as if unset, and keeps a plain one" do
+      result =
+        AgentEnv.build(%{
+          "HTTPS_PROXY" => "http://user:fake-pass@proxy:3128",
+          "https_proxy" => "user@proxy:3128",
+          "HTTP_PROXY" => "http://proxy:3128",
+          "http_proxy" => "proxy:3128"
+        })
+
+      assert {~c"HTTPS_PROXY", false} in result
+      assert {~c"https_proxy", false} in result
+      assert {~c"HTTP_PROXY", ~c"http://proxy:3128"} in result
+      assert {~c"http_proxy", ~c"proxy:3128"} in result
+    end
+
     test "always sets SYMPHONY_AGENT_RUNTIME=1" do
       result = AgentEnv.build(%{})
 

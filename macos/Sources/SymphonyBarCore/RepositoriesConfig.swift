@@ -75,6 +75,9 @@ public struct RepositoryEntry: Equatable {
     public var workspace: RepositoryWorkspace
     /// `manual_review`, the repo's manual review setting (`on`/`off`), as written; nil uses the default (`off`).
     public var manualReview: String?
+    /// `internet_access`, what the sandboxes of the repo's runs reach (`strict`/`open`), as written; nil uses the
+    /// default (`strict`).
+    public var internetAccess: String?
     /// `acceptance_gate.escalate.ticket_patterns_builtin`, whether Code Review's built-in ticket patterns apply to
     /// the repo; nil uses the global setting.
     public var ticketPatternsBuiltIn: Bool?
@@ -88,7 +91,8 @@ public struct RepositoryEntry: Equatable {
         workspace: RepositoryWorkspace = RepositoryWorkspace(),
         manualReview: String? = nil,
         ticketPatternsBuiltIn: Bool? = nil,
-        prefix: String? = nil
+        prefix: String? = nil,
+        internetAccess: String? = nil
     ) {
         self.key = key
         self.prefix = prefix
@@ -98,6 +102,7 @@ public struct RepositoryEntry: Equatable {
         self.route = route
         self.workspace = workspace
         self.manualReview = manualReview
+        self.internetAccess = internetAccess
         self.ticketPatternsBuiltIn = ticketPatternsBuiltIn
     }
 }
@@ -210,7 +215,7 @@ public enum RepositoriesConfig {
 
     /// Keys of an entry in the order new ones are written.
     static let entryOrder = [
-        "key", "prefix", "default", "base_branch", "workflow", "manual_review", "route", "workspace",
+        "key", "prefix", "default", "base_branch", "workflow", "manual_review", "internet_access", "route", "workspace",
         "acceptance_gate",
     ]
     static let groups = ["route", "workspace", "acceptance_gate"]
@@ -222,6 +227,7 @@ public enum RepositoriesConfig {
         .string(["base_branch"], \.baseBranch),
         .string(["workflow"], \.workflow),
         .string(["manual_review"], \.manualReview),
+        .string(["internet_access"], \.internetAccess),
         .string(["route", "team"], \.route.team),
         .list(["route", "projects"], \.route.projects),
         .list(["route", "labels"], \.route.labels),
@@ -968,29 +974,27 @@ private func flowItems(_ text: Substring, on line: Line) throws -> [String] {
 
 // MARK: - Issue states
 
-/// The Linear states every repo's tickets move through: `issues.states.active`, where Symphony picks tickets up, and
-/// `issues.states.terminal`, where they end. One pair for all repos; Symphony's defaults stand for a missing key.
+/// The Linear states every repo's tickets move through: `active`, where Symphony picks tickets up, fixed by its flow, and
+/// `issues.states.terminal`, where they end. The same for all repos; Symphony's default stands for a missing key.
 public struct IssueStates: Equatable {
-    public var active: [String]
+    /// Where Symphony picks tickets up besides its phases: its flow's own, so no setting names them.
+    public static let active = ["Todo", "In Progress", "Rework", "Merging"]
+
     public var terminal: [String]
 
     /// What Symphony uses when `symphony.yml` names none.
-    public static let defaults = IssueStates(
-        active: ["Todo", "In Progress"],
-        terminal: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
-    )
+    public static let defaults = IssueStates(terminal: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
 
-    public init(active: [String], terminal: [String]) {
-        self.active = active
+    public init(terminal: [String]) {
         self.terminal = terminal
     }
 
-    /// "Todo, In Progress → Done": where tickets are picked up, then where they end.
+    /// "Todo, In Progress, Rework, Merging → Done": where tickets are picked up, then where they end.
     public var line: String {
-        "\(active.joined(separator: ", ")) → \(terminal.joined(separator: ", "))"
+        "\(Self.active.joined(separator: ", ")) → \(terminal.joined(separator: ", "))"
     }
 
-    /// The pair in the text of a `symphony.yml`. Reads the keys only; refuses YAML the line reader can't follow.
+    /// The states in the text of a `symphony.yml`. Reads the keys only; refuses YAML the line reader can't follow.
     public static func read(in yaml: String) throws -> IssueStates {
         let text = ConfigLines(yaml)
         var structure: [Line] = []
@@ -1009,9 +1013,6 @@ public struct IssueStates: Equatable {
         let node = Node(name: "issues", line: issues, value: try InlineValue(rest, on: issues), children: structure)
         guard let states = try node.mapping().named("states") else { return defaults }
         let keys = try states.mapping()
-        return IssueStates(
-            active: try keys.named("active")?.list() ?? defaults.active,
-            terminal: try keys.named("terminal")?.list() ?? defaults.terminal
-        )
+        return IssueStates(terminal: try keys.named("terminal")?.list() ?? defaults.terminal)
     }
 }

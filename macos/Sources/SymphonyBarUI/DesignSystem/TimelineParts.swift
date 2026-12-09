@@ -120,6 +120,8 @@ struct TimelineFindingCard: View {
 /// with no captions, wrapping in the width they are given (`ThumbnailSet`); each opens in the image viewer, which holds
 /// the whole set.
 public struct ScreenshotRow: View {
+    public var componentName = "screenshot-row"
+
     let shots: [TicketScreenshot]
     /// The width the row is drawn at, when it is fixed (a snapshot); nil measures what the container gives.
     var width: CGFloat? = nil
@@ -131,10 +133,14 @@ public struct ScreenshotRow: View {
         self.width = width
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         ThumbnailSet(shots: shots, size: Self.size, width: width)
     }
 }
+
+extension ScreenshotRow: NamedComponent {}
 
 /// A set of thumbnails that never draws wider than the width it is given: they wrap onto further rows, leading
 /// aligned, with `Space.s2` between them, in at most two rows. When the set does not fit two rows, the last cell of the

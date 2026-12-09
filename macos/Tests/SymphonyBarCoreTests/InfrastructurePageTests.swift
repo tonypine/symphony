@@ -30,7 +30,7 @@ final class InfrastructurePageTests: XCTestCase {
     func testHostsListsEveryHostAccountWithItsCheckAndDomainsEveryDomainAccountWithItsZones() throws {
         let page = try page()
         XCTAssertEqual(page.hostCards.map(\.title), ["Magalu · main", "Locaweb · tonypine", "Owned"])
-        XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "1 machine"])
+        XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "2 machines"])
         XCTAssertEqual(page.hostCards.map(\.statusLine), ["Checked 4 min ago", "Refused · 3 min ago", "Enrolled"])
         XCTAssertEqual(page.hostCards.map(\.status), [.done, .problem, .done])
         XCTAssertEqual(page.hostCards.map(\.kind), [.host, .host, .host])
@@ -40,9 +40,16 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(page.domainCards.map(\.statusLine), ["Checked 5 min ago"])
         XCTAssertEqual(page.domainCards.map(\.kind), [.domain])
 
-        // The page opens on the first host account.
+        // A tailnet is a network, not a host: it has its own list, with its check and no fact.
+        XCTAssertEqual(page.networkCards.map(\.title), ["Tailnet · tonypine"])
+        XCTAssertEqual(page.networkCards.map(\.fact), [nil])
+        XCTAssertEqual(page.networkCards.map(\.statusLine), ["Checked 4 min ago"])
+        XCTAssertEqual(page.networkCards.map(\.kind), [.network])
+
+        // The page opens on the first host account; the arrows walk Hosts, Networks, then Domains.
         XCTAssertEqual(page.selected(nil)?.id, "pac_01M8X6A")
-        XCTAssertEqual(page.id(after: "pac_owned", step: 1), "dpa_01M8X6E")
+        XCTAssertEqual(page.id(after: "pac_owned", step: 1), "pac_01M8X7T")
+        XCTAssertEqual(page.id(after: "pac_01M8X7T", step: 1), "dpa_01M8X6E")
         XCTAssertNil(page.id(after: "dpa_01M8X6E", step: 1))
     }
 
@@ -83,12 +90,101 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.provider, "Owned")
         XCTAssertEqual(owned.access, [])
         XCTAssertNil(owned.lastCheck)
-        XCTAssertEqual(owned.state.word, "1 machine")
+        XCTAssertEqual(owned.state.word, "2 machines")
         XCTAssertEqual(owned.state.cause, "every one with a heartbeat")
-        XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm"])
-        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB"])
-        XCTAssertEqual(owned.hosts.map(\.trail), ["enrolled 4 h 34 min ago · 48 s ago"])
+        XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm", "tony-pc", "symphony-host"])
+        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "6 vCPU · 16 GB · 100 GB"])
+        XCTAssertEqual(owned.hosts.first?.trail, "enrolled 4 h 34 min ago · 48 s ago")
         XCTAssertEqual(try page().ownedAccountID, "pac_owned")
+    }
+
+    func testAMachineShowsItsHostVMUnderItWithTheEnginesStatus() throws {
+        let owned = try XCTUnwrap(page().detail("pac_owned"))
+        let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
+        let vm = try XCTUnwrap(owned.hosts.first { $0.name == "symphony-host" })
+        XCTAssertFalse(machine.hostVM)
+        XCTAssertEqual(machine.trail, "enrolled 12 h 13 min ago · VM running · 10 s ago")
+        XCTAssertEqual(machine.dot, .done)
+        XCTAssertTrue(vm.hostVM)
+        XCTAssertEqual(vm.status, "Restarting host")
+        XCTAssertEqual(vm.dot, .working)
+        XCTAssertEqual(vm.trail, "enrolled 11 h 55 min ago · Restarting host · 5 min ago")
+
+        let offline = InfrastructurePage.HostRow(
+            id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
+        )
+        XCTAssertEqual(offline.dot, .problem)
+        // A step that failed will not proceed: a problem, never a step under way.
+        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
+            XCTAssertEqual(row.dot, .problem, failed)
+        }
+        XCTAssertEqual(["Restart failed", "Recreate failed", "Settings failed"], [
+            InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed,
+        ])
+        for working in ["Restarting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: working)
+            XCTAssertEqual(row.dot, .working, working)
+        }
+        XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
+
+        // A host VM whose machine isn't in the read stays in its place.
+        let orphan = InfrastructureHost(id: "v", name: "vm", accountID: "a", machineID: "gone")
+        let host = InfrastructureHost(id: "h", name: "h", accountID: "a")
+        XCTAssertEqual(InfrastructurePage.machinesFirst([orphan, host]).map(\.id), ["v", "h"])
+    }
+
+    /// The Mac Symphony runs on is a machine Symphony enrolled itself, with a host VM in tart: it reads as a Windows
+    /// PC's does, the same row, its VM under it, the same settings.
+    func testTheMacSymphonyRunsOnIsAMachineLikeAWindowsPC() throws {
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-mac","provider_account_id":"pac_owned","kind":"machine","created_by":"symphony","#
+            + #""enrolled_at":"2026-12-03T06:00:00Z","last_reported_at":"2026-12-03T06:14:50Z","#
+            + #""last_report":{"vcpu":12,"ram_gb":36,"host_vm":{"state":"Running","guest_reachable":true,"address":"192.168.64.7"}},"#
+            + #""vm_settings":{"cpu_cores":4,"memory_gb":8,"disk_gb":120},"#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":10},"memory_gb":{"min":4,"max":32},"disk_gb":{"min":120,"max":400}}},"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","created_by":"symphony","#
+            + #""enrolled_at":"2026-12-03T06:05:00Z","last_reported_at":"2026-12-03T06:14:00Z","last_report":{"vcpu":4,"ram_gb":8}}]}"#
+        let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
+        let owned = try XCTUnwrap(page.detail("pac_owned"))
+
+        XCTAssertEqual(owned.hosts.map(\.name), ["tony-mac", "symphony-host"])
+        let machine = owned.hosts[0]
+        XCTAssertFalse(machine.hostVM)
+        XCTAssertEqual(machine.trail, "enrolled 15 min ago · VM running · 10 s ago")
+        XCTAssertEqual(machine.dot, .done)
+        XCTAssertEqual(machine.vmSettings, "VM 4 cores · 8 GB · 120 GB")
+        XCTAssertTrue(machine.vmSettingsEditable)
+        // The disk control starts from the image's disk, the least Symphony allows: tart only grows one.
+        let host = try XCTUnwrap(page.hosts.hosts.first { $0.id == "m" })
+        XCTAssertEqual(host.vmSettingsLimits?.diskGB, 120...400)
+        XCTAssertTrue(owned.hosts[1].hostVM)
+        XCTAssertFalse(owned.hosts[1].vmSettingsEditable)
+    }
+
+    func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
+        var actingWhileSent: [String?] = []
+        let settings = settings()
+        await settings.read()
+        let watch = settings.$actingHost.dropFirst().sink { actingWhileSent.append($0) }
+        await settings.restartHost("hst_01M8X7C")
+        // The row shows the working mark from the press until the read after it.
+        XCTAssertEqual(actingWhileSent, ["hst_01M8X7C", nil])
+        XCTAssertNil(settings.actingHost)
+        watch.cancel()
+        await settings.recreateHost("hst_01M8X7C")
+        XCTAssertEqual(
+            requests.filter { $0.hasPrefix("POST") },
+            [
+                "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/restart",
+                "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/recreate",
+            ]
+        )
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 3)
+        XCTAssertNil(settings.notice(for: "pac_owned"))
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
+        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h").failurePrefix, "Couldn't recreate the host")
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").failurePrefix, "Couldn't restart the host")
     }
 
     func testADomainAccountShowsItsFieldsItsCheckAndItsZones() throws {
@@ -101,6 +197,17 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(cloudflare.hosts, [])
     }
 
+    func testANetworkAccountShowsItsProviderAndItsFieldsAndNoHosts() throws {
+        let tailnet = try XCTUnwrap(page().detail("pac_01M8X7T"))
+        XCTAssertEqual(tailnet.kind, .network)
+        XCTAssertEqual(tailnet.provider, "Tailscale")
+        XCTAssertFalse(tailnet.owned)
+        XCTAssertEqual(tailnet.state.word, "Checked")
+        XCTAssertEqual(tailnet.access.map(\.value), [InfrastructurePage.storedCredential, InfrastructurePage.storedCredential])
+        XCTAssertEqual(tailnet.hosts, [])
+        XCTAssertEqual(tailnet.zones, [])
+    }
+
     func testAnEmptyPoolHasOnlyOwnedWithNoMachineAndNoDomain() throws {
         let page = try page("infrastructure-empty")
         XCTAssertEqual(page.hostCards.map(\.title), ["Owned"])
@@ -108,6 +215,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(page.hostCards.map(\.statusLine), ["No machine yet"])
         XCTAssertEqual(page.hostCards.map(\.status), [.idle])
         XCTAssertEqual(page.domainCards, [])
+        XCTAssertEqual(page.networkCards, [])
         let owned = try XCTUnwrap(page.detail(nil))
         XCTAssertTrue(owned.owned)
         XCTAssertEqual(owned.hosts, [])
@@ -115,6 +223,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.state.cause, "")
         // The rows are all there, so Add… still offers every provider.
         XCTAssertEqual(page.addChoices(.host).map(\.name), ["Magalu Cloud", "Locaweb Cloud"])
+        XCTAssertEqual(page.addChoices(.network).map(\.name), ["Tailscale"])
         XCTAssertEqual(page.addChoices(.domain).map(\.name), ["Cloudflare"])
     }
 
@@ -155,6 +264,15 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(domain.regions, [])
         XCTAssertNil(domain.control.body["default_region"])
         XCTAssertEqual(domain.control.body["kind"] as? String, "domain")
+
+        // A network is added as a row of the host providers' table, with no region.
+        let network = InfrastructureAddDraft(kind: .network, choices: page.addChoices(.network))
+        XCTAssertEqual(network.title, "Add a network")
+        XCTAssertEqual(network.choices.map(\.id), ["prv_tailscale"])
+        XCTAssertEqual(network.regions, [])
+        XCTAssertEqual(network.control.body["kind"] as? String, "host")
+        XCTAssertNil(network.control.body["default_region"])
+        XCTAssertEqual(InfrastructureControl.check(kind: .network, accountID: "pac_01M8X7T").body["kind"] as? String, "host")
     }
 
     func testACredentialFieldReadsAsWords() {
@@ -264,17 +382,324 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(enrolment.expiresAt, now: APIFixtures.clockStart), "one use, expires in 59 min")
         XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(nil, now: now), "one use")
 
+        // A Windows PC joins from the address with the pairing code, minted beside the token.
+        let pairing = try XCTUnwrap(enrolment.pairing)
+        XCTAssertEqual(pairing.code, "K7MP-2XQD")
+        XCTAssertEqual(pairing.joinURL, "https://tony-mac.tailnet.ts.net/join")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(pairing.expiresAt, now: APIFixtures.clockStart), "one use, expires in 10 min")
+
         settings.copyUserData()
         XCTAssertEqual(copied, [enrolment.userData])
-        XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens"])
+        settings.copyJoinAddress()
+        XCTAssertEqual(copied, [enrolment.userData, "https://tony-mac.tailnet.ts.net/join"])
+        copied.removeLast()
+        XCTAssertEqual(
+            Set(requests.filter { $0.hasPrefix("POST") }),
+            ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens", "POST /api/v1/control/infrastructure/pairing_codes"]
+        )
+        XCTAssertEqual(InfrastructureControl.mintPairingCode(ownerID: "pac_owned").body as? [String: String], ["owner_id": "pac_owned"])
+        XCTAssertEqual(InfrastructureControl.mintPairingCode(ownerID: "o").failurePrefix, "Couldn't make a pairing code")
 
         await settings.closeSheet()
         XCTAssertNil(settings.sheet)
         settings.copyUserData()
+        settings.copyJoinAddress()
         XCTAssertEqual(copied.count, 1)
     }
 
-    func testThePageReadsOnlyItsTwoReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
+    func testASymphonyThatMintsNoPairingCodeShowsTheTokenAlone() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let name = path.hasSuffix("providers") ? "providers" : path.hasSuffix("hosts") ? "hosts" : nil
+                    let data: Data
+                    if let name {
+                        data = try Self.data("infrastructure", name)
+                    } else {
+                        data = Data(##"{"token":"sec_1.x","expires_at":null,"user_data":"#cloud-config\n"}"##.utf8)
+                    }
+                    let status = path.hasSuffix("pairing_codes") ? 404 : 200
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertNil(enrolment.pairing)
+        XCTAssertNil(enrolment.pairingRefusal, "an older Symphony's missing route is no refusal")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.noJoinAddress, "No address")
+        XCTAssertEqual(enrolment.token, "sec_1.x")
+        XCTAssertNil(InfrastructurePairing.decode(Data("{}".utf8)))
+        XCTAssertEqual(
+            InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":null}"#.utf8)),
+            InfrastructurePairing(code: "AB12-CD34", expiresAt: nil, joinURL: nil)
+        )
+    }
+
+    func testAPairingCodeTheEngineRefusesShowsWhyBesideTheToken() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let name = path.hasSuffix("providers") ? "providers" : path.hasSuffix("hosts") ? "hosts" : nil
+                    let refused = path.hasSuffix("pairing_codes")
+                    let data: Data
+                    if let name {
+                        data = try Self.data("infrastructure", name)
+                    } else if refused {
+                        data = Data(#"{"error":{"code":"no_join_address","message":"Symphony has no address a machine can reach."}}"#.utf8)
+                    } else {
+                        data = Data(##"{"token":"sec_1.x","expires_at":null,"user_data":"#cloud-config\n"}"##.utf8)
+                    }
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertNil(enrolment.pairing)
+        XCTAssertEqual(enrolment.pairingRefusal, "Symphony has no address a machine can reach.")
+        XCTAssertEqual(enrolment.token, "sec_1.x")
+    }
+
+    // MARK: - A machine's host VM settings
+
+    func testAMachineShowsItsVMSettingsAndChangesThemWithinItsLimits() async throws {
+        let owned = try XCTUnwrap(page().detail("pac_owned"))
+        let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
+        XCTAssertEqual(machine.vmSettings, "VM 8 cores · 16 GB · 100 GB")
+        XCTAssertTrue(machine.vmSettingsEditable)
+        XCTAssertEqual(owned.hosts.filter(\.vmSettingsEditable).map(\.name), ["tony-pc"])
+
+        let settings = settings()
+        await settings.read()
+        settings.openVMSettings("hst_01M8X6G")
+        XCTAssertNil(settings.sheet, "a host is no machine")
+        settings.openVMSettings("hst_01M8X7A")
+        guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.title, "Host VM · tony-pc")
+        XCTAssertEqual(draft.chosen, InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100))
+        XCTAssertEqual(draft.limits, InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480))
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+
+        settings.editVMSettings { $0.chosen.cpuCores = 15 }
+        guard case let .vmSettings(tooMany)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(tooMany.waitReason, "Outside what this machine allows")
+        await settings.submitVMSettings()
+        XCTAssertTrue(requests.filter { $0.hasPrefix("PUT") }.isEmpty)
+
+        settings.editVMSettings { $0.chosen.cpuCores = 6 }
+        await settings.submitVMSettings()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/hst_01M8X7A/vm_settings"])
+        let control = InfrastructureControl.changeVMSettings(hostID: "h", settings: InfrastructureVMSettings(cpuCores: 6, memoryGB: 16, diskGB: 100))
+        XCTAssertEqual(control.method, "PUT")
+        XCTAssertEqual(control.body as? [String: Int], ["cpu_cores": 6, "memory_gb": 16, "disk_gb": 100])
+        XCTAssertEqual(control.failurePrefix, "Couldn't change the host VM's settings")
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").method, "POST")
+    }
+
+    func testAChangeWaitingShowsTheWantedSettingsAndARefusalKeepsTheSheet() async throws {
+        var answers: [String] = []
+        let limits = #"{"cpu_cores":{"min":1,"max":14},"memory_gb":{"min":4,"max":28},"disk_gb":{"min":120,"max":480}}"#
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"vm_settings_change":{"wanted":{"cpu_cores":4,"memory_gb":16,"disk_gb":120},"#
+            + #""failed":"Resize-VHD failed","by":"machine_page"},"vm_settings_limits":\#(limits)},"#
+            + #"{"id":"n","name":"new-pc","provider_account_id":"pac_owned","kind":"machine","vm_settings":null,"vm_settings_limits":\#(limits)}]}"#
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    answers.append((request.httpMethod ?? "GET") + " " + path)
+                    if path.hasSuffix("providers") {
+                        return (try Self.data("infrastructure", "providers"), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                    }
+                    if path.hasSuffix("hosts") {
+                        return (Data(hosts.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                    }
+                    let refusal = #"{"error":{"code":"settings_being_applied","message":"The host VM is applying its settings; change them once it has."}}"#
+                    return (Data(refusal.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        let machine = try XCTUnwrap(settings.page?.hosts.hosts.first { $0.id == "m" })
+        XCTAssertEqual(machine.vmSettingsWanted, InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 120))
+        XCTAssertEqual(machine.vmSettingsFailed, "Resize-VHD failed")
+        // The machine line says what the VM has, never the settings that failed.
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 8 cores · 16 GB · 120 GB")
+
+        // A machine whose VM has no settings yet starts from the least it allows.
+        settings.openVMSettings("n")
+        guard case let .vmSettings(fresh)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(fresh.chosen, InfrastructureVMSettings(cpuCores: 1, memoryGB: 4, diskGB: 120))
+        XCTAssertNil(fresh.waitReason)
+
+        // The change that failed opens with its settings and why the machine's agent couldn't apply them.
+        settings.openVMSettings("m")
+        guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.chosen.cpuCores, 4)
+        XCTAssertEqual(draft.refusal, "Resize-VHD failed")
+        settings.editVMSettings { $0.chosen.cpuCores = 2 }
+        await settings.submitVMSettings()
+        guard case let .vmSettings(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "The host VM is applying its settings; change them once it has.")
+        settings.editVMSettings { $0.chosen.cpuCores = 3 }
+        guard case let .vmSettings(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+        XCTAssertEqual(answers.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/m/vm_settings"])
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
+    }
+
+    func testAFailedSettingsChangeShowsWhyOnTheHostVMAndTheMachineKeepsWhatItsVMHas() throws {
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"#
+            + #""vm_settings_change":{"wanted":{"cpu_cores":8,"memory_gb":32,"disk_gb":120},"failed":"Hyper-V refused 32 GB"}},"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","status":"Settings failed"}]}"#
+        let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows[0].vmSettings, "VM 8 cores · 16 GB · 120 GB")
+        XCTAssertEqual(rows[1].trail, "Settings failed: Hyper-V refused 32 GB · No heartbeat")
+        XCTAssertEqual(rows[1].dot, .problem)
+    }
+
+    func testAMachineTooSmallForAVMHasNoSettingsToChange() throws {
+        let hosts = #"{"hosts":[{"id":"m","name":"small-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":0},"memory_gb":{"min":4,"max":2},"disk_gb":{"min":120,"max":80}}}]}"#
+        let host = try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))?.hosts.first)
+        XCTAssertNil(host.vmSettingsLimits)
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let page = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: now)
+        XCTAssertEqual(try XCTUnwrap(page.detail("pac_owned")).hosts.first?.vmSettingsEditable, false)
+    }
+
+    func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {
+        let limits = InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480)
+        let current = InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100)
+        let wanted = InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 100)
+        var draft = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, waiting: wanted, limits: limits, chosen: wanted)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        draft.chosen = current
+        XCTAssertNil(draft.waitReason, "the VM's own settings withdraw the change waiting")
+        XCTAssertEqual(draft.control, .changeVMSettings(hostID: "m", settings: current))
+
+        // With nothing waiting, the VM's settings are what nothing changed means.
+        let idle = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, limits: limits, chosen: current)
+        XCTAssertEqual(idle.waitReason, "Nothing changed")
+    }
+
+    // MARK: - The live channel
+
+    private func infrastructureNotice(_ issueID: String = InfrastructureSettings.streamIssueID) -> EventStreamNotice {
+        EventStreamNotice(repoKey: nil, issueId: issueID, issueIdentifier: nil, eventId: "ev-1", type: "infrastructure.host_vm_recovery", at: nil)
+    }
+
+    private var reads: Int { requests.filter { $0.hasPrefix("GET ") }.count }
+
+    /// Waits until the page has made `count` reads (each of three requests), at most a second.
+    private func waitForReads(_ count: Int) async throws {
+        for _ in 0..<200 where reads < count * 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func testANoticeOfAnInfrastructureWriteReadsThePageAgainOnlyWhileItShows() async throws {
+        let settings = settings()
+        // Not shown: a notice reads nothing.
+        XCTAssertNil(settings.refresh())
+        settings.noticed(infrastructureNotice())
+        XCTAssertEqual(reads, 0)
+
+        await settings.appeared()
+        XCTAssertEqual(reads, 3)
+        // A ticket's notice is not the page's.
+        settings.noticed(infrastructureNotice("i-410"))
+        XCTAssertEqual(reads, 3)
+        settings.noticed(infrastructureNotice())
+        try await waitForReads(2)
+        XCTAssertEqual(reads, 3 * 2)
+
+        // The channel connecting again reads what was written while it was down; staying connected reads nothing.
+        settings.channelChanged(.connecting)
+        settings.channelChanged(.connected)
+        try await waitForReads(3)
+        settings.channelChanged(.connected)
+        try await waitForReads(4)
+        XCTAssertEqual(reads, 3 * 3)
+
+        settings.disappeared()
+        settings.noticed(infrastructureNotice())
+        XCTAssertNil(settings.refresh())
+        XCTAssertEqual(reads, 3 * 3)
+    }
+
+    func testNoticesDuringARefreshReadOnceMoreAfterIt() async throws {
+        // The hosts read of the refresh waits until the test lets it answer.
+        var held: CheckedContinuation<Void, Never>?
+        var holding = false
+        var count = 0
+        let fixtures = APIFixtures(
+            directory: Self.fixtures.appendingPathComponent("infrastructure"),
+            requestLog: FileManager.default.temporaryDirectory.appendingPathComponent("infrastructure-\(UUID().uuidString).jsonl"), bundledBase: nil
+        )
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let hold = await MainActor.run { () -> Bool in
+                        count += 1
+                        return holding && request.url?.path.hasSuffix("hosts") == true
+                    }
+                    if hold { await withCheckedContinuation { continuation in Task { @MainActor in held = continuation } } }
+                    return try await fixtures.transport(request)
+                }
+            ),
+            now: { APIFixtures.clockStart }, copy: { _ in }
+        )
+        await settings.appeared()
+        holding = true
+        let first = try XCTUnwrap(settings.refresh())
+        for _ in 0..<200 where held == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        holding = false
+        XCTAssertNil(settings.refresh(), "a refresh on its way takes the next notice")
+        settings.noticed(infrastructureNotice())
+        held?.resume()
+        await first.value
+        XCTAssertEqual(count, 3 * 3, "the first read, the refresh, and once more for both notices that came during it")
+    }
+
+    func testThePageListensToTheLiveChannel() async throws {
+        let settings = settings()
+        await settings.appeared()
+        var body: AsyncThrowingStream<Data, Error>.Continuation?
+        let stream = EventStream(
+            base: { URL(string: "http://127.0.0.1:4000") },
+            connect: { _ in
+                let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+                body = continuation
+                return EventStream.Response(statusCode: 200, body: stream)
+            }
+        )
+        settings.listen(to: stream)
+        stream.start()
+        for _ in 0..<200 where reads < 6 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 6, "connecting reads again")
+        body?.yield(Data(#"event: ticket\#ndata: {"issue_id":"infrastructure","event_id":"ev-2","type":"infrastructure.host_reported"}\#n\#n"#.utf8))
+        for _ in 0..<200 where reads < 9 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 9, "an infrastructure notice reads again")
+        stream.stop()
+    }
+
+    func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()
         await settings.check("pac_01M8X6C", kind: .host)
@@ -284,17 +709,85 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.submitAdd()
         await settings.closeSheet()
 
-        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path].map { "GET /" + $0 })
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath].map { "GET /" + $0 })
         for request in requests {
             if request.hasPrefix("GET ") {
                 XCTAssertTrue(reads.contains(request), request)
             } else {
-                XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix), request)
+                XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix) || request.hasPrefix("PUT /" + InfrastructureControl.prefix), request)
             }
         }
-        // Each action is followed by both reads: the first read, then one per check, remove, add and closed sheet.
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 2 * 5)
+        // Each action is followed by the three reads: the first read, then one per check, remove, add and closed sheet.
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 5)
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
+    }
+
+    func testAPullCredentialGhcrRefusedReadsAsRefusedAndAnOlderSymphonysAsSetOrNot() {
+        func state(_ json: String) -> PullCredentialState? { InfrastructureSettings.credentialState(Data(json.utf8)) }
+        XCTAssertEqual(state(#"{"set":true,"refused":true}"#), .refused)
+        XCTAssertEqual(state(#"{"set":true,"refused":false}"#), .set)
+        XCTAssertEqual(state(#"{"set":false,"refused":false}"#), .notSet)
+        XCTAssertEqual(state(#"{"set":true}"#), .set)
+        XCTAssertNil(state(#"{}"#))
+    }
+
+    func testThePullCredentialShowsOnlyWhetherItIsSetAndSaveSendsItOnceAndReadsAgain() async throws {
+        var set = false
+        var sent: [[String: String]] = []
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let ok = { (data: Data) in (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }
+                    if path.hasSuffix("providers") { return ok(try Self.data("infrastructure", "providers")) }
+                    if path.hasSuffix("hosts") { return ok(try Self.data("infrastructure", "hosts")) }
+                    if request.httpMethod == "POST" {
+                        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String])
+                        sent.append(body)
+                        if body["username"] == "refused" {
+                            let refusal = #"{"error":{"code":"invalid","message":"The token is empty."}}"#
+                            return (Data(refusal.utf8), HTTPURLResponse(url: request.url!, statusCode: 422, httpVersion: nil, headerFields: nil)!)
+                        }
+                        set = true
+                        return ok(Data(#"{"set":true}"#.utf8))
+                    }
+                    return ok(Data(#"{"set":\#(set)}"#.utf8))
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertEqual(settings.pullCredential, .notSet)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.notSet), "Not set")
+
+        settings.openPullCredential()
+        guard case let .pullCredential(empty)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(empty.waitReason, "Enter a username and a token")
+        await settings.submitPullCredential()
+        XCTAssertTrue(sent.isEmpty)
+
+        settings.editPullCredential { $0.username = "refused"; $0.token = "fake-token" }
+        await settings.submitPullCredential()
+        guard case let .pullCredential(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "The token is empty.")
+        settings.editPullCredential { $0.username = " fake-user " }
+        guard case let .pullCredential(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+
+        await settings.submitPullCredential()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(sent.last, ["username": "fake-user", "token": "fake-token"])
+        XCTAssertEqual(settings.pullCredential, .set)
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.set), "Set")
+        XCTAssertEqual(InfrastructurePage.pullCredentialState(.refused), "Refused")
+        XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").path, InfrastructureControl.prefix + "image_pull_credential")
+        XCTAssertEqual(InfrastructureControl.setImagePullCredential(username: "u", token: "t").failurePrefix, "Couldn't set the pull credential")
+
+        // Cancel closes the sheet.
+        settings.openPullCredential()
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
     }
 
     func testAFailedReadDropsTheEarlierPageRatherThanShowItAgain() async throws {
@@ -303,8 +796,11 @@ final class InfrastructurePageTests: XCTestCase {
             api: InfrastructureAPI(
                 endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
                 transport: { request in
-                    answers += 1
                     let path = request.url?.path ?? ""
+                    if path.hasSuffix("image_pull_credential") {
+                        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+                    }
+                    answers += 1
                     let fixture = path.hasSuffix("providers") ? "providers" : "hosts"
                     let status = answers <= 2 ? 200 : 404
                     let data = try Self.data("infrastructure", fixture)

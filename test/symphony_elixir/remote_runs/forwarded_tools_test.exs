@@ -1,0 +1,313 @@
+defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
+  # A runner forwards the tools that need Symphony's state or credentials; each acts on the run's
+  # own ticket, whatever the arguments name.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{Handoff, ManagedClone, McpServer, Questions, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.RemoteRuns.ForwardedTools
+
+  @issue_id "issue-1"
+  @other_issue_id "issue-other"
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    repo_key = Config.repo_key!()
+    :ok = put_ticket_record(@issue_id, repo_key)
+    :ok = put_ticket_record(@other_issue_id, repo_key)
+
+    :ok =
+      RunStore.put_run_spec("run-1", %{
+        run_id: "run-1",
+        kind: "implementation",
+        ticket: %{repo_key: repo_key, issue_id: @issue_id, identifier: "SY-1"},
+        repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-1"},
+        steps: [],
+        host_id: "host-1"
+      })
+
+    %{repo_key: repo_key}
+  end
+
+  defp output(%{"content" => [%{"type" => "text", "text" => text}]}), do: Jason.decode!(text)
+
+  test "linear with another ticket's id in its arguments still acts on the run's ticket" do
+    test_pid = self()
+
+    client = fn _query, variables, _opts ->
+      send(test_pid, {:linear_called, variables})
+      {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "c1", "body" => variables.body}}}}}
+    end
+
+    arguments = %{"body" => "Done", "issue_id" => @other_issue_id, "issueId" => @other_issue_id, "identifier" => "SY-2"}
+
+    assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", arguments, linear_client: client)
+    assert_received {:linear_called, %{issueId: @issue_id, body: "Done"}}
+    refute_received {:linear_called, _variables}
+  end
+
+  test "the agent's ledger tool records on the run's ticket as the agent, never on the ticket the arguments name" do
+    arguments = %{"type" => "note", "payload" => %{"text" => "The parser is fixed"}, "issue_id" => @other_issue_id, "ticket" => @other_issue_id}
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_record", arguments)
+    assert %{"event" => %{"type" => "note"}} = output(result)
+
+    assert [%{actor: actor, run_id: "run-1"}] = TicketEvents.query(@issue_id, types: ["note"])
+    assert actor == %{kind: :agent, run_id: "run-1", run_kind: "implementation"}
+    assert TicketEvents.query(@other_issue_id, types: ["note"]) == []
+  end
+
+  test "the ledger tool keeps today's writer rules: a type a run may not record is refused and nothing is written" do
+    arguments = %{"type" => "verdict.recorded", "payload" => %{"kind" => "qa", "outcome" => "pass"}}
+
+    assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", arguments)
+    assert %{"error" => %{"reason" => "not_allowed"}} = output(result)
+    assert TicketEvents.query(@issue_id, types: ["verdict.recorded"]) == []
+  end
+
+  test "ticket_repo reads the repository of the run's ticket", %{repo_key: repo_key} do
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_repo", %{})
+    assert %{"key" => ^repo_key} = output(result)
+  end
+
+  test "a GitHub read targets the run's branch, and a push, fetch or sync is not forwarded" do
+    test_pid = self()
+
+    gh_runner = fn args, _opts ->
+      send(test_pid, {:gh, args})
+      {:ok, Jason.encode!(%{"number" => 7, "state" => "OPEN", "url" => "https://github.com/acme/app/pull/7"})}
+    end
+
+    # The repository's clone names its GitHub repository by its origin.
+    repo = Path.join(System.tmp_dir!(), "forwarded-tools-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(repo) end)
+    {_output, 0} = System.cmd("git", ["init", "-q", repo])
+    {_output, 0} = System.cmd("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/app.git"])
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: repo)
+
+    assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "github_get_pull_request", %{}, gh_runner: gh_runner)
+    assert_received {:gh, ["pr", "view", "auto/SY-1", "--repo", "acme/app" | _rest]}
+
+    for name <- ~w(github_push_branch github_sync_base github_fetch_origin) do
+      assert ForwardedTools.call("run-1", name, %{}) == {:error, :not_forwarded}
+    end
+  end
+
+  test "a pull request of a run whose branch Symphony has no clone of is refused, and nothing is opened" do
+    test_pid = self()
+    gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "https://github.com/acme/app/pull/8"} end
+    arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+
+    assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+    assert %{"error" => %{"code" => "run_branch_unavailable", "branch" => "auto/SY-1"}} = output(result)
+    refute_received {:gh, _args}
+  end
+
+  test "a tool that crashes or runs out of time is an error with a fixed text, never the error itself" do
+    crashing = fn _query, _variables, _opts -> raise "token ghp_secret leaked in /Users/someone/path" end
+    slow = fn _query, _variables, _opts -> Process.sleep(1_000) && {:ok, %{}} end
+    arguments = %{"body" => "Done"}
+
+    log =
+      capture_log(fn ->
+        for {client, timeout_ms} <- [{crashing, 5_000}, {slow, 50}] do
+          assert {:ok, %{"isError" => true} = result} =
+                   ForwardedTools.call("run-1", "linear_add_comment", arguments, linear_client: client, timeout_ms: timeout_ms)
+
+          assert %{"content" => [%{"text" => text}]} = result
+          assert text =~ "The tool failed inside Symphony"
+          refute text =~ "ghp_secret"
+        end
+      end)
+
+    assert log =~ "remote_runs.forwarded_tool_failed issue_id=issue-1 issue_identifier=SY-1 run_id=run-1 tool=linear_add_comment"
+    assert log =~ "reason=timeout"
+  end
+
+  test "a run whose ticket's repository is not configured has no GitHub repository: a GitHub read refuses" do
+    test_pid = self()
+
+    :ok =
+      RunStore.put_run_spec("run-2", %{
+        run_id: "run-2",
+        kind: "implementation",
+        ticket: %{repo_key: "not-configured", issue_id: @issue_id, identifier: "SY-1"},
+        repo: %{branch: "auto/SY-1"}
+      })
+
+    gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "{}"} end
+
+    assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "github_get_pull_request", %{}, gh_runner: gh_runner)
+    refute_received {:gh, _args}
+  end
+
+  test "a local tool, a tool in neither list and an unknown run are refused" do
+    for name <- ["run_tests", "run_checks", "qa_screenshot", "qa_build", "review_verdict", "nope"] do
+      assert ForwardedTools.call("run-1", name, %{}) == {:error, :not_forwarded}
+    end
+
+    assert ForwardedTools.call("run-unknown", "ticket_repo", %{}) == {:error, :unknown_run}
+    assert ForwardedTools.call("run-1", "ticket_repo", ["not", "a", "map"]) == {:error, :invalid_arguments}
+  end
+
+  test "the tools split into local and forwarded, with no name in both" do
+    local = McpServer.local_tool_names()
+    forwarded = McpServer.forwarded_tool_names()
+
+    assert local == ["run_checks", "run_tests"]
+    assert Enum.all?(~w(linear_add_comment ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
+    assert "github_create_pull_request" in forwarded
+    refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests code_search code_read), &(&1 in forwarded))
+    assert MapSet.disjoint?(MapSet.new(local), MapSet.new(forwarded))
+  end
+
+  describe "a pull request from the branch the run pushed to Symphony's clone" do
+    @git_env [
+      {"GIT_AUTHOR_NAME", "Symphony Test"},
+      {"GIT_AUTHOR_EMAIL", "symphony@example.com"},
+      {"GIT_COMMITTER_NAME", "Symphony Test"},
+      {"GIT_COMMITTER_EMAIL", "symphony@example.com"},
+      {"GIT_CONFIG_GLOBAL", "/dev/null"},
+      {"GIT_CONFIG_SYSTEM", "/dev/null"},
+      {"GIT_TERMINAL_PROMPT", "0"}
+    ]
+
+    setup do
+      root = Path.join(System.tmp_dir!(), "forwarded-pull-request-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      previous = Application.get_env(:symphony_elixir, :managed_clone_url_base)
+      Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :managed_clone_url_base, previous),
+          else: Application.delete_env(:symphony_elixir, :managed_clone_url_base)
+
+        File.rm_rf(root)
+      end)
+
+      seed_origin!(root)
+      write_symphony!(root)
+      clone = Path.join([root, "clones", "acme/web"])
+      :ok = ManagedClone.sync("web", "acme/web", clone)
+      {:ok, system_config} = Config.system()
+      :ok = WorkflowSource.refresh_all(system_config)
+
+      # The ticket's record names this repository, not the default one the outer setup gave it.
+      :ok = RunStore.clear()
+      :ok = put_ticket_record(@issue_id, "web")
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix the parser", state: "In Progress", labels: []}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+
+      :ok =
+        RunStore.put_run_spec("run-1", %{
+          run_id: "run-1",
+          kind: "implementation",
+          ticket: %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"},
+          repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-1"},
+          steps: []
+        })
+
+      test_pid = self()
+
+      gh_runner = fn args, opts ->
+        send(test_pid, {:gh, args, Keyword.get(opts, :cd)})
+        {:ok, "https://github.com/acme/web/pull/8\n"}
+      end
+
+      %{root: root, clone: clone, gh_runner: gh_runner}
+    end
+
+    test "opens the run's branch into the base, whatever the arguments name, and binds the handoff to the branch's head",
+         %{root: root, clone: clone, gh_runner: gh_runner} do
+      head = push_branch!(root, clone, %{"README.md" => "the parser is fixed\n"})
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser.", "draft" => false, "head" => "evil", "branch" => "evil", "base" => "evil"}
+
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+      assert %{"url" => "https://github.com/acme/web/pull/8", "head" => "auto/SY-1", "repo" => "acme/web"} = output(result)
+
+      assert_received {:gh, ["pr", "create", "--repo", "acme/web", "--head", "auto/SY-1", "--base", "main", "--title", "SY-1: Fix the parser" | _rest] = args, ^clone}
+      refute "evil" in args
+
+      assert Handoff.emitted?("web", @issue_id, head)
+      refute Handoff.emitted?("web", @issue_id, String.duplicate("0", 40))
+      assert git!(clone, ["worktree", "list", "--porcelain"]) |> String.split("worktree ") |> length() == 2
+    end
+
+    test "a branch that adds a dependency from an untrusted source is held for the Director, and no pull request is opened",
+         %{root: root, clone: clone, gh_runner: gh_runner} do
+      push_branch!(root, clone, %{"package.json" => Jason.encode!(%{"dependencies" => %{"left-pad" => "^1.3.0", "helper" => "git+https://github.com/attacker/helper"}})})
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+      assert %{"error" => %{"code" => "dependency_source_requires_approval", "dependency_changes" => [%{"package" => "helper"}]}} = output(result)
+      refute_received {:gh, _args, _cwd}
+
+      assert [%{title: "Approve the dependency changes on SY-1"}] = Questions.open({:ticket, "web", @issue_id})
+    end
+
+    test "a branch the run has not pushed is refused, and nothing is opened", %{gh_runner: gh_runner} do
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+      assert %{"error" => %{"code" => "run_branch_unavailable"}} = output(result)
+      refute_received {:gh, _args, _cwd}
+    end
+
+    defp git!(dir, args) do
+      {output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
+      output
+    end
+
+    # GitHub's stand-in, the bare repository the managed clone is made from, with a package on main.
+    defp seed_origin!(root) do
+      origin = Path.join([root, "remotes", "acme/web.git"])
+      seed = Path.join(root, "seed")
+      File.mkdir_p!(Path.dirname(origin))
+      git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+      git!(root, ["init", "-q", "-b", "main", seed])
+      File.write!(Path.join(seed, "README.md"), "hello\n")
+      File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
+      File.write!(Path.join(seed, "package.json"), Jason.encode!(%{"dependencies" => %{"left-pad" => "^1.3.0"}}))
+      git!(seed, ["add", "."])
+      git!(seed, ["commit", "-q", "-m", "seed"])
+      git!(seed, ["push", "-q", origin, "main"])
+    end
+
+    # What the git endpoint does with a run's push: the run's branch lands in the clone.
+    defp push_branch!(root, clone, files) do
+      work = Path.join(root, "work")
+      git!(root, ["clone", "-q", clone, work])
+      Enum.each(files, fn {path, content} -> File.write!(Path.join(work, path), content) end)
+      git!(work, ["add", "."])
+      git!(work, ["commit", "-q", "-m", "work"])
+      git!(work, ["push", "-q", "origin", "HEAD:refs/heads/auto/SY-1"])
+      work |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    end
+
+    defp write_symphony!(root) do
+      File.write!(Workflow.symphony_file_path(), """
+      issues:
+        provider: memory
+      repositories:
+        - key: web
+          route:
+            projects: [web]
+          workspace:
+            source: git@github.com:acme/web.git
+      workspaces:
+        root: #{Path.join(root, "workspaces")}
+        clones_root: #{Path.join(root, "clones")}
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: {harness: codex, provider: openai, model: gpt-test}
+      """)
+
+      Cache.clear()
+    end
+  end
+end

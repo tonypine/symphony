@@ -529,7 +529,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       Workflow.workflow_file_path(),
       Keyword.merge(
         # The record path builds the Linear scope filter, which needs a token; nothing is sent.
-        [tracker_api_token: "token", tracker_active_states: @active_states, tracker_terminal_states: ["Done", "Canceled", "Duplicate"]],
+        [tracker_api_token: "token", tracker_terminal_states: ["Done", "Canceled", "Duplicate"]],
         overrides
       )
     )

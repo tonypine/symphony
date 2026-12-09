@@ -1,0 +1,237 @@
+// symphony-agent runs on a machine Symphony hosts environments and runs on. Cloud-init installs it
+// as a systemd service with the channel's address and an enrolment token in /etc/symphony-agent/;
+// on a macOS host it is a launchd daemon, and runs no environments.
+//
+// On a Mac that runs Symphony it is the Mac's own machine (`-machine`): Symphony enrols it itself,
+// with no pairing, writes its identity and address under its state folder and runs it as a launchd
+// job of the person's session; it owns the Mac's host VM in tart (agent.RunMachine with tart.VM).
+//
+// On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
+// person downloads the installer from Symphony's /join page), with Symphony's address in
+// C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types in the
+// installer's window or on its setup page, pairs as a machine and owns the machine's host VM in
+// Hyper-V (agent.RunMachine), and serves its status and setup pages on 127.0.0.1 only (the
+// installer's window follows its progress on the status page). `symphony-agent tray` is the
+// machine's tray icon, started at every login.
+//
+// `symphony-agent as-user <uid> <gid> -- <program> [arguments...]` is its own helper on macOS: it
+// starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
+package main
+
+import (
+	"context"
+	"flag"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/agent"
+	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/service"
+	"github.com/tonypine/symphony/host_agent/internal/setup"
+	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/tart"
+	"github.com/tonypine/symphony/host_agent/internal/tray"
+)
+
+// version is set at build time: -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "as-user" {
+		err := execAsUser(os.Args[2:])
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(126)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "tray" {
+		if err := tray.Run(windowsLogPath()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	windows := runtime.GOOS == "windows"
+	configDir := flag.String("config-dir", choose(windows, windowsData("agent"), "/etc/symphony-agent"), "where cloud-init (or the Windows installer) wrote url and, for a host, enrolment-token")
+	stateDir := flag.String("state-dir", choose(windows, windowsData(`agent\state`), "/var/lib/symphony-agent"), "where the agent keeps its identity and projects")
+	interval := flag.Duration("interval", 30*time.Second, "time between passes")
+	maxSlots := flag.Int("max-slots", 4, "the most tickets' sandboxes the host takes at once")
+	asMachine := flag.Bool("machine", windows, "run as a machine that owns a host VM: in Hyper-V on Windows, in tart on a Mac")
+	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: on Windows its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start); on a Mac its owner file and tart's log")
+	tartPath := flag.String("tart", "/opt/homebrew/bin/tart", "the tart a Mac's machine runs its host VM with")
+	vmImage := flag.String("vm-image", tart.Image, "the macOS image a Mac's host VM is cloned from")
+	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
+	printVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+
+	if *printVersion {
+		os.Stdout.WriteString(version + "\n")
+		return
+	}
+
+	err := service.Run(func(ctx context.Context) error {
+		if *asMachine {
+			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board) agent.VM {
+				return machineVM(*vmDir, *tartPath, *vmImage, board)
+			})
+		}
+		logger := log.New(os.Stderr, "", 0)
+		executable, digest, onTrial := ownProgram(logger)
+		proxy := egress.New(logger)
+		defer proxy.Close()
+		driver, runners := sandboxes(proxy, logger)
+		a := &agent.Agent{
+			ConfigDir:       *configDir,
+			StateDir:        *stateDir,
+			Interval:        *interval,
+			Version:         version,
+			Hostname:        os.Hostname,
+			Docker:          apply.Docker,
+			Machine:         machine.New(),
+			Sandboxes:       driver,
+			Runners:         runners,
+			MaxSlots:        *maxSlots,
+			HostKind:        capacity.HostKind(runtime.GOOS),
+			EnvironmentsOff: runtime.GOOS == "darwin",
+			Log:             logger,
+			Executable:      executable,
+			Digest:          digest,
+			OnTrial:         onTrial,
+		}
+		return a.Run(ctx)
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The
+// steps of making it, and the image's bytes as they download, are on the board: the installer's
+// window shows them.
+func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
+	if runtime.GOOS == "darwin" {
+		vm := tart.New(vmDir, tartPath)
+		vm.Image = image
+		vm.Stage = board.AtVMStage
+		return vm
+	}
+	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
+	vm.Stage = board.AtVMStage
+	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
+	return vm
+}
+
+// runMachine is a machine's agent: it owns the host VM makeVM makes, logs to logPath and to its
+// status board, and serves the status and setup pages on the loopback only.
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board) agent.VM) error {
+	board := status.NewBoard(version)
+	var output io.Writer = os.Stderr
+	if logPath != "" {
+		file, err := openLog(logPath)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		output = file
+	}
+	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
+	lockDownAgentFolders(ctx, logger, configDir, stateDir)
+	executable, digest, onTrial := ownProgram(logger)
+	a := &agent.Agent{
+		ConfigDir:  configDir,
+		StateDir:   stateDir,
+		Interval:   interval,
+		Version:    version,
+		Hostname:   os.Hostname,
+		Machine:    machine.New(),
+		Kind:       "machine",
+		VM:         makeVM(board),
+		Board:      board,
+		Log:        logger,
+		Executable: executable,
+		Digest:     digest,
+		OnTrial:    onTrial,
+	}
+	board.Setup = setup.Page{Machine: a, Address: status.Address}.Handler()
+	go func() {
+		if err := board.Serve(ctx, status.Address); err != nil {
+			logger.Printf("status page: %v", err)
+		}
+	}()
+	return a.Run(ctx)
+}
+
+// lockDownAgentFolders asserts, at every start of a Windows machine's agent, what the installer
+// set: its config and state folders (its credential) readable by SYSTEM and Administrators only.
+// One that fails is logged, and the agent goes on: it stays reachable to be mended.
+func lockDownAgentFolders(ctx context.Context, logger *log.Logger, folders ...string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	for _, folder := range folders {
+		if err := hyperv.LockDownFolder(ctx, hyperv.PowerShell{Path: "powershell.exe"}, folder, "the agent's folder"); err != nil {
+			logger.Printf("%s: %v", folder, err)
+		}
+	}
+}
+
+// ownProgram is the agent's own program and its SHA-256, read at start: an agent.update swaps the
+// file later. A new build on trial counts this start (selfupdate.Settle); one that started
+// selfupdate.MaxStarts times without ending its trial is rolled back, and the agent exits for its
+// supervisor to start the old program again.
+func ownProgram(logger *log.Logger) (executable, digest string, onTrial bool) {
+	executable, err := os.Executable()
+	if err != nil {
+		logger.Printf("the agent's own program: %v; the agent cannot update itself", err)
+		return "", "", false
+	}
+	digest = status.ExecutableDigest()
+	start, err := selfupdate.Settle(executable)
+	if err != nil {
+		logger.Printf("agent.update: %v", err)
+	}
+	switch start {
+	case selfupdate.RolledBack:
+		logger.Printf("agent.update outcome=rolled_back: the new build started %d times without reporting; the old program is back", selfupdate.MaxStarts)
+		os.Exit(selfupdate.ExitCode)
+	case selfupdate.Trial:
+		logger.Printf("agent.update: build %s on trial until Symphony takes its report and its command stream hears Symphony", digest)
+	}
+	return executable, digest, start == selfupdate.Trial
+}
+
+// openLog appends to the log at path, starting it afresh (the old one kept beside it as .1) past
+// 10 MB.
+func openLog(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 10<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+}
+
+// windowsData is a folder under C:\ProgramData\Symphony.
+func windowsData(name string) string {
+	root := os.Getenv("ProgramData")
+	if root == "" {
+		root = `C:\ProgramData`
+	}
+	return root + `\Symphony\` + name
+}
+
+func windowsLogPath() string { return windowsData(`logs\agent.log`) }
+
+func choose(condition bool, yes, no string) string {
+	if condition {
+		return yes
+	}
+	return no
+}

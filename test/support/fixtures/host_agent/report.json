@@ -1,0 +1,39 @@
+{
+  "status": "live",
+  "host_manifest_id": "hmf_contract",
+  "services": {
+    "mayor-profile-staging/postgres": "healthy",
+    "mayor-profile-staging/redis": "healthy"
+  },
+  "machine": {
+    "vcpu": 4,
+    "ram_gb": 8,
+    "disk_gb": 60,
+    "cpu_percent": 3.5,
+    "ram_used_mb": 912,
+    "disk_used_gb": 7.2,
+    "vm_platform": "hyperv"
+  },
+  "capacity": {
+    "host_kind": "linux",
+    "platform": "linux-amd64",
+    "slots_total": 2,
+    "slots_used": 1,
+    "capabilities": {"node": "24", "android-emulator": "kvm"},
+    "run_images": ["ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"],
+    "claude_code": {
+      "version": "2.1.337",
+      "state": "retrying",
+      "error": "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
+      "next_attempt_at": "2026-12-08T10:00:30Z"
+    }
+  },
+  "runs": [
+    {"run_id": "run-starting", "starting": true, "runner_gone": false},
+    {"run_id": "run-contract", "starting": false, "runner_gone": false},
+    {"run_id": "run-gone", "starting": false, "runner_gone": true}
+  ],
+  "agent_version": "0.1.0",
+  "agent_digest": "5f2b000000000000000000000000000000000000000000000000000000000000",
+  "agent_arch": "amd64"
+}

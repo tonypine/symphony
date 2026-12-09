@@ -206,6 +206,18 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"#{run_name(payload)} started by #{text(payload, :by) || "you"}", [text(payload, :note)]}
   end
 
+  defp summary("run.dispatched", payload, _event), do: {"Run sent to a host", [words(text(payload, :kind))]}
+  defp summary("run.removed", _payload, _event), do: {"Sandbox removed from its host", []}
+  defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
+  defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
+  defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
+  defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
+  defp summary("git.push_failed", payload, _event), do: {"Branch push to GitHub failed", [text(payload, :branch)]}
+  defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
+  defp summary("run.awaiting", payload, _event), do: {"Waiting on GitHub after the run", [text(payload, :reason), short_sha(text(payload, :head))]}
+  defp summary("run.decided", %{result: "failed"}, _event), do: {"Symphony could not decide after the run", []}
+  defp summary("run.decided", _payload, _event), do: {"Symphony decided after the run", []}
+
   defp summary("run.ended", payload, _event) do
     title = "#{run_name(payload)} ended" <> suffix(": ", words(text(payload, :exit)))
     transcript = if text(payload, :transcript), do: "transcript"
@@ -422,8 +434,26 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.domain_provider_account_checked", payload, _event), do: {"Domain provider credential checked", [text(payload, :name), check_result(payload)]}
   defp summary("infrastructure.enrolment_token_minted", payload, _event), do: {"Enrolment token minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
+  defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
+  defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
+  defp summary("infrastructure.host_vm_added", payload, _event), do: {"Host VM added", [text(payload, :name)]}
+  defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
+  defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
+  defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
+  defp summary("infrastructure.host_silent", payload, _event), do: {"Host silent", [suffix("Last reported at ", text(payload, :last_reported_at))]}
+  defp summary("infrastructure.host_heard_again", payload, _event), do: {"Host heard again", [suffix("Silent since ", text(payload, :silent_at))]}
+  defp summary("infrastructure.host_vm_state_changed", payload, _event), do: {"Host VM " <> (text(payload, :state) || "changed"), [suffix("Was ", text(payload, :previous_state))]}
+  defp summary("infrastructure.agent_update", payload, _event), do: {agent_update_title(text(payload, :outcome)), [text(payload, :error)]}
+  defp summary("infrastructure.pairing_code_minted", payload, _event), do: {"Pairing code minted", [suffix("Expires at ", text(payload, :expires_at))]}
+  defp summary("infrastructure.machine_paired", payload, _event), do: {"Machine paired", [text(payload, :name)]}
+  defp summary("infrastructure.machine_credential_reissued", payload, _event), do: {"Machine credential reissued", [text(payload, :name)]}
+  defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
+  defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
+  defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
 
+  defp summary("infrastructure.secret_refused", payload, _event), do: {"Secret refused", [text(payload, :name)]}
+  defp summary("infrastructure.secret_removed", payload, _event), do: {"Secret removed", [text(payload, :name)]}
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
   defp summary("ask.recorded", payload, _event), do: {ask_title(text(payload, :source), text(payload, :from)), [text(payload, :text)]}
 
@@ -492,6 +522,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   end
 
   defp step_outcome("paused", payload), do: {"Paused on your answer", [text(payload, :title)]}
+
+  defp step_outcome("empty", payload) do
+    {name, detail} = step_name(payload, "", "Step")
+    {name <> " had nothing to run" <> suffix(": ", text(payload, :reason)), detail}
+  end
 
   defp step_outcome("skipped", payload) do
     case step_name(payload, "", "Step") do
@@ -660,6 +695,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("force", _to), do: "The Director forced a dispatch"
   defp person_action("unblock", _to), do: "The Director unblocked the ticket"
   defp person_action("restart", _to), do: "The Director restarted the ticket"
+  defp person_action("restart_host", _to), do: "The Director asked to restart the host"
+  defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")
@@ -791,6 +829,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp environment("live"), do: "on the live server"
   defp environment("fixture"), do: "on the fixtures"
+  defp environment("host"), do: "on the host's sandbox"
   defp environment(_environment), do: nil
 
   defp check_result(payload) do
@@ -856,4 +895,21 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_value), do: %{}
+
+  defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
+  defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"
+  defp host_vm_step_title(_step, "director"), do: "Host restart asked by you"
+  defp host_vm_step_title(_step, _by), do: "Host restart asked by Symphony"
+
+  defp host_vm_failure_title("recreate"), do: "Host recreate failed"
+  defp host_vm_failure_title(_step), do: "Host restart failed"
+
+  defp agent_update_title("sent"), do: "Agent update sent"
+  defp agent_update_title("updated"), do: "Agent updated"
+  defp agent_update_title("refused"), do: "Agent update refused"
+  defp agent_update_title(_failed), do: "Agent update failed"
+
+  # "6 cores · 16 GB memory · 100 GB disk".
+  defp vm_settings_line(payload),
+    do: "#{count(payload, :cpu_cores)} cores · #{count(payload, :memory_gb)} GB memory · #{count(payload, :disk_gb)} GB disk"
 end

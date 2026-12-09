@@ -1,0 +1,756 @@
+package docker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// fakeDocker is a `docker` on PATH that keeps every command line in $FAKE_DOCKER_STATE/argv and
+// holds containers and networks as JSON files there. `exec -d` keeps the values of the variables
+// it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
+// A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
+// started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
+// script), and the kill of its session is only recorded. An app service started with `run -d` is
+// kept by name in services, which `ps` lists and `rm` takes from, as a container whose status is
+// $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
+// connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
+// exists, and the sandbox has no bash while $FAKE_DOCKER_STATE/no-bash does; a `run -d` fails
+// while $FAKE_RUN_FAILS is set, the `rm` of a service while $FAKE_SERVICE_RM_FAILS is, the next
+// probe fails as docker does for a restarting sandbox once $FAKE_DOCKER_STATE/probe-restarting
+// exists, and `update` is only recorded. An image is held once pulled (image-<name, / as _>); the
+// pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
+// `image ls` lists $FAKE_DOCKER_STATE/images, `ps -a` the images in used-images, and `image rm`
+// is only recorded.
+const fakeDocker = `#!/bin/sh
+state="$FAKE_DOCKER_STATE"
+printf '%s\n' "$*" >> "$state/argv"
+for argument; do last="$argument"; done
+case "$1 $2" in
+"container inspect")
+  [ -f "$state/container-$last" ] || { echo "Error: No such container: $last" >&2; exit 1; }
+  status=$(cat "$state/container-$last")
+  health=""
+  [ -f "$state/health-$last" ] && health=$(printf ',"Health":{"Status":"%s"}' "$(cat "$state/health-$last")")
+  mounts='{"Destination":"/opt/symphony/runners"},{"Destination":"/usr/local/share/mise"}'
+  [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
+  [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
+  printf '[{"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
+  exit 0 ;;
+"image inspect")
+  [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
+  exit 0 ;;
+"image ls") [ -f "$state/images" ] && cat "$state/images"; exit 0 ;;
+"image rm") exit 0 ;;
+"ps -a") [ -f "$state/used-images" ] && cat "$state/used-images"; exit 0 ;;
+"network inspect")
+  [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }
+  echo '[{"IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"127.0.0.1"}]}}]'
+  exit 0 ;;
+"network create") touch "$state/network-$last"; exit 0 ;;
+"network rm") rm -f "$state/network-$last"; exit 0 ;;
+"volume create"|"volume rm") exit 0 ;;
+esac
+case "$1" in
+create)
+  name=""; previous=""
+  for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  [ -n "$name" ] || { echo adapter-box; exit 0; }
+  echo created > "$state/container-$name"; exit 0 ;;
+cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
+start) echo running > "$state/container-$last"; exit 0 ;;
+rm)
+  case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
+  for argument; do
+    rm -f "$state/container-$argument" "$state/health-$argument"
+    [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
+  done
+  exit 0 ;;
+run)
+  case "$*" in *" registry --json "*)
+    # mise's registry: pnpm's first backend is aqua, prettier's npm, ripgrep's aqua then cargo;
+    # any other name is not in it.
+    case "$last" in
+    pnpm) echo '{"short":"pnpm","backends":["aqua:pnpm/pnpm","npm:pnpm"]}' ;;
+    prettier) echo '{"short":"prettier","backends":["npm:prettier"]}' ;;
+    optioned) echo '{"short":"optioned","backends":["aqua:x/y[postinstall=id]"]}' ;;
+    *) echo "mise ERROR tool not found in registry: $last" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  esac
+  case "$*" in *" install --shared "*)
+    # A runtime fill: with $FAKE_FILL_FAILS it fails saying so; else, after $FAKE_FILL_SECONDS, it
+    # installs each name@version as installs/<name>/<version>.0 (and the link <version>) in the
+    # folder mounted at /usr/local/share/mise and leaves a version list in its cache.
+    [ -n "$FAKE_FILL_SECONDS" ] && sleep "$FAKE_FILL_SECONDS"
+    fresh=""
+    for argument; do case "$argument" in *",dst=/usr/local/share/mise") fresh="${argument#type=bind,src=}"; fresh="${fresh%,dst=/usr/local/share/mise}" ;; esac; done
+    [ -n "$FAKE_FILL_FAILS" ] && { mkdir -p "$fresh/installs/half"; echo "$FAKE_FILL_FAILS" >&2; exit 1; }
+    after=""
+    for argument; do
+      if [ -n "$after" ]; then
+        name="${argument%@*}"; version="${argument##*@}"
+        mkdir -p "$fresh/installs/$name/$version.0" "$fresh/cache/$name"
+        ln -sfn "./$version.0" "$fresh/installs/$name/$version"
+        echo "$version.0" >> "$fresh/cache/$name/remote_versions-fake.msgpack.z"
+      fi
+      [ "$argument" = "/usr/local/share/mise/installs" ] && after=1
+    done
+    exit 0 ;;
+  esac
+  [ -n "$FAKE_RUN_FAILS" ] && { echo "docker: Error response from daemon: $FAKE_RUN_FAILS" >&2; exit 125; }
+  name=""; previous=""
+  for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  echo "$name" >> "$state/services"
+  echo "${FAKE_SERVICE_STATUS:-running}" > "$state/container-$name"
+  [ -n "$FAKE_SERVICE_HEALTH" ] && echo "$FAKE_SERVICE_HEALTH" > "$state/health-$name"
+  exit 0 ;;
+version) [ -n "$FAKE_DAEMON_ARCH" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo "$FAKE_DAEMON_ARCH"; exit 0 ;;
+pull)
+  [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
+  [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
+  touch "$state/image-$(echo "$last" | tr / _)"; exit 0 ;;
+ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
+update) exit 0 ;;
+exec)
+  case "$*" in
+  *"/dev/tcp/"*)
+    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
+    name=""; previous=""
+    for argument; do name="$previous"; previous="$argument"; done
+    [ -f "$state/probe-restarting" ] && { rm -f "$state/probe-restarting"; echo "Error response from daemon: Container symphony-sbx is restarting, wait until the container is running" >&2; exit 1; }
+    [ -f "$state/no-bash" ] && { echo 'OCI runtime exec failed: exec: "bash": executable file not found in $PATH' >&2; exit 127; }
+    [ -f "$state/closed-$name" ] && { printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
+    exit 0 ;;
+  *" setsid "*)
+    # The adapter's script runs here in an environment like a container's, with a secret in it;
+    # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.
+    while [ "$1" != "setsid" ]; do shift; done
+    [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
+    exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+      sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
+  *" kill "*) exit 0 ;;
+  *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
+  *" -d "*)
+    previous=""
+    for argument; do
+      [ "$previous" = "-e" ] && echo "$argument=$(printenv "$argument")" >> "$state/exec-env"
+      previous="$argument"
+    done
+    exit 0 ;;
+  esac ;;
+esac
+echo "fake docker: unexpected $*" >&2
+exit 1
+`
+
+// fakeIptables keeps every command line in $FAKE_DOCKER_STATE/iptables and INPUT's rules in
+// rules, as iptables -S prints them: -I INPUT 1 puts a rule first, -C checks one, -D deletes one.
+const fakeIptables = `#!/bin/sh
+state="$FAKE_DOCKER_STATE"
+printf '%s\n' "$*" >> "$state/iptables"
+[ "$1" = "-w" ] && shift
+touch "$state/rules"
+case "$1" in
+-C) shift 2; grep -qxF -- "-A INPUT $*" "$state/rules"; exit $? ;;
+-I) shift 3; { echo "-A INPUT $*"; cat "$state/rules"; } > "$state/rules.new"; mv "$state/rules.new" "$state/rules"; exit 0 ;;
+-D) shift 2; grep -vxF -- "-A INPUT $*" "$state/rules" > "$state/rules.new"; mv "$state/rules.new" "$state/rules"; exit 0 ;;
+-S) echo "-P INPUT ACCEPT"; cat "$state/rules"; exit 0 ;;
+esac
+echo "fake iptables: unexpected $*" >&2
+exit 2
+`
+
+type fixture struct {
+	driver  *Driver
+	proxy   *egress.Proxy
+	state   string
+	control string
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-iptables"), []byte(fakeIptables), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	state := t.TempDir()
+	t.Setenv("FAKE_DOCKER_STATE", state)
+	// A Unix socket's path is short: macOS's temporary folders are too deep for one.
+	control, err := os.MkdirTemp("/tmp", "sbx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(control) })
+	proxy := egress.New(log.New(io.Discard, "", 0))
+	t.Cleanup(func() { proxy.Close() })
+	driver := New(proxy)
+	driver.ControlRoot = control
+	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
+	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
+	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
+	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
+	driver.ProxyPort = 0
+	// Never the host's own firewall in a test.
+	driver.Firewall = filepath.Join(bin, "fake-iptables")
+	return fixture{driver: driver, proxy: proxy, state: state, control: control}
+}
+
+func (f fixture) commandLines(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.state, "argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// linesStarting are the command lines that start with prefix.
+func (f fixture) linesStarting(t *testing.T, prefix string) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range f.commandLines(t) {
+		if strings.HasPrefix(line, prefix) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+const specJSON = `{
+  "protocol": 1,
+  "run_id": "run-1",
+  "ticket": {"repo_key": "formbricks", "issue_id": "SY-1", "identifier": "SY-1"},
+  "image": "ghcr.io/tonypine/symphony-run:abc",
+  "limits": {"cpus": 2, "memory_mb": 4096},
+  "egress": ["cdn.example.com"],
+  "credentials": ["CLAUDE_CODE_OAUTH_TOKEN"],
+  "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1",
+  "caches": [{"path": "pnpm-lock.yaml", "sha256": "abc123"}],
+  "app_service_images": ["postgres:16", "redis:latest"],
+  "manifest": {"version": 5, "toolchain": {"runtimes": {"node": "24"}, "secrets": ["DATABASE_URL"], "network": ["registry.example.com"]}}
+}`
+
+func parsedSpec(t *testing.T) sandbox.Spec {
+	t.Helper()
+	spec, err := sandbox.ParseSpec([]byte(specJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spec
+}
+
+func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+
+	first, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || first.Key != "formbricks-SY-1" {
+		t.Fatalf("sandboxes %+v %+v", first, second)
+	}
+
+	creates := f.linesStarting(t, "create ")
+	if len(creates) != 1 {
+		t.Fatalf("create ran %d times: %v", len(creates), f.commandLines(t))
+	}
+	create := creates[0]
+	for _, want := range []string{
+		"--name symphony-sbx-formbricks-SY-1 ",
+		"--cpus 2 ",
+		"--memory 4096m ",
+		"--network symphony-sbx-formbricks-SY-1-net ",
+		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
+		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
+		"--mount type=bind,src=" + filepath.Join(f.driver.CacheRoot, "abc123") + ",dst=/cache/abc123 ",
+		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
+		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
+		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"--pull never ",
+		"ghcr.io/tonypine/symphony-run:abc infinity",
+	} {
+		if !strings.Contains(create+" ", want) {
+			t.Errorf("create lacks %q: %s", want, create)
+		}
+	}
+	if strings.Contains(create, "CLAUDE") || strings.Contains(create, "SYMPHONY_RUN_TOKEN") || strings.Contains(create, "DATABASE_URL") {
+		t.Fatalf("a credential is in the container's config: %s", create)
+	}
+	networks := f.linesStarting(t, "network create ")
+	if len(networks) != 1 || !strings.Contains(networks[0], "--internal") {
+		t.Fatalf("network create %v", networks)
+	}
+	if starts := f.linesStarting(t, "start "); len(starts) != 1 {
+		t.Fatalf("start %v", starts)
+	}
+
+	// The proxy lets the container reach its allowlist and nothing else.
+	for target, want := range map[string]bool{
+		"api.anthropic.com:443":        true,
+		"symphony.tail.ts.net:443":     true,
+		"registry.npmjs.org:443":       true,
+		"registry.example.com:443":     true,
+		"cdn.example.com:443":          true,
+		"example.com:443":              false,
+		"repo.hex.pm:443":              false,
+		"api.anthropic.com:443 ignore": false,
+	} {
+		if got := f.proxy.Allows("172.30.0.2", target); got != want {
+			t.Errorf("%s: %v", target, got)
+		}
+	}
+	if f.proxy.Allows("172.30.0.3", "api.anthropic.com:443") {
+		t.Error("another source is allowed")
+	}
+}
+
+func TestCreateDeclinesASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "no-runners-mount-symphony-sbx-formbricks-SY-1"), nil, 0o644)
+	_, err := f.driver.Create(ctx, parsedSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "made before the runner cache was mounted") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
+		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+}
+
+func TestCreateGivesASandboxItFindsItsSlotBackAndRemovesLeftOverServices(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier run's services were left up, the sandbox on the other half of its slot.
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("a new sandbox was sized again: %q", updates)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if removed := f.linesStarting(t, "rm -f "); len(removed) != 1 || removed[0] != "rm -f symphony-svc-formbricks-SY-1-postgres" {
+		t.Fatalf("removed %q", removed)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sandbox sized %q", updates)
+	}
+}
+
+func TestCreateLeavesTheServicesOfARunWhoseRunnerStillAnswers(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The agent restarted under a live run: its runner still answers on the control socket.
+	listen(t, f, "formbricks-SY-1")
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if removed := f.linesStarting(t, "rm -f "); len(removed) != 0 {
+		t.Fatalf("removed a live run's services: %q", removed)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("resized a live run's sandbox: %q", updates)
+	}
+}
+
+func TestRemoveUpdatesNoLimitsAndRemovesTheRestWhenAServiceWillNotGo(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "services"), []byte("symphony-svc-formbricks-SY-1-postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SERVICE_RM_FAILS", "removal of container is already in progress")
+	err = f.driver.Remove(ctx, box)
+	if err == nil || !strings.Contains(err.Error(), "removing the app services") {
+		t.Fatalf("error %v", err)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
+		t.Fatalf("a removal resized the sandbox: %q", updates)
+	}
+	for _, want := range []string{"rm -f symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm "} {
+		if len(f.linesStarting(t, want)) != 1 {
+			t.Fatalf("no %q in %q", want, f.commandLines(t))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.control, box.Key)); !os.IsNotExist(err) {
+		t.Fatalf("control folder left: %v", err)
+	}
+}
+
+func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironment(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := sandbox.RunStart{
+		Spec:              []byte(specJSON),
+		Env:               map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
+		RunnerTree:        runnerTree,
+		ClaudeCodeVersion: "2.1.337",
+	}
+	if err := f.driver.StartRunner(ctx, box, start); err != nil {
+		t.Fatal(err)
+	}
+
+	written, _ := os.ReadFile(filepath.Join(f.state, "spec"))
+	if string(written) != specJSON {
+		t.Fatalf("spec written %q", written)
+	}
+	writes := f.linesStarting(t, "exec -i ")
+	if len(writes) != 1 || !strings.Contains(writes[0], "umask 077") {
+		t.Fatalf("spec write %v", writes)
+	}
+
+	runs := f.linesStarting(t, "exec -d ")
+	if len(runs) != 1 {
+		t.Fatalf("exec -d %v", runs)
+	}
+	want := "exec -d -e CLAUDE_CODE_OAUTH_TOKEN -e DATABASE_URL -e SYMPHONY_RUN_TOKEN symphony-sbx-formbricks-SY-1 sh -c " +
+		runnerScript + " runner /opt/symphony/runners/" + runnerTree + " /opt/symphony/runners/claude-code-2.1.337 start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
+	if runs[0] != want {
+		t.Fatalf("exec -d\n got %s\nwant %s", runs[0], want)
+	}
+	for _, line := range f.commandLines(t) {
+		if strings.Contains(line, "-value") {
+			t.Fatalf("a credential's value is on a command line: %s", line)
+		}
+	}
+	env, _ := os.ReadFile(filepath.Join(f.state, "exec-env"))
+	if string(env) != "CLAUDE_CODE_OAUTH_TOKEN=sk-value\nDATABASE_URL=pg-value\nSYMPHONY_RUN_TOKEN=rt-value\n" {
+		t.Fatalf("exec env %q", env)
+	}
+}
+
+func TestStartRunnerRefusesAVariableNameThatIsNotOne(t *testing.T) {
+	f := setup(t)
+	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
+	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}, RunnerTree: runnerTree, ClaudeCodeVersion: "2.1.337"})
+	if err == nil || len(f.linesStarting(t, "exec -d ")) != 0 {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestStartRunnerRefusesARunnerTreeThatIsNotOne(t *testing.T) {
+	f := setup(t)
+	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
+	for _, tree := range []string{"", "../etc", strings.Repeat("g", 40)} {
+		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: tree, ClaudeCodeVersion: "2.1.337"})
+		if err == nil {
+			t.Errorf("tree %q started", tree)
+		}
+	}
+	for _, version := range []string{"", "../etc", "latest"} {
+		err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), RunnerTree: runnerTree, ClaudeCodeVersion: version})
+		if err == nil {
+			t.Errorf("Claude Code %q started", version)
+		}
+	}
+	if runs := f.linesStarting(t, "exec "); len(runs) != 0 {
+		t.Fatalf("exec %v", runs)
+	}
+}
+
+func TestPruneImagesRemovesOnlyTheRunImagesNoContainerUsesAndKeepDoesNotName(t *testing.T) {
+	f := setup(t)
+	write := func(name string, lines ...string) {
+		if err := os.WriteFile(filepath.Join(f.state, name), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("images", RunImageRepository+":kept", RunImageRepository+":used", RunImageRepository+":old", RunImageRepository+":<none>")
+	write("used-images", RunImageRepository+":used", "postgres:16")
+
+	if err := f.driver.PruneImages(context.Background(), []string{RunImageRepository + ":kept"}); err != nil {
+		t.Fatal(err)
+	}
+	removed := f.linesStarting(t, "image rm ")
+	if len(removed) != 1 || removed[0] != "image rm "+RunImageRepository+":old" {
+		t.Fatalf("removed %v", removed)
+	}
+}
+
+// runnerTree is the tree of the runner release a test run starts.
+var runnerTree = strings.Repeat("a", 40)
+
+// listen is the runner's control socket in the ticket's folder: it answers the lines it reads.
+func listen(t *testing.T, f fixture, ticket string) <-chan string {
+	t.Helper()
+	dir := filepath.Join(f.control, ticket)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	lines := make(chan string, 8)
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			scanner := bufio.NewScanner(connection)
+			for scanner.Scan() {
+				lines <- scanner.Text()
+			}
+			connection.Close()
+		}
+	}()
+	return lines
+}
+
+func receive(t *testing.T, lines <-chan string) string {
+	t.Helper()
+	select {
+	case line := <-lines:
+		return line
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing reached the control socket")
+		return ""
+	}
+}
+
+func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
+	f := setup(t)
+	lines := listen(t, f, "formbricks-SY-1")
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
+	answer := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: "q-1", Answer: json.RawMessage(`{"text":"yes","option":null,"label":"Yes"}`)}
+	if err := f.driver.Deliver(context.Background(), box, answer); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"answer","question_id":"q-1","answer":{"text":"yes","option":null,"label":"Yes"}}` {
+		t.Fatalf("line %s", line)
+	}
+
+	if err := f.driver.Stop(context.Background(), box); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"stop"}` {
+		t.Fatalf("stop line %s", line)
+	}
+	if _, err := os.ReadFile(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatal("stop ran docker: it keeps the sandbox")
+	}
+}
+
+func TestDeliverWithoutARunnerFailsAndStopIsDone(t *testing.T) {
+	f := setup(t)
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
+	if err := f.driver.Deliver(context.Background(), box, sandbox.ControlMessage{Type: sandbox.ControlStop}); err == nil {
+		t.Fatal("delivered to no runner")
+	}
+	if err := f.driver.Stop(context.Background(), box); err != nil {
+		t.Fatalf("stop with no runner: %v", err)
+	}
+}
+
+func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := listen(t, f, box.Key)
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"cancel"}` {
+		t.Fatalf("line %s", line)
+	}
+	for _, want := range []string{
+		"rm -f symphony-sbx-formbricks-SY-1",
+		"network rm symphony-sbx-formbricks-SY-1-net",
+		"volume rm symphony-sbx-formbricks-SY-1-work",
+	} {
+		if len(f.linesStarting(t, want)) != 1 {
+			t.Errorf("no %q in %v", want, f.commandLines(t))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.control, box.Key)); !os.IsNotExist(err) {
+		t.Fatal("the control folder is still there")
+	}
+	if f.proxy.Allows("172.30.0.2", "api.anthropic.com:443") {
+		t.Fatal("the removed sandbox still reaches out")
+	}
+	// Removing what is gone is done.
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateMissing {
+		t.Fatalf("health %s %v", state, err)
+	}
+}
+
+func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
+	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateMissing {
+		t.Fatalf("missing: %s %v", state, err)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateIdle {
+		t.Fatalf("idle: %s", state)
+	}
+	listen(t, f, box.Key)
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateRunning {
+		t.Fatalf("running: %s", state)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateStopped {
+		t.Fatalf("stopped: %s", state)
+	}
+}
+
+func TestASandboxNameMustBeSafe(t *testing.T) {
+	f := setup(t)
+	for _, ticket := range []string{"", "../etc", "a/b", "-x", "a b"} {
+		if _, err := f.driver.Health(context.Background(), sandbox.Sandbox{Key: ticket}); err == nil {
+			t.Errorf("%q accepted", ticket)
+		}
+	}
+}
+
+func (f fixture) rules(t *testing.T) []string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(f.state, "rules"))
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
+
+func TestTheSandboxNetworkReachesTheHostOnlyAtTheProxy(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	rules := f.rules(t)
+	if len(rules) != 2 {
+		t.Fatalf("rules %v", rules)
+	}
+	accept, drop := rules[0], rules[1]
+	port := strings.TrimPrefix(f.linesStarting(t, "create ")[0][strings.Index(f.linesStarting(t, "create ")[0], "HTTPS_PROXY=http://127.0.0.1:"):], "HTTPS_PROXY=http://127.0.0.1:")
+	port = strings.Fields(port)[0]
+	if accept != "-A INPUT -s 172.30.0.0/16 -d 127.0.0.1 -p tcp --dport "+port+" -m comment --comment symphony-sbx-formbricks-SY-1 -j ACCEPT" {
+		t.Fatalf("accept %s", accept)
+	}
+	if drop != "-A INPUT -s 172.30.0.0/16 -m comment --comment symphony-sbx-formbricks-SY-1 -j DROP" {
+		t.Fatalf("drop %s", drop)
+	}
+	// The fence is up before the container is made.
+	data, _ := os.ReadFile(filepath.Join(f.state, "iptables"))
+	if !strings.Contains(string(data), "-w -I INPUT 1 ") {
+		t.Fatalf("iptables %s", data)
+	}
+
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Key: "formbricks-SY-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if rules := f.rules(t); len(rules) != 0 {
+		t.Fatalf("rules left %v", rules)
+	}
+}
+
+func TestRemoveTakesOnlyItsOwnTicketsRules(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	_ = os.WriteFile(filepath.Join(f.state, "rules"), []byte("-A INPUT -s 172.31.0.0/16 -m comment --comment symphony-sbx-formbricks-SY-10 -j DROP\n"), 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Key: "formbricks-SY-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if rules := f.rules(t); len(rules) != 1 || !strings.Contains(rules[0], "symphony-sbx-formbricks-SY-10 ") {
+		t.Fatalf("rules %v", rules)
+	}
+}
+
+func TestWithoutAFirewallNoSandboxIsMade(t *testing.T) {
+	f := setup(t)
+	f.driver.Firewall = "symphony-no-such-firewall"
+	_, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "no firewall (symphony-no-such-firewall) to fence the sandbox's network in") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+}
+
+func TestCreateRefusesASpecWithoutAnImageOrWithAFlagForOne(t *testing.T) {
+	f := setup(t)
+	for _, image := range []string{"", "--privileged"} {
+		spec := parsedSpec(t)
+		spec.Image = image
+		if _, err := f.driver.Create(context.Background(), spec); err == nil {
+			t.Errorf("image %q: accepted", image)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+}

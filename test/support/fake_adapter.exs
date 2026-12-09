@@ -1,0 +1,663 @@
+defmodule SymphonyElixir.UiDriver.FakeAdapter do
+  @moduledoc """
+  An in-process UI adapter for tests: it listens on a loopback TCP socket and answers each
+  request from a handler, `(method, params, state) -> {reply, state}`, so a
+  `SymphonyElixir.UiDriver.Session` talks to it over a real stream. Every connection is a fresh
+  adapter with the initial state, as every adapter process is.
+
+  A reply is `{:result, map}`, `{:error, code, detail}`, `{:error, code, detail, grant}`,
+  `{:later, milliseconds, reply}`, `:no_answer`, `:close` (the adapter's stream ends) or
+  `{:raw, line}` (a line sent as it is).
+  """
+
+  alias SymphonyElixir.UiDriver.{Capabilities, Protocol}
+
+  @type t :: %{acceptor: pid(), log: pid(), connect: (-> {:ok, port()} | {:error, term()})}
+
+  @doc "Starts a fake that answers with `handler` from `state`."
+  def start(handler, state) do
+    {:ok, log} = Agent.start_link(fn -> %{calls: [], cancels: [], connections: []} end)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
+    {:ok, port} = :inet.port(listener)
+    acceptor = spawn_link(fn -> accept(listener, log, handler, state) end)
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+    %{acceptor: acceptor, log: log, connect: fn -> :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false]) end}
+  end
+
+  @doc "A fake that answers the requests in order from `replies`, a list of `{method, reply}`."
+  def scripted(replies) do
+    start(
+      fn
+        method, _params, [{method, reply} | rest] -> {reply, rest}
+        method, _params, [{expected, _reply} | _rest] = script -> {{:error, :adapter_fault, "the script expected #{expected}, got #{method}"}, script}
+        method, _params, [] -> {{:error, :adapter_fault, "the script has no answer for #{method}"}, []}
+      end,
+      replies
+    )
+  end
+
+  @doc "The requests every connection received, in order, as `{method, params}`."
+  def calls(%{log: log}), do: log |> Agent.get(& &1.calls) |> Enum.reverse()
+
+  @doc "The ids of the requests Symphony cancelled (`$/cancel`), in order."
+  def cancels(%{log: log}), do: log |> Agent.get(& &1.cancels) |> Enum.reverse()
+
+  @doc "Ends every open connection's stream, as an adapter that exits."
+  def close(%{log: log}), do: log |> Agent.get(& &1.connections) |> Enum.each(&send(&1, :close))
+
+  @doc "A valid `hello` result for an adapter with `capabilities` (a document)."
+  def hello(capabilities \\ capabilities(), protocol \\ Protocol.version()) do
+    %{"protocol" => protocol, "adapter" => capabilities["adapter"], "version" => "0.0.0", "capabilities" => capabilities}
+  end
+
+  @doc "A valid capabilities document for `web-fake`, every tool supported but those in `overrides`."
+  def capabilities(overrides \\ %{}) do
+    tools = Map.new(Capabilities.declared_tools(), &{&1, %{"status" => "supported"}})
+    %{"adapter" => "web-fake", "protocol" => Protocol.version(), "tools" => Map.merge(tools, overrides), "requires" => %{}}
+  end
+
+  defp accept(listener, log, handler, state) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        connection = spawn_link(fn -> connection(log, handler, state) end)
+        :ok = :gen_tcp.controlling_process(socket, connection)
+        send(connection, {:socket, socket})
+        Agent.update(log, &%{&1 | connections: [connection | &1.connections]})
+        accept(listener, log, handler, state)
+
+      {:error, _reason} ->
+        :ok
+    end
+  end
+
+  defp connection(log, handler, state) do
+    receive do
+      {:socket, socket} ->
+        :ok = :inet.setopts(socket, active: true, packet: :line, buffer: 1_048_576)
+        serve(%{socket: socket, log: log, handler: handler, state: state})
+    end
+  end
+
+  defp serve(%{socket: socket} = connection) do
+    receive do
+      {:tcp, ^socket, line} ->
+        case Jason.decode!(line) do
+          %{"id" => id, "method" => method, "params" => params} ->
+            Agent.update(connection.log, &%{&1 | calls: [{method, params} | &1.calls]})
+            {reply, state} = connection.handler.(method, params, connection.state)
+            connection = %{connection | state: state}
+            if send_reply(connection, id, reply) == :closed, do: :ok, else: serve(connection)
+
+          %{"method" => "$/cancel", "params" => %{"id" => id}} ->
+            Agent.update(connection.log, &%{&1 | cancels: [id | &1.cancels]})
+            serve(connection)
+        end
+
+      {:send_later, id, reply} ->
+        if send_reply(connection, id, reply) == :closed, do: :ok, else: serve(connection)
+
+      :close ->
+        :gen_tcp.close(socket)
+
+      {:tcp_closed, ^socket} ->
+        :ok
+    end
+  end
+
+  defp send_reply(_connection, _id, :no_answer), do: :ok
+
+  defp send_reply(%{socket: socket}, _id, :close) do
+    :gen_tcp.close(socket)
+    :closed
+  end
+
+  defp send_reply(_connection, id, {:later, milliseconds, reply}) do
+    Process.send_after(self(), {:send_later, id, reply}, milliseconds)
+    :ok
+  end
+
+  defp send_reply(%{socket: socket}, _id, {:raw, line}), do: send_line(socket, line)
+  defp send_reply(%{socket: socket}, id, {:result, result}), do: send_line(socket, frame(id, %{"result" => result}))
+  defp send_reply(connection, id, {:error, code, detail}), do: send_reply(connection, id, {:error, code, detail, nil})
+
+  defp send_reply(%{socket: socket}, id, {:error, code, detail, grant}) do
+    data = if grant, do: %{"detail" => detail, "grant" => grant}, else: %{"detail" => detail}
+    send_line(socket, frame(id, %{"error" => %{"code" => Protocol.error_number(code), "message" => Atom.to_string(code), "data" => data}}))
+  end
+
+  defp frame(id, body), do: Jason.encode!(Map.merge(%{"jsonrpc" => "2.0", "id" => id}, body))
+
+  defp send_line(socket, line) do
+    case :gen_tcp.send(socket, line <> "\n") do
+      :ok -> :ok
+      {:error, _closed} -> :closed
+    end
+  end
+end
+
+defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
+  @moduledoc """
+  The fake adapter's fixture app: the fixture every adapter's conformance fixture provides, in
+  memory, so the conformance suite runs against it in the ordinary test run.
+
+  The home view (`/`) holds a button Save (test id `save`), a textbox Name (`name`), a text
+  (`status`) reading Ready and then Saved once Save is clicked, a list (`items`) of Item 1 to
+  Item 30 of which the first 10 are shown, and a button Hang (`hang`) that blocks the app for a
+  moment. `/other` is a second view. It is a web fixture marked with `data-cy`: test ids are only
+  found when the target names that attribute. Every open changes the view generation, so older
+  handles are stale. Save's context menu (Copy) stays open until the key Escape or a view change,
+  and while it is open the view shows only the menu, as an Android app's does behind its modal
+  menu.
+
+  Home also holds a file input Attach (`attach`) and a drop zone (`drop`), whose files a text
+  (`attached`) names with their sizes; a button Delete (`delete`) that opens a confirm dialog,
+  answered in a text (`answer`: Answer: confirmed or Answer: cancelled); a select (`size`) of Small
+  (`s`) and Large (`l`); and a link (`other-tab`) that opens `/other` in a new tab. An open of a
+  location is kept in the tab's history, which `open` with `back` goes back through.
+
+  Home also holds the crowd (`crowd`): 1,800 lines, then a button Collapse crowd (`crowd-button`)
+  that reads Expand crowd once clicked.
+
+  Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
+  `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
+  working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
+  `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
+  1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
+  adapter), `textbox_named_by_value` (true names Name by its typed text, a broken adapter) and
+  `match` (`:prefix` makes a find match the start of a value, a broken adapter).
+  """
+
+  alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol}
+
+  @marked_with "data-cy"
+  @hang_ms 2_500
+  @requests [
+    %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
+    %{"method" => "POST", "url" => "http://fixture.test/api/saves", "status" => 201, "body" => %{"name" => "Draft"}}
+  ]
+
+  @doc "The fixture, as a `conformance.json` fixture."
+  def fixture do
+    %{
+      "target" => %{"base_url" => "http://fixture.test", "test_id_attribute" => @marked_with},
+      "views" => %{"home" => "/", "other" => "/other"},
+      "build" => "main",
+      "request" => %{"method" => "GET", "path" => "/api/items"},
+      "move" => %{"method" => "POST", "path" => "/api/saves", "body" => %{"name" => "Draft"}},
+      "catalog_entry" => %{"component" => "Button", "state" => "default"},
+      "files" => %{"input" => "attach", "drop" => "drop", "shows" => "attached"},
+      "dialog" => %{"opens" => "delete", "shows" => "answer"},
+      "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
+      "tab_link" => "other-tab",
+      "motion" => "motion",
+      "update" => %{
+        "build" => "pair",
+        "feed" => "feed",
+        "check" => "check-update",
+        "status" => "update-status",
+        "version" => "version",
+        "from" => "1.0",
+        "to" => "2.0"
+      }
+    }
+  end
+
+  @doc "Starts a fake adapter serving the fixture app."
+  def start(opts \\ []) do
+    state = %{
+      capabilities: Keyword.get(opts, :capabilities, FakeAdapter.capabilities()),
+      evidence_directory: Keyword.fetch!(opts, :evidence_directory),
+      stale_handles: Keyword.get(opts, :stale_handles, true),
+      honour_gaps: Keyword.get(opts, :honour_gaps, true),
+      crowd_limit: Keyword.get(opts, :crowd_limit),
+      find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
+      textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
+      match: Keyword.get(opts, :match, :exact),
+      crowd_folded: false,
+      running: false,
+      view: "home",
+      generation: 1,
+      status_text: "Ready",
+      name_value: "",
+      attribute: "data-testid",
+      revealed: MapSet.new(),
+      menu_open: false,
+      hung_until: nil,
+      files: 0,
+      requests: @requests,
+      updater: nil,
+      attached_text: "Attached: none",
+      answer_text: "Answer: none",
+      size: "Small",
+      motion_text: "Motion: full",
+      dialog_open: false,
+      tabs: ["/"],
+      tab: 0,
+      history: []
+    }
+
+    FakeAdapter.start(&handle/3, state)
+  end
+
+  @doc "Answers one request."
+  def handle("hello", _params, state), do: {{:result, FakeAdapter.hello(state.capabilities)}, state}
+
+  def handle(method, params, state) do
+    cond do
+      hung?(state) -> {{:later, @hang_ms, {:error, :timeout, "the app is not answering"}}, state}
+      gap = gap(method, params, state) -> {{:error, :gap, gap}, state}
+      true -> answer(method, params, state)
+    end
+  end
+
+  defp hung?(%{hung_until: nil}), do: false
+  defp hung?(%{hung_until: until}), do: System.monotonic_time(:millisecond) < until
+
+  defp gap(method, params, %{honour_gaps: true, capabilities: %{"tools" => tools}}) do
+    Enum.find_value([tool(method, params) | variants(method, params)], fn tool ->
+      case tools[tool] do
+        %{"status" => "unsupported", "reason" => reason} -> reason
+        _declared -> nil
+      end
+    end)
+  end
+
+  defp gap(_method, _params, _state), do: nil
+
+  defp tool(method, _params), do: SymphonyElixir.UiDriver.Protocol.tool(method)
+
+  defp variants(method, params) do
+    for {name, %{method: ^method, param: param}} <- SymphonyElixir.UiDriver.Protocol.variants(),
+        params[param] not in [nil, false],
+        do: name
+  end
+
+  defp answer("start", %{"target" => target}, state) do
+    {{:result, %{"state" => "running"}}, %{state | running: true, attribute: Map.get(target, "test_id_attribute", "data-testid")}}
+  end
+
+  defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
+  defp answer("status", _params, state), do: {{:result, %{"state" => if(state.running, do: "running", else: "stopped")}}, state}
+
+  defp answer("relaunch", %{"follow_update" => true}, %{updater: %{pending: version} = updater} = state) when is_binary(version) do
+    result = %{"state" => "running", "app" => "/fixture/Fixture.app", "version" => version, "build" => "2"}
+    {{:result, result}, next_view(%{state | updater: %{updater | version: version, pending: nil, status: nil}}, "home")}
+  end
+
+  defp answer("relaunch", %{"follow_update" => true}, state), do: {{:error, :timeout, "the app's updater asked for no relaunch"}, state}
+  defp answer("relaunch", _params, state), do: {{:result, %{"state" => "running"}}, next_view(state, "home")}
+
+  defp answer("open", %{"location" => location}, state) when location in ["/", "/other"] do
+    {{:result, %{}}, %{next_view(state, view_at(location)) | history: [state.view | state.history]}}
+  end
+
+  defp answer("open", %{"location" => location}, state), do: {{:error, :not_found, "no page at #{location}"}, state}
+  defp answer("open", %{"back" => true}, %{history: []} = state), do: {{:error, :not_found, "there is no earlier page in this tab's history"}, state}
+  defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
+  defp answer("open", %{"component" => component, "state" => entry}, state), do: {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
+
+  defp answer("look", params, state) do
+    with {:ok, tree} <- subtree(params, state) do
+      {picture, state} = write_file(state, "look", "png")
+      {width, height} = picture_size(params)
+      {{:result, %{"picture" => picture, "width" => width, "height" => height, "tree" => tree}}, state}
+    end
+    |> reply(state)
+  end
+
+  defp answer("find", params, state) do
+    locator = Map.take(params, ~w(role name test_id text))
+
+    with {:ok, scope} <- subtree(params, state) do
+      case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, state.match)) do
+        [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
+        found -> {{:result, described(found, state.find_limit)}, state}
+      end
+    end
+    |> reply(state)
+  end
+
+  defp answer("click", %{"target" => target}, state) do
+    with {:ok, key} <- target_key(target, state) do
+      case key do
+        "save" -> {{:result, %{}}, %{state | status_text: "Saved"}}
+        "check-update" -> {{:result, %{}}, check_update(state)}
+        "hang" -> {{:result, %{}}, %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}}
+        "delete" -> {{:result, %{}}, %{state | dialog_open: true}}
+        "other-tab" -> {{:result, %{}}, %{state | tabs: state.tabs ++ ["/other"]}}
+        "crowd-button" -> {{:result, %{}}, %{state | crowd_folded: not state.crowd_folded}}
+        _other -> {{:result, %{}}, state}
+      end
+    end
+    |> reply(state)
+  end
+
+  defp answer("type", %{"text" => text} = params, state) do
+    with {:ok, _key} <- target_key(Map.get(params, "target", %{"point" => %{"x" => 0, "y" => 0}}), state) do
+      value = if params["replace"], do: text, else: state.name_value <> text
+      {{:result, %{}}, %{state | name_value: value}}
+    end
+    |> reply(state)
+  end
+
+  defp answer("scroll", %{"reveal" => handle}, state) do
+    with {:ok, key} <- handle_key(handle, state) do
+      {{:result, %{}}, %{state | revealed: MapSet.put(state.revealed, key)}}
+    end
+    |> reply(state)
+  end
+
+  defp answer("read", %{"handle" => handle}, state) do
+    with {:ok, key} <- handle_key(handle, state) do
+      {{:result, %{"element" => Enum.find(flatten(elements(state)), &(&1["handle"] == handle(state, key)))}}, state}
+    end
+    |> reply(state)
+  end
+
+  defp answer("scroll", %{"to" => edge} = params, state) do
+    with {:ok, _key} <- target_key(params["target"], state) do
+      {first, last} = if edge == "bottom", do: {"Item 21", "Item 30"}, else: {"Item 1", "Item 10"}
+      revealed = Enum.reduce(21..30, state.revealed, &MapSet.put(&2, "item-#{&1}"))
+      area = %{"x" => 0, "y" => 0, "width" => 100, "height" => 200}
+      {{:result, %{"at_edge" => true, "rounds" => 2, "scroll_area" => area, "visible" => %{"first" => first, "last" => last}}}, %{state | revealed: revealed}}
+    end
+    |> reply(state)
+  end
+
+  defp answer("scroll", %{"lines" => lines} = params, state) do
+    with {:ok, _key} <- target_key(params["target"], state) do
+      {{:result, %{"moved" => %{"x" => 0, "y" => lines * 16}}}, state}
+    end
+    |> reply(state)
+  end
+
+  defp answer("drag", params, state) do
+    case Enum.find([target_key(params["from"], state), target_key(params["to"], state)], &match?({:error, _code, _detail}, &1)) do
+      nil -> {{:result, %{"via" => "hid", "moves" => Map.get(params, "steps", 10)}}, state}
+      error -> {error, state}
+    end
+  end
+
+  defp answer(method, params, state) when method in ~w(scroll hover context_menu) do
+    targets = for key <- ~w(target from to), Map.has_key?(params, key), do: params[key]
+
+    case Enum.find(Enum.map(targets, &target_key(&1, state)), &match?({:error, _code, _detail}, &1)) do
+      nil when method == "context_menu" -> {{:result, %{"items" => [menu_item(state)]}}, %{state | menu_open: true}}
+      nil -> {{:result, %{}}, state}
+      error -> {error, state}
+    end
+  end
+
+  defp answer("key", %{"key" => "Escape"}, state), do: {{:result, %{}}, %{state | menu_open: false}}
+  defp answer("key", _params, state), do: {{:result, %{}}, state}
+  defp answer("device", _params, state), do: {{:result, %{}}, state}
+  defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
+
+  defp answer("appearance", %{"mode" => mode, "reduced_motion" => reduced}, state),
+    do: {{:result, %{"mode" => mode}}, %{state | motion_text: if(reduced, do: "Motion: reduced", else: "Motion: full")}}
+
+  defp answer("appearance", %{"mode" => mode}, state), do: {{:result, %{"mode" => mode}}, state}
+  defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
+  defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
+
+  defp answer("requests", params, state) do
+    {taken, held} = Enum.split_with(state.requests, &request_matches?(&1, params))
+    {{:result, %{"requests" => taken, "dropped" => 0, "root" => 1}}, %{state | requests: held}}
+  end
+
+  defp answer("catalog_draw", %{"component" => "Button", "state" => entry} = params, state) when entry in ~w(default pressed) do
+    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png")
+    {{:result, %{"pictures" => [picture]}}, state}
+  end
+
+  defp answer("catalog_draw", %{"component" => component, "state" => entry}, state), do: {{:error, :not_found, "the catalog has no #{component} in #{entry}"}, state}
+
+  defp answer("install", %{"build" => build, "feed" => feed}, state) do
+    updater = %{version: "1.0", mode: "publish", requests: [], pending: nil, status: nil}
+    {{:result, %{"installed" => build, "feed" => feed_status(updater, feed)}}, next_view(%{state | updater: updater}, "home")}
+  end
+
+  defp answer("update_feed", _params, %{updater: nil} = state), do: {{:error, :invalid_params, "no update feed is served: install with a feed first"}, state}
+
+  defp answer("update_feed", params, %{updater: updater} = state) do
+    updater = %{updater | mode: Map.get(params, "mode", updater.mode)}
+    {{:result, Map.put(feed_status(updater, "feed"), "requests", Enum.reverse(updater.requests))}, %{state | updater: updater}}
+  end
+
+  defp answer("logs", _params, state), do: {{:result, %{"entries" => [%{"level" => "info", "text" => "fixture ready", "source" => "console"}]}}, state}
+  defp answer("install", %{"build" => build}, state), do: {{:result, %{"installed" => build}}, state}
+  defp answer("menu_bar", _params, state), do: {{:result, %{"items" => [element(state, "status-item", "menuitem", "Fixture")]}}, state}
+
+  defp answer("put_file", %{"name" => name, "content_base64" => content}, state) do
+    {{:result, %{"path" => "Download/" <> name, "size" => byte_size(Base.decode64!(content))}}, state}
+  end
+
+  defp answer("upload", %{"target" => target, "files" => files}, state) do
+    case target_key(target, state) do
+      {:ok, key} when key in ["attach", "drop"] ->
+        uploaded = Enum.map(files, &%{"name" => &1["name"], "size" => byte_size(Base.decode64!(&1["content_base64"]))})
+        shown = Enum.map_join(uploaded, ", ", &"#{&1["name"]} (#{&1["size"]} bytes)")
+        {{:result, %{"uploaded" => uploaded}}, %{state | attached_text: "Attached: " <> shown}}
+
+      {:ok, key} ->
+        {{:error, :invalid_params, "#{key} is not a file input or a drop zone"}, state}
+
+      error ->
+        {error, state}
+    end
+  end
+
+  defp answer("dialog", _params, %{dialog_open: false} = state), do: {{:error, :not_found, "no dialog is open"}, state}
+
+  defp answer("dialog", params, %{dialog_open: :alert} = state) do
+    described = %{"type" => "alert", "message" => "Deleted"}
+
+    case params["accept"] do
+      nil -> {{:result, described}, state}
+      accept -> {{:result, Map.put(described, "handled", if(accept, do: "accepted", else: "dismissed"))}, %{state | dialog_open: false, answer_text: "Answer: confirmed"}}
+    end
+  end
+
+  # Confirming the delete opens an alert telling it is done, as the fixture page does.
+  defp answer("dialog", params, state) do
+    described = %{"type" => "confirm", "message" => "Delete the draft?"}
+
+    case params["accept"] do
+      nil -> {{:result, described}, state}
+      true -> {{:result, Map.put(described, "handled", "accepted")}, %{state | dialog_open: :alert}}
+      false -> {{:result, Map.put(described, "handled", "dismissed")}, %{state | dialog_open: false, answer_text: "Answer: cancelled"}}
+    end
+  end
+
+  defp answer("select", %{"target" => target, "values" => values}, state) do
+    options = %{"s" => "Small", "Small" => "Small", "l" => "Large", "Large" => "Large"}
+
+    with {:ok, "size"} <- target_key(target, state),
+         [] <- Enum.reject(values, &Map.has_key?(options, &1)) do
+      labels = Enum.map(values, &options[&1])
+      {{:result, %{"selected" => Enum.map(labels, &String.downcase(String.first(&1)))}}, %{state | size: List.last(labels)}}
+    else
+      {:ok, key} -> {{:error, :not_found, "#{key} is not a select"}, state}
+      [_ | _] = missing -> {{:error, :not_found, "size has no option #{Enum.join(missing, ", ")}"}, state}
+      error -> {error, state}
+    end
+  end
+
+  defp answer("tabs", %{"action" => "select", "index" => index}, state) when index < length(state.tabs) do
+    tabs_answer(%{next_view(state, view_at(Enum.at(state.tabs, index))) | tab: index})
+  end
+
+  defp answer("tabs", %{"action" => "close"} = params, %{tabs: [_one, _more | _rest]} = state) do
+    tabs = List.delete_at(state.tabs, Map.get(params, "index", state.tab))
+    tabs_answer(%{next_view(state, view_at(List.last(tabs))) | tabs: tabs, tab: length(tabs) - 1})
+  end
+
+  defp answer("tabs", %{"action" => "close"}, state), do: {{:error, :invalid_params, "the last tab is the app"}, state}
+  defp answer("tabs", %{"action" => "select", "index" => index}, state), do: {{:error, :not_found, "there is no tab #{index}"}, state}
+  defp answer("tabs", _params, state), do: tabs_answer(state)
+
+  defp answer("sample", _params, state) do
+    {report, state} = write_file(state, "sample", "txt")
+    {{:result, %{"report" => report}}, state}
+  end
+
+  defp request_matches?(request, params) do
+    String.upcase(Map.get(params, "method", request["method"])) == request["method"] and
+      Map.get(params, "path", URI.parse(request["url"]).path) == URI.parse(request["url"]).path
+  end
+
+  defp feed_status(updater, _feed), do: %{"mode" => updater.mode, "url" => "http://127.0.0.1:1/releases/latest"}
+
+  # The fixture app's own updater: it asks the feed for the latest release and, offered a newer
+  # one, installs it and asks for a relaunch.
+  defp check_update(%{updater: nil} = state), do: state
+
+  defp check_update(%{updater: updater} = state) do
+    {code, status, pending} =
+      case updater.mode do
+        "forbidden" -> {403, "Update: forbidden", nil}
+        "none" -> {200, "Update: up to date", nil}
+        "publish" -> {200, "Update: installing 2.0", "2.0"}
+      end
+
+    request = %{"method" => "GET", "path" => "/releases/latest", "status" => code, "at" => "2026-12-08T00:00:00Z"}
+    %{state | updater: %{updater | requests: [request | updater.requests], status: status, pending: pending}}
+  end
+
+  defp reply({{_kind, _body}, _state} = answer, _previous), do: answer
+  defp reply({:error, code, detail}, state), do: {{:error, code, detail}, state}
+
+  defp view_at("/"), do: "home"
+  defp view_at("/other"), do: "other"
+
+  defp tabs_answer(state) do
+    tabs = for {url, index} <- Enum.with_index(state.tabs), do: %{"index" => index, "url" => "http://fixture.test" <> url, "title" => "Fixture", "current" => index == state.tab}
+    {{:result, %{"tabs" => tabs}}, state}
+  end
+
+  defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
+
+  defp write_file(state, prefix, extension) do
+    name = "#{prefix}-#{System.unique_integer([:positive])}.#{extension}"
+    File.mkdir_p!(state.evidence_directory)
+    File.write!(Path.join(state.evidence_directory, name), "fixture")
+    {name, %{state | files: state.files + 1}}
+  end
+
+  defp picture_size(%{"crop" => %{"width" => width, "height" => height}}), do: {max(round(width), 1), max(round(height), 1)}
+  defp picture_size(_params), do: {1280, 800}
+
+  defp subtree(%{"within" => handle}, state) do
+    with {:ok, key} <- handle_key(handle, state), do: {:ok, Enum.find(flatten(elements(state)), &(&1["handle"] == handle(state, key)))}
+  end
+
+  defp subtree(_params, state), do: {:ok, Map.put(element(state, "window", "window", "Fixture"), "children", elements(state))}
+
+  defp target_key(%{"handle" => handle}, state), do: handle_key(handle, state)
+  defp target_key(%{"point" => _point}, _state), do: {:ok, nil}
+
+  defp handle_key(handle, state) do
+    case String.split(handle, ":", parts: 2) do
+      [generation, key] ->
+        cond do
+          generation != Integer.to_string(state.generation) and state.stale_handles -> {:error, :stale, "the view changed"}
+          # A broken adapter acts on whatever the old handle once named.
+          generation != Integer.to_string(state.generation) -> {:ok, key}
+          Enum.any?(flatten(elements(state)), &(&1["handle"] == handle(state, key))) -> {:ok, key}
+          true -> {:error, :not_found, "no element #{key} in this view"}
+        end
+
+      _other ->
+        {:error, :not_found, "#{handle} is not a handle"}
+    end
+  end
+
+  defp elements(%{menu_open: true} = state), do: [menu_item(state)]
+
+  defp elements(%{view: "home"} = state) do
+    items =
+      for index <- 1..30 do
+        key = "item-#{index}"
+        visible? = index <= 10 or MapSet.member?(state.revealed, key)
+        element(state, key, "listitem", "Item #{index}", visible: visible?)
+      end
+
+    [
+      element(state, "save", "button", "Save"),
+      element(state, "name", "textbox", textbox_name(state), value: state.name_value),
+      element(state, "status", "text", nil, text: state.status_text),
+      state |> element("items", "list", "Items") |> Map.put("children", items),
+      element(state, "hang", "button", "Hang"),
+      element(state, "attach", "other", "Attach"),
+      element(state, "drop", "group", "Drop files"),
+      element(state, "attached", "text", nil, text: state.attached_text),
+      element(state, "delete", "button", "Delete"),
+      element(state, "answer", "text", nil, text: state.answer_text),
+      element(state, "size", "other", "Size", value: state.size),
+      element(state, "other-tab", "link", "Other in a new tab"),
+      element(state, "motion", "text", nil, text: state.motion_text),
+      crowd(state)
+    ] ++ updater_elements(state)
+  end
+
+  defp elements(state), do: [element(state, "title", "heading", state.view)]
+
+  defp crowd(state) do
+    lines = for index <- 1..1_800, do: element(state, "line-#{index}", "text", nil, text: "Line #{index}")
+    button = element(state, "crowd-button", "button", if(state.crowd_folded, do: "Expand crowd", else: "Collapse crowd"))
+    state |> element("crowd", "group", "Crowd") |> Map.put("children", lines ++ [button])
+  end
+
+  defp textbox_name(%{textbox_named_by_value: true, name_value: value}) when value != "", do: value
+  defp textbox_name(_state), do: "Name"
+
+  defp menu_item(state), do: element(state, "copy", "menuitem", "Copy")
+
+  defp updater_elements(%{updater: nil}), do: []
+
+  defp updater_elements(%{updater: updater} = state) do
+    [
+      element(state, "version", "text", nil, text: "version #{updater.version} build #{if updater.version == "1.0", do: 1, else: 2}"),
+      element(state, "check-update", "button", "Check for updates"),
+      element(state, "update-status", "text", nil, text: updater.status)
+    ]
+  end
+
+  defp element(state, key, role, name, opts \\ []) do
+    states = if Keyword.get(opts, :visible, true), do: ["enabled", "visible"], else: ["enabled"]
+
+    %{
+      "role" => role,
+      "name" => name,
+      "test_id" => if(state.attribute == @marked_with, do: key, else: nil),
+      "text" => Keyword.get(opts, :text),
+      "value" => Keyword.get(opts, :value),
+      "states" => states,
+      "frame" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 20},
+      "handle" => handle(state, key)
+    }
+  end
+
+  # The first limit elements found, and more when others matched too; limit nil describes them
+  # all, a broken adapter.
+  defp described(found, nil), do: %{"elements" => found}
+
+  defp described(found, limit) do
+    case Enum.split(found, limit) do
+      {elements, []} -> %{"elements" => elements}
+      {elements, _others} -> %{"elements" => elements, "more" => true}
+    end
+  end
+
+  defp handle(state, key), do: "#{state.generation}:#{key}"
+
+  defp flatten(elements, limit \\ nil), do: Enum.flat_map(elements, &[&1 | flatten(children(&1, limit), limit)])
+
+  defp children(element, nil), do: Map.get(element, "children", [])
+  defp children(element, limit), do: element |> Map.get("children", []) |> Enum.take(limit)
+
+  defp matches?(element, locator, match), do: Enum.all?(locator, fn {field, value} -> same?(element[field], value, match) end)
+
+  defp same?(found, wanted, :exact), do: found == wanted
+  defp same?(found, wanted, :prefix), do: is_binary(found) and String.starts_with?(found, wanted)
+end

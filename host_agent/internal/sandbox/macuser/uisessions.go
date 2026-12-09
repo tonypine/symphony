@@ -1,0 +1,253 @@
+//go:build !windows
+
+package macuser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
+)
+
+// A desktop app's UI session (uisession) runs on the desktop: the runner asks for it on the desktop
+// socket, the one socket its profile reaches besides its control socket, and the agent runs the
+// adapter as symphony-desktop in its desktop session, in a desktop session of its own
+// (desktop.Sessions): under the desktop lock, held for the session's QA pass, and refused while
+// anyone else is at the desktop. The adapter is no job of the sandbox's: it runs outside the profile,
+// from the host's adapter cache, with an allow-listed environment that holds no secret, and binds
+// its driver's server (Appium) to the loopback. Its evidence is written on the host, under
+// EvidenceRoot/<ticket>/<pass>, and read back through the relay (uisession.EvidencePath). While the
+// pass's sessions run, the desktop user holds the sandbox's home (openHome), as it does for a
+// desktop job: the adapter reads the builds the run made there (ui_install) and the catalog app it
+// launches.
+
+// adapterEnvironment is all an adapter's environment: its PATH (the host's Node first, then the
+// tools folders given), its user's HOME, LANG and UI_EVIDENCE_DIR. No proxy, no credential: the
+// adapter drives a local app.
+func (d *Driver) adapterEnvironment(home, evidence string, tools ...string) []string {
+	path := strings.Join(append(tools, searchPath), ":")
+	if bin, _ := d.nodeBin(); bin != "" {
+		path = bin + ":" + path
+	}
+	return []string{"PATH=" + path, "HOME=" + home, "LANG=en_US.UTF-8", "UI_EVIDENCE_DIR=" + evidence}
+}
+
+// nodeBin is the bin folder of the newest Node in mise's shared installs, and its major; "" when
+// the host has none.
+func (d *Driver) nodeBin() (string, int) {
+	installs, _ := filepath.Glob(filepath.Join(d.MiseShared, "installs", "node", "*", "bin", "node"))
+	best, bestMajor := "", 0
+	for _, node := range installs {
+		version := filepath.Base(filepath.Dir(filepath.Dir(node)))
+		major, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(version, "v"), ".", 2)[0])
+		if err == nil && major > bestMajor {
+			best, bestMajor = filepath.Dir(node), major
+		}
+	}
+	return best, bestMajor
+}
+
+// desktopLauncher runs one ticket's adapters as desktop sessions.
+type desktopLauncher struct {
+	driver *Driver
+	ticket string
+}
+
+// Launch runs the adapter in folder, one of the host's adapter cache, as the desktop user, writing
+// its evidence to session.EvidenceDir on the host (its pass's folder, made the desktop user's).
+func (l desktopLauncher) Launch(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
+	d := l.driver
+	if parent := filepath.Dir(folder); parent != filepath.Clean(d.AdapterRoot) {
+		return nil, fmt.Errorf("%s is not an adapter in the cache", folder)
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
+	user, found, err := d.lookup(lookupCtx, DesktopUser)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("this host has no %s user: provision it with scripts/qa-vm/provision.sh", DesktopUser)
+	}
+	if err := d.evidenceFolder(lookupCtx, session.EvidenceDir, user); err != nil {
+		return nil, fmt.Errorf("the session's evidence folder: %w", err)
+	}
+	argv := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
+	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
+	home := filepath.Join(d.HomeRoot, DesktopUser)
+	stdio, err := d.sessions().Start(ctx, desktop.Session{
+		Adapter: argv,
+		Dir:     folder,
+		Env:     d.adapterEnvironment(home, session.EvidenceDir),
+		Pass:    l.ticket + "/" + session.PassID,
+		Open:    d.openHome(l.ticket, resolve(d.home(l.ticket))),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return desktopProcess{stdio}, nil
+}
+
+// evidenceFolder makes a pass's evidence folder, the desktop user's alone, in its ticket's folder,
+// root's, which no one else lists.
+func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account) error {
+	ticketFolder := filepath.Dir(folder)
+	if filepath.Dir(ticketFolder) != filepath.Clean(d.EvidenceRoot) {
+		return fmt.Errorf("%s is not a pass's evidence folder", folder)
+	}
+	for _, dir := range []string{d.EvidenceRoot, ticketFolder} {
+		if err := rootDir(dir, 0o711); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	_, err := d.run(ctx, d.Tools.Chown, "-h", user.owner(), folder)
+	return err
+}
+
+// desktopProcess is an adapter's desktop session as the relay drives it.
+type desktopProcess struct{ stdio io.ReadWriteCloser }
+
+func (p desktopProcess) Stdin() io.WriteCloser { return p.stdio }
+func (p desktopProcess) Stdout() io.Reader     { return p.stdio }
+func (p desktopProcess) Stop() error           { return p.stdio.Close() }
+
+func (p desktopProcess) Wait() error {
+	if waiter, ok := p.stdio.(interface{ Wait() error }); ok {
+		return waiter.Wait()
+	}
+	return nil
+}
+
+// sessions are the host's desktop sessions, under the desktop jobs' lock.
+func (d *Driver) sessions() *desktop.Sessions {
+	d.adaptersMu.Lock()
+	defer d.adaptersMu.Unlock()
+	if d.desktopSessions == nil {
+		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: DesktopUser, Console: d.consoleName, Processes: d.DesktopProcesses}
+	}
+	return d.desktopSessions
+}
+
+// consoleName is the name of the user at the desktop, "" when no one is.
+func (d *Driver) consoleName(ctx context.Context) (string, error) {
+	console, found, err := d.consoleUser(ctx)
+	if err != nil || !found {
+		return "", err
+	}
+	return console.name, nil
+}
+
+func (d *Driver) adapterFetcher() *registryFetcher {
+	d.adaptersMu.Lock()
+	defer d.adaptersMu.Unlock()
+	if d.fetcher == nil {
+		d.fetcher = &registryFetcher{registry: d.AdapterRegistry, root: d.AdapterRoot, client: http.DefaultClient}
+	}
+	return d.fetcher
+}
+
+// desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
+// (uisession.Path, uisession.EvidencePath) and runtime fills (uisession.RuntimePath, runtimes.go).
+func (d *Driver) desktopHandler(ticket string) http.Handler {
+	sessions := &uisession.Server{
+		Fetcher:      d.adapterFetcher(),
+		Launcher:     sessionLauncher{driver: d, ticket: ticket},
+		EvidenceRoot: filepath.Join(d.EvidenceRoot, ticket),
+		Runtimes:     runtimeFiller{driver: d},
+		Log:          d.Log,
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/run/desktop", desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)))
+	mux.Handle(uisession.Path, sessions)
+	mux.Handle(uisession.EvidencePath, sessions)
+	mux.Handle(uisession.RuntimePath, sessions)
+	return mux
+}
+
+// The capabilities a macOS host's sandboxes offer a run (capabilities.json, requires): its Xcode,
+// its desktop user, its Node, each OS grant the desktop sessions need that the host's
+// provisioning recorded (GrantsFile, scripts/qa-vm/provision.sh), and an Android emulator on
+// Hypervisor.framework when the Mac supports it and its SDK has the emulator (emulator.go).
+const (
+	CapabilityXcode   = "xcode"
+	CapabilityDesktop = "desktop"
+	CapabilityNode    = "node"
+	// grantSuffix names a grant's capability: "accessibility" is "accessibility-grant".
+	grantSuffix = "-grant"
+)
+
+// Capabilities are what a macOS host offers a run beyond its kind. A grant is offered only once
+// provisioning recorded it; one missing keeps the runs that need it off the host.
+func (d *Driver) Capabilities() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
+	offered := map[string]string{}
+	if output, err := d.run(ctx, d.Tools.Xcodebuild, "-version"); err == nil {
+		if version, found := strings.CutPrefix(strings.SplitN(string(output), "\n", 2)[0], "Xcode "); found {
+			offered[CapabilityXcode] = strings.TrimSpace(version)
+		}
+	}
+	if _, found, err := d.lookup(ctx, DesktopUser); err == nil && found {
+		offered[CapabilityDesktop] = DesktopUser
+	}
+	if _, major := d.nodeBin(); major > 0 {
+		offered[CapabilityNode] = strconv.Itoa(major)
+	}
+	for _, grant := range d.grants() {
+		offered[grant+grantSuffix] = "true"
+	}
+	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
+	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
+		offered[capacity.CapabilityAndroidEmulator] = emulator
+	}
+	return offered
+}
+
+// grants are the OS grants provisioning recorded as given in GrantsFile: {"accessibility": true,
+// "screen-capture": {"unknown": "<why>"}, ...}. A grant recorded false, or unknown because
+// provisioning could not read the TCC database, is not offered.
+func (d *Driver) grants() []string {
+	data, err := os.ReadFile(d.GrantsFile)
+	if err != nil {
+		return nil
+	}
+	var recorded map[string]json.RawMessage
+	if json.Unmarshal(data, &recorded) != nil {
+		return nil
+	}
+	var granted []string
+	for grant, state := range recorded {
+		if string(state) == "true" && validGrant(grant) {
+			granted = append(granted, grant)
+		}
+	}
+	sort.Strings(granted)
+	return granted
+}
+
+func validGrant(grant string) bool {
+	if grant == "" || len(grant) > 64 {
+		return false
+	}
+	for place, character := range grant {
+		letter := character >= 'a' && character <= 'z'
+		if !letter && (place == 0 || (character != '-' && (character < '0' || character > '9'))) {
+			return false
+		}
+	}
+	return true
+}

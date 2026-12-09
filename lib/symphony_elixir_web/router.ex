@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.Router do
 
   use Phoenix.Router
 
-  alias SymphonyElixirWeb.Plugs.{BearerToken, SameOriginOrAllowlisted}
+  alias SymphonyElixirWeb.Plugs.{AgentCredential, BearerToken, RunCredential, SameOriginOrAllowlisted}
 
   pipeline :api_state_changing do
     plug(SameOriginOrAllowlisted)
@@ -18,6 +18,14 @@ defmodule SymphonyElixirWeb.Router do
 
   pipeline :control_api do
     plug(BearerToken)
+  end
+
+  pipeline :agent_channel do
+    plug(AgentCredential)
+  end
+
+  pipeline :run_api do
+    plug(RunCredential)
   end
 
   scope "/", SymphonyElixirWeb do
@@ -42,6 +50,49 @@ defmodule SymphonyElixirWeb.Router do
   scope "/", SymphonyElixirWeb do
     post("/api/v1/github/webhook", GitHubWebhookController, :create, log: false)
     post("/api/v1/linear/webhook", LinearWebhookController, :create, log: false)
+  end
+
+  # The agent channel (`SymphonyElixirWeb.AgentChannelController`, and the host's command stream,
+  # `SymphonyElixirWeb.AgentCommandStreamController`): enrolment trades a token and the
+  # binary holds no secret, and pairing trades the code a person typed (in the body, never the URL);
+  # the rest needs the agent's credential. `log: false` throughout: tokens,
+  # secrets and reports are in the parameters.
+  scope "/agent", SymphonyElixirWeb do
+    post("/enrol", AgentChannelController, :enrol, log: false)
+    post("/pairing", AgentChannelController, :pairing, log: false)
+    get("/binary/:arch", AgentChannelController, :binary, log: false)
+    get("/binary/:arch/sha256", AgentChannelController, :binary_sha256, log: false)
+  end
+
+  scope "/agent", SymphonyElixirWeb do
+    pipe_through(:agent_channel)
+
+    get("/manifest", AgentChannelController, :manifest, log: false)
+    get("/secrets", AgentChannelController, :secret, log: false)
+    post("/report", AgentChannelController, :report, log: false)
+    get("/runner/:tree/:platform", AgentChannelController, :runner, log: false)
+    get("/image_pull_credential", AgentChannelController, :image_pull_credential, log: false)
+    post("/image_pull_credential/refused", AgentChannelController, :refuse_image_pull_credential, log: false)
+    post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
+    put("/vm_settings", AgentChannelController, :vm_settings, log: false)
+    get("/commands", AgentCommandStreamController, :index, log: false)
+    post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
+    post("/commands/:id/decline", AgentCommandStreamController, :decline, log: false)
+  end
+
+  # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
+  # its own run. `log: false` throughout: reports carry output. Its git endpoint
+  # (`SymphonyElixirWeb.RunGitController`) reads git's request body raw. Its prefix holds these
+  # routes alone: Tailscale Serve publishes it to the tailnet, and no other route goes with it.
+  scope "/run-api/:run_id", SymphonyElixirWeb do
+    pipe_through(:run_api)
+
+    post("/reports", RunApiController, :reports, log: false)
+    post("/questions", RunApiController, :questions, log: false)
+    post("/tools/:name", RunApiController, :tools, log: false)
+    get("/unproved_checks", RunApiController, :unproved_checks, log: false)
+    get("/git/*path", RunGitController, :serve, log: false)
+    post("/git/*path", RunGitController, :serve, log: false)
   end
 
   scope "/api/v1/control", SymphonyElixirWeb do
@@ -89,7 +140,22 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/provider_accounts/:id/remove", InfrastructureController, :remove_account, log: false)
     post("/infrastructure/hosts/enrolment_tokens", InfrastructureController, :mint_enrolment_token, log: false)
     post("/infrastructure/hosts/enrol", InfrastructureController, :enrol_host, log: false)
+    post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
+    post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
+    post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
+    put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
+    post("/infrastructure/image_pull_credential", InfrastructureController, :put_image_pull_credential, log: false)
+    post("/infrastructure/claude/login", InfrastructureController, :start_claude_login, log: false)
+    post("/infrastructure/claude/login/:id/code", InfrastructureController, :submit_claude_login_code, log: false)
+    post("/infrastructure/claude/disconnect", InfrastructureController, :disconnect_claude, log: false)
+  end
+
+  # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps
+  # and the Windows installer, which carries Symphony's address and no secret.
+  scope "/join", SymphonyElixirWeb do
+    get("/", OnboardingController, :show)
+    get("/windows/installer.exe", OnboardingController, :windows_installer)
   end
 
   scope "/", SymphonyElixirWeb do
@@ -132,6 +198,8 @@ defmodule SymphonyElixirWeb.Router do
     get("/api/v1/infrastructure/providers", InfrastructureController, :providers)
     get("/api/v1/infrastructure/hosts", InfrastructureController, :hosts)
     get("/api/v1/infrastructure/environments", InfrastructureController, :environments)
+    get("/api/v1/infrastructure/image_pull_credential", InfrastructureController, :image_pull_credential)
+    get("/api/v1/infrastructure/claude", InfrastructureController, :claude_connection)
 
     match(:*, "/api/v1/health", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/state", ObservabilityApiController, :method_not_allowed)
@@ -174,6 +242,8 @@ defmodule SymphonyElixirWeb.Router do
     match(:*, "/api/v1/infrastructure/providers", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/hosts", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/infrastructure/environments", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/image_pull_credential", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/claude", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/refresh", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/issues/:issue_identifier/watch/check", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/github/webhook", ObservabilityApiController, :method_not_allowed)

@@ -1,0 +1,112 @@
+package manifest
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func contract(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "support", "fixtures", "host_agent", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestTheContractManifestDecodes(t *testing.T) {
+	var m Manifest
+	if err := json.Unmarshal(contract(t, "manifest.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "hmf_contract" || len(m.Projects) != 1 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	p := m.Projects[0]
+	if p.Name != "mayor-profile-staging" || !reflect.DeepEqual(p.Services, []string{"postgres", "redis"}) {
+		t.Fatalf("project = %+v", p)
+	}
+	if !strings.Contains(p.Files["compose.yml"], "postgres_password") {
+		t.Fatalf("compose.yml = %q", p.Files["compose.yml"])
+	}
+	want := []Secret{
+		{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"},
+		{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"},
+	}
+	if !reflect.DeepEqual(p.Secrets, want) {
+		t.Fatalf("secrets = %+v", p.Secrets)
+	}
+}
+
+func TestAReportEncodesAsTheContractReport(t *testing.T) {
+	report := Report{
+		Status:         StatusLive,
+		HostManifestID: "hmf_contract",
+		Services: map[string]string{
+			"mayor-profile-staging/postgres": "healthy",
+			"mayor-profile-staging/redis":    "healthy",
+		},
+		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
+		Capacity: &Capacity{
+			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1,
+			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
+			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
+			ClaudeCode: &ClaudeCodeStatus{
+				Version: "2.1.337", State: ClaudeCodeRetrying, NextAttemptAt: "2026-12-08T10:00:30Z",
+				Error: "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
+			},
+		},
+		Runs:         []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true}},
+		AgentVersion: "0.1.0",
+		AgentDigest:  "5f2b000000000000000000000000000000000000000000000000000000000000",
+		AgentArch:    "amd64",
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(contract(t, "report.json"), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report = %s", encoded)
+	}
+}
+
+func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
+	report := Report{
+		Status:         StatusLive,
+		Services:       map[string]string{},
+		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: 8, RAMUsedMB: 20480, DiskUsedGB: 210},
+		AgentVersion:   "0.3.0",
+		AgentDigest:    "9c1d000000000000000000000000000000000000000000000000000000000000",
+		AgentArch:      "windows-amd64",
+		AgentStartedAt: "2026-12-07T09:00:00Z",
+		HostVM: &HostVM{
+			State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
+			LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
+		},
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(contract(t, "machine_report.json"), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report = %s", encoded)
+	}
+}

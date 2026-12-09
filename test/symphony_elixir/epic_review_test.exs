@@ -7,9 +7,11 @@ defmodule SymphonyElixir.EpicReviewTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.EpicReview
   alias SymphonyElixir.Handoff
+  alias SymphonyElixir.HostDispatchDouble
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.QaAgent
+  alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
   alias SymphonyElixir.TicketChecks
@@ -1537,6 +1539,52 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert state_updates() == [{@issue_id, "Epic Review"}]
       assert verdicts() == []
       refute_received {:memory_tracker_comment, _issue_id, _body}
+    end
+
+    test "a pass whose host run could not start or did not end as a pass is the run's error: nothing applied, it runs again" do
+      agent_error({:host_run_failed, {:host_run_ended, "failed", "the sandbox died"}})
+
+      log = capture_log(fn -> assert {:error, {:host_run_ended, "failed", "the sandbox died"}} = run(epic()) end)
+
+      assert log =~ "the sandbox died"
+      assert state_updates() == [{@issue_id, "Epic Review"}]
+      assert verdicts() == []
+      refute_received {:memory_tracker_comment, _issue_id, _body}
+    end
+
+    test "with no stand-in the pass goes to a host when the products have an app environment, and its end is the review's" do
+      HostDispatchDouble.install()
+      profile = %{kind: :epic_review, harness: "claude", model: "claude-test", effort: nil}
+      opts = Keyword.delete(default_opts(), :qa_agent) ++ [run_profile: profile]
+      task = Task.async(fn -> EpicReview.run(epic(), @workspace, opts) end)
+
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, dispatched}, 10_000
+      assert %{epic_review: true, head: "c0ffee001122" <> _rest} = dispatched[:qa]
+
+      pass_end = %{
+        verdict: %{"verdict" => "pass", "summary" => "Met.", "steps" => [%{"name" => "The settings window opens", "status" => "pass", "check" => "c1"}]},
+        gaps: [],
+        app_started: true,
+        error: nil,
+        faults: [],
+        files: %{}
+      }
+
+      :ok = HostRun.notify_end(run_id, {:pass, pass_end})
+
+      assert Task.await(task, 10_000) == :ok
+      assert [%{outcome: "pass"} | _] = verdicts()
+    end
+
+    test "a pass's gaps and the cause of its block reach the review's outcome" do
+      gaps = [%{tool: "ui_drag", adapter: "mac2", reason: "no drag"}]
+      agent_result(:blocked, %{summary: "No window.", reason: "The host could not start the app.", cause: {:qa_host_fault, "app", "app", "no window"}, gaps: gaps})
+
+      capture_log(fn -> run(epic()) end)
+
+      assert [%{outcome: "blocked"} | _] = verdicts()
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- `ui_drag` on mac2: no drag"
     end
 
     test "a CI read that fails is not waited on: the review runs and judges CI itself" do

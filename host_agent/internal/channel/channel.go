@@ -1,0 +1,344 @@
+// Package channel is the agent's side of Symphony's agent channel (/agent/*): enrolment with the
+// cloud-init token, or a machine's pairing with the code a person typed on its setup page, then the
+// manifest, the secrets, the reports and the runner release, each with the agent's credential as a
+// bearer token.
+package channel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/download"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// ErrUnauthorized is Symphony refusing the credential or the token: retrying will not help.
+var ErrUnauthorized = errors.New("symphony refused the agent's credential")
+
+// RefusedError is Symphony answering a request with a refusal: its HTTP status, and the channel's
+// error code and message for a person. Any other error is Symphony not answering at all. A 401
+// is ErrUnauthorized.
+type RefusedError struct {
+	Method  string
+	Path    string
+	Status  int
+	Code    string
+	Message string
+	Body    string
+}
+
+func (e *RefusedError) Error() string {
+	text := e.Body
+	if e.Code != "" {
+		text = e.Code + ": " + e.Message
+	}
+	if e.Status == http.StatusUnauthorized {
+		return ErrUnauthorized.Error() + ": " + text
+	}
+	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Status, text)
+}
+
+// Unwrap makes a 401 ErrUnauthorized.
+func (e *RefusedError) Unwrap() error {
+	if e.Status == http.StatusUnauthorized {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+// Client talks to one Symphony's agent channel, rooted at BaseURL (".../agent").
+type Client struct {
+	BaseURL    string
+	Credential string
+	HTTP       *http.Client
+	// RunnerStall is how long a runner download may go without a byte before it is cancelled
+	// (download.StallTimeout when zero): a stream that stalls is cancelled, so the run.start
+	// waiting on it is declined rather than hold the host's commands.
+	RunnerStall time.Duration
+}
+
+// New is a client of the channel at baseURL, with a timeout on every request.
+func New(baseURL, credential string) *Client {
+	return &Client{
+		BaseURL:    strings.TrimRight(baseURL, "/"),
+		Credential: credential,
+		HTTP:       &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// Enrolment is what a token trades for: the host Symphony made and the agent's credential.
+type Enrolment struct {
+	HostID     string `json:"host_id"`
+	Credential string `json:"agent_credential"`
+}
+
+// Enrol trades the cloud-init token for the host and its credential, once. kind is "machine" for
+// a machine's agent (a Windows PC that owns a host VM), empty for a host's.
+func (c *Client) Enrol(ctx context.Context, token, name, version, kind string) (Enrolment, error) {
+	var enrolment Enrolment
+	body := map[string]string{"token": token, "name": name, "agent_version": version}
+	if kind != "" {
+		body["kind"] = kind
+	}
+	err := c.do(ctx, http.MethodPost, "/enrol", body, false, &enrolment)
+	return enrolment, err
+}
+
+// Settings are what a machine gives its host VM: cores, memory and disk in GB.
+type Settings struct {
+	CPUCores int `json:"cpu_cores"`
+	MemoryGB int `json:"memory_gb"`
+	DiskGB   int `json:"disk_gb"`
+}
+
+// Limit is the least and the most a setting may be on the machine.
+type Limit struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+// VMSettings is what Symphony keeps of the host VM's settings: the ones the VM has (nil before it is
+// made), a change waiting or being applied (nil for none) or its failure, what each may be on this
+// machine (cpu_cores, memory_gb, disk_gb) and what a new VM is offered.
+type VMSettings struct {
+	Current   *Settings        `json:"current"`
+	Wanted    *Settings        `json:"wanted"`
+	Failed    string           `json:"failed"`
+	Limits    map[string]Limit `json:"limits"`
+	Suggested Settings         `json:"suggested"`
+}
+
+// MachineFacts are what a machine says of itself when it pairs: its name, its agent's version, and
+// the cores, memory and free disk its host VM's settings are chosen within.
+type MachineFacts struct {
+	Name         string  `json:"name"`
+	AgentVersion string  `json:"agent_version"`
+	CPUCores     int     `json:"cpu_cores"`
+	MemoryGB     float64 `json:"memory_gb"`
+	DiskFreeGB   float64 `json:"disk_free_gb"`
+}
+
+// Pairing is what a pairing code trades for: the machine Symphony made, the agent's credential and
+// the host VM's settings as they start.
+type Pairing struct {
+	HostID     string      `json:"host_id"`
+	Credential string      `json:"agent_credential"`
+	VMSettings *VMSettings `json:"vm_settings"`
+}
+
+// Pair trades the pairing code a person typed on the machine's setup page for the machine and its
+// credential, once. The code goes in the body, never in the URL.
+func (c *Client) Pair(ctx context.Context, code string, facts MachineFacts) (Pairing, error) {
+	var pairing Pairing
+	body := struct {
+		Code string `json:"code"`
+		MachineFacts
+	}{code, facts}
+	err := c.do(ctx, http.MethodPost, "/pairing", body, false, &pairing)
+	return pairing, err
+}
+
+// ChangeVMSettings asks Symphony to give the host VM settings (a machine's agent only), as a person
+// on the machine's page did: Symphony keeps them and applies them once the VM has no run.
+func (c *Client) ChangeVMSettings(ctx context.Context, settings Settings) (VMSettings, error) {
+	var answer struct {
+		VMSettings VMSettings `json:"vm_settings"`
+	}
+	err := c.do(ctx, http.MethodPut, "/vm_settings", settings, true, &answer)
+	return answer.VMSettings, err
+}
+
+// Manifest is everything the host should run now.
+func (c *Client) Manifest(ctx context.Context) (manifest.Manifest, error) {
+	var m manifest.Manifest
+	err := c.do(ctx, http.MethodGet, "/manifest", nil, true, &m)
+	return m, err
+}
+
+// Secret is the value of the secret `name`, one of the host's projects'.
+func (c *Client) Secret(ctx context.Context, name string) (string, error) {
+	var answer struct {
+		Value string `json:"value"`
+	}
+	err := c.do(ctx, http.MethodGet, "/secrets?name="+url.QueryEscape(name), nil, true, &answer)
+	return answer.Value, err
+}
+
+// RunSecret is the value of the secret `name` for run runID: a credential its spec names or one
+// of its repository's secrets.
+func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, error) {
+	var answer struct {
+		Value string `json:"value"`
+	}
+	query := url.Values{"name": {name}, "run_id": {runID}}
+	err := c.do(ctx, http.MethodGet, "/secrets?"+query.Encode(), nil, true, &answer)
+	return answer.Value, err
+}
+
+// ImagePullCredential is the registry login run runID's image pull needs, which Symphony hands
+// over for a run placed on this host only (GET /agent/image_pull_credential). It is used for that
+// pull and never kept.
+func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox.RegistryCredential, error) {
+	var credential sandbox.RegistryCredential
+	query := url.Values{"run_id": {runID}}
+	err := c.do(ctx, http.MethodGet, "/image_pull_credential?"+query.Encode(), nil, true, &credential)
+	return credential, err
+}
+
+// RefuseImagePullCredential tells Symphony the registry refused the image pull credential set at
+// setAt, for run runID's pull (POST /agent/image_pull_credential/refused): Symphony stops handing
+// it out and holds the runs that need a pull until a person replaces it.
+func (c *Client) RefuseImagePullCredential(ctx context.Context, runID, setAt string) error {
+	return c.do(ctx, http.MethodPost, "/image_pull_credential/refused", map[string]string{"run_id": runID, "set_at": setAt}, true, nil)
+}
+
+// Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
+// darwin-arm64) to out, as Symphony serves it (GET /agent/runner/<tree>/<platform>). A release is
+// tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,
+// cancelled once no byte came for RunnerStall (download.Guarded).
+func (c *Client) Runner(ctx context.Context, tree, platform string, out io.Writer) error {
+	return c.stream(ctx, "/runner/"+url.PathEscape(tree)+"/"+url.PathEscape(platform), "the runner download", out)
+}
+
+// AgentBinary writes the agent's binary for arch (amd64, arm64, windows-amd64: as Symphony serves
+// it, GET /agent/binary/<arch>) to out, bounded as Runner's download is.
+func (c *Client) AgentBinary(ctx context.Context, arch string, out io.Writer) error {
+	return c.stream(ctx, "/binary/"+url.PathEscape(arch), "the agent's download", out)
+}
+
+// stream writes what GET path answers to out: bounded by ctx and by its progress, cancelled once no
+// byte came for RunnerStall (download.Guarded).
+func (c *Client) stream(ctx context.Context, path, what string, out io.Writer) error {
+	return download.Guarded(ctx, c.RunnerStall, what, func(ctx context.Context, moved func()) error {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Authorization", "Bearer "+c.Credential)
+		client := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode/100 != 2 {
+			data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+			return refusal(http.MethodGet, path, response.StatusCode, data)
+		}
+		_, err = io.Copy(out, download.Progress{Reader: response.Body, Moved: moved})
+		return err
+	})
+}
+
+// ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
+// host VM (nil before the VM's host is made) and its settings.
+type ReportAnswer struct {
+	HostVM     *HostVMSummary `json:"host_vm"`
+	VMSettings *VMSettings    `json:"vm_settings"`
+	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
+	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
+	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+}
+
+// ClaudeCodePin is a Claude Code version, the platform it is for and its binary's SHA-256.
+type ClaudeCodePin struct {
+	Version  string `json:"version"`
+	Platform string `json:"platform"`
+	SHA256   string `json:"sha256"`
+}
+
+// HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its
+// heartbeat ("Restarting host", "Recreating host"; empty when none), when its agent last reported
+// and the run slots it holds.
+type HostVMSummary struct {
+	HostID         string `json:"host_id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	LastReportedAt string `json:"last_reported_at"`
+	SlotsUsed      int    `json:"slots_used"`
+}
+
+// Report sends one pass's report.
+func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnswer, error) {
+	var answer ReportAnswer
+	err := c.do(ctx, http.MethodPost, "/report", report, true, &answer)
+	return answer, err
+}
+
+// HostVMEnrolment is the user data a machine's host VM is provisioned with (cloud-init for a Linux
+// VM, a shell script for a macOS one): it installs the host agent with a fresh enrolment token for
+// the VM's host.
+type HostVMEnrolment struct {
+	HostID   string `json:"host_id"`
+	UserData string `json:"user_data"`
+}
+
+// HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a new VM or a
+// recreated one that runs platform (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a
+// provisioning script).
+func (c *Client) HostVMEnrolment(ctx context.Context, platform string) (HostVMEnrolment, error) {
+	var enrolment HostVMEnrolment
+	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", map[string]string{"platform": platform}, true, &enrolment)
+	return enrolment, err
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body any, authorized bool, answer any) error {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if authorized {
+		request.Header.Set("Authorization", "Bearer "+c.Credential)
+	}
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode/100 != 2 {
+		return refusal(method, strings.SplitN(path, "?", 2)[0], response.StatusCode, data)
+	}
+	if answer == nil {
+		return nil
+	}
+	return json.Unmarshal(data, answer)
+}
+
+// refusal is the channel's error code and message, or the body as it came.
+func refusal(method, path string, status int, data []byte) *RefusedError {
+	var answer struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	refused := &RefusedError{Method: method, Path: path, Status: status, Body: strings.TrimSpace(string(data))}
+	if json.Unmarshal(data, &answer) == nil && answer.Error.Code != "" {
+		refused.Code, refused.Message = answer.Error.Code, answer.Error.Message
+	}
+	return refused
+}

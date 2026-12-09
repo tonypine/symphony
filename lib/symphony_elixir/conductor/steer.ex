@@ -14,6 +14,14 @@ defmodule SymphonyElixir.Conductor.Steer do
   (`drop/1`). A steer that delivers a version of the ticket's plan names it (`plan_version`): once
   delivered, that version is one the run's code is written from (`SymphonyElixir.TicketJourney.outdated/1`).
 
+  A run on a host (`SymphonyElixir.RunKind.host_kinds/0`) has no queue here: `deliver/2` sends its
+  steer down the host's command stream (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), and its
+  runner opens the agent's next turn with it; a steer for one that ended is refused, saying so. It
+  is recorded once its host answers it: delivered at the run's next turn, or undelivered with the
+  reason (`record_undelivered/3`) when the host declines it or the run ends first; a steer that names
+  the Conductor turn that asked for it (`asked_by`) is then also said on the ticket as not done
+  (`SymphonyElixir.Conductor.Tree.not_done/5`), which the Conductor's next turn reads.
+
   The queue and the live turns live in a table the watch owns; without the watch, or with
   `conductor.watch.enabled` off, nothing here reads or writes anything and every prompt is
   unchanged.
@@ -21,7 +29,9 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PromptSafety, TicketEvents}
+  alias SymphonyElixir.Conductor.Tree
+  alias SymphonyElixir.{Config, PromptSafety, RunKind, RunStore, TicketEvents}
+  alias SymphonyElixir.RemoteRuns.Control
 
   @table :symphony_conductor_steer
   # An interrupt that waited longer than this in a run's mailbox found no turn to stop: the steer it
@@ -34,6 +44,8 @@ defmodule SymphonyElixir.Conductor.Steer do
   @typedoc """
   A queued steer: its text, when it was asked for, what made the watch look, and the ticket. A steer
   that carries a plan version (`plan_version`) delivers that version of the ticket's plan to the run.
+  `asked_by` names the Conductor turn that asked for it (its junction and the run id its not-done
+  notes are keyed by), where a steer a run on a host never takes is said as not done.
   """
   @type steer :: %{
           required(:text) => String.t(),
@@ -41,7 +53,8 @@ defmodule SymphonyElixir.Conductor.Steer do
           required(:trigger) => String.t(),
           required(:repo_key) => String.t(),
           required(:issue_id) => String.t(),
-          optional(:plan_version) => non_neg_integer()
+          optional(:plan_version) => non_neg_integer(),
+          optional(:asked_by) => %{junction: String.t(), run_id: String.t()}
         }
 
   @doc "Creates the table, owned by the calling process (the watch); a table that exists is kept."
@@ -57,6 +70,39 @@ defmodule SymphonyElixir.Conductor.Steer do
     settings = Config.conductor_settings()
     :ets.whereis(@table) != :undefined and settings.enabled and settings.watch.enabled
   end
+
+  @doc """
+  Delivers `steer` to `run`, a working run as the orchestrator lists it (`run_id`, `run_profile`,
+  `run_kind`): a run on a host gets it down its host's command stream
+  (`Control.send_steer/2`); any other run has it queued (`queue/2`), and one asked for `now` on the
+  Claude harness interrupts the agent turn it is in (`interrupt/1`). `{:refused, why}` when the run
+  on a host ended or no host holds it yet.
+  """
+  @spec deliver(map(), steer()) :: :ok | {:refused, String.t()}
+  def deliver(%{run_id: run_id} = run, steer) when is_binary(run_id) do
+    if host_run?(run) do
+      Control.send_steer(run_id, steer)
+    else
+      queue(run_id, steer)
+      if steer.when == "now" and claude_run?(run), do: interrupt(run_id)
+      :ok
+    end
+  end
+
+  # A ticket's or a pull request's run of a coding kind runs on a host; a QA run does once Symphony
+  # dispatched it to one, which kept its spec (`SymphonyElixir.RemoteRuns.Dispatcher`).
+  defp host_run?(%{run_id: run_id} = run) do
+    case run |> Map.get(:run_profile) |> profile_field(:kind) do
+      "qa" -> is_map(RunStore.get_run_spec(run_id))
+      kind -> kind in Enum.map(RunKind.coding_kinds(), &Atom.to_string/1)
+    end
+  end
+
+  defp claude_run?(run), do: run |> Map.get(:run_profile) |> profile_field(:harness) == "claude"
+
+  # The run's profile is a `Config.Runs.Run` struct or a plain map: match the key, never `Access`.
+  defp profile_field(%{} = profile, field), do: profile |> Map.get(field) |> to_string()
+  defp profile_field(_none, _field), do: nil
 
   @doc "Queues `steer` on the run `run_id`, after any steer already waiting."
   @spec queue(String.t(), steer()) :: :ok
@@ -147,8 +193,8 @@ defmodule SymphonyElixir.Conductor.Steer do
     end
   end
 
-  @doc "The section a turn's prompt opens with for `steers`."
-  @spec guidance([steer()]) :: String.t()
+  @doc "The section a turn's prompt opens with for `steers` (their `text`), here or in a remote run's runner."
+  @spec guidance([%{required(:text) => String.t(), optional(atom()) => term()}]) :: String.t()
   def guidance(steers) do
     text = Enum.map_join(steers, "\n\n", & &1.text)
     @guidance <> "\n" <> PromptSafety.linear_block(text, @guidance_tag, 1_500 * 4 * length(steers))
@@ -156,8 +202,27 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   @doc "Records `steer` on the run `run_id`'s ticket as a `conductor.steer`, with how it was `delivered` (nil: never)."
   @spec record(steer(), String.t(), map() | nil) :: :ok
-  def record(steer, run_id, delivered) do
-    payload = %{text: steer.text, when: steer.when, trigger: steer.trigger, delivered: delivered, plan_version: Map.get(steer, :plan_version)}
+  def record(steer, run_id, delivered), do: write(steer, run_id, %{delivered: delivered})
+
+  @doc """
+  Records `steer` on the run `run_id`'s ticket as a `conductor.steer` never delivered, saying `why`
+  (`undelivered`), and, when it names the Conductor turn that asked for it (`asked_by`), says on the
+  ticket that the steer was not done (`Tree.not_done/5`).
+  """
+  @spec record_undelivered(steer(), String.t(), String.t()) :: :ok
+  def record_undelivered(steer, run_id, why) when is_binary(why) do
+    :ok = write(steer, run_id, %{undelivered: String.slice(why, 0, 500)})
+
+    case Map.get(steer, :asked_by) do
+      %{junction: junction, run_id: asked_by} -> Tree.not_done(steer.repo_key, steer.issue_id, junction, asked_by, ["`steer` was not delivered: #{why}"])
+      nil -> :ok
+    end
+
+    :ok
+  end
+
+  defp write(steer, run_id, outcome) do
+    payload = Map.merge(%{text: steer.text, when: steer.when, trigger: steer.trigger, plan_version: Map.get(steer, :plan_version)}, outcome)
     payload = payload |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
 
     case TicketEvents.record(steer.repo_key, steer.issue_id, "conductor.steer", payload, run_id: run_id) do

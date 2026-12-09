@@ -35,7 +35,6 @@ defmodule SymphonyElixir.Orchestrator do
     PrReviewPoller,
     PrRun,
     PrWatch,
-    QaBuildHold,
     Quality,
     QualityGate,
     Questions,
@@ -79,12 +78,12 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
-  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, Order, Queue, Settings, Settle, Slots}
+  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
-  alias SymphonyElixir.QaDriver.DevServerLease
+  alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -92,8 +91,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
-  # Quiet runs a ticket gets on one head before it is held with `handoff_missing`.
-  @max_quiet_handoff_runs 2
   # The control API authenticates one shared token, so a Pause or Resume is the Director's.
   @director_setter %{kind: :person, name: "Director"}
   # Symphony sets an update's pause itself once the moment it picks has come (`SymphonyElixir.UpdateWindow`).
@@ -179,7 +176,6 @@ defmodule SymphonyElixir.Orchestrator do
       running: %{},
       completed: MapSet.new(),
       completed_run_metadata: %{},
-      quiet_handoff_runs: %{},
       shipped: %{},
       watching: %{},
       conflicts: %{},
@@ -214,6 +210,15 @@ defmodule SymphonyElixir.Orchestrator do
       slot_parents: %{},
       blocked: [],
       update_hold_cache: %{blockers: %{}, included: %{}},
+      # Each repository's base commit, by repo key, as the last poll read it from Symphony's clone
+      # (`SymphonyElixir.RemoteRuns.Dispatcher.base_commit/1`), nil when it could not: the dispatch
+      # gate of a run that goes to a host reads it, so no gate read runs git (`host_hold/4`). The base
+      # a gate reads can be up to one poll old: a push to it since is seen at the next poll.
+      base_commits: %{},
+      # The address hosts reach Symphony at, as the last poll read it (`Dispatcher.read_symphony_url/1`),
+      # nil before the first poll or when the read gave none: the dispatch gate holds a run on a host
+      # while it is not https, and so runs no command of its own for it (`host_hold/5`).
+      symphony_url: nil,
       slot_waiting: %{},
       dispatch_skipped: %{},
       dispatch_order: nil,
@@ -388,6 +393,15 @@ defmodule SymphonyElixir.Orchestrator do
     # Once per boot: an epic waiting for CI on its base branch whose CI finished while Symphony was
     # stopped is lifted, and so dispatched (`SymphonyElixir.EpicReview.MainCi.recheck/1`).
     MainCi.start_recheck()
+    # Once per boot: a remote run whose end waited on GitHub is decided again, as what it waited on
+    # may have come while Symphony was stopped (`SymphonyElixir.RemoteRuns.FinishedRun`).
+    FinishedRun.start_redecide_awaiting()
+    # Once per boot: the steers sent to runs on hosts that no agent answered go down their hosts'
+    # streams again, as the commands kept in memory are gone (`SymphonyElixir.RemoteRuns.Control`).
+    :ok = Control.resend_pending_steers()
+    # Once per boot: a run on a host whose runner its host last reported gone, or that its host
+    # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+    RunnerLoss.start_reconcile()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)
@@ -569,6 +583,9 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_info_message(:run_poll_cycle, state) do
     now_ms = System.monotonic_time(:millisecond)
     state = refresh_runtime_config(state)
+    # A host silent too long ends its runs at the poll: its silence is the state, and the poll the
+    # trigger that reads it (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
+    :ok = RunnerLoss.start_silence_check()
 
     case start_repo_poll_task(state, now_ms) do
       {:ok, task, state} ->
@@ -738,6 +755,19 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # A coding run went to a host's sandbox (`SymphonyElixir.RemoteRuns.HostRun`): its entry names the
+  # host, which the snapshot shows, and the watchdogs leave it to its runner's own timeouts.
+  defp handle_info_message({:host_run, issue_id, %{run_id: run_id, host_id: host_id}}, %{running: running} = state) when is_binary(issue_id) do
+    case Map.get(running, issue_id) do
+      %{run_id: ^run_id} = running_entry ->
+        notify_dashboard()
+        {:noreply, %{state | running: Map.put(running, issue_id, Map.put(running_entry, :host_run, %{host_id: host_id}))}}
+
+      _other_run ->
+        {:noreply, state}
+    end
+  end
+
   defp handle_info_message({:worker_runtime_info, issue_id, runtime_info}, %{running: running} = state)
        when is_binary(issue_id) and is_map(runtime_info) do
     case Map.get(running, issue_id) do
@@ -870,30 +900,6 @@ defmodule SymphonyElixir.Orchestrator do
   # step, or on a step paused on a Question, its session ended and it holds no slot, so a cycle runs
   # at once for the slot it freed; once the step list reaches an agent turn again (or the Question is
   # answered), the run waits for a slot (`grant_step_turns/1`).
-  # A stepped QA pass between two of its steps (`SymphonyElixir.QaAgent.Steps`, TP-1590): it counts
-  # as no active run while it is there, so an update waiting for its moment may take it; it begins
-  # its next step at once unless an update holds dispatch, and then once the update's pause lifts.
-  # It keeps its slot.
-  defp handle_info_message({:run_step, issue_id, {:qa_boundary, pid, step}}, %{running: running} = state) when is_binary(issue_id) do
-    case Map.get(running, issue_id) do
-      nil ->
-        send(pid, {:run_step_turn, issue_id})
-        {:noreply, state}
-
-      running_entry ->
-        step = Map.merge(step, %{qa: true, waiting: :slot, waiter: pid, started_at: state.clock.()})
-
-        state =
-          state
-          |> put_running_entry(issue_id, Map.put(running_entry, :step, step))
-          |> check_update_window()
-          |> grant_qa_step(issue_id, state.running[issue_id])
-
-        notify_dashboard()
-        {:noreply, state}
-    end
-  end
-
   defp handle_info_message({:run_step, issue_id, notice}, %{running: running} = state) when is_binary(issue_id) do
     case Map.get(running, issue_id) do
       nil ->
@@ -989,6 +995,11 @@ defmodule SymphonyElixir.Orchestrator do
 
             :groom_again ->
               state |> handle_held_agent_exit(issue_id, running_entry, session_id) |> request_cycle()
+
+            {:host_held, hold} ->
+              state
+              |> handle_host_held_agent_exit(issue_id, running_entry, session_id, hold)
+              |> cycle_after_host_hold(hold)
 
             _ ->
               handle_abnormal_agent_exit(state, issue_id, running_entry, session_id, reason)
@@ -1122,7 +1133,6 @@ defmodule SymphonyElixir.Orchestrator do
         remember_completed_run(state, issue_id, running_entry)
 
       false ->
-        complete_pr_review_comment_cursor(issue_id, running_entry_repo_key(running_entry))
         complete_active_agent_run(state, issue_id, running_entry, session_id)
     end
   end
@@ -1130,8 +1140,7 @@ defmodule SymphonyElixir.Orchestrator do
   # A run that ended normally while its ticket is held (`hold?/1`: a pause, a decision request, a
   # wait for a build) ended because of that hold: the runner stops a run whose ticket waits on one
   # (`SymphonyElixir.AgentRunner`). Its end is `:held`: no continuation follows it, and it counts
-  # towards neither the dispatch-loop guard nor the quiet-handoff count. A PR run has no ticket to
-  # hold.
+  # towards the dispatch-loop guard. A PR run has no ticket to hold.
   defp held_exit(:normal, %{issue: %Issue{} = issue} = running_entry) do
     if not pr_run_entry?(running_entry) and hold?(issue), do: :held, else: :normal
   end
@@ -1140,14 +1149,41 @@ defmodule SymphonyElixir.Orchestrator do
   # (`conduct_before_run/4`): its claim is released as a held run's is, and it is dispatched again
   # at once (`handle_agent_down/4`).
   defp held_exit({:shutdown, :groom_again}, _running_entry), do: :groom_again
+
+  # A run on a host held by its dispatch, or whose host refused its start for good
+  # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried
+  # (`cycle_after_host_hold/2`). A pull request's run has no ticket and no gate: its hold ends it
+  # as a failed run does, so the person who dispatched it sees why (`handle_failed_agent_exit/5`).
+  defp held_exit({:shutdown, {:host_held, _hold} = held}, running_entry) do
+    if pr_run_entry?(running_entry), do: {:host_held_pull_request_run, held}, else: held
+  end
+
   defp held_exit(reason, _running_entry), do: reason
 
   # The ticket is dispatched again as any held ticket is: by the poll that finds its hold lifted, or
   # by the lift itself. Its claim is released, so nothing else waits on it.
   defp handle_held_agent_exit(%State{} = state, issue_id, running_entry, session_id) do
     persist_run_completion(running_entry, "success", nil)
-    complete_pr_review_comment_cursor(issue_id, running_entry_repo_key(running_entry))
     Logger.info("Agent task completed for issue_id=#{issue_id} session_id=#{session_id}; its ticket is held, so no continuation is scheduled")
+
+    state
+    |> complete_issue(issue_id, running_entry)
+    |> release_issue_claim(issue_id)
+  end
+
+  # A host that refused the run's start holds the ticket at its gate, read from the host's record, so
+  # a cycle runs at once and the ticket shows "Host refuses runs" (or goes to another host). A
+  # dispatch that held in a race with the gate waits for the next poll, or for a run's end that
+  # frees a slot, instead: a cycle now would read the same gate and dispatch the ticket into the
+  # same hold. A race for a host's last slot is routine (the gate does not count the dispatches on
+  # their way), so it counts towards no dispatch loop; a race where the gate and the dispatch read
+  # the clone, the manifest or the base differently does (`uncounted_exit?/1`).
+  defp cycle_after_host_hold(%State{} = state, {:start_refused, _host, _why}), do: request_cycle(state)
+  defp cycle_after_host_hold(%State{} = state, _hold), do: state
+
+  defp handle_host_held_agent_exit(%State{} = state, issue_id, running_entry, session_id, hold) do
+    persist_run_completion(running_entry, "held", HostHold.describe(hold))
+    Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} is held on its host: #{HostHold.describe(hold)}; no retry is scheduled")
 
     state
     |> complete_issue(issue_id, running_entry)
@@ -1539,6 +1575,10 @@ defmodule SymphonyElixir.Orchestrator do
     strip_ansi(message)
   end
 
+  defp agent_exit_reason_summary({:host_held_pull_request_run, {:host_held, hold}}) do
+    "held on its host: #{HostHold.describe(hold)}"
+  end
+
   defp agent_exit_reason_summary({:model_api_unreachable, info}) do
     if UsageLimit.sign_in_failed?(info),
       do: "the agent could not sign in (#{Map.get(info, :error)})",
@@ -1783,8 +1823,19 @@ defmodule SymphonyElixir.Orchestrator do
       stopped_ids: stopped_ids,
       stopped_result: stopped_result,
       repo_result: repo_result,
-      update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache)
+      update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache),
+      base_commits: read_base_commits(input.repos),
+      symphony_url: Dispatcher.read_symphony_url()
     }
+  end
+
+  # Runs in the poll task: each repository's base commit, read once for the poll's dispatch gates,
+  # every repository at once and for a bounded time (`Dispatcher.read_base_commits/2`). The poll
+  # reads the settings' repositories, so the clone failures of those that left them go with it.
+  defp read_base_commits(repos) do
+    repo_keys = Enum.map(repos, &repo_name/1)
+    :ok = CloneFailures.erase_unlisted(repo_keys)
+    Dispatcher.read_base_commits(repo_keys)
   end
 
   # The tick reads its running, watched and operator-stopped tickets from their records, with the
@@ -1917,7 +1968,12 @@ defmodule SymphonyElixir.Orchestrator do
          } = result
        ) do
     state =
-      %{state | update_hold_cache: Map.get(result, :update_hold_cache, state.update_hold_cache)}
+      %{
+        state
+        | update_hold_cache: Map.get(result, :update_hold_cache, state.update_hold_cache),
+          base_commits: Map.get(result, :base_commits, state.base_commits),
+          symphony_url: Map.get(result, :symphony_url, state.symphony_url)
+      }
       |> apply_running_issue_states_result(running_ids, running_result)
       |> apply_watching_issue_states_result(watching_ids, watching_result)
       |> apply_operator_stops_result(Map.get(result, :stopped_ids, []), Map.get(result, :stopped_result, {:ok, []}), read_at)
@@ -3004,6 +3060,9 @@ defmodule SymphonyElixir.Orchestrator do
           Process.demonitor(ref, [:flush])
         end
 
+        # A run on a host stops there too; its sandbox stays unless the workspace is removed below.
+        :ok = Dispatcher.stop_ticket(%{issue_id: issue_id, identifier: identifier})
+
         cleanup_agent_session_for_terminated_issue(running_entry, opts)
 
         if Keyword.get(opts, :run_after_run_hook, false) do
@@ -3137,6 +3196,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A workspace hook (`after_create` can take minutes) runs under its own timeout, so
   # while one runs the clock starts at its deadline, and once it has ended, at its end.
+  defp first_turn_started_at(%{host_run: %{}}), do: nil
   defp first_turn_started_at(%{workspace_hook: %{deadline: %DateTime{} = deadline}}), do: deadline
   defp first_turn_started_at(%{step: %{mode: "machine", deadline: %DateTime{} = deadline}}), do: deadline
   defp first_turn_started_at(%{step: %{waiting: waiting}}) when not is_nil(waiting), do: nil
@@ -3197,6 +3257,8 @@ defmodule SymphonyElixir.Orchestrator do
   # As for the first-turn stall check, a running workspace hook's clock starts at its deadline.
   # So does the clock of a run waiting on one of Symphony's own tool calls: the agent shows no
   # activity until the call returns, at the latest when its timeout stops it.
+  # A run on a host is bounded on its host, which reports its end.
+  defp watchdog_clock_started_at(%{host_run: %{}}), do: nil
   defp watchdog_clock_started_at(%{workspace_hook: %{deadline: %DateTime{} = deadline}}), do: deadline
   # A machine step runs under its own timeout, and a run waiting for its next turn's slot waits on
   # the orchestrator, so neither is stuck.
@@ -4206,7 +4268,6 @@ defmodule SymphonyElixir.Orchestrator do
     previous_skipped = state.dispatch_skipped || %{}
 
     state = state |> refresh_slot_parents(issues) |> ask_spent_budgets(issues)
-    :ok = resolve_qa_builds(issues, state)
     ordered = order_for_dispatch(issues)
     head = queue_head(ordered, state, active_states, terminal_states)
 
@@ -4269,35 +4330,6 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp stalled_skip?(skip, issue), do: is_nil(skip) or (is_nil(skip.rule) and skip.reason == watch_gate_reason(issue))
-
-  # Before the pass reads its gates, each QA ticket that is not running is brought in line with the
-  # build of its head (`SymphonyElixir.QaBuildHold`): held while the app is built, sent to Rework
-  # when the build failed, free otherwise. The gate then only reads the hold (`hold_reason/3`). A
-  # ticket that left QA while it was held loses the hold here. A build is asked for only for a ticket
-  # that holds a slot: no machine step runs for a ticket without one. A QA ticket without one waits
-  # for it on the watcher's decision (`catch_up/3`), and its build is asked for on the pass after.
-  defp resolve_qa_builds(issues, %State{} = state) do
-    for %Issue{id: issue_id} = issue when is_binary(issue_id) <- issues,
-        repo_key = hold_repo_key(issue),
-        is_binary(repo_key) do
-      cond do
-        not qa_issue?(issue) -> QaBuildHold.release(repo_key, issue_id, issue.identifier)
-        issue_claimed_or_running?(state, issue_id) -> :ok
-        not holds_slot?(state, issue_id) -> :ok
-        true -> QaBuildHold.resolve(repo_key, issue, qa_head(issue_id, repo_key))
-      end
-    end
-
-    :ok
-  end
-
-  # The head the PR watcher recorded for the ticket's PR, or nil when it has read none.
-  defp qa_head(issue_id, repo_key) do
-    case PrWatch.watch(issue_id, repo_key: repo_key) do
-      %{head_sha: head} when is_binary(head) -> head
-      _none -> nil
-    end
-  end
 
   # The order a dispatch pass walks its candidates in, and the dispatch order read
   # (`put_dispatch_order/2`) with it: the stored queue order alone (`SymphonyElixir.Dispatch.Queue`),
@@ -4456,7 +4488,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp dispatch_order_outcome(%Issue{} = issue, %State{} = pass, pause, {active_states, terminal_states, head}) do
     cond do
       Map.has_key?(pass.running, issue.id) ->
-        {%{outcome: :running, reason: running_reason(issue.id), slot: @slot_label}, pass}
+        {%{outcome: :running, reason: "already running", slot: @slot_label}, pass}
 
       gate = dispatch_gate_closed(issue, pass, active_states, terminal_states) ->
         {reason, rule, _gate} = gate
@@ -4841,15 +4873,29 @@ defmodule SymphonyElixir.Orchestrator do
       gate = blocker_gate(issue, state, terminal_states) -> gate
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
-      reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
+      hold = host_hold(repo_key, issue, terminal_states, state.base_commits, state.symphony_url) -> hold
       true -> nil
+    end
+  end
+
+  # A ticket whose run lives or waits on a host is not dispatched again
+  # (`SymphonyElixir.Dispatch.HostRunHold`). A run that goes to a host's sandbox waits for a
+  # manifest, a host of its kind and a free slot there (`SymphonyElixir.Dispatch.HostHold`), read at
+  # the base commit the last poll read for its repository; none read yet is read there. Symphony's
+  # address is the one the last poll read, never read here.
+  defp host_hold(repo_key, %Issue{} = issue, terminal_states, base_commits, symphony_url) do
+    base_commit = if Map.has_key?(base_commits, repo_key), do: [base_commit: Map.fetch!(base_commits, repo_key)], else: []
+    gate_options = [terminal_states: terminal_states, symphony_url: symphony_url] ++ base_commit
+
+    case HostRunHold.reason(issue.id) || HostHold.reason(issue, repo_key, gate_options) do
+      {reason, gate} -> open_gate(reason, gate)
+      nil -> nil
     end
   end
 
   # A paused ticket waits for its pause to lift (`SymphonyElixir.Pauses`): stopped, held back by its
   # blockers, waiting on a fix ticket, a person or a question. A wait for an app update alone is
-  # `UpdateHold`'s, read with what its fix's release build is at (`update_hold_reason/3`); a wait
-  # for the app's build for QA is `QaBuildHold`'s (`qa_build_hold_reason/2`).
+  # `UpdateHold`'s, read with what its fix's release build is at (`update_hold_reason/3`).
   defp paused?(repo_key, %Issue{id: issue_id}) do
     {:ticket, repo_key, issue_id} |> pause_reasons() |> Enum.any?(&(&1.kind != :build))
   end
@@ -4896,17 +4942,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A QA ticket held while the app for its head is built (`SymphonyElixir.QaBuildHold`). The hold
-  # counts in the QA phase only: one left on a ticket that moved on holds nothing.
-  defp qa_build_hold_reason(repo_key, %Issue{id: issue_id} = issue) do
-    with true <- qa_issue?(issue),
-         [_ | _] = reasons <- QaBuildHold.reasons(repo_key, issue_id) do
-      reasons |> QaBuildHold.lines() |> Enum.join("; ")
-    else
-      _not_held -> nil
-    end
-  end
-
   defp reviewer_off_reason(%Issue{} = issue) do
     if code_review_reviewer_disabled?(issue), do: "the reviewer is turned off for its repo"
   end
@@ -4921,7 +4956,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp taken_reason(%Issue{id: issue_id}, %State{} = state) do
     cond do
-      Map.has_key?(state.running, issue_id) -> open_gate(running_reason(issue_id), :running)
+      Map.has_key?(state.running, issue_id) -> open_gate("already running", :running)
       provider = held_provider(state, issue_id) -> closed_gate(Pauses.provider_skip_reason(provider), :provider_pause)
       MapSet.member?(state.claimed, issue_id) -> open_gate("claimed by a retry or a Linear update in flight", :claimed)
       true -> nil
@@ -4934,14 +4969,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp priority_gate_reason(%Issue{} = issue, %State{} = state) do
     if not priority_allowed?(issue, state), do: priority_reason(issue)
-  end
-
-  # A QA pass waiting for another pass's dev server port on the QA host says so (TP-1125).
-  defp running_reason(issue_id) do
-    case DevServerLease.waiting(issue_id) do
-      nil -> "already running"
-      wait -> DevServerLease.reason(wait)
-    end
   end
 
   defp not_candidate_gate(%Issue{assigned_to_worker: false}, _active_states, _terminal_states), do: {"not assigned to this Symphony's worker", :not_assigned, nil}
@@ -5409,30 +5436,9 @@ defmodule SymphonyElixir.Orchestrator do
     |> Enum.reduce(state, fn
       {issue_id, %{step: %{waiting: :answer}} = entry}, acc -> await_step_answer(acc, issue_id, entry, paused?)
       {_issue_id, %{step: %{waiting: :ended}}}, acc -> acc
-      {issue_id, %{step: %{qa: true}} = entry}, acc -> grant_qa_step(acc, issue_id, entry)
       {issue_id, entry}, acc -> grant_step_turn(acc, issue_id, entry, paused?)
     end)
   end
-
-  # A QA pass at a step boundary waits only while an update holds dispatch (the update's `:build`
-  # reason, its pause or the hold of `SymphonyElixir.UpdateWindow`); a person's own Pause does not
-  # stop a pass between its steps. Its next step's start is its time as an active run, so the age
-  # rule judges the step in flight and not the whole pass.
-  defp grant_qa_step(state, issue_id, entry) do
-    entry = Map.get(state.running, issue_id, entry)
-
-    if update_holding?() do
-      record_update_wait(state, issue_id, entry)
-      put_running_entry(state, issue_id, put_in(entry, [:step, :waiting], :pause))
-    else
-      now = state.clock.()
-      send(entry.step.waiter, {:run_step_turn, issue_id})
-      step = entry.step |> Map.delete(:waiter) |> Map.merge(%{waiting: nil, started_at: now})
-      put_running_entry(state, issue_id, Map.merge(entry, %{step: step, last_event_at: now}))
-    end
-  end
-
-  defp update_holding?, do: Enum.any?(Pauses.dispatch_reasons(symphony_pause()), &match?(%{kind: :build}, &1))
 
   defp await_step_answer(state, issue_id, %{step: step} = entry, paused?) do
     case Questions.find({:ticket, running_entry_repo_key(entry) || state.repo_key, issue_id}, step.question_id) do
@@ -5606,7 +5612,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc """
   The machine's active states of `settings` (the dispatch gate and the reconciliation filter), trimmed
-  and lowercased: the configured active states plus the phase states
+  and lowercased: the flow's active states, the waiting state and the phase states
   (`StateMachine.tracker_active_states/1`). Public for the same reason as `terminal_state_set/1`.
   """
   @spec active_state_set(Schema.t()) :: MapSet.t(String.t())
@@ -5724,7 +5730,6 @@ defmodule SymphonyElixir.Orchestrator do
       issue_held?(issue, terminal_states) -> "issue_held?"
       code_review_reviewer_disabled?(issue) -> "flow_gated?: the reviewer is turned off"
       reason = watch_gate_reason(issue) -> "flow_gated?: #{reason}"
-      reason = qa_build_hold_reason(hold_repo_key(issue), issue) -> "flow_gated?: #{reason}"
       true -> "unmoved_since?"
     end
   end
@@ -5804,11 +5809,13 @@ defmodule SymphonyElixir.Orchestrator do
 
       true ->
         with :ok <- Config.validate!(),
-             {:ok, %{issue: issue, pr: pr, repo_key: repo_key}} <- PrRun.resolve(target, opts),
+             {:ok, %{issue: issue, pr: pr, repo_key: repo_key} = resolved} <- PrRun.resolve(target, opts),
              :ok <- ensure_pr_dispatch_available(state, issue),
+             subject = pull_request_subject(resolved),
+             :ok <- ensure_pull_request_host(issue, repo_key, subject, state.symphony_url),
              worker_host <- select_worker_host(state, Keyword.get(opts, :worker_host)),
              :ok <- ensure_worker_available(worker_host),
-             {:ok, state} <- spawn_pr_on_worker_host(state, issue, pr, worker_host, repo_key) do
+             {:ok, state} <- spawn_pr_on_worker_host(state, issue, pr, worker_host, repo_key, subject) do
           {:ok,
            %{
              issue_id: issue.id,
@@ -5844,11 +5851,27 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # A pull request's run is a coding run, which runs on a host (`SymphonyElixir.RemoteRuns.HostRun`):
+  # the pull request it works on is its subject, at the head it was dispatched at.
+  defp pull_request_subject(%{issue: %Issue{pr_context: context}, repository: repository}),
+    do: {:pull_request, %{repository: repository, number: context.number, head_sha: Map.get(context, :head_sha)}}
+
+  # A pull request whose run no host can take now is refused, saying why, rather than started to fail.
+  # Held up front, as the dispatch gate holds a ticket's run, with the address the last poll read.
+  defp ensure_pull_request_host(%Issue{} = issue, repo_key, subject, symphony_url) do
+    ticket = %{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}
+
+    case HostRun.dispatcher().hold(ticket, subject: subject, symphony_url: symphony_url) do
+      nil -> :ok
+      reason -> {:error, {:host_held, reason}}
+    end
+  end
+
   defp ensure_worker_available(:no_worker_capacity), do: {:error, :no_worker_capacity}
   defp ensure_worker_available(_worker_host), do: :ok
 
-  defp spawn_pr_on_worker_host(%State{} = state, issue, pr, worker_host, repo_key) do
-    run_id = new_run_id(issue.id)
+  defp spawn_pr_on_worker_host(%State{} = state, issue, pr, worker_host, repo_key, {:pull_request, pull_request} = subject) do
+    run_id = new_pull_request_run_id(repo_key, pull_request.number)
     settings = Config.settings_for_repo!(repo_key)
 
     case Verification.allocate_for_dispatch(issue, run_id, worker_host,
@@ -5858,7 +5881,8 @@ defmodule SymphonyElixir.Orchestrator do
       {:ok, verification} ->
         runner_opts = [
           prompt_mode: :pr,
-          pr_context: Map.get(issue, :pr_context) || pr
+          pr_context: Map.get(issue, :pr_context) || pr,
+          subject: subject
         ]
 
         running_attrs = %{
@@ -6381,6 +6405,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp run_exit({:stopped, state_name}, _repo_key, _issue_id, _head), do: "stopped: its ticket moved to #{state_name}"
   defp run_exit(:held, _repo_key, _issue_id, _head), do: "stopped: its ticket waits on a hold"
+  defp run_exit({:host_held, hold}, _repo_key, _issue_id, _head), do: "held: #{HostHold.describe(hold)}"
   defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head), do: "usage limit"
   defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head), do: "model API unreachable"
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head), do: "waiting for CI"
@@ -6395,6 +6420,9 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
+  defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
+  defp uncounted_exit?({:host_held, :no_free_slot}), do: true
+  defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
 
@@ -6680,10 +6708,6 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.info("Dropping retry of #{issue_context(issue)}: not assigned to this Symphony's worker; releasing its claim")
         {:noreply, %{state | watching: Map.delete(state.watching, issue_id)} |> release_issue_claim(issue_id)}
 
-      quiet_continuation?(issue, state, metadata) ->
-        on_pushed = &handle_quiet_handoff(&1, issue, attempt, metadata)
-        handle_pushed_quiet_issue(state, issue, issue_id, attempt, metadata, on_pushed)
-
       active_retry_issue?(issue, terminal_states) ->
         issue = freeze_issue_repo_key(issue, retry_repo_key(state, metadata, %{}, issue_id))
         handle_quality_gated_active_retry(state, issue, attempt, metadata)
@@ -6705,83 +6729,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_retry_issue_lookup(nil, state, issue_id, _attempt, _metadata) do
     Logger.debug("Issue no longer visible, removing claim issue_id=#{issue_id}")
     {:noreply, state |> forget_completed_issue(issue_id) |> release_issue_claim(issue_id)}
-  end
-
-  # A quiet issue whose workspace holds unpushed commits is looked up again, now marked, so it is
-  # dispatched to push them; one with everything pushed takes `on_pushed`.
-  defp handle_pushed_quiet_issue(state, issue, issue_id, attempt, metadata, on_pushed) do
-    case keep_unpushed_issue_active(state, issue, metadata) do
-      {:unpushed, state} -> handle_retry_issue_lookup(issue, state, issue_id, attempt, metadata)
-      :pushed -> on_pushed.(state)
-    end
-  end
-
-  # The run that last worked on the PR ended with commits in its workspace that no remote has, so
-  # the PR is still on its old head. Moving on would put that old head through review, so the
-  # issue stays active, and the marker on its completed run lets it be dispatched again to review
-  # and push them. The next run's completion replaces the marker.
-  defp keep_unpushed_issue_active(%State{} = state, %Issue{id: issue_id} = issue, metadata) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
-    workspace = metadata[:workspace_path] || Map.get(completed_metadata, :workspace_path)
-    worker_host = metadata[:worker_host] || Map.get(completed_metadata, :worker_host)
-
-    case WorkspaceHead.unpushed_head(workspace, worker_host) do
-      nil ->
-        :pushed
-
-      head ->
-        Logger.warning("Not handing #{issue_context(issue)} off: its workspace HEAD #{head} has commits its PR does not; keeping it in #{issue.state}")
-        completed_metadata = Map.put(completed_metadata, :unpushed_head, head)
-        {:unpushed, %{state | completed_run_metadata: Map.put(state.completed_run_metadata, issue_id, completed_metadata)}}
-    end
-  end
-
-  # A ticket whose run went quiet on its PR without the handoff signal. The runner hands off
-  # a run whose PR is on its workspace HEAD, so one left here could not show that; each successor
-  # would stop the same way, so instead of continuing every second its runs back off and, after
-  # `@max_quiet_handoff_runs` on the same head, it is held with `handoff_missing` until a person
-  # unblocks it. A new commit starts the count again. A ticket on a hold, such as one waiting on its
-  # decision request, went quiet because it waits, not because a handoff is missing: it is not
-  # counted, and the claim is released below so the hold alone says when it runs again.
-  defp quiet_continuation?(%Issue{} = issue, %State{} = state, metadata) do
-    metadata[:continuation] == true and Handoff.origin?(issue.state) and quiet_post_pr_issue?(issue, state) and
-      not hold?(issue) and not waits_on_blocker?(issue, terminal_state_set())
-  end
-
-  defp handle_quiet_handoff(%State{} = state, %Issue{id: issue_id} = issue, attempt, metadata) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
-    workspace = metadata[:workspace_path] || Map.get(completed_metadata, :workspace_path)
-    head = WorkspaceHead.read(workspace, metadata[:worker_host] || Map.get(completed_metadata, :worker_host))
-
-    quiet_runs =
-      case Map.get(state.quiet_handoff_runs, issue_id) do
-        {^head, count} -> count + 1
-        _other_head -> 1
-      end
-
-    if quiet_runs >= @max_quiet_handoff_runs do
-      hold_quiet_handoff(state, issue, head, quiet_runs)
-    else
-      Logger.warning("#{issue_context(issue)} went quiet on its PR without the handoff signal (#{quiet_runs} of #{@max_quiet_handoff_runs}); backing off")
-      state = %{state | quiet_handoff_runs: Map.put(state.quiet_handoff_runs, issue_id, {head, quiet_runs})}
-      retry_metadata = metadata |> Map.drop([:continuation, :delay_type]) |> Map.put(:error, Handoff.missing_signal())
-
-      {:noreply, schedule_issue_retry(state, issue_id, max(attempt, quiet_runs) + 1, retry_metadata)}
-    end
-  end
-
-  defp hold_quiet_handoff(%State{} = state, %Issue{id: issue_id} = issue, head, quiet_runs) do
-    repo_key = issue_repo_key(issue)
-
-    request = DispatchLoop.question_attrs({:quiet_handoff, quiet_runs}, issue.identifier || issue_id)
-    reason = "#{Handoff.missing_signal()}: #{quiet_runs} runs went quiet on the PR without handing it off"
-
-    # A store write that fails is as best-effort as the ledger's: the claim is released either way.
-    pause_on_question(repo_key, issue, request, Handoff.missing_signal(), reason)
-    Logger.warning("Holding #{issue_context(issue)}: #{reason}")
-
-    record_signal(issue, Handoff.missing_signal(), %{head: head, quiet_runs: quiet_runs, held: true})
-    {:noreply, release_issue_claim(state, issue_id)}
   end
 
   # The question that pauses the ticket, asked through the one writer (`SymphonyElixir.Questions`).
@@ -6889,7 +6836,7 @@ defmodule SymphonyElixir.Orchestrator do
       check_tracker_workflow_states()
       tracker_settings = Config.settings!().tracker
       record_issues = startup_record_issues()
-      candidate_issues_result = startup_issues_in(record_issues, tracker_settings.active_states)
+      candidate_issues_result = startup_issues_in(record_issues, StateMachine.tracker_active_states(tracker_settings))
       terminal_issues_result = startup_issues_in(record_issues, tracker_settings.terminal_states)
 
       tracked_issue_identifiers_result =
@@ -7562,11 +7509,14 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A retry already read again when Symphony's pause was set waits for a slot with its attempt, as
   # one held for a slot does: the first pass after the lift dispatches it. The pause of the issue's
-  # repository releases its claim. Nil when neither holds it.
+  # repository releases its claim, and so does a run of the ticket that lives or waits on a host
+  # (`SymphonyElixir.Dispatch.HostRunHold`): the decision on that run's end dispatches the next.
+  # Nil when none holds it.
   defp pause_held_retry(%State{} = state, %Issue{} = issue, attempt, metadata) do
     cond do
       operator_paused?(state) -> wait_for_lift(state, issue, attempt, metadata)
       reason = repository_pause_reason(issue) -> release_for_repository_pause(state, issue, reason)
+      hold = HostRunHold.reason(issue.id) -> release_for_host_run(state, issue, elem(hold, 0))
       true -> nil
     end
   end
@@ -7578,6 +7528,11 @@ defmodule SymphonyElixir.Orchestrator do
   # A paused repository's ticket finishes its run and is not dispatched again: its claim is released,
   # and each poll lists it under `dispatch_skipped` with the pause's line until the repository resumes.
   defp release_for_repository_pause(%State{} = state, %Issue{} = issue, reason) do
+    Logger.info("Not dispatching #{issue_context(issue)} again: #{reason}; releasing its claim")
+    release_issue_claim(state, issue.id)
+  end
+
+  defp release_for_host_run(%State{} = state, %Issue{} = issue, reason) do
     Logger.info("Not dispatching #{issue_context(issue)} again: #{reason}; releasing its claim")
     release_issue_claim(state, issue.id)
   end
@@ -7661,8 +7616,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp release_issue_claim(%State{} = state, issue_id) do
     state = delete_persisted_retry(state, issue_id)
-    # A released claim ends the quiet cycle, so a later one on the same head counts from zero.
-    %{state | claimed: MapSet.delete(state.claimed, issue_id), quiet_handoff_runs: Map.delete(state.quiet_handoff_runs, issue_id)}
+    %{state | claimed: MapSet.delete(state.claimed, issue_id)}
   end
 
   defp retry_delay(attempt, metadata) when is_integer(attempt) and attempt > 0 and is_map(metadata) do
@@ -8080,7 +8034,13 @@ defmodule SymphonyElixir.Orchestrator do
   # The step a walking run is on (`SymphonyElixir.PhaseSteps`): its id, title and mode, when a
   # machine step started, and what its next agent turn waits for (`answer` to the Question it names,
   # then `slot` and `pause`; `ended` once that Question was withdrawn), else nil.
-  defp snapshot_step(%{id: id} = step) do
+  # A run on a host has no step here: it shows the question it waits on, so the Inbox lists it.
+  defp snapshot_step(%{host_run: %{}, run_id: run_id, issue: issue} = metadata),
+    do: HostRun.waiting_step(Map.get(metadata, :repo_key), issue.id, run_id)
+
+  defp snapshot_step(metadata), do: snapshot_walk_step(Map.get(metadata, :step))
+
+  defp snapshot_walk_step(%{id: id} = step) do
     %{
       id: id,
       title: Map.get(step, :title),
@@ -8091,7 +8051,7 @@ defmodule SymphonyElixir.Orchestrator do
     }
   end
 
-  defp snapshot_step(_none), do: nil
+  defp snapshot_walk_step(_none), do: nil
 
   defp running_entry_session_id(%{session_id: session_id}) when is_binary(session_id),
     do: session_id
@@ -8197,12 +8157,14 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The start of each active agent run; one between turns is not active (`GET /api/v1/drain`).
+  # A run on a host is not active here either: nothing of it runs on this Mac, and it goes on
+  # through Symphony's restart, its reports applied once Symphony is back.
   defp active_run_starts(running, now) do
-    for {_issue_id, entry} <- running, not between_turns?(entry), do: active_since(entry, now)
+    for {_issue_id, entry} <- running, not between_turns?(entry), not on_host?(entry), do: active_since(entry, now)
   end
 
-  # A QA pass is judged by its step in flight, not by the whole pass.
-  defp active_since(%{step: %{qa: true, started_at: %DateTime{} = started_at}}, _now), do: started_at
+  defp on_host?(%{host_run: %{}}), do: true
+  defp on_host?(_entry), do: false
 
   defp active_since(entry, now) do
     case Map.get(entry, :started_at) do
@@ -8688,19 +8650,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp persist_run_completion(_running_entry, _status, _error), do: :ok
 
-  defp complete_pr_review_comment_cursor(issue_id, repo_key) when is_binary(issue_id) do
-    case PrReviewPoller.complete_pending_reviewer_comments(issue_id, repo_key_opt(repo_key)) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Failed to complete pending PR review comments issue_id=#{issue_id}: #{inspect(reason)}")
-        :ok
-    end
-  end
-
-  defp complete_pr_review_comment_cursor(_issue_id, _repo_key), do: :ok
-
   defp persist_quality_eval_async(%{run_id: run_id} = running_entry, status, error)
        when is_binary(run_id) and is_binary(status) do
     start_quality_eval_task(running_entry, status, error)
@@ -9015,6 +8964,10 @@ defmodule SymphonyElixir.Orchestrator do
     "#{issue_id}-#{System.system_time(:microsecond)}-#{System.unique_integer([:positive])}"
   end
 
+  # A pull request's run id names its sandbox on its host, so it holds only a sandbox name's
+  # characters: never the `pr:` identity's colons (`PrRun.issue_id/2`).
+  defp new_pull_request_run_id(repo_key, number), do: new_run_id("pr-#{repo_key}-#{number}")
+
   defp attempt_count(attempt) when is_integer(attempt) and attempt > 0, do: attempt
   defp attempt_count(_attempt), do: 1
 
@@ -9022,6 +8975,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp terminal_status_for_reason({:timeout, _reason}), do: "timeout"
   defp terminal_status_for_reason({:tool_failure_circuit_breaker, _payload}), do: "blocked"
   defp terminal_status_for_reason({:setup_block, _cause}), do: "blocked"
+  defp terminal_status_for_reason({:host_held_pull_request_run, _held}), do: "held"
   defp terminal_status_for_reason(_reason), do: "failure"
 
   defp ignore_missing_run({:error, :run_not_found}), do: :ok
@@ -10174,7 +10128,8 @@ defmodule SymphonyElixir.Orchestrator do
           transcript_buffer_size: Map.get(metadata, :transcript_buffer_size, 0),
           linear_wait_until: active_linear_wait_until(metadata, now),
           pending_tool: pending_tool(metadata, now, pending_tool_report_after_ms),
-          step: snapshot_step(Map.get(metadata, :step)),
+          step: snapshot_step(metadata),
+          host_run: Map.get(metadata, :host_run),
           runtime_seconds: running_seconds(metadata.started_at, now),
           connected: Connected.build(metadata.issue, Map.get(metadata, :linked))
         }
@@ -10840,8 +10795,7 @@ defmodule SymphonyElixir.Orchestrator do
       state
       | completed: MapSet.delete(state.completed, issue_id),
         completed_run_metadata: Map.delete(state.completed_run_metadata, issue_id),
-        watching: Map.delete(state.watching, issue_id),
-        quiet_handoff_runs: Map.delete(state.quiet_handoff_runs, issue_id)
+        watching: Map.delete(state.watching, issue_id)
     }
   end
 
@@ -12083,9 +12037,7 @@ defmodule SymphonyElixir.Orchestrator do
   # (`SymphonyElixir.PrWatch.dispatch_reason/2`). Without it, the continuation of a reviewer run
   # that approved reads the ticket again, now in QA, and starts QA on a red head.
   defp flow_gated?(%Issue{} = issue) do
-    build_held? = qa_build_hold_reason(hold_repo_key(issue), issue) != nil
-
-    if code_review_reviewer_disabled?(issue) or watch_gate_reason(issue) != nil or build_held? do
+    if code_review_reviewer_disabled?(issue) or watch_gate_reason(issue) != nil do
       Logger.debug("Skipping dispatch; the review flow holds #{issue_context(issue)} back on its PR")
       true
     else
@@ -12108,24 +12060,6 @@ defmodule SymphonyElixir.Orchestrator do
         PrWatch.dispatch_reason(issue, Config.settings!())
     end
   end
-
-  # A run that went quiet on its PR. The run that opens the PR was dispatched without one, so the
-  # ticket's PR in Symphony's record counts too. Quiet never advances a ticket: a move takes the
-  # session's explicit handoff signal (`SymphonyElixir.Handoff`).
-  defp quiet_post_pr_issue?(%Issue{id: issue_id} = issue, %State{} = state)
-       when is_binary(issue_id) do
-    completed_metadata = Map.get(state.completed_run_metadata, issue_id)
-
-    is_map(completed_metadata) and
-      is_nil(Map.get(completed_metadata, :unpushed_head)) and
-      (completed_run_has_pr?(completed_metadata) or ticket_has_pr?(issue, completed_metadata, state)) and
-      active_issue_state?(issue.state) and
-      !rework_state?(issue.state) and
-      !merging_state?(issue.state) and
-      !pending_rework_signal?(issue, completed_metadata)
-  end
-
-  defp quiet_post_pr_issue?(_issue, _state), do: false
 
   # The reviewer run starts only on a green, conflict-free head (the PR watcher's `dispatch`). A
   # verdict binds to the head it judged, so a verdict on a red head is not actionable; a head whose
@@ -12272,51 +12206,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp code_review_reviewer_disabled_recorded?(_issue), do: false
 
-  defp ticket_has_pr?(issue, completed_metadata, %State{} = state),
-    do: is_binary(ticket_pr_url(issue, repo_key_from(completed_metadata) || state.repo_key))
-
-  defp completed_run_has_pr?(completed_metadata) when is_map(completed_metadata) do
-    is_binary(URLUtils.pull_request_url(completed_metadata))
-  end
-
-  defp pending_rework_signal?(%Issue{} = issue, completed_metadata) do
-    issue_updated_after_last_run?(issue, completed_metadata) or
-      pending_reviewer_comments?(issue.id, repo_key_from(completed_metadata)) or
-      pending_ci_failure?(issue.id, repo_key_from(completed_metadata))
-  end
-
-  defp issue_updated_after_last_run?(%Issue{updated_at: %DateTime{} = updated_at}, %{last_ran_at: %DateTime{} = last_ran_at}) do
-    DateTime.compare(updated_at, last_ran_at) == :gt
-  end
-
-  defp issue_updated_after_last_run?(_issue, _completed_metadata), do: false
-
-  defp pending_reviewer_comments?(issue_id, repo_key) when is_binary(issue_id) do
-    PrReviewPoller.pending_reviewer_comments(issue_id, repo_key_opt(repo_key)) != []
-  end
-
-  defp pending_reviewer_comments?(_issue_id, _repo_key), do: false
-
-  defp pending_ci_failure?(issue_id, repo_key) when is_binary(issue_id) do
-    not is_nil(PrWatch.pending_ci_failure(issue_id, repo_key_opt(repo_key)))
-  end
-
-  defp pending_ci_failure?(_issue_id, _repo_key), do: false
-
   defp repo_key_opt(repo_key) when is_binary(repo_key) and repo_key != "", do: [repo_key: repo_key]
   defp repo_key_opt(_repo_key), do: []
-
-  defp active_issue_state?(state_name) when is_binary(state_name) do
-    MapSet.member?(active_state_set(), normalize_issue_state(state_name))
-  end
-
-  defp active_issue_state?(_state_name), do: false
-
-  defp rework_state?(state_name) when is_binary(state_name) do
-    normalize_issue_state(state_name) == "rework"
-  end
-
-  defp rework_state?(_state_name), do: false
 
   # A `Merging` issue is approved; keep re-dispatching its landing agent instead of parking it.
   defp merging_state?(state_name) when is_binary(state_name) do

@@ -367,6 +367,8 @@ struct EmptySlot: View {
 
 /// The status pill: the status's glyph and word in its colour on its tint, then the sentence, cut with an ellipsis.
 public struct SlotStatusPill: View {
+    public var componentName = "slot-status-pill"
+
     let status: DesignTokens.Status
     let word: String
     let sentence: String
@@ -377,7 +379,9 @@ public struct SlotStatusPill: View {
         self.sentence = sentence
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: queue.pillGap) {
             Image(systemName: status.symbol)
@@ -404,6 +408,8 @@ public struct SlotStatusPill: View {
         .accessibilityLabel("\(word): \(sentence)")
     }
 }
+
+extension SlotStatusPill: NamedComponent {}
 
 /// The card's three columns on shared rows: the subviews row by row, three to a row, each column `columnShares` of the
 /// width, inset inside a hairline separator; each row as tall as its tallest cell, so the rows sit level.

@@ -1,0 +1,2316 @@
+{
+ "repo": "symphony",
+ "files": 2675,
+ "workspaces": [],
+ "projects": [
+  {
+   "path": ".",
+   "ecosystem": "elixir",
+   "manifest": "mix.exs",
+   "name": "symphony_elixir",
+   "scripts": {
+    "setup": "[\"deps.get\"]",
+    "build": "[\"escript.build\"]",
+    "audit.run_store": "[\"cmd elixir scripts/audit_run_store_repo_key.exs\"]",
+    "test.coverage": "[\"test.coverage\", \"coverage.missing\"]",
+    "lint": "[\"specs.check\", \"audit.run_store\", \"settings.ui_coverage\", \"credo --strict\"]",
+    "dialyzer": "[\"compile\", fn _args -> Mix.ensure_application!(:tools) end, \"dialyzer\"]"
+   },
+   "mix_tasks": [
+    "cover.changed",
+    "coverage.missing",
+    "coverage.report",
+    "pr_body.check",
+    "pr_decision.table",
+    "pr_watch.sweep",
+    "protected_paths.check",
+    "settings.ui_coverage",
+    "specs.check",
+    "symphony.audit",
+    "symphony.cleanup",
+    "symphony.done_with_open_subtickets",
+    "symphony.init",
+    "symphony.pause",
+    "symphony.pr",
+    "symphony.resume",
+    "symphony.stop",
+    "workspace.before_remove"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {
+    "elixir": "~> 1.19"
+   },
+   "workspace": null,
+   "workspace_deps": [],
+   "tool_configs": [
+    ".credo.exs",
+    ".formatter.exs",
+    "Makefile"
+   ],
+   "code_files": 1437
+  },
+  {
+   "path": "macos",
+   "ecosystem": "swift",
+   "manifest": "macos/Package.swift",
+   "name": "SymphonyBar",
+   "scripts": {},
+   "manifest_config_keys": [],
+   "platforms": [
+    "macOS"
+   ],
+   "products": [
+    "executable SymphonyBar",
+    "library SymphonyBarCore",
+    "library SymphonyBarUI"
+   ],
+   "runtimes": {
+    "swift-tools": "6.2"
+   },
+   "workspace": null,
+   "workspace_deps": [],
+   "tool_configs": [
+    "Makefile"
+   ],
+   "code_files": 1238
+  }
+ ],
+ "stray_manifests": [],
+ "runtimes": {
+  "erlang": {
+   "version": "28",
+   "source": "mise.toml"
+  },
+  "elixir": {
+   "version": "1.19.5-otp-28",
+   "source": "mise.toml"
+  },
+  "xcode": {
+   "version": "26.6",
+   "source": ".xcode-version"
+  }
+ },
+ "lockfiles": [
+  {
+   "file": "mix.lock",
+   "manager": "mix"
+  }
+ ],
+ "dockerfiles": [],
+ "compose_services": [],
+ "ci_jobs": [
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "changes",
+   "name": "changes",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 2,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Tell a change to the architecture map alone from any other",
+     "uses": null,
+     "run": "# HEAD is the pull request merged into its base, or the push's commit: HEAD^1 is what it changed.\ngit diff --name-only HEAD^1 HEAD > changed.txt\ncat changed.txt\nsh scripts/ci/map-only.sh < changed.txt | tee -a \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "format",
+   "name": "format",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Check formatting",
+     "uses": null,
+     "run": "time mix format --check-formatted",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "release-launcher",
+   "name": "release launcher",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the release launcher's argument contract",
+     "uses": null,
+     "run": "scripts/release/launcher_test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Boot a real release through the launcher",
+     "uses": null,
+     "run": "time scripts/release/launcher_boot_test.sh",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "audit",
+   "name": "audit",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/dev/lib\n",
+      "key": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-dev-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Audit dependencies",
+     "uses": null,
+     "run": "time mix hex.audit",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "lint",
+   "name": "lint",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/dev/lib\n",
+      "key": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-dev-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run lint",
+     "uses": null,
+     "run": "time mix lint",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "build",
+   "name": "build",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/dev/lib\n",
+      "key": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-dev-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Build escript",
+     "uses": null,
+     "run": "time mix escript.build",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Smoke-test the escript",
+     "uses": null,
+     "run": "time scripts/release/smoke_test.sh bin/symphony \"$GITHUB_WORKSPACE/symphony.yml\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Load the previous release's symphony.yml",
+     "uses": null,
+     "run": "time scripts/ci/previous-release-config-check.sh bin/symphony",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "coverage",
+   "name": "coverage (${{ matrix.partition }}/4)",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": {
+    "partition": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/test/lib\n",
+      "key": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-test-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the apt install retry",
+     "uses": null,
+     "run": "sh scripts/ci/apt-install-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the dev server sandbox tools",
+     "uses": null,
+     "run": "scripts/ci/apt-install.sh bubblewrap socat\n# Ubuntu 24.04 keeps unprivileged user namespaces from bwrap through AppArmor.\nif [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then\n  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run coverage partition",
+     "uses": null,
+     "run": "set -o pipefail\ntime mix test --cover --partitions 4 2>&1 | tee \"$RUNNER_TEMP/test.log\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Save deps and build",
+     "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/test/lib\n",
+      "key": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}"
+     }
+    },
+    {
+     "name": "Annotate test failures",
+     "uses": null,
+     "run": "scripts/ci/annotate-test-failures.sh \"$RUNNER_TEMP/test.log\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload coverage partition",
+     "uses": "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "coverage-${{ matrix.partition }}",
+      "path": "cover/${{ matrix.partition }}.coverdata",
+      "if-no-files-found": "error",
+      "retention-days": 1
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "coverage-report",
+   "name": "coverage report",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "coverage",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 2
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/test/lib\n",
+      "key": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-test-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Download coverage partitions",
+     "uses": "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "pattern": "coverage-*",
+      "path": "cover",
+      "merge-multiple": true
+     }
+    },
+    {
+     "name": "Restore main's coverage baseline",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "coverage-baseline.json",
+      "key": "coverage-baseline-${{ github.sha }}",
+      "restore-keys": "coverage-baseline-\n"
+     }
+    },
+    {
+     "name": "Enforce coverage threshold",
+     "uses": null,
+     "run": "if [ \"$GITHUB_EVENT_NAME\" = \"pull_request\" ]; then\n  time mix coverage.report --annotate --base HEAD^1 --baseline coverage-baseline.json\nelse\n  time mix coverage.report --annotate --write-baseline coverage-baseline.json\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Save main's coverage baseline",
+     "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "coverage-baseline.json",
+      "key": "coverage-baseline-${{ github.sha }}"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "dialyzer",
+   "name": "dialyzer",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ needs.changes.outputs.code == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "changes",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/dev/lib\n",
+      "key": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-dev-\n"
+     }
+    },
+    {
+     "name": "Read the Erlang, Elixir and Dialyzer versions",
+     "uses": null,
+     "run": "elixir -e '\n  release = :erlang.system_info(:otp_release) |> to_string()\n  otp =\n    case File.read(Path.join([to_string(:code.root_dir()), \"releases\", release, \"OTP_VERSION\"])) do\n      {:ok, version} -> String.trim(version)\n      {:error, _} -> release\n    end\n\n  :ok = Application.load(:dialyzer)\n  IO.puts(\"key=otp-#{otp}-elixir-#{System.version()}-dialyzer-#{Application.spec(:dialyzer, :vsn)}\")\n' | tee -a \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Locate Dialyzer PLTs",
+     "uses": null,
+     "run": "core=\"${MIX_HOME:-$HOME/.mix}\"\necho \"Core PLTs: $core; deps PLT: _build/dev\"\necho \"DIALYZER_CORE_PLT_DIR=$core\" >> \"$GITHUB_ENV\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Cache Dialyzer PLTs",
+     "uses": "actions/cache@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "${{ env.DIALYZER_CORE_PLT_DIR }}/dialyxir_*.plt\n_build/dev/dialyxir_*.plt\n_build/dev/dialyxir_*.plt.hash\n",
+      "key": "${{ runner.os }}-dialyzer-${{ steps.toolchain.outputs.key }}-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}",
+      "restore-keys": "${{ runner.os }}-dialyzer-${{ steps.toolchain.outputs.key }}-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run Dialyzer",
+     "uses": null,
+     "run": "set -o pipefail\nif ! time mix dialyzer --format short 2>&1 | tee dialyzer.log; then\n  if grep -q \"Old PLT file\" dialyzer.log; then\n    echo \"::warning::Dialyzer rejected a cached PLT as old; rebuilding the PLTs\"\n    rm -f \"$DIALYZER_CORE_PLT_DIR\"/dialyxir_*.plt _build/dev/dialyxir_*.plt _build/dev/dialyxir_*.plt.hash\n    time mix dialyzer --format short\n  else\n    exit 1\n  fi\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "List Dialyzer PLTs",
+     "uses": null,
+     "run": "ls -l \"$DIALYZER_CORE_PLT_DIR\"/dialyxir_*.plt _build/dev/dialyxir_*.plt* ||\n  echo \"::warning::Dialyzer PLTs are not where the PLT cache looks\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Save deps and build",
+     "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/dev/lib\n",
+      "key": "${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/backend-ci.yml",
+   "workflow_name": "backend-ci",
+   "job": "backend-ci",
+   "name": "backend-ci",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": "${{ !cancelled() }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": [
+    "changes",
+    "format",
+    "audit",
+    "lint",
+    "build",
+    "coverage-report",
+    "dialyzer"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Summarize gate results",
+     "uses": null,
+     "run": "if [ \"$CODE\" = \"false\" ]; then\n  echo \"Only the architecture map changed: nothing to check.\"\n  exit 0\nfi\n\necho \"format: $FORMAT_RESULT\"\necho \"audit: $AUDIT_RESULT\"\necho \"lint: $LINT_RESULT\"\necho \"build: $BUILD_RESULT\"\necho \"coverage report: $COVERAGE_RESULT\"\necho \"dialyzer: $DIALYZER_RESULT\"\n\n# A job that never finished (cancelled, or abandoned while queued) in a run that is\n# not cancelled: cancel the run so the check reads cancelled, not failed.\nfor result in \"$FORMAT_RESULT\" \"$AUDIT_RESULT\" \"$LINT_RESULT\" \"$BUILD_RESULT\" \"$COVERAGE_RESULT\" \"$DIALYZER_RESULT\"; do\n  if [ \"$result\" = \"cancelled\" ] || [ \"$result\" = \"abandoned\" ]; then\n    gh run cancel \"$GITHUB_RUN_ID\" --repo \"$GITHUB_REPOSITORY\" || true\n    sleep 60\n    break\n  fi\ndone\n\nfailed=0\nfor result in \"$FORMAT_RESULT\" \"$AUDIT_RESULT\" \"$LINT_RESULT\" \"$BUILD_RESULT\" \"$COVERAGE_RESULT\" \"$DIALYZER_RESULT\"; do\n  if [ \"$result\" != \"success\" ]; then\n    failed=1\n  fi\ndone\n\nexit \"$failed\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/flaky-test-sweep.yml",
+   "workflow_name": "flaky-test-sweep",
+   "job": "runs",
+   "name": "runs",
+   "on": {
+    "workflow_dispatch": {
+     "inputs": {
+      "runs": {
+       "description": "Suite runs per partition",
+       "type": "number",
+       "default": 20
+      }
+     }
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "List the runs",
+     "uses": null,
+     "run": "echo \"list=$(jq -nc --argjson n \"$RUNS\" '[range(1; $n + 1)]')\" >> \"$GITHUB_OUTPUT\"",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/flaky-test-sweep.yml",
+   "workflow_name": "flaky-test-sweep",
+   "job": "sweep",
+   "name": "sweep (${{ matrix.partition }}/4, run ${{ matrix.run }})",
+   "on": {
+    "workflow_dispatch": {
+     "inputs": {
+      "runs": {
+       "description": "Suite runs per partition",
+       "type": "number",
+       "default": 20
+      }
+     }
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": {
+    "partition": [
+     1,
+     2,
+     3,
+     4
+    ],
+    "run": "${{ fromJSON(needs.runs.outputs.list) }}"
+   },
+   "needs": "runs",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Restore deps and build",
+     "uses": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build/test/lib\n",
+      "key": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}",
+      "restore-keys": "${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-\n${{ runner.os }}-mix-test-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the dev server sandbox tools",
+     "uses": null,
+     "run": "scripts/ci/apt-install.sh bubblewrap socat\nif [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then\n  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Compile",
+     "uses": null,
+     "run": "time MIX_ENV=test mix compile",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run the partition",
+     "uses": null,
+     "run": "seed=$(( (GITHUB_RUN_ID + RUN * 104729 + MIX_TEST_PARTITION * 7919) % 1000000 ))\necho \"SWEEP_SEED=$seed\" >> \"$GITHUB_ENV\"\necho \"seed $seed\"\ntime mix test --cover --partitions 4 --seed \"$seed\" > \"$RUNNER_TEMP/test.log\" 2>&1 || true\ntail -n 60 \"$RUNNER_TEMP/test.log\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Record the failures",
+     "uses": null,
+     "run": "mkdir -p sweep-rows\nsh scripts/ci/sweep-failures.sh rows \"$PARTITION\" \"${SWEEP_SEED:-unknown}\" \"$RUNNER_TEMP/test.log\" \\\n  > \"sweep-rows/rows-$PARTITION-$RUN.md\"\ncat \"sweep-rows/rows-$PARTITION-$RUN.md\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload the failures",
+     "uses": "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "sweep-rows-${{ matrix.partition }}-${{ matrix.run }}",
+      "path": "sweep-rows/",
+      "if-no-files-found": "error",
+      "retention-days": 7
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/flaky-test-sweep.yml",
+   "workflow_name": "flaky-test-sweep",
+   "job": "report",
+   "name": "report",
+   "on": {
+    "workflow_dispatch": {
+     "inputs": {
+      "runs": {
+       "description": "Suite runs per partition",
+       "type": "number",
+       "default": 20
+      }
+     }
+    }
+   },
+   "if": "${{ !cancelled() }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "sweep",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the failure report",
+     "uses": null,
+     "run": "sh scripts/ci/sweep-failures-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Download the failures",
+     "uses": "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "pattern": "sweep-rows-*",
+      "path": "sweep-rows",
+      "merge-multiple": true
+     }
+    },
+    {
+     "name": "Report",
+     "uses": null,
+     "run": "status=0\nsh scripts/ci/sweep-failures.sh report sweep-rows > report.md || status=$?\ncat report.md\ncat report.md >> \"$GITHUB_STEP_SUMMARY\"\ncat sweep-rows/*.md 2>/dev/null | awk -F' [|] ' '{ printf \"::error title=Flaky: %s::partition %s, seed %s: %s\\n\", $3, substr($1, 3), $2, $5 }' || true\nexit \"$status\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-checks.yml",
+   "workflow_name": "macos-checks",
+   "job": "scripts",
+   "name": "macos checks (scripts)",
+   "on": {
+    "workflow_call": {
+     "inputs": {
+      "ref": {
+       "description": "The branch whose saved build state is used and updated (main builds clean).",
+       "type": "string",
+       "required": true
+      },
+      "clean": {
+       "description": "Build from nothing and file the pieces as clean builds (main).",
+       "type": "boolean",
+       "default": false
+      },
+      "fail_fast": {
+       "description": "Stop at the first step that fails, so the runner is free for the next job. Off, every group runs and one run shows everything that is broken.",
+       "type": "boolean",
+       "default": false
+      },
+      "build": {
+       "description": "Build the app and file its executable, and build the gallery.",
+       "type": "boolean",
+       "default": false
+      },
+      "unit": {
+       "description": "The Swift unit and snapshot tests.",
+       "type": "boolean",
+       "default": false
+      },
+      "sandbox": {
+       "description": "Build and test in a sandbox like an agent's.",
+       "type": "boolean",
+       "default": false
+      },
+      "helpers": {
+       "description": "The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).",
+       "type": "boolean",
+       "default": false
+      },
+      "driver": {
+       "description": "The QA driver's own tests (appearance, scrolling, key shortcuts).",
+       "type": "boolean",
+       "default": false
+      },
+      "update": {
+       "description": "Update, restart and rollback end to end, on releases N and N+1.",
+       "type": "boolean",
+       "default": false
+      },
+      "smoke": {
+       "description": "Build the release and the app around it as `release` does, and smoke-test it.",
+       "type": "boolean",
+       "default": false
+      },
+      "installer": {
+       "description": "The install script, against the latest published release.",
+       "type": "boolean",
+       "default": false
+      }
+     }
+    }
+   },
+   "if": "${{ inputs.helpers }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Test the Xcode selection script",
+     "uses": null,
+     "run": "sh scripts/ci/xcode-developer-dir-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the shared test helpers",
+     "uses": null,
+     "run": "python3 --version && make support-test",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-checks.yml",
+   "workflow_name": "macos-checks",
+   "job": "app",
+   "name": "macos checks (app)",
+   "on": {
+    "workflow_call": {
+     "inputs": {
+      "ref": {
+       "description": "The branch whose saved build state is used and updated (main builds clean).",
+       "type": "string",
+       "required": true
+      },
+      "clean": {
+       "description": "Build from nothing and file the pieces as clean builds (main).",
+       "type": "boolean",
+       "default": false
+      },
+      "fail_fast": {
+       "description": "Stop at the first step that fails, so the runner is free for the next job. Off, every group runs and one run shows everything that is broken.",
+       "type": "boolean",
+       "default": false
+      },
+      "build": {
+       "description": "Build the app and file its executable, and build the gallery.",
+       "type": "boolean",
+       "default": false
+      },
+      "unit": {
+       "description": "The Swift unit and snapshot tests.",
+       "type": "boolean",
+       "default": false
+      },
+      "sandbox": {
+       "description": "Build and test in a sandbox like an agent's.",
+       "type": "boolean",
+       "default": false
+      },
+      "helpers": {
+       "description": "The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).",
+       "type": "boolean",
+       "default": false
+      },
+      "driver": {
+       "description": "The QA driver's own tests (appearance, scrolling, key shortcuts).",
+       "type": "boolean",
+       "default": false
+      },
+      "update": {
+       "description": "Update, restart and rollback end to end, on releases N and N+1.",
+       "type": "boolean",
+       "default": false
+      },
+      "smoke": {
+       "description": "Build the release and the app around it as `release` does, and smoke-test it.",
+       "type": "boolean",
+       "default": false
+      },
+      "installer": {
+       "description": "The install script, against the latest published release.",
+       "type": "boolean",
+       "default": false
+      }
+     }
+    }
+   },
+   "if": "${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.helpers }}",
+   "runs_on": [
+    "self-hosted",
+    "macOS",
+    "tahoe"
+   ],
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Select the pinned Xcode",
+     "uses": null,
+     "run": "echo \"DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)\" >> \"$GITHUB_ENV\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Prepare the runner",
+     "uses": null,
+     "run": "# Only the tools the job names: all of Homebrew's bin would put its Python ahead of Xcode's.\ntools=\"$RUNNER_TEMP/tools\"; rm -rf \"$tools\"; mkdir -p \"$tools\"\nfor tool in mise minisign shellcheck jq socat; do ln -s \"/opt/homebrew/bin/$tool\" \"$tools/$tool\"; done\necho \"$tools\" >> \"$GITHUB_PATH\"\nexport PATH=\"$tools:$PATH\"\nmise trust -q && mise install -q\necho \"$(dirname \"$(mise which erl)\")\" >> \"$GITHUB_PATH\"\necho \"$(dirname \"$(mise which elixir)\")\" >> \"$GITHUB_PATH\"\nbash scripts/ci/build-store.sh stamp\nsw_vers\nxcodebuild -version\nswift --version\necho \"build cache: ${SYMPHONY_CI_CACHE:-none}; ref: $SYMPHONY_CI_REF; clean: $CLEAN\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Make room on the disk",
+     "uses": null,
+     "run": "runner_work=$(dirname \"$RUNNER_WORKSPACE\")\nbash scripts/ci/build-store.sh room \"$RUNNER_TEMP\" \"$runner_work\" \"$(dirname \"$runner_work\")/_diag\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the build store",
+     "uses": null,
+     "run": "bash scripts/ci/build-store-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the desktop lock",
+     "uses": null,
+     "run": "bash scripts/ci/desktop-lock-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the update helper",
+     "uses": null,
+     "run": "time sh Tests/update-helper-test.sh",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Test the QA signing identity script",
+     "uses": null,
+     "run": "time sh scripts/qa/install-test-signing-identity-test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Build app",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\nfresh=\"\"; mode=incremental\nif [ \"$CLEAN\" = true ]; then fresh=\"--fresh\"; mode=clean; fi\nscratch=\"$($store work \"$SYMPHONY_CI_REF\" release $fresh)\"\ntime make app ${scratch:+SWIFT_FLAGS=\"--scratch-path $scratch\"}\nif [ -n \"$scratch\" ]; then\n  $store save \"$SYMPHONY_CI_REF\" release\n  if key=\"$($store key app)\"; then\n    $store put app \"$key\" \"$(swift build -c release --show-bin-path --scratch-path \"$scratch\")/SymphonyBar\" \"$mode\"\n  fi\nfi\n",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Smoke-test the release",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\npieces=\"$RUNNER_TEMP/smoke\"; rm -rf \"$pieces\"; mkdir -p \"$pieces\"\nonly=\"\"; if [ \"$CLEAN\" = true ]; then only=\"--clean\"; fi\n$store app \"$pieces/SymphonyBar\" $only\ntime $store server \"$SYMPHONY_BUILD_NUMBER\" \"$pieces/symphony\"\ntest -x \"$pieces/symphony/bin/symphony-app\"\ncd macos\ntime make bundle BUILD_DIR=\"$pieces/build\" PREBUILT_EXECUTABLE=\"$pieces/SymphonyBar\" SYMPHONY_RELEASE=\"$pieces/symphony\" SIGNING_IDENTITY=-\napp=\"$pieces/build/Symphony.app\"\ncodesign --verify --strict --deep \"$app\"\ntest -x \"$app/Contents/Resources/symphony\"\ntest -f \"$app/Contents/Resources/symphony-release/releases/start_erl.data\"\ntest \"$(plutil -extract LSMinimumSystemVersion raw \"$app/Contents/Info.plist\")\" = 26.0\ncd ..\ntime scripts/release/smoke_test.sh \"$app/Contents/Resources/symphony\" \"$GITHUB_WORKSPACE/symphony.yml\"\nditto -c -k --keepParent \"$app\" \"$RUNNER_TEMP/Symphony.zip\"\necho \"Symphony.zip: $(stat -f %z \"$RUNNER_TEMP/Symphony.zip\") bytes\" | tee -a \"$GITHUB_STEP_SUMMARY\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get the update test's app and releases",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\npieces=\"$RUNNER_TEMP/pieces\"; rm -rf \"$pieces\"; mkdir -p \"$pieces\"\nonly=\"\"; if [ \"$CLEAN\" = true ]; then only=\"--clean\"; fi\n$store app \"$pieces/SymphonyBar\" $only\n$store server 90001 \"$pieces/symphony-90001\"\n$store server 90002 \"$pieces/symphony-90002\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test update, restart and rollback",
+     "uses": null,
+     "run": "pieces=\"$RUNNER_TEMP/pieces\"; rm -rf \"$SYMPHONY_E2E_WORK_ROOT\"\nexport SYMPHONY_E2E_APP_EXECUTABLE=\"$pieces/SymphonyBar\"\nexport SYMPHONY_E2E_SYMPHONY_RELEASE_N=\"$pieces/symphony-90001\" SYMPHONY_E2E_SYMPHONY_RELEASE_N1=\"$pieces/symphony-90002\"\ntime make -C macos e2e\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload the update test's folder",
+     "uses": "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "macos-e2e",
+      "path": "${{ runner.temp }}/symphony-e2e/\n!${{ runner.temp }}/symphony-e2e/*/signing/\n!${{ runner.temp }}/symphony-e2e/*/release-pair/N/\n!${{ runner.temp }}/symphony-e2e/*/release-pair/feed/\n!${{ runner.temp }}/symphony-e2e/*/release-pair/minisign/\n!${{ runner.temp }}/symphony-e2e/*/release-pair/work/\n!${{ runner.temp }}/symphony-e2e/*/Applications/\n",
+      "retention-days": 7
+     }
+    },
+    {
+     "name": "Test the install script",
+     "uses": null,
+     "run": "shellcheck scripts/install-macos.sh\nrm -rf \"$INSTALL_DIR\"\nbash scripts/install-macos.sh\n# A second run finds it installed and changes nothing.\nbash scripts/install-macos.sh\ndetails=\"$(codesign -dvv \"$APP\" 2>&1)\"\necho \"$details\" | grep -E '^(Identifier|Authority|Signature|TeamIdentifier)=' || true\ncase \"$details\" in\n  *\"Identifier=com.tonypine.symphony.bar\"*) ;;\n  *) echo \"::error::$APP is not com.tonypine.symphony.bar\"; exit 1 ;;\nesac\n# The runner doesn't trust the Symphony certificate, so codesign may stop at the trust\n# check; any other failure is a broken signature.\ntargets=(\"$APP\")\nif [ -d \"$APP/Contents/Resources/symphony-release\" ]; then\n  while IFS= read -r file; do targets+=(\"$file\"); done < <(\n    find \"$APP/Contents/Resources/symphony-release\" -type f -exec file {} + | grep Mach-O | cut -d: -f1)\nelse\n  targets+=(\"$APP/Contents/Resources/symphony\")\nfi\nfor target in \"${targets[@]}\"; do\n  if ! output=\"$(codesign --verify --strict \"$target\" 2>&1)\"; then\n    echo \"$output\"\n    case \"$output\" in\n      *CSSMERR_TP_NOT_TRUSTED*) echo \"$target: signed with a certificate this runner doesn't trust\" ;;\n      *) echo \"::error::$target has an invalid code signature\"; exit 1 ;;\n    esac\n  fi\ndone\nif [ -n \"$(find \"$APP\" -xattrname com.apple.quarantine -print -quit)\" ]; then\n  echo \"::error::$APP still has the quarantine flag\"\n  exit 1\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Tidy the build cache",
+     "uses": null,
+     "run": "bash scripts/ci/build-store.sh prune\nrunner_work=$(dirname \"$RUNNER_WORKSPACE\")\nbash scripts/ci/build-store.sh space \"$RUNNER_TEMP\" \"$runner_work\" \"$(dirname \"$runner_work\")/_diag\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-checks.yml",
+   "workflow_name": "macos-checks",
+   "job": "tests",
+   "name": "macos checks (tests)",
+   "on": {
+    "workflow_call": {
+     "inputs": {
+      "ref": {
+       "description": "The branch whose saved build state is used and updated (main builds clean).",
+       "type": "string",
+       "required": true
+      },
+      "clean": {
+       "description": "Build from nothing and file the pieces as clean builds (main).",
+       "type": "boolean",
+       "default": false
+      },
+      "fail_fast": {
+       "description": "Stop at the first step that fails, so the runner is free for the next job. Off, every group runs and one run shows everything that is broken.",
+       "type": "boolean",
+       "default": false
+      },
+      "build": {
+       "description": "Build the app and file its executable, and build the gallery.",
+       "type": "boolean",
+       "default": false
+      },
+      "unit": {
+       "description": "The Swift unit and snapshot tests.",
+       "type": "boolean",
+       "default": false
+      },
+      "sandbox": {
+       "description": "Build and test in a sandbox like an agent's.",
+       "type": "boolean",
+       "default": false
+      },
+      "helpers": {
+       "description": "The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).",
+       "type": "boolean",
+       "default": false
+      },
+      "driver": {
+       "description": "The QA driver's own tests (appearance, scrolling, key shortcuts).",
+       "type": "boolean",
+       "default": false
+      },
+      "update": {
+       "description": "Update, restart and rollback end to end, on releases N and N+1.",
+       "type": "boolean",
+       "default": false
+      },
+      "smoke": {
+       "description": "Build the release and the app around it as `release` does, and smoke-test it.",
+       "type": "boolean",
+       "default": false
+      },
+      "installer": {
+       "description": "The install script, against the latest published release.",
+       "type": "boolean",
+       "default": false
+      }
+     }
+    }
+   },
+   "if": "${{ inputs.unit || inputs.build || inputs.sandbox || inputs.driver }}",
+   "runs_on": [
+    "self-hosted",
+    "macOS",
+    "tahoe"
+   ],
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Select the pinned Xcode",
+     "uses": null,
+     "run": "echo \"DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)\" >> \"$GITHUB_ENV\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Prepare the runner",
+     "uses": null,
+     "run": "tools=\"$RUNNER_TEMP/tools\"; rm -rf \"$tools\"; mkdir -p \"$tools\"\nfor tool in mise minisign shellcheck jq socat; do ln -s \"/opt/homebrew/bin/$tool\" \"$tools/$tool\"; done\necho \"$tools\" >> \"$GITHUB_PATH\"\nexport PATH=\"$tools:$PATH\"\nmise trust -q && mise install -q\necho \"$(dirname \"$(mise which erl)\")\" >> \"$GITHUB_PATH\"\necho \"$(dirname \"$(mise which elixir)\")\" >> \"$GITHUB_PATH\"\nbash scripts/ci/build-store.sh stamp\nsw_vers\nxcodebuild -version\nswift --version\necho \"build cache: ${SYMPHONY_CI_CACHE:-none}; ref: $SYMPHONY_CI_REF; clean: $CLEAN\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Make room on the disk",
+     "uses": null,
+     "run": "runner_work=$(dirname \"$RUNNER_WORKSPACE\")\nbash scripts/ci/build-store.sh room \"$RUNNER_TEMP\" \"$runner_work\" \"$(dirname \"$runner_work\")/_diag\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run tests",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\nfresh=\"\"; if [ \"$CLEAN\" = true ]; then fresh=\"--fresh\"; fi\nscratch=\"$($store work \"$SYMPHONY_CI_REF\" debug $fresh)\"\ntime swift test ${scratch:+--scratch-path \"$scratch\"}\nif [ -n \"$scratch\" ]; then $store save \"$SYMPHONY_CI_REF\" debug; fi\n",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Build the gallery",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\nscratch=\"$($store work \"$SYMPHONY_CI_REF\" debug)\"\ntime make build-gallery ${scratch:+SWIFT_FLAGS=\"--scratch-path $scratch\"}\nbuild/SymphonyGallery --check\n",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Build and test in a sandbox like an agent's",
+     "uses": null,
+     "run": "store=\"bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh\"\nprofile='(version 1)(allow default)(deny file-write* (subpath \"/private/var/folders\"))'\nscratch=\"$RUNNER_TEMP/agent-sandbox\"\nrm -rf \"$scratch\"; mkdir -p \"$scratch/tmp\"\nexport TMPDIR=\"$scratch/tmp\" SWIFTPM_MODULECACHE_OVERRIDE=\"$scratch/tmp/swiftpm-module-cache\"\nif sandbox-exec -p \"$profile\" swift build --disable-sandbox --build-system native --scratch-path \"$scratch/probe\" > \"$scratch/without-env.log\" 2>&1; then\n  echo \"swift build passed in the sandbox without DIRHELPER_USER_DIR_SUFFIX, so the sandbox no longer stands in for an agent's\"\n  exit 1\nfi\ntail -n 3 \"$scratch/without-env.log\"\nbuild=\"$($store work \"$SYMPHONY_CI_REF\" sandbox)\"; build=\"${build:-$scratch/build}\"\nexport DIRHELPER_USER_DIR_SUFFIX=symphony/none\ntime sandbox-exec -p \"$profile\" swift build --disable-sandbox --build-system native --scratch-path \"$build\"\ntime sandbox-exec -p \"$profile\" swift test --disable-sandbox --build-system native --scratch-path \"$build\"\n$store save \"$SYMPHONY_CI_REF\" sandbox\n",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Test the QA appearance library",
+     "uses": null,
+     "run": "time sh Tests/qa-appearance-test.sh",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Test the QA driver's scrolling",
+     "uses": null,
+     "run": "time python3 -I Tests/qa-scroll-test.py",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Test the QA driver's key shortcuts",
+     "uses": null,
+     "run": "time python3 -I Tests/qa-key-test.py",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Tidy the build cache",
+     "uses": null,
+     "run": "bash scripts/ci/build-store.sh prune\nrunner_work=$(dirname \"$RUNNER_WORKSPACE\")\nbash scripts/ci/build-store.sh space \"$RUNNER_TEMP\" \"$runner_work\" \"$(dirname \"$runner_work\")/_diag\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-ci.yml",
+   "workflow_name": "macos-ci",
+   "job": "changes",
+   "name": "changes",
+   "on": {
+    "pull_request": null
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 2,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Choose the groups of checks",
+     "uses": null,
+     "run": "# HEAD is the pull request merged into its base, so HEAD^1 is the base.\ngit diff --name-only HEAD^1 HEAD > changed.txt\ncat changed.txt\ngate=\"$(gh run list --repo \"$GITHUB_REPOSITORY\" --workflow release --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion // \"\"' || true)\"\necho \"the release gate's last run on main: ${gate:-unknown}\"\nsh scripts/ci/mac-check-groups.sh \"$gate\" < changed.txt | tee -a \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-ci.yml",
+   "workflow_name": "macos-ci",
+   "job": "checks",
+   "name": "checks",
+   "on": {
+    "pull_request": null
+   },
+   "if": "${{ needs.changes.outputs.any == 'true' }}",
+   "runs_on": null,
+   "matrix": null,
+   "needs": "changes",
+   "uses": "./.github/workflows/macos-checks.yml",
+   "services": {},
+   "steps": [],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-ci.yml",
+   "workflow_name": "macos-ci",
+   "job": "macos-ci",
+   "name": "macos-ci",
+   "on": {
+    "pull_request": null
+   },
+   "if": "${{ !cancelled() }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": [
+    "changes",
+    "checks"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Summarize gate results",
+     "uses": null,
+     "run": "echo \"changes: $CHANGES_RESULT\"\necho \"checks: $CHECKS_RESULT\"\n\nif [ \"$CHANGES_RESULT\" != \"success\" ]; then\n  exit 1\nfi\ncase \"$CHECKS_RESULT\" in\n  success | skipped) ;;\n  cancelled | abandoned)\n    # The run is not cancelled, yet the checks never finished (a timeout, or an attempt\n    # abandoned while queued). Cancel the run so the check reads cancelled, not failed:\n    # the PR watcher reruns it without a CI Fix run, and the required gate never passes\n    # without the checks.\n    echo \"::warning::The checks were $CHECKS_RESULT; cancelling the run\"\n    gh run cancel \"$GITHUB_RUN_ID\" --repo \"$GITHUB_REPOSITORY\" || true\n    sleep 60\n    exit 1\n    ;;\n  *) exit 1 ;;\nesac\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/macos-dialog-check.yml",
+   "workflow_name": "macos-dialog-check",
+   "job": "macos-dialog-check",
+   "name": "macos-dialog-check",
+   "on": {
+    "workflow_dispatch": null,
+    "schedule": [
+     {
+      "cron": "41 6 * * 1"
+     }
+    ],
+    "pull_request": {
+     "paths": [
+      "lib/symphony_elixir/agent_sandbox_config.ex",
+      "lib/symphony_elixir/claude_code/app_launch_hook.ex",
+      "priv/claude_hooks/**",
+      "test/support/appkit_probe/**",
+      "test/symphony_elixir/agent_sandbox_appkit_test.exs",
+      "test/test_helper.exs",
+      ".github/workflows/macos-dialog-check.yml"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": [
+    "self-hosted",
+    "macOS",
+    "tahoe"
+   ],
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": false
+     }
+    },
+    {
+     "name": "Cache deps and build",
+     "uses": "actions/cache@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build\n",
+      "key": "${{ runner.os }}-${{ runner.arch }}-appkit-mix-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}",
+      "restore-keys": "${{ runner.os }}-${{ runner.arch }}-appkit-mix-\n"
+     }
+    },
+    {
+     "name": "Put Node on the PATH",
+     "uses": null,
+     "run": "tools=\"$RUNNER_TEMP/tools\"; mkdir -p \"$tools\"\nfor tool in node npm npx; do ln -sf \"/opt/homebrew/bin/$tool\" \"$tools/$tool\"; done\necho \"$tools\" >> \"$GITHUB_PATH\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Show toolchain",
+     "uses": null,
+     "run": "sw_vers\nnode --version\nswiftc --version\ndefaults read com.apple.CrashReporter DialogType || echo \"DialogType unset\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Turn on crash dialogs",
+     "uses": null,
+     "run": "defaults write com.apple.CrashReporter DialogType basic\nlaunchctl load -w /System/Library/LaunchAgents/com.apple.notificationcenterui.plist || true\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the latest SRT",
+     "uses": null,
+     "run": "npm install --prefix \"$RUNNER_TEMP/srt\" --ignore-scripts --no-audit --no-fund @anthropic-ai/sandbox-runtime@latest\nnpm ls --prefix \"$RUNNER_TEMP/srt\" @anthropic-ai/sandbox-runtime\necho \"SRT_PACKAGE_DIR=$RUNNER_TEMP/srt/node_modules/@anthropic-ai/sandbox-runtime\" >> \"$GITHUB_ENV\"\necho \"APPKIT_PROBE_ARTIFACTS=$RUNNER_TEMP/appkit-probe\" >> \"$GITHUB_ENV\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Compile",
+     "uses": null,
+     "run": "time mix compile",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run the AppKit probe",
+     "uses": null,
+     "run": "mix test test/symphony_elixir/agent_sandbox_appkit_test.exs --only appkit_dialog",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload the screenshots and report",
+     "uses": "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "appkit-probe",
+      "path": "${{ env.APPKIT_PROBE_ARTIFACTS }}",
+      "if-no-files-found": "ignore"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/pr-description-check.yml",
+   "workflow_name": "pr-description-check",
+   "job": "pr-description-check",
+   "name": "pr-description-check",
+   "on": {
+    "pull_request": {
+     "types": [
+      "opened",
+      "edited",
+      "reopened",
+      "synchronize",
+      "ready_for_review"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Validate PR description format",
+     "uses": null,
+     "run": "mix local.hex --force\nmix local.rebar --force\nmix deps.get\nprintf '%s' \"$PR_BODY_JSON\" | jq -r '.' > /tmp/pr_body.md\nmix pr_body.check --file /tmp/pr_body.md\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/protected-paths-check.yml",
+   "workflow_name": "protected-paths-check",
+   "job": "protected-paths-check",
+   "name": "protected-paths-check",
+   "on": {
+    "pull_request_target": {
+     "types": [
+      "opened",
+      "synchronize",
+      "reopened",
+      "labeled",
+      "unlabeled"
+     ]
+    }
+   },
+   "if": "${{ startsWith(github.event.pull_request.head.ref, 'auto/') }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Look for a person's waiver",
+     "uses": null,
+     "run": "if [ \"$ACTION\" = \"labeled\" ] && [ \"$LABEL\" = \"$WAIVER_LABEL\" ]; then\n  if [ \"$SENDER\" != \"$PR_AUTHOR\" ] && [ \"$SENDER_TYPE\" != \"Bot\" ]; then\n    echo \"Waived for $HEAD_SHA by the $WAIVER_LABEL label, added by $SENDER.\"\n    echo \"waived=true\" >> \"$GITHUB_OUTPUT\"\n    exit 0\n  fi\n\n  echo \"Ignoring the $WAIVER_LABEL label: $SENDER added it, and only a person other than the author $PR_AUTHOR can.\"\nfi\n\napprovers=$(gh api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews\" \\\n  --jq \".[] | select(.state == \\\"APPROVED\\\" and .commit_id == \\\"$HEAD_SHA\\\" and .user.type != \\\"Bot\\\" and (.author_association == \\\"OWNER\\\" or .author_association == \\\"MEMBER\\\" or .author_association == \\\"COLLABORATOR\\\")) | .user.login\")\n\nif [ -n \"$approvers\" ]; then\n  echo \"Waived by the approving review of $(echo $approvers | tr ' ' ',').\"\n  echo \"waived=true\" >> \"$GITHUB_OUTPUT\"\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Check out the base branch",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.event.pull_request.base.ref }}",
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Fetch the pull request's commits",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.event.pull_request.head.sha }}",
+      "path": "pull-request",
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Cache deps and build",
+     "uses": "actions/cache@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build\n",
+      "key": "${{ runner.os }}-mix-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}",
+      "restore-keys": "${{ runner.os }}-mix-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Check the pull request's own commits",
+     "uses": null,
+     "run": "if ! mix protected_paths.check --repo pull-request --base \"origin/$BASE_REF\" --head \"$HEAD_SHA\"; then\n  echo \"::error::This pull request's own commits change paths an agent must not edit (its skills, WORKFLOW.md, the CI workflows, sandbox settings). Revert them, or, if a person made the change on purpose, have a person other than the author add the $WAIVER_LABEL label after the last push (remove and re-add it if it is already there), or have a person with write access approve the pull request and re-run this job.\"\n  exit 1\nfi\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/release.yml",
+   "workflow_name": "release",
+   "job": "gate",
+   "name": "release gate",
+   "on": {
+    "push": {
+     "branches": [
+      "main"
+     ],
+     "tags": [
+      "v*"
+     ],
+     "paths-ignore": [
+      ".symphony/architecture.md"
+     ]
+    },
+    "workflow_dispatch": null
+   },
+   "if": null,
+   "runs_on": null,
+   "matrix": null,
+   "needs": null,
+   "uses": "./.github/workflows/macos-checks.yml",
+   "services": {},
+   "steps": [],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/release.yml",
+   "workflow_name": "release",
+   "job": "release",
+   "name": "release",
+   "on": {
+    "push": {
+     "branches": [
+      "main"
+     ],
+     "tags": [
+      "v*"
+     ],
+     "paths-ignore": [
+      ".symphony/architecture.md"
+     ]
+    },
+    "workflow_dispatch": null
+   },
+   "if": null,
+   "runs_on": [
+    "self-hosted",
+    "macOS",
+    "tahoe"
+   ],
+   "matrix": null,
+   "needs": "gate",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Compute version",
+     "uses": null,
+     "run": "mix_version=\"$(grep -oE '@version \"[0-9]+\\.[0-9]+\\.[0-9]+\"' mix.exs | head -1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+')\"\nif [ -z \"$mix_version\" ]; then\n  echo \"::error::Could not read the version from mix.exs.\"\n  exit 1\nfi\nversion=\"$mix_version.$RUN_NUMBER\"\nif [ \"$REF_TYPE\" = tag ]; then\n  tag=\"$REF_NAME\"\nelse\n  tag=\"v$version\"\nfi\necho \"Releasing $version (build $RUN_NUMBER) as $tag\"\n{\n  echo \"version=$version\"\n  echo \"build=$RUN_NUMBER\"\n  echo \"tag=$tag\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Select the pinned Xcode",
+     "uses": null,
+     "run": "echo \"DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)\" >> \"$GITHUB_ENV\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Prepare the runner",
+     "uses": null,
+     "run": "# Only the tools the job names: all of Homebrew's bin would put its Python ahead of Xcode's.\ntools=\"$RUNNER_TEMP/tools\"; rm -rf \"$tools\"; mkdir -p \"$tools\"\nfor tool in mise minisign shellcheck jq socat; do ln -s \"/opt/homebrew/bin/$tool\" \"$tools/$tool\"; done\necho \"$tools\" >> \"$GITHUB_PATH\"\nexport PATH=\"$tools:$PATH\"\nmise trust -q && mise install -q\necho \"$(dirname \"$(mise which erl)\")\" >> \"$GITHUB_PATH\"\necho \"$(dirname \"$(mise which elixir)\")\" >> \"$GITHUB_PATH\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get the Symphony release",
+     "uses": null,
+     "run": "bash scripts/ci/build-store.sh server \"$BUILD_NUMBER\" \"$RUNNER_TEMP/release/symphony\"\ntest -x \"$RUNNER_TEMP/release/symphony/bin/symphony-app\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get the app's executable",
+     "uses": null,
+     "run": "bash ../scripts/ci/build-store.sh app \"$RUNNER_TEMP/release/SymphonyBar\" --clean",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Sign and build Symphony.app",
+     "uses": null,
+     "run": "keychain=\"$RUNNER_TEMP/symphony-signing.keychain-db\"\np12=\"$RUNNER_TEMP/symphony-signing.p12\"\ntrap 'rm -f \"$p12\"; if [ -f \"$keychain\" ]; then security delete-keychain \"$keychain\"; fi' EXIT\nif [ -z \"$MACOS_SIGNING_P12_BASE64\" ] || [ -z \"$MACOS_SIGNING_P12_PASSWORD\" ] || [ -z \"$MACOS_SIGNING_IDENTITY\" ]; then\n  echo \"No signing certificate configured; signing ad hoc.\"\n  echo \"signed=false\" >> \"$GITHUB_OUTPUT\"\n  identity=-\nelse\n  keychain_password=\"$(openssl rand -hex 24)\"\n  echo \"::add-mask::$keychain_password\"\n  (umask 077 && printf '%s' \"$MACOS_SIGNING_P12_BASE64\" | base64 --decode > \"$p12\")\n  security create-keychain -p \"$keychain_password\" \"$keychain\"\n  security set-keychain-settings -lut 21600 \"$keychain\"\n  security unlock-keychain -p \"$keychain_password\" \"$keychain\"\n  security import \"$p12\" -k \"$keychain\" -f pkcs12 -P \"$MACOS_SIGNING_P12_PASSWORD\" -T /usr/bin/codesign > /dev/null\n  rm -f \"$p12\"\n  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k \"$keychain_password\" \"$keychain\" > /dev/null\n  # Put the temporary keychain first in the search list so codesign finds the identity.\n  existing=\"$(security list-keychains -d user | tr -d '\"' | xargs)\"\n  security list-keychains -d user -s \"$keychain\" $existing\n  echo \"Imported the signing certificate into a temporary keychain.\"\n  echo \"signed=true\" >> \"$GITHUB_OUTPUT\"\n  identity=\"$MACOS_SIGNING_IDENTITY\"\nfi\nmake bundle PREBUILT_EXECUTABLE=\"$RUNNER_TEMP/release/SymphonyBar\" SYMPHONY_RELEASE=\"$RUNNER_TEMP/release/symphony\" SIGNING_IDENTITY=\"$identity\"\ncodesign -dvv build/Symphony.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true\n",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Smoke-test Symphony.app",
+     "uses": null,
+     "run": "../scripts/release/smoke_test.sh build/Symphony.app/Contents/Resources/symphony \"$GITHUB_WORKSPACE/symphony.yml\"",
+     "working-directory": "macos",
+     "with": null
+    },
+    {
+     "name": "Delete the temporary keychain",
+     "uses": null,
+     "run": "keychain=\"$RUNNER_TEMP/symphony-signing.keychain-db\"\nrm -f \"$RUNNER_TEMP/symphony-signing.p12\"\nif [ -f \"$keychain\" ]; then\n  security delete-keychain \"$keychain\"\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install minisign",
+     "uses": null,
+     "run": "if [ -z \"$MINISIGN_SECRET_KEY\" ]; then\n  echo \"No minisign key configured; skipping the .minisig asset.\"\n  exit 0\nfi\ncommand -v minisign || brew install minisign\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Package release assets",
+     "uses": null,
+     "run": "scripts/release/package.sh \\\n  --app macos/build/Symphony.app \\\n  --version \"$VERSION\" \\\n  --build \"$BUILD_NUMBER\" \\\n  --commit \"$COMMIT\" \\\n  --tag \"$TAG\" \\\n  --signed \"$SIGNED\" \\\n  --out dist\ncat dist/version.json\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Publish GitHub Release",
+     "uses": "softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "tag_name": "${{ steps.version.outputs.tag }}",
+      "target_commitish": "${{ github.sha }}",
+      "name": "Symphony ${{ steps.version.outputs.version }}",
+      "body_path": "dist/release_notes.md",
+      "prerelease": false,
+      "make_latest": true,
+      "fail_on_unmatched_files": false,
+      "files": "dist/Symphony-${{ steps.version.outputs.version }}.zip\ndist/Symphony-${{ steps.version.outputs.version }}.zip.sha256\ndist/Symphony-${{ steps.version.outputs.version }}.zip.minisig\ndist/version.json\n"
+     }
+    }
+   ],
+   "secrets": [
+    "MACOS_SIGNING_IDENTITY",
+    "MACOS_SIGNING_P12_BASE64",
+    "MACOS_SIGNING_P12_PASSWORD",
+    "MINISIGN_PASSWORD",
+    "MINISIGN_SECRET_KEY"
+   ],
+   "vars": [
+    "MINISIGN_PUBLIC_KEY"
+   ]
+  },
+  {
+   "workflow": ".github/workflows/sandbox-ci.yml",
+   "workflow_name": "sandbox-ci",
+   "job": "sandbox-ci",
+   "name": "sandbox-ci tests",
+   "on": {
+    "workflow_dispatch": null,
+    "pull_request": {
+     "paths": [
+      "lib/symphony_elixir/verification/**",
+      "lib/symphony_elixir/agent_sandbox_config.ex",
+      "lib/symphony_elixir/http_server.ex",
+      "scripts/qa-dashboard-server.sh",
+      "scripts/qa-dashboard-build.sh",
+      "lib/symphony_elixir_web/router.ex",
+      "lib/symphony_elixir_web/presenter.ex",
+      "lib/symphony_elixir_web/controllers/observability_api_controller.ex",
+      "lib/symphony_elixir/github/webhook_setup.ex",
+      "lib/symphony_elixir/github/webhook_setup/**",
+      "test/support/dev_server.py",
+      "test/symphony_elixir/verification/dev_server_sandbox_test.exs",
+      "test/symphony_elixir/verification_test.exs",
+      "test/test_helper.exs",
+      ".github/workflows/sandbox-ci.yml"
+     ]
+    },
+    "push": {
+     "branches": [
+      "main"
+     ],
+     "paths": [
+      "lib/symphony_elixir/verification/**",
+      "lib/symphony_elixir/agent_sandbox_config.ex",
+      "lib/symphony_elixir/http_server.ex",
+      "scripts/qa-dashboard-server.sh",
+      "scripts/qa-dashboard-build.sh",
+      "lib/symphony_elixir_web/router.ex",
+      "lib/symphony_elixir_web/presenter.ex",
+      "lib/symphony_elixir_web/controllers/observability_api_controller.ex",
+      "lib/symphony_elixir/github/webhook_setup.ex",
+      "lib/symphony_elixir/github/webhook_setup/**",
+      "test/support/dev_server.py",
+      "test/symphony_elixir/verification/dev_server_sandbox_test.exs",
+      "test/symphony_elixir/verification_test.exs",
+      "test/test_helper.exs",
+      ".github/workflows/sandbox-ci.yml"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": [
+    "self-hosted",
+    "macOS",
+    "tahoe"
+   ],
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": false
+     }
+    },
+    {
+     "name": "Put Python on the PATH",
+     "uses": null,
+     "run": "tools=\"$RUNNER_TEMP/tools\"; mkdir -p \"$tools\"\nln -sf /opt/homebrew/bin/python3 \"$tools/python3\"\necho \"$tools\" >> \"$GITHUB_PATH\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Cache deps and build",
+     "uses": "actions/cache@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build\n",
+      "key": "${{ runner.os }}-${{ runner.arch }}-seatbelt-mix-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}",
+      "restore-keys": "${{ runner.os }}-${{ runner.arch }}-seatbelt-mix-\n"
+     }
+    },
+    {
+     "name": "Show toolchain",
+     "uses": null,
+     "run": "sw_vers\n/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true && echo \"sandbox-exec works\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run the Seatbelt tests",
+     "uses": null,
+     "run": "time mix test --only seatbelt",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Report the confinement verdict",
+     "uses": null,
+     "run": "mix run --no-start -e '\n  dir = Path.join(System.tmp_dir!(), \"seatbelt-verdict\")\n  File.mkdir_p!(dir)\n\n  case SymphonyElixir.Verification.DevServerSandbox.command(\"true\", dir, dir, []) do\n    {:ok, _argv, _cleanup} ->\n      IO.puts(\"::notice title=Seatbelt confinement::the profile refuses every TCP listener, so the dev server runs confined behind the loopback bridge\")\n\n    {:error, reason} ->\n      IO.puts(\"::error title=Seatbelt confinement::the dev server refuses to start: #{inspect(reason)}\")\n      System.halt(1)\n  end\n'\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/sandbox-profile-check.yml",
+   "workflow_name": "sandbox-profile-check",
+   "job": "srt-profile",
+   "name": "srt profile",
+   "on": {
+    "workflow_dispatch": null,
+    "schedule": [
+     {
+      "cron": "23 6 * * 1"
+     }
+    ],
+    "pull_request": {
+     "paths": [
+      "lib/symphony_elixir/verification/dev_server_sandbox.ex",
+      "test/symphony_elixir/verification/dev_server_sandbox_test.exs",
+      "test/test_helper.exs",
+      ".github/workflows/sandbox-profile-check.yml"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up mise tools",
+     "uses": "jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "install": true,
+      "cache": true
+     }
+    },
+    {
+     "name": "Cache deps and build",
+     "uses": "actions/cache@caa296126883cff596d87d8935842f9db880ef25",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "deps\n_build\n",
+      "key": "${{ runner.os }}-mix-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}",
+      "restore-keys": "${{ runner.os }}-mix-\n"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "time mix deps.get",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the latest SRT",
+     "uses": null,
+     "run": "npm install --prefix \"$RUNNER_TEMP/srt\" --ignore-scripts --no-audit --no-fund @anthropic-ai/sandbox-runtime@latest\nnpm ls --prefix \"$RUNNER_TEMP/srt\" @anthropic-ai/sandbox-runtime\necho \"SRT_PACKAGE_DIR=$RUNNER_TEMP/srt/node_modules/@anthropic-ai/sandbox-runtime\" >> \"$GITHUB_ENV\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Check the agent profiles' mach services",
+     "uses": null,
+     "run": "mix test test/symphony_elixir/verification/dev_server_sandbox_test.exs --only srt_profile",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  }
+ ],
+ "other_ci": [],
+ "git_hooks": [
+  ".githooks/pre-push"
+ ],
+ "docs": [
+  "AGENTS.md",
+  "CLAUDE.md",
+  "README.md",
+  "SPEC.md",
+  "WORKFLOW.md",
+  "docs/development.md",
+  "macos/README.md"
+ ],
+ "root_tool_configs": [
+  ".credo.exs",
+  ".formatter.exs",
+  "Makefile"
+ ],
+ "unclassified": [
+  {
+   "path": ".agents/skills",
+   "files_by_kind": {
+    "python": 1
+   }
+  },
+  {
+   "path": ".codex",
+   "files_by_kind": {
+    "shell": 1
+   }
+  },
+  {
+   "path": "docs/design",
+   "files_by_kind": {
+    "node": 6
+   }
+  },
+  {
+   "path": "macos/Resources",
+   "files_by_kind": {
+    "shell": 1
+   }
+  },
+  {
+   "path": "macos/Tests",
+   "files_by_kind": {
+    "python": 5,
+    "shell": 3
+   }
+  },
+  {
+   "path": "priv/qa_driver",
+   "files_by_kind": {
+    "shell": 1,
+    "swift": 2
+   }
+  },
+  {
+   "path": "scripts",
+   "files_by_kind": {
+    "shell": 7
+   }
+  },
+  {
+   "path": "scripts/ci",
+   "files_by_kind": {
+    "shell": 14
+   }
+  },
+  {
+   "path": "scripts/qa",
+   "files_by_kind": {
+    "shell": 3
+   }
+  },
+  {
+   "path": "scripts/qa-vm",
+   "files_by_kind": {
+    "shell": 1
+   }
+  },
+  {
+   "path": "scripts/release",
+   "files_by_kind": {
+    "shell": 4
+   }
+  },
+  {
+   "path": "test/support",
+   "files_by_kind": {
+    "swift": 2,
+    "python": 17
+   }
+  }
+ ],
+ "unreadable": [],
+ "hash": "0661745cd221a8d6"
+}

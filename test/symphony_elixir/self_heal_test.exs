@@ -131,20 +131,12 @@ defmodule SymphonyElixir.SelfHealTest do
   describe "component/1" do
     test "maps each known cause to its component" do
       cases = [
-        {{:qa_dev_server_failed, {:verification_failed, {:dev_server_build_failed, 3}}}, "dev_server"},
-        {{:qa_dev_server_failed, :health_timeout, "listening soon"}, "dev_server"},
-        {{:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""}, "dev_server"},
-        {{:qa_dev_server_failed, {:dev_server_unreachable, "ssh: refused"}, ""}, "qa_environment"},
         {{:verification_failed, {:dev_server_exit, 1}}, "dev_server"},
         {{:dev_server_not_on_socket, "s"}, "dev_server"},
         {{:dev_server_not_configured}, "dev_server"},
         {:health_timeout, "dev_server"},
         {{:remote_worker_unsupported, "worker-1"}, "worker_host"},
-        {{:qa_host_missing_tool, ["go"]}, "worker_host"},
-        {{:qa_worker, "qa_worker_unsafe"}, "worker_host"},
-        {{:qa_host_tool_check_failed, "exit status 255"}, "worker_host"},
         {"no QA playbook applies to this change", "qa_playbook"},
-        {"QA cannot run on the remote worker \"worker-1\"", "worker_host"},
         {"something else entirely", "qa_environment"},
         {:unknown_atom, "qa_environment"}
       ]
@@ -187,9 +179,7 @@ defmodule SymphonyElixir.SelfHealTest do
 
   describe "dev_server_ruled_out/2" do
     @dev_server %{"start_cmd" => "bin/hub", "health_check_url" => "http://localhost:4000/healthz"}
-    @own_dev_server Map.put(@dev_server, "runs", "every_qa_pass")
-    @live_dev_server Map.put(@dev_server, "runs", "live_qa_pass")
-    @own_server_macos %{"macos_app" => %{"build" => "make app", "app" => "build/Hub.app"}}
+    @macos %{"macos_app" => %{"build" => "make app", "app" => "build/Hub.app"}}
     @cli [%{kind: "cli", paths: [], prompt: "Follow the CLI playbook."}]
 
     defp repo_settings(verification, playbooks \\ %{}) do
@@ -199,53 +189,30 @@ defmodule SymphonyElixir.SelfHealTest do
       settings
     end
 
-    test "a repo that sets up a dev server but keeps it switched off has ruled it out, with the Mac app's pass named when it runs the server" do
-      settings = repo_settings(%{"enabled" => false, "dev_server" => @own_dev_server}, @own_server_macos)
-
-      assert SelfHeal.dev_server_ruled_out(settings, @cli) =~
-               "runs its own server only beside the app on the QA host"
-
-      settings = repo_settings(%{"enabled" => false, "dev_server" => @live_dev_server}, @own_server_macos)
-
-      assert SelfHeal.dev_server_ruled_out(settings, @cli) =~
-               "runs its own server only beside the app on the QA host"
-
-      assert SelfHeal.dev_server_ruled_out(repo_settings(%{"enabled" => false, "dev_server" => @dev_server}), @cli) ==
+    test "a repo that sets up a dev server but keeps it switched off has ruled it out" do
+      assert SelfHeal.dev_server_ruled_out(repo_settings(%{"enabled" => false, "dev_server" => @dev_server}, @macos), @cli) ==
                "this repo sets up a dev server but keeps it switched off on the Symphony host, so no QA pass here has the server"
     end
 
-    test "a pass whose own playbook runs the server has not ruled it out" do
-      settings = repo_settings(%{"enabled" => false, "dev_server" => @own_dev_server}, @own_server_macos)
-
-      own_server = %{kind: "macos_app", dev_server: true, paths: [], prompt: ""}
+    test "a pass whose playbook has the server, web or a live Mac app pass the manifest gives one, has not ruled it out" do
+      settings = repo_settings(%{"enabled" => false, "dev_server" => @dev_server}, @macos)
       live_server = %{kind: "macos_app", live_server: true, live: true, paths: [], prompt: ""}
 
-      assert SelfHeal.dev_server_ruled_out(settings, [own_server | @cli]) == nil
       assert SelfHeal.dev_server_ruled_out(settings, [live_server | @cli]) == nil
-      assert SelfHeal.dev_server_ruled_out(settings, [Map.delete(live_server, :live) | @cli]) =~ "runs its own server only beside the app"
+      assert SelfHeal.dev_server_ruled_out(settings, [Map.delete(live_server, :live) | @cli]) =~ "keeps it switched off"
       assert SelfHeal.dev_server_ruled_out(settings, [%{kind: "web", paths: [], prompt: ""}]) == nil
     end
 
     test "a repo with no dev server, or with verification on for a server on the Symphony host, has ruled nothing out: the repair stays open to it" do
       assert SelfHeal.dev_server_ruled_out(repo_settings(%{"enabled" => false}), @cli) == nil
-      verification_on = repo_settings(%{"enabled" => true, "dev_server" => @dev_server}, @own_server_macos)
+      verification_on = repo_settings(%{"enabled" => true, "dev_server" => @dev_server}, @macos)
       assert SelfHeal.dev_server_ruled_out(verification_on, @cli) == nil
-
-      # Verification on does not bring a server whose rule keeps it on the QA host to this one.
-      qa_host_only = repo_settings(%{"enabled" => true, "dev_server" => @own_dev_server}, @own_server_macos)
-      assert SelfHeal.dev_server_ruled_out(qa_host_only, @cli) =~ "runs its own server only beside the app on the QA host"
     end
   end
 
   describe "signature/1" do
     test "normalizes the outcome's cause" do
       assert SelfHeal.signature(%{cause: {:dev_server_exit, 3}}) == "{:dev_server_exit, 3}"
-      # A QA-host dev server's log is not part of the failure.
-      assert SelfHeal.signature(%{cause: {:qa_dev_server_failed, :health_timeout, "one log"}}) == "{:qa_dev_server_failed, :health_timeout}"
-      # Nor is the pid that holds a busy port, which changes from run to run.
-      assert SelfHeal.signature(%{cause: {:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""}}) ==
-               "{:qa_dev_server_failed, {:dev_server_port_busy, 8090}}"
-
       assert SelfHeal.signature(%{cause: "  a   spaced\n reason "}) == "a spaced reason"
       assert SelfHeal.signature(%{cause: nil, reason: nil}) == ""
       assert SelfHeal.signature(:not_a_map) == ""
@@ -354,15 +321,14 @@ defmodule SymphonyElixir.SelfHealTest do
       assert log =~ "the port is already in use (eaddrinuse)"
     end
 
-    test "files a QA host's missing tool in Symphony's repo, where its provisioning script lives" do
-      cause = {:qa_host_missing_tool, ["go"]}
+    test "files a review on a remote worker in Symphony's repo, which runs it there" do
+      cause = {:remote_worker_unsupported, "worker-1"}
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome(cause, %{reason: SymphonyElixir.QaAgent.blocked_reason(cause)})))
 
       assert %{scope: @symphony_repo_key, component: "worker_host", title: "Self-heal: repair the worker_host block", description: description} =
                Process.get(:fixer_create)
 
-      assert description =~ "qa_host_missing_tool: go"
-      assert description =~ "scripts/qa-vm/provision.sh"
+      assert description =~ "QA does not run on remote workers yet (worker-1)"
     end
 
     test "a CI check that keeps failing files a fix ticket in the repo whose CI fails, naming the pull request" do
@@ -462,7 +428,7 @@ defmodule SymphonyElixir.SelfHealTest do
 
     test "a block a person must clear pauses the ticket on the broken component, once" do
       ticket = {:ticket, @repo_key, @issue_id}
-      outcome = outcome({:qa_worker, "qa_worker_unreachable"}, %{needs_person: true})
+      outcome = outcome({:remote_worker_unsupported, "worker-1"}, %{needs_person: true})
 
       assert :held = SelfHeal.heal(issue(), heal_opts(outcome))
       assert :held = SelfHeal.heal(issue(), heal_opts(outcome))
@@ -678,7 +644,7 @@ defmodule SymphonyElixir.SelfHealTest do
                  Process.get(:fixer_create)
 
         assert description =~ "QA had no running copy of this project's own server"
-        assert description =~ "set `verification.enabled: true` and `verification.dev_server`"
+        assert description =~ "declare the server as a product in `.symphony/manifest.yml` and add it to the app product's `app.needs`"
         assert %{component: "dev_server", scope: @repo_key, fix_ticket: @fix_ticket} = Process.get(:recorded_self_heal)
       end
 

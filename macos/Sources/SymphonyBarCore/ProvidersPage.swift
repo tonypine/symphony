@@ -9,7 +9,8 @@ import Foundation
 /// while it isn't enabled, and its facts say whether its key is set. The keys are the app's, not Symphony's. A provider
 /// whose usage Symphony reads (TP-1535, `ProviderReserve`) has "Stop new runs at" under its meters, saved to
 /// `symphony.yml`, and each meter draws its stop mark at that reserve; once a window reaches it the provider reads
-/// "At your reserve".
+/// "At your reserve". Anthropic has a Claude block: Symphony's Claude connection (`ClaudeConnectionModel`), with
+/// Connect, the code field and Finish during the login, or Reconnect and Disconnect once connected.
 public struct ProvidersPage: Equatable {
     /// The move the page's button makes.
     public enum Move: Equatable {
@@ -128,6 +129,8 @@ public struct ProvidersPage: Equatable {
         public var key: KeyBlock? = nil
         /// "Stop new runs at"; none for a provider whose usage Symphony can't read.
         public var reserve: ReserveControl? = nil
+        /// Anthropic's Claude block; none for any other provider, or while the connection isn't read.
+        public var claude: ClaudeAccountRow? = nil
 
         /// The control the button sends.
         public var action: ControlAction? { move.map { ProvidersPage.action($0, provider: id, name: name) } }
@@ -150,6 +153,34 @@ public struct ProvidersPage: Equatable {
     public static let atReserveWord = "At your reserve"
     public static let keySet = "set"
     public static let keyNotSet = "not set"
+    public static let claudeTitle = "Claude"
+    public static let connectTitle = "Connect"
+    public static let reconnectTitle = "Reconnect"
+    public static let disconnectTitle = "Disconnect"
+    public static let disconnectConfirmation = "Disconnect Claude?"
+    public static let finishTitle = "Finish"
+    public static let cancelLoginTitle = "Cancel"
+    public static let claudeCodePlaceholder = "Code"
+    public static let claudeRefusedWord = "Refused"
+    /// The provider whose page has the Claude block.
+    public static let claudeProvider = "anthropic"
+
+    /// The Claude connection's one line: never the token itself.
+    public static func claudeConnectionState(_ connection: ClaudeConnection, timeZone: TimeZone = .current) -> String {
+        guard connection.connected else { return "Not connected" }
+        let word = connection.expired ? "Expired" : "Connected · expires"
+        guard let expiresAt = connection.expiresAt else { return connection.expired ? "Expired" : "Connected" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "MMM d, yyyy"
+        return "\(word) \(formatter.string(from: expiresAt))"
+    }
+
+    /// The engine's refusal of a Connect, Finish or Disconnect as a Situation line.
+    public static func claudeRefusalState(_ refusal: String) -> State {
+        State(status: .problem, word: claudeRefusedWord, cause: refusal, waits: nil, short: claudeRefusedWord, live: false)
+    }
 
     /// The providers as the state lists them; nil when Symphony predates the list.
     public let providers: [StateSnapshot.Provider]?
@@ -165,11 +196,15 @@ public struct ProvidersPage: Equatable {
     public let savedReserves: [String: Int?]
     /// The provider whose reserve is being saved.
     public let savingReserve: String?
+    /// Symphony's Claude connection as Anthropic's Claude block draws it; nil until read.
+    public let claude: ClaudeAccountRow?
 
     public init(
         providers: [StateSnapshot.Provider]?, now: Date = Date(), timeZone: TimeZone = .current, keys: ProviderKeys? = nil,
-        keyEditor: ProviderKeyEditor = ProviderKeyEditor(), savedReserves: [String: Int?] = [:], savingReserve: String? = nil
+        keyEditor: ProviderKeyEditor = ProviderKeyEditor(), savedReserves: [String: Int?] = [:], savingReserve: String? = nil,
+        claude: ClaudeAccountRow? = nil
     ) {
+        self.claude = claude
         self.providers = providers
         self.now = now
         self.timeZone = timeZone
@@ -212,7 +247,7 @@ public struct ProvidersPage: Equatable {
         let move: Move? = provider.paused ? .resume : provider.inUse ? .pause : nil
         return Detail(
             id: provider.id, name: provider.name, state: state(provider), move: move, usage: meters(provider), facts: facts(provider),
-            key: keyBlock(provider.id), reserve: reserveControl(provider)
+            key: keyBlock(provider.id), reserve: reserveControl(provider), claude: provider.id == Self.claudeProvider ? claude : nil
         )
     }
 

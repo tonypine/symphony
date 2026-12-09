@@ -1,0 +1,777 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symphony.local/ui-driver/protocol/1",
+  "title": "Symphony UI driver protocol",
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_put_state and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 2,
+  "oldest_protocol": 2,
+  "handshake": "hello",
+  "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
+  "methods": {
+    "start": { "tool": "ui_start_app", "group": "core", "description": "Start the product's app from its ui.target and attach to it." },
+    "stop": { "tool": "ui_stop_app", "group": "core", "description": "Stop the app and detach." },
+    "status": { "tool": "ui_app_status", "group": "core", "description": "The app's health and its crash reports." },
+    "open": { "tool": "ui_open", "group": "core", "description": "Open a location (route, URL, deep link, screen), or a catalog entry by component and state." },
+    "look": { "tool": "ui_look", "group": "core", "description": "A picture and the normalized element tree of the current view, or of the subtree under a handle." },
+    "find": { "tool": "ui_find", "group": "core", "description": "The elements matching a role, name, test id or text." },
+    "click": { "tool": "ui_click", "group": "core", "description": "A real click on a handle or a point." },
+    "type": { "tool": "ui_type", "group": "core", "description": "Real typing, into a handle or the focused element." },
+    "key": { "tool": "ui_key", "group": "core", "description": "A key press with modifiers." },
+    "scroll": { "tool": "ui_scroll", "group": "core", "description": "Scroll at a handle or a point, or until a handle is shown." },
+    "read": { "tool": "ui_read", "group": "core", "description": "One element's current state." },
+    "drag": { "tool": "ui_drag", "group": "pointer", "description": "A drag between two targets, with a hold and steps." },
+    "hover": { "tool": "ui_hover", "group": "pointer", "description": "Move the pointer over a target and hold it there." },
+    "context_menu": { "tool": "ui_context_menu", "group": "pointer", "description": "Open a target's context menu and list its items." },
+    "resize": { "tool": "ui_resize", "group": "window", "description": "The window's or viewport's size." },
+    "appearance": { "tool": "ui_appearance", "group": "window", "description": "Light or dark, on a desktop or a browser." },
+    "device": { "tool": "ui_device", "group": "device", "description": "Rotation, font scale and appearance on a mobile device." },
+    "catalog_list": { "tool": "ui_catalog_list", "group": "catalog", "description": "The catalog's components and their states." },
+    "catalog_draw": { "tool": "ui_catalog_draw", "group": "catalog", "description": "Draw one catalog entry at a width and appearance, with no window, into pictures." },
+    "requests": { "tool": "ui_requests", "group": "observe", "description": "The app's network requests to its API that no earlier call returned, narrowed by method and path." },
+    "logs": { "tool": "ui_logs", "group": "observe", "description": "The app's console and log entries." },
+    "relaunch": { "tool": "ui_relaunch", "group": "lifecycle", "description": "Quit and start the app again, or start the app its own updater asks for (follow_update)." },
+    "install": { "tool": "ui_install", "group": "lifecycle", "description": "Install one of the product's builds (app.builds), and serve another build's update feed to the installed app's own updater (feed)." },
+    "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
+    "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
+    "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." },
+    "put_file": { "tool": "ui_put_file", "group": "files", "description": "Put a file into the device's shared Downloads, where the system file picker lists it." },
+    "upload": { "tool": "ui_upload", "group": "files", "description": "Give files to a file input, or drop them onto an element that takes dropped files, as a person picking or dragging them in." },
+    "dialog": { "tool": "ui_dialog", "group": "dialogs", "description": "The dialog the page opened (alert, confirm, prompt, beforeunload), accepted or dismissed when asked." },
+    "select": { "tool": "ui_select", "group": "forms", "description": "Choose options in a select, by their value or label." },
+    "tabs": { "tool": "ui_tabs", "group": "tabs", "description": "The browser's tabs, and a tab selected, opened or closed when asked." }
+  },
+  "variants": {
+    "ui_open.catalog": { "method": "open", "param": "component", "group": "catalog", "description": "open with component and state, on a product with a catalog." },
+    "ui_look.crop": { "method": "look", "param": "crop", "group": "capture", "description": "look with crop: a region at full resolution." },
+    "ui_look.app_report": { "method": "look", "param": "app_report", "group": "app_report", "description": "look with app_report: the app's own element report merged into the tree." },
+    "ui_scroll.edge": { "method": "scroll", "param": "to", "group": "scroll", "description": "scroll with to: scroll a scroll area to its top or bottom edge, past what it loads there, answering whether it reached it." },
+    "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
+    "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
+    "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." },
+    "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." },
+    "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
+  },
+  "errors": {
+    "stale": { "number": -32001, "description": "The handle belongs to an earlier view. Never retried silently." },
+    "not_found": { "number": -32002, "description": "Nothing matches the locator, or the location does not exist." },
+    "timeout": { "number": -32003, "description": "The app did not answer within the adapter's bound." },
+    "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
+    "environment_fault": { "number": -32005, "description": "The host lacks what the adapter needs, such as an OS grant; data.grant names a missing grant." },
+    "app_crashed": { "number": -32006, "description": "The app is gone." },
+    "invalid_params": { "number": -32602, "description": "The params do not match the method's definition." },
+    "adapter_fault": { "number": -32603, "description": "The adapter itself failed." }
+  },
+  "definitions": {
+    "handle": { "type": "string", "minLength": 1, "description": "Opaque; valid for one view generation." },
+    "role": {
+      "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+    },
+    "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
+    "frame": {
+      "type": "object",
+      "description": "In screen points.",
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      }
+    },
+    "point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "additionalProperties": false,
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    },
+    "relative_path": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$",
+      "description": "A file under $UI_EVIDENCE_DIR, relative to it."
+    },
+    "element": {
+      "type": "object",
+      "required": ["role", "states", "frame", "handle"],
+      "additionalProperties": false,
+      "properties": {
+        "role": { "$ref": "#/definitions/role" },
+        "name": { "type": ["string", "null"] },
+        "test_id": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "value": { "type": ["string", "number", "boolean", "null"] },
+        "states": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/state" } },
+        "frame": { "$ref": "#/definitions/frame" },
+        "handle": { "$ref": "#/definitions/handle" },
+        "children": { "type": "array", "items": { "$ref": "#/definitions/element" } }
+      }
+    },
+    "elements": { "type": "array", "items": { "$ref": "#/definitions/element" } },
+    "target": {
+      "description": "A handle, or a point in screen points.",
+      "oneOf": [
+        { "type": "object", "required": ["handle"], "additionalProperties": false, "properties": { "handle": { "$ref": "#/definitions/handle" } } },
+        { "type": "object", "required": ["point"], "additionalProperties": false, "properties": { "point": { "$ref": "#/definitions/point" } } }
+      ]
+    },
+    "app_target": {
+      "type": "object",
+      "description": "The product's ui.target. test_id_attribute (web, default data-testid) is the attribute test_id lookups read; the adapter resolves it, the QA agent never learns it.",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "base_url": { "type": "string", "minLength": 1 },
+        "bundle_id": { "type": "string", "minLength": 1 },
+        "app_package": { "type": "string", "minLength": 1 },
+        "app_activity": { "type": "string", "minLength": 1 },
+        "test_id_attribute": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_:.-]*$" },
+        "launch_arguments": { "type": "array", "items": { "type": "string" }, "description": "The app's launch arguments: macos passes them to the app, android as its start intent's arguments. The target's own, then those its launch settings set (ui_start_app settings)." },
+        "environment": { "type": "object", "additionalProperties": { "type": "string" }, "description": "macos: the variables the app starts with: app.env, then those its launch settings set." },
+        "start_route": { "type": "string", "pattern": "^/", "description": "web: the path under base_url the first page opens, as a launch setting picked it. Left out: /." },
+        "app_path": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "The build of the app the session starts (the manifest's ui.target.build): the absolute path of its artifact, as builds gives one. Left out, the app the system knows by bundle_id or app_package."
+        },
+        "update": {
+          "type": "object",
+          "description": "The app's own updater, when QA drives it (install's feed): the variable the app reads its update feed's URL from, and the variable its update helper runs in place of `open` to start the app again. The adapter points the first at the feed it serves and the second at a stand-in that hands the app to start back to it (relaunch's follow_update).",
+          "required": ["feed_url_env", "relaunch_env"],
+          "additionalProperties": false,
+          "properties": {
+            "feed_url_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+            "relaunch_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+          }
+        },
+        "qa_root": {
+          "type": "object",
+          "description": "macos: the folder a QA-mode launch of the app writes its own reports in (the manifest's ui.target.qa_root). env: the variable the app reads the folder's path from, which the adapter sets to a folder of its own at each start (or the one environment already gives it); element_report: the app's element report in it, {pid} its process id, for look's app_report; request_logs: its request logs in it, one JSON line a request ({at, method, path}, a move's body, a read's query and status), for requests. A target with none: the app gets no variable, and look's app_report and requests answer gap.",
+          "required": ["env"],
+          "additionalProperties": false,
+          "properties": {
+            "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+            "element_report": { "$ref": "#/definitions/relative_path" },
+            "request_logs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } }
+          }
+        },
+        "builds": {
+          "type": "object",
+          "description": "The product's app.builds install can install, by name: the absolute path of what each leaves (its artifact). On macOS an .app bundle, a folder holding one, a .zip of one, or an update feed's folder (version.json beside the update's zip); on Android an .apk or a folder of them.",
+          "additionalProperties": { "type": "string", "pattern": "^/" }
+        },
+        "catalog": {
+          "type": "object",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component} and {state} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
+          "required": ["kind", "launch_arguments"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["gallery", "storybook", "url"] },
+            "launch_arguments": { "type": "array", "items": { "type": "string" } },
+            "draw_arguments": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "app_status": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["running", "not_responding", "crashed", "stopped"] },
+        "crash_reports": { "type": "array", "items": { "$ref": "#/definitions/relative_path" } },
+        "detail": { "type": "string" }
+      }
+    },
+    "acknowledgement": { "type": "object", "maxProperties": 0 },
+    "no_params": { "type": "object", "maxProperties": 0 },
+    "error_data": {
+      "type": "object",
+      "required": ["detail"],
+      "additionalProperties": false,
+      "properties": {
+        "detail": { "type": "string" },
+        "grant": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
+      }
+    },
+
+    "hello_params": {
+      "type": "object",
+      "required": ["protocol"],
+      "additionalProperties": false,
+      "properties": { "protocol": { "type": "integer", "minimum": 0 } }
+    },
+    "hello_result": {
+      "type": "object",
+      "required": ["protocol", "adapter", "version", "capabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "protocol": { "type": "integer", "minimum": 0 },
+        "adapter": { "type": "string", "pattern": "^[a-z]+-[a-z0-9]+$" },
+        "version": { "type": "string", "minLength": 1 },
+        "capabilities": { "type": "object", "description": "The adapter's capabilities.json, as capabilities.schema.json describes it." }
+      }
+    },
+    "start_params": {
+      "type": "object",
+      "required": ["target"],
+      "additionalProperties": false,
+      "properties": { "target": { "$ref": "#/definitions/app_target" } }
+    },
+    "start_result": { "$ref": "#/definitions/app_status" },
+    "stop_params": { "$ref": "#/definitions/no_params" },
+    "stop_result": { "$ref": "#/definitions/app_status" },
+    "status_params": { "$ref": "#/definitions/no_params" },
+    "status_result": { "$ref": "#/definitions/app_status" },
+    "open_params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["location"],
+          "additionalProperties": false,
+          "properties": { "location": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "required": ["component", "state"],
+          "additionalProperties": false,
+          "properties": { "component": { "type": "string", "minLength": 1 }, "state": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "required": ["back"],
+          "additionalProperties": false,
+          "properties": { "back": { "const": true } }
+        }
+      ]
+    },
+    "open_result": { "$ref": "#/definitions/acknowledgement" },
+    "look_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "within": { "$ref": "#/definitions/handle" },
+        "depth": { "type": "integer", "minimum": 1 },
+        "crop": { "$ref": "#/definitions/frame" },
+        "app_report": { "type": "boolean" }
+      }
+    },
+    "look_result": {
+      "type": "object",
+      "required": ["picture", "width", "height", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "picture": { "$ref": "#/definitions/relative_path" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "tree": { "$ref": "#/definitions/element" }
+      }
+    },
+    "find_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["test_id"] }, { "required": ["text"] }],
+      "properties": {
+        "role": { "$ref": "#/definitions/role" },
+        "name": { "type": "string", "minLength": 1 },
+        "test_id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "within": { "$ref": "#/definitions/handle" }
+      }
+    },
+    "find_result": {
+      "type": "object",
+      "required": ["elements"],
+      "additionalProperties": false,
+      "description": "At least one element: a locator nothing matches is a not_found error. A find describes at most the first 20 elements that match, in the platform's order; more is true when others matched too, and a narrower locator (within, test_id, name) reaches them.",
+      "properties": {
+        "elements": { "allOf": [{ "$ref": "#/definitions/elements" }, { "minItems": 1, "maxItems": 20 }] },
+        "more": { "type": "boolean", "description": "True when more elements matched than the ones described." }
+      }
+    },
+    "click_params": {
+      "type": "object",
+      "required": ["target"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "button": { "enum": ["left", "right"] },
+        "count": { "type": "integer", "minimum": 1, "maximum": 3 }
+      }
+    },
+    "click_result": { "$ref": "#/definitions/acknowledgement" },
+    "type_params": {
+      "type": "object",
+      "required": ["text"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "text": { "type": "string" },
+        "replace": { "type": "boolean" }
+      }
+    },
+    "type_result": { "$ref": "#/definitions/acknowledgement" },
+    "key_params": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "modifiers": { "type": "array", "uniqueItems": true, "items": { "enum": ["shift", "control", "alt", "meta"] } }
+      }
+    },
+    "key_result": { "$ref": "#/definitions/acknowledgement" },
+    "scroll_params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["target"],
+          "anyOf": [{ "required": ["x"] }, { "required": ["y"] }],
+          "additionalProperties": false,
+          "properties": { "target": { "$ref": "#/definitions/target" }, "x": { "type": "number" }, "y": { "type": "number" } }
+        },
+        {
+          "type": "object",
+          "required": ["target", "lines"],
+          "additionalProperties": false,
+          "description": "Lines down (positive) or up (negative), as a mouse wheel's line steps scroll.",
+          "properties": { "target": { "$ref": "#/definitions/target" }, "lines": { "type": "integer", "minimum": -100, "maximum": 100, "not": { "const": 0 } } }
+        },
+        {
+          "type": "object",
+          "required": ["target", "to"],
+          "additionalProperties": false,
+          "description": "The scroll area at the target, scrolled to its edge, past every page it loads there.",
+          "properties": { "target": { "$ref": "#/definitions/target" }, "to": { "enum": ["top", "bottom"] } }
+        },
+        {
+          "type": "object",
+          "required": ["reveal"],
+          "additionalProperties": false,
+          "properties": { "reveal": { "$ref": "#/definitions/handle" } }
+        }
+      ]
+    },
+    "scroll_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (points, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "properties": {
+        "moved": { "$ref": "#/definitions/point" },
+        "at_edge": { "type": "boolean" },
+        "rounds": { "type": "integer", "minimum": 0 },
+        "scroll_area": { "$ref": "#/definitions/frame" },
+        "visible": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "first": { "type": ["string", "null"] }, "last": { "type": ["string", "null"] } }
+        }
+      }
+    },
+    "read_params": {
+      "type": "object",
+      "required": ["handle"],
+      "additionalProperties": false,
+      "properties": { "handle": { "$ref": "#/definitions/handle" } }
+    },
+    "read_result": {
+      "type": "object",
+      "required": ["element"],
+      "additionalProperties": false,
+      "properties": { "element": { "$ref": "#/definitions/element" } }
+    },
+    "drag_params": {
+      "type": "object",
+      "required": ["from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/definitions/target" },
+        "to": { "$ref": "#/definitions/target" },
+        "hold_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "steps": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "drag_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "via": { "enum": ["hid", "synthetic"], "description": "hid: pointer events through the OS's input system, as a mouse sends them; synthetic: events the adapter dispatched into the app." },
+        "moves": { "type": "integer", "minimum": 0, "description": "The pointer moves sent between the press and the release." }
+      }
+    },
+    "hover_params": {
+      "type": "object",
+      "required": ["target"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "hold_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      }
+    },
+    "hover_result": { "$ref": "#/definitions/acknowledgement" },
+    "context_menu_params": {
+      "type": "object",
+      "required": ["target"],
+      "additionalProperties": false,
+      "properties": { "target": { "$ref": "#/definitions/target" } }
+    },
+    "context_menu_result": {
+      "type": "object",
+      "required": ["items"],
+      "additionalProperties": false,
+      "properties": { "items": { "$ref": "#/definitions/elements" } }
+    },
+    "resize_params": {
+      "type": "object",
+      "required": ["width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 100, "maximum": 10000 },
+        "height": { "type": "integer", "minimum": 100, "maximum": 10000 }
+      }
+    },
+    "resize_result": {
+      "type": "object",
+      "required": ["width", "height"],
+      "additionalProperties": false,
+      "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "appearance_params": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "properties": { "mode": { "enum": ["light", "dark"] }, "reduced_motion": { "type": "boolean" } }
+    },
+    "appearance_result": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "properties": { "mode": { "enum": ["light", "dark"] } }
+    },
+    "device_params": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "rotation": { "enum": ["portrait", "landscape"] },
+        "font_scale": { "type": "number", "minimum": 0.5, "maximum": 3 },
+        "appearance": { "enum": ["light", "dark"] }
+      }
+    },
+    "device_result": { "$ref": "#/definitions/acknowledgement" },
+    "catalog_list_params": { "$ref": "#/definitions/no_params" },
+    "catalog_list_result": {
+      "type": "object",
+      "required": ["entries"],
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["component", "states"],
+            "additionalProperties": false,
+            "properties": {
+              "component": { "type": "string", "minLength": 1 },
+              "states": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    },
+    "catalog_draw_params": {
+      "type": "object",
+      "required": ["component", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "component": { "type": "string", "minLength": 1 },
+        "state": { "type": "string", "minLength": 1 },
+        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in points; left out, the catalog's own." },
+        "appearance": { "enum": ["light", "dark"] }
+      }
+    },
+    "catalog_draw_result": {
+      "type": "object",
+      "required": ["pictures"],
+      "additionalProperties": false,
+      "properties": { "pictures": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } } }
+    },
+    "requests_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Narrowed by method (any case) and path (the URL's path without its query, compared whole); the requests they leave out are kept for a later call.",
+      "properties": {
+        "method": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "root": { "type": "integer", "minimum": 1, "description": "Which of the session's app roots (one per start, numbered from 1) to read; left out, the last start's." }
+      }
+    },
+    "requests_result": {
+      "type": "object",
+      "required": ["requests"],
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["method", "url"],
+            "additionalProperties": false,
+            "properties": {
+              "method": { "type": "string" },
+              "url": { "type": "string" },
+              "status": { "type": ["integer", "null"] },
+              "duration_ms": { "type": ["number", "null"] },
+              "at": { "type": ["string", "null"], "description": "When the app sent it, ISO 8601." },
+              "body": { "description": "What a move (POST, PUT, DELETE) sent, as the app logged it." }
+            }
+          }
+        },
+        "dropped": { "type": "integer", "minimum": 0, "description": "The oldest matching requests left out past the cap of 500." },
+        "root": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "logs_params": { "$ref": "#/definitions/no_params" },
+    "logs_result": {
+      "type": "object",
+      "required": ["entries"],
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["level", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "level": { "enum": ["debug", "info", "warning", "error"] },
+              "text": { "type": "string" },
+              "source": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "relaunch_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "follow_update": { "type": "boolean", "description": "Start the app the app's own update helper asked for, after an install or a rollback, waiting for its ask; the session drives that app." },
+        "wait_seconds": { "type": "integer", "minimum": 1, "maximum": 300, "description": "How long follow_update waits for the ask; 60 by default." }
+      }
+    },
+    "relaunch_result": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["running", "not_responding", "crashed", "stopped"] },
+        "crash_reports": { "type": "array", "items": { "$ref": "#/definitions/relative_path" } },
+        "detail": { "type": "string" },
+        "app": { "type": "string", "description": "follow_update: the app the update helper asked to start." },
+        "version": { "type": ["string", "null"] },
+        "build": { "type": ["string", "null"] }
+      }
+    },
+    "install_params": {
+      "type": "object",
+      "required": ["build"],
+      "additionalProperties": false,
+      "properties": {
+        "build": { "type": "string", "minLength": 1, "description": "A build's name in the product's app.builds." },
+        "feed": { "type": "string", "minLength": 1, "description": "Another build's name: an update feed folder (version.json beside the update's zip) the adapter serves to the installed app's updater (target.update) until the session ends." }
+      }
+    },
+    "feed_status": {
+      "type": "object",
+      "required": ["mode", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/definitions/feed_mode" },
+        "url": { "type": "string", "description": "The URL the app reads the latest release from." }
+      }
+    },
+    "feed_mode": {
+      "enum": ["publish", "none", "forbidden"],
+      "description": "publish: the feed's update is the latest release; none: the app's own release is, so it is up to date; forbidden: the latest release answers 403, as a rate limit does."
+    },
+    "install_result": {
+      "type": "object",
+      "required": ["installed"],
+      "additionalProperties": false,
+      "properties": { "installed": { "type": "string" }, "feed": { "$ref": "#/definitions/feed_status" } }
+    },
+    "update_feed_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "mode": { "$ref": "#/definitions/feed_mode" } }
+    },
+    "update_feed_result": {
+      "type": "object",
+      "required": ["mode", "url", "requests"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/definitions/feed_mode" },
+        "url": { "type": "string" },
+        "requests": {
+          "type": "array",
+          "description": "The last 200 requests the feed answered, oldest first.",
+          "items": {
+            "type": "object",
+            "required": ["method", "path", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "method": { "type": "string" },
+              "path": { "type": "string" },
+              "status": { "type": "integer" },
+              "at": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "menu_bar_params": { "$ref": "#/definitions/no_params" },
+    "menu_bar_result": {
+      "type": "object",
+      "required": ["items"],
+      "additionalProperties": false,
+      "properties": { "items": { "$ref": "#/definitions/elements" } }
+    },
+    "sample_params": {
+      "type": "object",
+      "required": ["seconds"],
+      "additionalProperties": false,
+      "properties": { "seconds": { "type": "integer", "minimum": 1, "maximum": 60 } }
+    },
+    "sample_result": {
+      "type": "object",
+      "required": ["report"],
+      "additionalProperties": false,
+      "properties": { "report": { "$ref": "#/definitions/relative_path" } }
+    },
+    "file_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "description": "A file's name: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit."
+    },
+    "file_content": {
+      "type": "string",
+      "maxLength": 1398104,
+      "contentEncoding": "base64",
+      "description": "A file's bytes in base64, at most 1 MB once decoded: the adapter may run on another host than the file."
+    },
+    "file_size": { "type": "integer", "minimum": 0, "maximum": 1048576, "description": "A file's size in bytes." },
+    "put_file_params": {
+      "type": "object",
+      "required": ["name", "content_base64"],
+      "additionalProperties": false,
+      "properties": { "name": { "$ref": "#/definitions/file_name" }, "content_base64": { "$ref": "#/definitions/file_content" } }
+    },
+    "put_file_result": {
+      "type": "object",
+      "required": ["path", "size"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^Download/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "description": "Where the file is on the device, under its shared storage." },
+        "size": { "$ref": "#/definitions/file_size" }
+      }
+    },
+    "upload_params": {
+      "type": "object",
+      "required": ["target", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": ["name", "content_base64"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "$ref": "#/definitions/file_name" },
+              "content_base64": { "$ref": "#/definitions/file_content" },
+              "mime_type": { "type": "string", "pattern": "^[a-z]+/[A-Za-z0-9.+-]+$" }
+            }
+          }
+        }
+      }
+    },
+    "upload_result": {
+      "type": "object",
+      "required": ["uploaded"],
+      "additionalProperties": false,
+      "properties": {
+        "uploaded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "size"],
+            "additionalProperties": false,
+            "properties": { "name": { "$ref": "#/definitions/file_name" }, "size": { "$ref": "#/definitions/file_size" } }
+          }
+        }
+      }
+    },
+    "dialog_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accept": { "type": "boolean", "description": "Accept (true) or dismiss (false) the dialog; without it the dialog is only read." },
+        "prompt_text": { "type": "string", "description": "The text a prompt dialog is accepted with." }
+      }
+    },
+    "dialog_result": {
+      "type": "object",
+      "required": ["type", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["alert", "confirm", "prompt", "beforeunload"] },
+        "message": { "type": "string" },
+        "default_value": { "type": "string" },
+        "handled": { "enum": ["accepted", "dismissed"] }
+      }
+    },
+    "select_params": {
+      "type": "object",
+      "required": ["target", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "$ref": "#/definitions/target" },
+        "values": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Each option's value or label." }
+      }
+    },
+    "select_result": {
+      "type": "object",
+      "required": ["selected"],
+      "additionalProperties": false,
+      "properties": { "selected": { "type": "array", "items": { "type": "string" }, "description": "The values of the options chosen." } }
+    },
+    "tabs_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": { "enum": ["list", "select", "new", "close"], "description": "list (the default), select or close the tab at index, or open a new tab on url." },
+        "index": { "type": "integer", "minimum": 0 },
+        "url": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tabs_result": {
+      "type": "object",
+      "required": ["tabs"],
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "url", "title", "current"],
+            "additionalProperties": false,
+            "properties": { "index": { "type": "integer", "minimum": 0 }, "url": { "type": "string" }, "title": { "type": "string" }, "current": { "type": "boolean" } }
+          }
+        }
+      }
+    }
+  }
+}

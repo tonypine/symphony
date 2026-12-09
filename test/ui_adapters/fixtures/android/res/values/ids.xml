@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fixture's test ids: each view's resource-id, which the adapter reads as test_id. -->
+<resources>
+  <item type="id" name="save" />
+  <item type="id" name="name" />
+  <item type="id" name="status" />
+  <item type="id" name="items" />
+  <item type="id" name="hang" />
+  <item type="id" name="copy" />
+  <item type="id" name="other" />
+  <item type="id" name="crowd" />
+</resources>

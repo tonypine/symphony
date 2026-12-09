@@ -31,6 +31,20 @@
       "regions": [],
       "sizes": [],
       "prices_as_of": null
+    },
+    {
+      "id": "prv_tailscale",
+      "name": "Tailscale",
+      "driver": "tailscale",
+      "role": "network",
+      "api_url": "https://api.tailscale.com",
+      "credential_fields": [
+        { "name": "oauth_client_id", "secret": false },
+        { "name": "oauth_client_secret", "secret": true }
+      ],
+      "regions": [],
+      "sizes": [],
+      "prices_as_of": null
     }
   ],
   "domain_providers": [

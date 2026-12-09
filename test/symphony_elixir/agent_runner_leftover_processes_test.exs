@@ -26,7 +26,6 @@ defmodule SymphonyElixir.AgentRunnerLeftoverProcessesTest do
     File.mkdir_p!(workspace)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       workspace_root: test_root,
       max_turns: 1
     )
@@ -117,6 +116,7 @@ defmodule SymphonyElixir.AgentRunnerLeftoverProcessesTest do
 
   defp run!(workspace, opts) do
     defaults = [
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: BackgroundingAgent
     ]

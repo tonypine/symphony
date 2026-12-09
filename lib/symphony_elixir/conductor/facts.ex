@@ -93,7 +93,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
 
@@ -109,7 +109,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @max_qa_passes 10
   @max_blocked_steps 4
   @step_text_max 500
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @qa_blocked "after_qa_blocked"
   @grooming "grooming"
   @tree_junctions ["sub_ticket_ended", "final_check"]
@@ -193,7 +193,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     "before_merge" =>
       "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
     "before_park" =>
-      "The run's last turns changed nothing, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
+      "The run changed nothing, or its end waited on GitHub past its hour, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
     "during_run" => "A run is working on the ticket now; its live state is under `live`."
   }
   @problem_heading ~r/\A(problem|why|context|background|summary|goal|what)\b/i
@@ -389,7 +389,7 @@ defmodule SymphonyElixir.Conductor.Facts do
         proof: check.proof,
         # Where a QA check is walked and on what state, so a turn writing the checks again keeps them;
         # a page from a plan written before it, free text, is given as the data it reads as.
-        setting: Pages.started(Map.get(check, :setting)),
+        setting: QaPages.started(Map.get(check, :setting)),
         walked_on: Map.get(check, :walked_on),
         state: Atom.to_string(check.state),
         proved_by: proved_by(check.proved_by),
@@ -965,7 +965,7 @@ defmodule SymphonyElixir.Conductor.Facts do
         at: iso8601(event.at),
         text: cut(payload(event, :text), @text_max)
       }
-      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger)}))
+      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger), undelivered: payload(event, :undelivered)}))
     end)
   end
 

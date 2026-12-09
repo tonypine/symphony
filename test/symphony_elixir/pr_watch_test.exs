@@ -24,7 +24,7 @@ defmodule SymphonyElixir.PrWatchTest do
     defp held_without_watch!(repo_key, id, phase) do
       attrs = %{issue_identifier: "TP-#{id}", phase: phase}
       :ok = RunStore.put_ticket_state(TicketState.new(repo_key, id, attrs))
-      :ok = IdlePark.hold({:ticket, repo_key, id}, "TP-#{id}", phase || "In Progress", 2, nil)
+      :ok = IdlePark.hold({:ticket, repo_key, id}, "TP-#{id}", phase || "In Progress", :changed_nothing, nil)
     end
 
     test "a held plan parent with no PR is listed with its phase, the reason and since when" do
@@ -40,7 +40,7 @@ defmodule SymphonyElixir.PrWatchTest do
                  rule: nil,
                  bound: "no_progress",
                  since: %DateTime{},
-                 reason: "No progress: the last 2 turns in In Progress" <> _rest
+                 reason: "No progress: the run in In Progress" <> _rest
                }
              ] = PrWatch.silent_waits(repo_key: @repo_key)
     end

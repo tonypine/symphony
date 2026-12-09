@@ -1,0 +1,6 @@
+#!/bin/sh
+# The adapter's executable (SymphonyElixir.UiDriver.Adapter): the UI driver protocol on stdin and
+# stdout. The host agent starts it as symphony-desktop, in the desktop session
+# (host_agent/internal/desktop), with only PATH, HOME, LANG and UI_EVIDENCE_DIR set.
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec node "$here/adapter.mjs"

@@ -115,18 +115,8 @@ defmodule SymphonyElixir.DispatchLoopTest do
       assert DecisionRequest.check(request) == :ok
     end
 
-    test "a quiet handoff asks the same question about its last runs" do
-      request = DispatchLoop.question_attrs({:quiet_handoff, 2}, "MOT-1")
-
-      assert request.title == "MOT-1's last two runs ended without a handoff"
-      assert request.why == "The last runs on MOT-1 stopped without handing the work on, so Symphony started no more runs on it."
-      assert Enum.map(request.options, & &1.label) == ["Run it again", "Start it over from main", "Keep it paused"]
-      assert DecisionRequest.check(request) == :ok
-      assert DispatchLoop.question_attrs({:quiet_handoff, 3}, "MOT-1").title == "MOT-1's last 3 runs ended without a handoff"
-    end
-
     test "the answer's option is Unblock, Restart or nothing" do
-      options = DispatchLoop.question_attrs({:quiet_handoff, 2}, "MOT-1").options
+      options = DispatchLoop.question_attrs(%{kind: "implementation", count: 4, window_ms: 600_000, runs: []}, "MOT-1").options
       answered = fn option -> %{state: :answered, answer: %{option: option}, options: options} end
 
       assert DispatchLoop.answer_move(answered.(1)) == :unblock

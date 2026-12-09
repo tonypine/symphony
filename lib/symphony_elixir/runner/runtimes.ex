@@ -1,0 +1,160 @@
+defmodule SymphonyElixir.Runner.Runtimes do
+  @moduledoc """
+  The `runtime_add` tool the runner answers itself: a runtime the run needs and the repository's
+  manifest does not declare (`node 24` in a repository that had no Node yet). The sandbox cannot
+  download it (its only way out, the egress proxy, does not reach the runtimes' download hosts), so
+  the host agent fills its runtime cache with it (`POST /run/runtime` on the agent socket,
+  `SymphonyElixir.Runner.AgentSocket`), as it fills the manifest's runtimes before a run starts.
+  The runner then refreshes the sandbox user's copy of the cache's version lists, installs the
+  runtime from the cache and adds it to the agent's runtimes (`activate/1`), so the agent's shell
+  has it from its next command.
+
+  The agent's runtimes are the manifest's (`SymphonyElixir.Runner.Prepare` activates them) and the
+  ones added: Claude Code sources its env file (`CLAUDE_ENV_FILE`, `env_file/0`) before each of the
+  agent's commands, and the file puts them on the command's PATH (`mise env`). Neither mise's shims
+  nor its global config serve: both are the image's, root's.
+
+  The answer tells the agent to declare the runtime in the manifest's toolchain in its change, so
+  the next run of the repository has it from its start.
+  """
+
+  alias SymphonyElixir.Runner.{AgentSocket, Prepare, ReportBuffer}
+  alias SymphonyElixir.Workspace
+
+  @tool_name "runtime_add"
+  @path "/run/runtime"
+  # A fill downloads and unpacks a runtime: as long as prepare's own install may take.
+  @fill_timeout_ms 15 * 60_000
+  @shared_versions "/usr/local/share/mise/versions"
+  @tool_spec %{
+    "name" => @tool_name,
+    "description" =>
+      "Install a runtime this sandbox lacks (the repository's manifest does not declare it), such as node 24 or python 3.12. " <>
+        "The host downloads it, since the sandbox cannot; your shell has it from your next command. " <>
+        "Then declare it under the toolchain's runtimes in .symphony/manifest.yml in your change, so the next run has it from its start.",
+    "inputSchema" => %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["tool", "version"],
+      "properties" => %{
+        "tool" => %{"type" => "string", "description" => "The mise tool name: node, python, go, java, ruby, bun, deno, rust, ..."},
+        "version" => %{"type" => "string", "description" => "The version: 24, 3.12, 1.23, latest."}
+      }
+    }
+  }
+
+  @doc "The file Claude Code sources before each of the agent's commands (`CLAUDE_ENV_FILE`)."
+  @spec env_file(Path.t()) :: Path.t()
+  def env_file(home \\ System.user_home!()), do: Path.join([home, ".config", "symphony", "runtimes.sh"])
+
+  @doc """
+  Adds `runtimes` (name -> version) to the agent's runtimes: its env file puts every one of them on
+  the PATH of each of its commands from the next. `home` is the sandbox user's home, where the file lives.
+  """
+  @spec activate(%{optional(String.t()) => String.t()}, Path.t()) :: :ok | {:error, String.t()}
+  def activate(runtimes, home) do
+    file = env_file(home)
+    known = Path.rootname(file) <> ".json"
+    all = Map.merge(read_runtimes(known), runtimes)
+    tools = all |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
+
+    with :ok <- File.mkdir_p(Path.dirname(file)),
+         :ok <- File.write(known, Jason.encode!(all)),
+         :ok <- File.write(file, ~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]) do
+      :ok
+    else
+      {:error, reason} -> {:error, "the agent's runtimes could not be written: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp read_runtimes(known) do
+    with {:ok, body} <- File.read(known), {:ok, %{} = runtimes} <- Jason.decode(body), do: runtimes, else: (_none -> %{})
+  end
+
+  @type command_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
+  @type command_runner :: (String.t(), Path.t(), timeout() -> command_result())
+
+  @doc "The tool's spec, as the runner lists it beside Symphony's tools."
+  @spec tool_spec() :: map()
+  def tool_spec, do: @tool_spec
+
+  @doc "The tool's name."
+  @spec tool_name() :: String.t()
+  def tool_name, do: @tool_name
+
+  @doc """
+  Answers `runtime_add` with `arguments` in the sandbox whose host agent answers `socket`, for the
+  agent working in `workspace`. Option `command_runner` runs a shell command (the workspace's, with
+  the agent's environment, by default); option `home` is the sandbox user's home; option
+  `report_buffer` takes the `runtime.added` report of a runtime it installed.
+  """
+  @spec call(Path.t() | nil, Path.t(), map() | nil, keyword()) :: map()
+  def call(socket, workspace, arguments, options \\ []) do
+    home = Keyword.get_lazy(options, :home, &System.user_home!/0)
+    runner = Keyword.get(options, :command_runner, &run_command(&1, &2, &3, home))
+    tool = to_string((arguments || %{})["tool"] || "")
+    version = to_string((arguments || %{})["version"] || "")
+
+    with :ok <- fill(socket, tool, version),
+         :ok <- activate(runner, workspace, "#{tool}@#{version}", home) do
+      report_added("#{tool}@#{version}", Keyword.get(options, :report_buffer))
+
+      answer(true, %{
+        "installed" => "#{tool}@#{version}",
+        "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
+      })
+    else
+      {:error, detail} -> answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
+    end
+  end
+
+  defp report_added(_runtime, nil), do: :ok
+  defp report_added(runtime, buffer), do: _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
+
+  defp fill(socket, tool, version) do
+    case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: @fill_timeout_ms) do
+      {:ok, 200, _body} -> :ok
+      {:ok, status, body} -> {:error, "The host did not install #{tool}@#{version} (#{status}): #{String.trim(body)}"}
+      {:error, reason} -> {:error, "The host agent could not be asked: #{inspect(reason)}"}
+    end
+  end
+
+  @doc """
+  The folder of `home` mise keeps its cache in on the host's OS (`os_type`, `:os.type/0`'s answer):
+  where the runner copies the host's runtime cache's version lists, so mise resolves a runtime's
+  version to the one the host installed without asking the network.
+  """
+  @spec mise_cache(String.t(), {atom(), atom()}) :: String.t()
+  def mise_cache(home, os_type \\ :os.type()) do
+    case os_type do
+      {:unix, :darwin} -> Path.join([home, "Library", "Caches", "mise"])
+      _other -> Path.join([home, ".cache", "mise"])
+    end
+  end
+
+  defp activate(runner, workspace, tool, home) do
+    cache = mise_cache("$HOME")
+
+    command =
+      ~s(mkdir -p "#{cache}" && cp -R #{@shared_versions}/. "#{cache}/" 2>/dev/null; ) <> Prepare.install_command([tool])
+
+    case runner.(command, workspace, @fill_timeout_ms) do
+      {:ok, {_output, 0}} ->
+        [name, version] = String.split(tool, "@", parts: 2)
+        activate(%{name => version}, home)
+
+      {:ok, {output, status}} ->
+        {:error, "mise could not install #{tool} from the host's cache (exit #{status}): #{String.trim(output)}"}
+
+      {:timeout, output} ->
+        {:error, "mise did not install #{tool} in time: #{String.trim(output)}"}
+
+      {:error, reason} ->
+        {:error, "mise could not run: #{inspect(reason)}"}
+    end
+  end
+
+  defp answer(success, body), do: %{"output" => Jason.encode!(body), "success" => success}
+
+  defp run_command(command, workspace, timeout_ms, home), do: Workspace.run_step_command(command, workspace, nil, %{"HOME" => home}, timeout_ms)
+end

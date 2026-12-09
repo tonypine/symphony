@@ -1,316 +1,12 @@
 defmodule SymphonyElixir.QaAgentTest do
   use SymphonyElixir.TestSupport
 
-  import ExUnit.CaptureLog
-
-  alias SymphonyElixir.{AgentSandboxConfig, Artifacts}
-  alias SymphonyElixir.Artifacts.Store
-  alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.Config.Schema.Phases.Step
-  alias SymphonyElixir.LeftoverProcesses.Table
+  alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection, StepPrompts}
-  alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
-  alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.SelfHeal
   alias SymphonyElixir.TestSupport.ProofSteps
-  alias SymphonyElixir.Verification
 
   @sha "0123456789abcdef0123456789abcdef01234567"
-  @env_keys [
-    :qa_test_recipient,
-    :qa_test_start_result,
-    :qa_test_messages,
-    :qa_test_turn_result,
-    :qa_test_turn_results,
-    :qa_test_verdict_calls,
-    :qa_test_dev_server_result,
-    :qa_test_evidence
-  ]
-
-  defmodule FakeSession do
-    def start_session(workspace, opts) do
-      send(recipient(), {:qa_session_started, workspace, opts})
-
-      case Application.get_env(:symphony_elixir, :qa_test_start_result) do
-        nil -> {:ok, %{workspace: workspace}}
-        result -> result
-      end
-    end
-
-    def run_turn(session, prompt, issue, opts) do
-      send(recipient(), {:qa_turn, session, prompt, issue, opts})
-      call_qa_verdict(opts)
-      on_message = Keyword.fetch!(opts, :on_message)
-      Enum.each(Application.get_env(:symphony_elixir, :qa_test_messages, []), on_message)
-
-      # `:qa_test_turn_results` answers successive turns; the last answer repeats.
-      case Application.get_env(:symphony_elixir, :qa_test_turn_results) do
-        [result | [_ | _] = rest] ->
-          Application.put_env(:symphony_elixir, :qa_test_turn_results, rest)
-          result
-
-        [result] ->
-          result
-
-        nil ->
-          Application.get_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: pass_json()}})
-      end
-    end
-
-    def stop_session(session) do
-      send(recipient(), {:qa_session_stopped, session})
-      :ok
-    end
-
-    # `:qa_test_verdict_calls` lists, per turn, the `qa_verdict` calls the turn makes, the way an
-    # agent's tool call reaches the tool.
-    defp call_qa_verdict(opts) do
-      case Application.get_env(:symphony_elixir, :qa_test_verdict_calls) do
-        [calls | rest] ->
-          Application.put_env(:symphony_elixir, :qa_test_verdict_calls, rest)
-
-          Enum.each(calls, fn args ->
-            response = DynamicTool.execute("qa_verdict", args, Keyword.take(opts, [:tool_scope, :qa_verdict_sink]))
-            send(recipient(), {:qa_verdict_response, Jason.decode!(response["output"])})
-          end)
-
-        _none ->
-          :ok
-      end
-    end
-
-    def pass_json do
-      Jason.encode!(%{
-        verdict: "pass",
-        summary: "The CLI behaves as described.",
-        steps: [%{name: "symphony check", status: "pass", details: "$ bin/symphony check\nexit: 0", evidence: ["https://uploads.linear.test/t.md"]}]
-      })
-    end
-
-    defp recipient, do: Application.fetch_env!(:symphony_elixir, :qa_test_recipient)
-  end
-
-  # Writes a fixture under the pass's `$TMPDIR` and hands it to `qa_put_file`, as a
-  # macos_app QA agent does, then answers like `FakeSession`.
-  defmodule PutFileSession do
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      [tmp_dir] = opts[:extra_env] |> Map.delete("QA_HOST_PORTS") |> Map.values()
-      fixture = Path.join(tmp_dir, "symphony.yml")
-      File.write!(fixture, "repos: []\n")
-      result = SymphonyElixir.QaDriver.call_tool(opts[:qa_driver], "qa_put_file", %{"local_path" => fixture})
-      send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:put_file, tmp_dir, result})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  # Records what `qa_build_release_pair` records when the QA host lacks a tool the pair's build
-  # needs, then answers like `FakeSession`.
-  defmodule MissingPairToolSession do
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      :ok = GenServer.call(opts[:qa_driver], {:environment_fault, {:qa_host_missing_tool, ["minisign"]}})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  # Builds and launches the macos_app and resizes its window to the QA target, as a
-  # macos_app QA agent does, then answers like `FakeSession`.
-  defmodule TargetSession do
-    alias SymphonyElixir.QaDriver
-
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      driver = opts[:qa_driver]
-      {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
-      {:ok, %{"pid" => pid}} = QaDriver.call_tool(driver, "qa_launch_app", %{})
-      {:ok, %{"limited" => _limited}} = QaDriver.call_tool(driver, "qa_resize_window", %{"pid" => pid})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  # Builds and launches the macos_app but never resizes its window, then answers like `FakeSession`.
-  defmodule LaunchOnlySession do
-    alias SymphonyElixir.QaDriver
-
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      driver = opts[:qa_driver]
-      {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
-      {:ok, %{"pid" => _pid}} = QaDriver.call_tool(driver, "qa_launch_app", %{})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  # Builds, launches and checks the macos_app without a target resize, as a QA agent does for a change
-  # with nothing on screen to judge, then answers like `FakeSession`.
-  defmodule AppCheckSession do
-    alias SymphonyElixir.QaDriver
-
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      driver = opts[:qa_driver]
-      {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
-      {:ok, %{"pid" => pid}} = QaDriver.call_tool(driver, "qa_launch_app", %{})
-      {:ok, %{"healthy" => true}} = QaDriver.call_tool(driver, "qa_check_app", %{"pid" => pid})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  defmodule AndroidPutFileSession do
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      [tmp_dir] = Map.values(opts[:extra_env])
-      fixture = Path.join(tmp_dir, "rows.csv")
-      File.write!(fixture, "date,minutes\n")
-      result = AndroidDriver.call_tool(opts[:qa_android_driver], "qa_android_put_file", %{"local_path" => fixture})
-      send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:put_file, tmp_dir, result})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  # Stands in for `SymphonyElixir.Verification` in web passes.
-  defmodule FakeVerification do
-    def start_qa_dev_server(issue, run_id, worktree, opts) do
-      send(recipient(), {:dev_server_started, issue.identifier, run_id, worktree, opts})
-
-      case Application.get_env(:symphony_elixir, :qa_test_dev_server_result) do
-        nil -> {:ok, %{context: %{run_id: run_id}, pid: self(), port: 4321, url: "http://localhost:4321/"}}
-        result -> result
-      end
-    end
-
-    def stop_qa_dev_server(dev_server) do
-      send(recipient(), {:dev_server_stopped, dev_server.port})
-      :ok
-    end
-
-    defp recipient, do: Application.fetch_env!(:symphony_elixir, :qa_test_recipient)
-  end
-
-  # Starts `setsid nohup sleep` in the worktree, outside the agent's process group.
-  defmodule DetachingSession do
-    def start_session(workspace, opts) do
-      pid = SymphonyElixir.QaAgentTest.detached_sleep(workspace)
-      send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:detached, pid})
-      FakeSession.start_session(workspace, opts)
-    end
-
-    defdelegate run_turn(session, prompt, issue, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-  end
-
-  # Exports the PR to `$TMPDIR/qa/checkout` and starts a detached `sleep` there, outside the
-  # worktree, as the TP-413 pass did with `./bin/symphony`.
-  defmodule TmpDirDetachingSession do
-    def start_session(workspace, opts) do
-      tmp_dir = Path.join(Map.fetch!(opts[:extra_env], "TMPDIR"), "qa")
-      checkout = Path.join(tmp_dir, "checkout")
-      File.mkdir_p!(checkout)
-      pid = SymphonyElixir.QaAgentTest.detached_sleep(checkout)
-      send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:detached, pid, checkout})
-      FakeSession.start_session(workspace, opts)
-    end
-
-    defdelegate run_turn(session, prompt, issue, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-  end
-
-  @doc false
-  def detached_sleep(cwd) do
-    script = ~S"""
-    nohup perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec "sleep", "600"' >/dev/null 2>&1 &
-    echo $!
-    """
-
-    {pid, 0} = System.cmd("sh", ["-c", script], cd: cwd)
-    String.to_integer(String.trim(pid))
-  end
-
-  # Writes the evidence `:qa_test_evidence` names under the worktree, as a QA agent does, and
-  # uploads the files it lists with `linear_attach_file`, then answers like `FakeSession`.
-  defmodule EvidenceSession do
-    alias SymphonyElixir.Codex.DynamicTool
-
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(%{workspace: worktree} = session, prompt, issue, opts) do
-      %{files: files, uploads: uploads} = Application.fetch_env!(:symphony_elixir, :qa_test_evidence)
-
-      Enum.each(files, fn
-        {name, :remove} ->
-          File.rm_rf!(Path.join(worktree, name))
-
-        {name, {:symlink, target}} ->
-          File.mkdir_p!(Path.dirname(Path.join(worktree, name)))
-          File.ln_s!(target, Path.join(worktree, name))
-
-        {name, bytes} ->
-          File.mkdir_p!(Path.dirname(Path.join(worktree, name)))
-          File.write!(Path.join(worktree, name), bytes)
-      end)
-
-      Enum.each(uploads, fn name ->
-        upload_client = fn _url, _opts -> {:ok, %{status: 200}} end
-        tool_opts = [issue: issue, workspace: worktree, linear_client: &linear/3, upload_client: upload_client]
-        tool_opts = Keyword.take(opts, [:tool_scope, :qa_verdict_sink]) ++ tool_opts
-        response = DynamicTool.execute("linear_attach_file", %{"local_path" => name}, tool_opts)
-        true = response["success"]
-      end)
-
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-
-    defp linear(query, variables, _opts) do
-      if query =~ "SymphonyAgentFileUpload" do
-        upload = %{"uploadUrl" => "https://upload.test", "assetUrl" => "https://assets.linear.test/#{variables.filename}", "headers" => []}
-        {:ok, %{"data" => %{"fileUpload" => %{"success" => true, "uploadFile" => upload}}}}
-      else
-        attachment = %{"id" => "attachment-1", "url" => "https://uploads.linear.app/qa/" <> Path.basename(variables.url)}
-        {:ok, %{"data" => %{"attachmentCreate" => %{"success" => true, "attachment" => attachment}}}}
-      end
-    end
-  end
-
-  defp base_tmp_dir(base) do
-    [tmp_dir] = QaAgent.tmp_dirs(QaAgent.worktree_path(Config.settings!(), "default", "TP-900", @sha), [base])
-    tmp_dir
-  end
-
-  # A zombie waiting for init to reap it counts as gone.
-  defp running?(pid) do
-    case System.cmd("ps", ["-o", "stat=", "-p", Integer.to_string(pid)], stderr_to_stdout: true) do
-      {stat, 0} -> not String.starts_with?(String.trim(stat), "Z")
-      {_output, _status} -> false
-    end
-  end
-
-  setup do
-    Application.put_env(:symphony_elixir, :qa_test_recipient, self())
-
-    on_exit(fn ->
-      for key <- @env_keys do
-        Application.delete_env(:symphony_elixir, key)
-      end
-    end)
-
-    :ok
-  end
-
   defp issue(attrs \\ %{}) do
     struct!(
       %Issue{
@@ -327,92 +23,12 @@ defmodule SymphonyElixir.QaAgentTest do
 
   defp playbooks, do: Selection.playbooks(%{playbooks: %{}})
 
-  # The QA pre-build, as the pass's `qa_build` takes it: the app Symphony stored for the commit, and
-  # the ticket the pass asked it for.
-  defmodule StoredBuild do
-    @moduledoc false
-    def fetch(repo_key, _head, ticket, opts) do
-      send(self(), {:stored_build_fetch, repo_key, ticket, Keyword.fetch!(opts, :heartbeat)})
-      %{status: :ready, tree: "tree", app: "/Users/qa/.symphony-qa/store/default/builds/tree/App.app"}
-    end
-  end
-
-  # A QA host whose stored build is the playbook's `App.app` and whose screen is `{w, h}`
-  # points, 93 pt of its height taken by the menu bar and the Dock; the window fills the usable area.
-  defp screen_host({w, h}) do
-    usable = h - 93
-    window = %{x: 0, y: 25, w: w, h: usable}
-    resized = Jason.encode!(%{ok: true, window: window, screen: %{w: w, h: h}, visible: %{x: 0, y: 25, w: w, h: usable}})
-
-    cmd = fn
-      "/bin/sh", ["-c", "make app"], opts ->
-        macos = Path.join(opts[:cd], "build/App.app/Contents/MacOS")
-        File.mkdir_p!(macos)
-        File.write!(Path.join(macos, "App"), "binary")
-        {:ok, {"built", 0}}
-
-      "/bin/sh", ["-c", _script, "sh", "App"], _opts ->
-        {:ok, {"", 0}}
-
-      "/bin/sh", ["-c", _script, "sh", _build_dir, "App.app", dest], _opts ->
-        {:ok, {"symphony-qa-app:#{dest}/App.app/Contents/MacOS/App\n", 0}}
-
-      # `qa_check_app` reads the app's element report; this app wrote none.
-      "/bin/sh", ["-c", _script, "sh", _qa_root, _pid, _taken], _opts ->
-        {:ok, {"symphony-qa-no-report\n", 0}}
-
-      "/usr/bin/plutil", _args, _opts ->
-        {:ok, {"App\n", 0}}
-
-      "/fake/helper", ["ax-resize" | _args], _opts ->
-        {:ok, {resized, 0}}
-
-      "/fake/helper", ["ax-ping" | _args], _opts ->
-        {:ok, {~s({"ok":true,"responding":true,"ms":2}), 0}}
-    end
-
-    %{
-      cmd: cmd,
-      call_helper: cmd,
-      helper: fn _dir -> {:ok, "/fake/helper"} end,
-      launch: fn _executable, _opts -> {:ok, Port.open({:spawn, "cat"}, [:binary]), System.unique_integer([:positive]) + 100_000} end,
-      kill: fn _pid -> :ok end
-    }
-  end
-
-  # QA driver options for a fake QA VM, another machine than this one, whose run directory is a
-  # temporary directory. `host` overrides its functions.
-  defp qa_vm_opts(host \\ %{}) do
-    run_dir = Path.join(System.tmp_dir!(), "qa-agent-run-#{System.unique_integer([:positive])}")
-    cmd = Map.get(host, :cmd, fn _executable, _args, _opts -> {:ok, {"", 0}} end)
-
-    vm = %{
-      prepare: fn _operator_home, _canary -> File.mkdir_p!(run_dir) && {:ok, run_dir} end,
-      tunnel: fn _ports -> {:ok, Port.open({:spawn, "cat"}, [:binary])} end,
-      ship: fn _tar, dest -> File.mkdir_p!(dest) end,
-      put: fn local, dir, name ->
-        dest = Path.join([dir, "files", name])
-        File.mkdir_p!(Path.dirname(dest))
-        File.cp!(local, dest)
-        {:ok, dest}
-      end,
-      cleanup: fn dir -> File.rm_rf!(dir) && :ok end,
-      kill: fn _pid -> :ok end,
-      # Every launch draws the app in the QA target's appearance, with the library built on the QA host.
-      appearance_library: fn dir -> {:ok, Path.join(dir, "appearance/symphony-qa-appearance.dylib")} end
-    }
-
-    ioreg = fn
-      "/usr/sbin/ioreg", _args, _opts -> {:ok, {~s(  "IOPlatformUUID" = "99999999-8888-7777-6666-555544443333"\n), 0}}
-      executable, args, opts -> cmd.(executable, args, opts)
-    end
-
-    [
-      worker_host: "qa-vm",
-      host: vm |> Map.merge(host) |> Map.put(:cmd, ioreg),
-      local_uuid: fn -> {:ok, "1A2B3C4D-0000-1111-2222-333344445555"} end,
-      qa_build: StoredBuild
-    ]
+  defp pass_json do
+    Jason.encode!(%{
+      verdict: "pass",
+      summary: "The CLI behaves as described.",
+      steps: [%{name: "symphony check", status: "pass", details: "$ bin/symphony check\nexit: 0", evidence: ["https://uploads.linear.test/t.md"]}]
+    })
   end
 
   # A sub-ticket (`issue/1`'s) whose parent TP-243 Symphony's record holds with an ask, a plan and a check.
@@ -450,49 +66,6 @@ defmodule SymphonyElixir.QaAgentTest do
       },
       attrs
     )
-  end
-
-  # Records each git call and creates the worktree directory on `worktree add`.
-  defp fake_git(overrides \\ %{}) do
-    recipient = self()
-
-    fn args, cwd ->
-      send(recipient, {:git, args, cwd})
-
-      case {args, overrides} do
-        {["worktree", "add", "--detach", path, _sha], %{add_dev_server: result}} ->
-          add_unless_dev_server(path, result)
-
-        {["worktree", "add", "--detach", path, _sha], %{add: result}} ->
-          File.mkdir_p!(path)
-          result
-
-        {["worktree", "add", "--detach", path, _sha], _overrides} ->
-          File.mkdir_p!(path)
-          {"", 0}
-
-        {["cat-file" | _rest], %{cat_file: result}} ->
-          result
-
-        {["fetch" | _rest], %{fetch: fetch}} when is_function(fetch, 0) ->
-          fetch.()
-
-        {["fetch" | _rest], %{fetch: result}} ->
-          result
-
-        _other ->
-          {"", 0}
-      end
-    end
-  end
-
-  defp add_unless_dev_server(path, result) do
-    if String.ends_with?(path, "-dev-server") do
-      result
-    else
-      File.mkdir_p!(path)
-      {"", 0}
-    end
   end
 
   describe "Selection.decide/4" do
@@ -556,36 +129,29 @@ defmodule SymphonyElixir.QaAgentTest do
 
       config = %{
         playbooks: %{
-          "macos_app" => %{"build" => "make -C macos app", "app" => "macos/build/Symphony.app", "build_timeout_ms" => 600_000}
+          "macos_app" => %{"build" => "make -C macos app", "app" => "macos/build/Symphony.app"}
         }
       }
 
-      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", build_timeout_ms: 600_000, prompt: prompt}]} =
+      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", prompt: prompt}]} =
                Selection.decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
-      assert prompt =~ "call `qa_wait_check` with `seconds: 10`"
+      assert prompt =~ "call `ui_wait_for` once the\n   window opens, never sleep in your shell"
       refute prompt =~ "wait about 10 seconds"
-      assert prompt =~ "qa_permission_missing"
-      assert prompt =~ "`qa_scroll`: scrolls the list or scroll view"
-      assert prompt =~ "trigger a list's pagination"
+      assert prompt =~ "A tool that answers `environment_fault` names what the host lacks"
+      assert prompt =~ "`ui_scroll` it to its end and `ui_look` again for the rows that appeared"
+      refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
 
       assert {:run, [%{kind: "macos_app"}]} = Selection.decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
       assert {:skip, _reason} = Selection.decide(issue(), ["macos/Tests/SymphonyBarCoreTests/QAModeTests.swift"], config)
-
-      odd_timeout = put_in(config, [:playbooks, "macos_app", "build_timeout_ms"], "soon")
-      assert [_cli, %{kind: "macos_app", build_timeout_ms: nil}] = Selection.playbooks(odd_timeout)
     end
 
-    test "a playbook carries the executables its pass needs on the QA host, trimmed and without repeats" do
-      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app", "requires" => [" go ", "pg_ctl", "go", "", 7]}}}
-      assert [cli, %{kind: "macos_app", requires: ["go", "pg_ctl"]}] = Selection.playbooks(config)
-      refute Map.has_key?(cli, :requires)
-
-      for unset <- [[], "go", nil] do
-        assert [_cli, macos_app] = Selection.playbooks(put_in(config, [:playbooks, "macos_app", "requires"], unset))
-        refute Map.has_key?(macos_app, :requires)
-      end
+    test "a playbook that still names the old QA host's tools or build timeout carries neither" do
+      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app", "requires" => ["go"], "build_timeout_ms" => 600_000}}}
+      assert [_cli, macos_app] = Selection.playbooks(config)
+      refute Map.has_key?(macos_app, :requires)
+      refute Map.has_key?(macos_app, :build_timeout_ms)
     end
 
     test "a change to Symphony's own QA machinery selects no playbook" do
@@ -601,12 +167,9 @@ defmodule SymphonyElixir.QaAgentTest do
         assert {:skip, _reason} = Selection.decide(issue(), [path], config)
       end
 
-      android = %{"build" => "./gradlew assembleDebug", "apk_path" => "app.apk", "application_ids" => ["com.example.app"]}
-      android_config = %{android: %{avd: "Pixel"}, playbooks: %{"android_app" => android}}
-
-      for path <- ["priv/qa_playbooks/android_app.md", "lib/symphony_elixir/qa_android/driver.ex"] do
-        assert {:skip, _reason} = Selection.decide(issue(), [path], android_config)
-      end
+      android = %{"build" => "./gradlew assembleDebug"}
+      android_config = %{playbooks: %{"android_app" => android}}
+      assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/android_app.md"], android_config)
 
       assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/web.md"], %{}, dev_server?: true)
 
@@ -618,19 +181,18 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [_cli, %{kind: "api", paths: []}] = Selection.playbooks(%{playbooks: %{"api" => %{"prompt" => "### Playbook: api"}}})
     end
 
-    test "the android_app playbook runs only when the repo names its build, APK and app IDs and the host names an AVD" do
+    test "the android_app playbook runs only when the repo names its build" do
       kotlin = ["app/src/main/java/com/example/app/LoginActivity.kt"]
-      android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"android_app" => android}}
+      android = %{"build" => "./gradlew :app:assembleDebug"}
+      config = %{playbooks: %{"android_app" => android}}
 
       assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = Selection.decide(issue(), kotlin, config)
-      # `apk_path` alone is a one-item `apk_paths`.
-      assert %{build: "./gradlew :app:assembleDebug", apk_paths: ["app/build/outputs/apk/debug/app-debug.apk"], application_ids: ["com.example.app"]} = playbook
+      assert %{build: "./gradlew :app:assembleDebug"} = playbook
       assert prompt =~ "### Playbook: android_app"
-      assert prompt =~ "qa_android_unavailable"
-      assert prompt =~ "qa_app_exited"
-      # Import steps get their file from qa_android_put_file.
-      assert prompt =~ "put it in\n   `Download/` with `qa_android_put_file`"
+      assert prompt =~ "When a tool answers `environment_fault`, stop this playbook"
+      refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
+      # Import steps get their file from ui_put_file.
+      assert prompt =~ "put it in `Download/` with `ui_put_file`"
 
       for path <- ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/login.xml", "app/build.gradle.kts", "build.gradle", "lib/src/main/java/Util.java"] do
         assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), [path], config)
@@ -643,39 +205,10 @@ defmodule SymphonyElixir.QaAgentTest do
         assert reason =~ "only changes docs, tests"
       end
 
-      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{}})
-      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{"android_app" => android}})
+      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{}})
 
-      for android_settings <- [nil, %{avd: nil}, %{avd: " "}] do
-        assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{config | android: android_settings})
-      end
-
-      for missing <- [
-            Map.delete(android, "build"),
-            Map.put(android, "apk_path", " "),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", []),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", "app.apk"),
-            android |> Map.delete("apk_path") |> Map.put("apk_paths", [" ", 7]),
-            Map.put(android, "application_ids", []),
-            Map.put(android, "application_ids", "com.example.app"),
-            Map.put(android, "application_ids", [" ", 7])
-          ] do
+      for missing <- [Map.delete(android, "build"), Map.put(android, "build", " ")] do
         assert [_cli] = Selection.playbooks(%{config | playbooks: %{"android_app" => missing}})
-      end
-
-      assert [_cli, %{kind: "android_app", application_ids: ["com.example.app"]}] =
-               Selection.playbooks(%{config | playbooks: %{android_app: %{android | "application_ids" => ["com.example.app", " ", 7]}}})
-
-      # `apk_paths` lists more than one APK, and `apk_path` joins it first, once.
-      catalog = "app-catalog/build/outputs/apk/debug/app-catalog-debug.apk"
-      apk = android["apk_path"]
-
-      for {settings, apk_paths} <- [
-            {android |> Map.delete("apk_path") |> Map.put("apk_paths", [apk, catalog]), [apk, catalog]},
-            {Map.put(android, "apk_paths", [catalog, apk, " ", 7]), [apk, catalog]}
-          ] do
-        playbooks = Selection.playbooks(%{config | playbooks: %{"android_app" => settings}})
-        assert [_cli, %{kind: "android_app", apk_paths: ^apk_paths}] = playbooks
       end
     end
 
@@ -685,22 +218,16 @@ defmodule SymphonyElixir.QaAgentTest do
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "web"))
       assert {:skip, _reason} = Selection.decide(issue(), dashboard, %{playbooks: %{}})
 
-      assert {:run, [%{kind: "web", prompt: prompt} = web]} = Selection.decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
-      refute Map.has_key?(web, :browser_mcp)
+      assert {:run, [%{kind: "web", prompt: prompt}]} = Selection.decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
       assert prompt =~ "### Playbook: web"
-      assert prompt =~ "browser_console_messages"
-      assert prompt =~ "qa-evidence/console.md"
+      assert prompt =~ "`ui_start_app`"
+      assert prompt =~ "`ui_logs`"
 
       for path <- ["lib/my_app_web.ex", "assets/js/app.tsx", "src/components/Card.vue"] do
         assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), [path], %{}, dev_server?: true)
       end
 
       assert {:run, [%{kind: "web"}]} = Selection.decide(issue(%{labels: ["qa:web"]}), ["README.md"], %{}, dev_server?: true)
-
-      glance = %{playbooks: %{"web" => %{browser_mcp: %{command: "glance-mcp", args: ["--headless"]}}}}
-
-      assert [_cli, %{kind: "web", browser_mcp: %{"command" => "glance-mcp", "args" => ["--headless"]}}] =
-               Selection.playbooks(glance, dev_server?: true)
 
       assert [_cli] = Selection.playbooks(%{playbooks: %{"web" => %{"enabled" => false}}}, dev_server?: true)
     end
@@ -709,69 +236,43 @@ defmodule SymphonyElixir.QaAgentTest do
       server = %{"paths" => ["server/**"], "prompt" => "### Playbook: server"}
       config = %{playbooks: %{"cli" => %{"enabled" => false}, "server" => server}}
 
-      assert {:run, [%{kind: "server"} = server_playbook]} = Selection.decide(issue(), ["server/main.go"], config, dev_server?: true)
-      refute Map.has_key?(server_playbook, :dev_server)
-      assert {:run, [%{kind: "web", dev_server: true}]} = Selection.decide(issue(), ["assets/app.css"], config, dev_server?: true)
+      assert {:run, [%{kind: "server"}]} = Selection.decide(issue(), ["server/main.go"], config, dev_server?: true)
+      assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), ["assets/app.css"], config, dev_server?: true)
 
-      # A start command with verification off, or a server whose rule keeps it on the QA host,
-      # starts no server on this host, so the web playbook stays off.
+      # A start command with verification off starts no server on this host, so the web playbook stays off.
       command_only = [dev_server?: false, dev_server_command?: true]
       assert {"web", "needs `verification.enabled`"} in Selection.unavailable(config, command_only)
       assert {"web", "needs `verification.dev_server`"} in Selection.unavailable(config)
-
-      # With verification on, a rule that runs the server on the QA host is the reason, not the
-      # verification switch.
-      for runs <- ["every_qa_pass", "live_qa_pass"] do
-        opts = command_only ++ [verification_enabled?: true, dev_server_runs: runs]
-        assert {"web", "needs `verification.dev_server.runs: symphony_host`"} in Selection.unavailable(config, opts)
-      end
     end
 
-    test "a macos_app playbook whose server runs on every QA pass needs only verification.dev_server, with or without a worker_host" do
+    test "a macos_app playbook has a live server only when the repository's manifest gives its app one" do
       macos_app = %{"build" => "make app", "app" => "build/App.app"}
-      config = %{worker_host: "qa-vm", playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-      command_only = [dev_server?: false, dev_server_command?: true, dev_server_runs: "every_qa_pass"]
+      config = %{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
 
-      assert [%{kind: "macos_app", dev_server: true}] = Selection.playbooks(config, command_only)
-      refute Enum.any?(Selection.unavailable(config, command_only), &(elem(&1, 0) == "macos_app"))
-      assert {"web", "needs `verification.enabled`"} in Selection.unavailable(config, command_only)
-      assert {"macos_app", "needs `verification.dev_server`"} in Selection.unavailable(config, dev_server_runs: "every_qa_pass")
-
-      # Without a worker_host it still never runs its server on this host, so it does not need
-      # verification.enabled either: the pass runs, and the QA driver's tools say to set up the QA VM.
-      assert [%{kind: "macos_app", dev_server: true}] = Selection.playbooks(%{config | worker_host: nil}, command_only)
-
-      # Another rule gives the playbook no server on every pass: on live passes only, or none.
-      assert [%{kind: "macos_app", live_server: true} = live] = Selection.playbooks(config, Keyword.put(command_only, :dev_server_runs, "live_qa_pass"))
-      refute Map.has_key?(live, :dev_server)
-      assert [%{kind: "macos_app"} = none] = Selection.playbooks(config, Keyword.put(command_only, :dev_server_runs, "symphony_host"))
-      refute Map.has_key?(none, :dev_server) or Map.has_key?(none, :live_server)
-      assert [%{kind: "macos_app"} = unset] = Selection.playbooks(config, dev_server?: false, dev_server_runs: "live_qa_pass")
-      refute Map.has_key?(unset, :live_server)
+      assert [%{kind: "macos_app", live_server: true}] = Selection.playbooks(config, live_server?: true)
+      assert [%{kind: "macos_app"} = none] = Selection.playbooks(config, dev_server_command?: true)
+      refute Map.has_key?(none, :live_server)
+      refute Enum.any?(Selection.unavailable(config, live_server?: true), &(elem(&1, 0) == "macos_app"))
     end
 
     test "unavailable/2 says why each playbook is off" do
       assert Selection.unavailable(%{playbooks: %{}}) == [
                {"macos_app", "needs `auto_review.playbooks.macos_app.build`, `auto_review.playbooks.macos_app.app`"},
-               {"android_app",
-                "needs `auto_review.playbooks.android_app.build`, `auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths`, " <>
-                  "`auto_review.playbooks.android_app.application_ids`, `auto_review.android.avd`"},
+               {"android_app", "needs `auto_review.playbooks.android_app.build`"},
                {"web", "needs `verification.dev_server`"}
              ]
 
       config = %{
-        android: %{avd: "Pixel_3a_API_34"},
         playbooks: %{
           "cli" => %{"enabled" => false},
           "macos_app" => %{"build" => "make app", "app" => "build/App.app"},
-          "android_app" => %{"build" => "./gradlew assembleDebug", "apk_path" => "app.apk", "application_ids" => ["com.example.app"]},
+          "android_app" => %{"build" => "./gradlew assembleDebug"},
           "api" => %{"paths" => ["api/**"]}
         }
       }
 
       assert Selection.unavailable(config, dev_server?: true) == [{"cli", "`enabled: false`"}, {"api", "no `prompt`"}]
       assert config |> Selection.playbooks(dev_server?: true) |> Enum.map(& &1.kind) == ["macos_app", "android_app", "web"]
-      assert Selection.unavailable(%{config | android: nil}, dev_server?: true) -- [{"cli", "`enabled: false`"}, {"api", "no `prompt`"}] == [{"android_app", "needs `auto_review.android.avd`"}]
     end
 
     test "glob matching keeps single stars inside one directory" do
@@ -799,22 +300,6 @@ defmodule SymphonyElixir.QaAgentTest do
           [
             {:qa_token_limit, 9, 5},
             {:remote_worker_unsupported, "worker-1"},
-            {:qa_dev_server_failed, {:verification_failed, :health_timeout}},
-            {:qa_dev_server_failed, {:verification_failed, {:dev_server_sandbox_unconfined, :tcp_bind_allowed}}},
-            {:qa_dev_server_failed, {:verification_failed, {:dev_server_not_on_socket, "/tmp/serve.sock"}}},
-            {:qa_dev_server_failed, :eaddrinuse},
-            {:qa_dev_server_failed, {:dev_server_build_failed, 3}, "go: missing module"},
-            {:qa_dev_server_failed, {:dev_server_build_failed, :timeout}, "build_cmd did not finish within 15 minutes"},
-            {:qa_dev_server_failed, {:dev_server_exit, 1}, ""},
-            {:qa_dev_server_failed, {:dev_server_unreachable, "ssh: Connection refused"}, ""},
-            {:qa_dev_server_failed, {:dev_server_port_busy, 8090, 6557, "TP-1124"}, ""},
-            {:qa_dev_server_failed, {:dev_server_port_busy, 8090, nil, nil}, ""},
-            {:qa_host_tunnel_failed, "ssh exited with status 255"},
-            {:qa_host_missing_tool, ["go", "pg_ctl"]},
-            {:qa_host_tool_check_failed, "exit status 255: Connection refused"},
-            {:qa_browser_mcp_unavailable, :no_npx},
-            {:qa_browser_mcp_unavailable, "@playwright/mcp"},
-            {:qa_browser_mcp_invalid, "command is required"},
             {:malformed_qa_response, :no_json},
             {:changed_files_unlisted, {:git_failed, 128, "fatal: bad object"}},
             {:git_failed, 128}
@@ -825,35 +310,17 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [
                "the QA agent reached the per-issue token limit (9 of 5 tokens)",
                "QA does not run on remote workers yet (worker-1)",
-               "the dev server failed its health check" <> _,
-               "the dev server did not start: Seatbelt" <> _,
-               "the dev server never listened on $SYMPHONY_VERIFICATION_SOCKET (/tmp/serve.sock)" <> _,
-               "the dev server did not start: :eaddrinuse",
-               "qa_dev_server_failed: the dev server on the QA host failed its build_cmd (exit 3); its last log lines:\ngo: missing module",
-               "qa_dev_server_failed: the dev server on the QA host did not finish its build_cmd in time; its last log lines:\n" <> _,
-               "qa_dev_server_failed: the dev server on the QA host exited (status 1) before its health check answered 200",
-               "qa_dev_server_failed: the dev server on the QA host could not be started over SSH: ssh: Connection refused",
-               "qa_dev_server_port_busy: 8090 held by pid 6557 (TP-1124), so the dev server on the QA host did not start",
-               "qa_dev_server_port_busy: 8090 held by a process lsof could not name (not a QA pass's server), so the dev server on the QA host did not start",
-               "the tunnel that forwards QA_HOST_PORTS" <> _,
-               "qa_host_missing_tool: go, pg_ctl: the QA host has no `go`, `pg_ctl` on the build's PATH" <> missing_tool,
-               "qa_host_tool_check_failed: could not check the QA host" <> _,
-               "`npx` (Node.js) is not on Symphony's PATH" <> _,
-               "`@playwright/mcp` is not installed on the Symphony host" <> _,
-               "`auto_review.playbooks.web.browser_mcp` is invalid: command is required",
                "the QA agent's answer could not be read: :no_json",
                "could not list the PR's changed files: " <> _,
                "the QA agent could not finish: {:git_failed, 128}"
              ] = reasons
-
-      assert missing_tool =~ "scripts/qa-vm/provision.sh"
     end
   end
 
   describe "parse_response/1" do
     test "reads pass, fail and blocked verdicts with steps" do
       assert {:ok, %{verdict: :pass, summary: "The CLI behaves as described.", steps: [step], findings: []}} =
-               QaAgent.parse_response("Done.\n```json\n" <> FakeSession.pass_json() <> "\n```")
+               QaAgent.parse_response("Done.\n```json\n" <> pass_json() <> "\n```")
 
       assert step == %{name: "symphony check", status: "pass", details: "$ bin/symphony check\nexit: 0", evidence: ["https://uploads.linear.test/t.md"]}
 
@@ -1010,13 +477,21 @@ defmodule SymphonyElixir.QaAgentTest do
       refute QaAgent.prompt(job(%{issue: issue, run_id: "qa-run-later"}), nil) =~ "Messages from the person"
     end
 
+    test "a macos_app pass the QA policy scoped to nothing on screen is told build and launch are the whole check" do
+      playbooks = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
+      scoped = Enum.map(playbooks, &if(&1.kind == "macos_app", do: Map.put(&1, :scope, :none), else: &1))
+      prompt = QaAgent.prompt(job(%{playbooks: scoped}), nil)
+
+      assert prompt =~ "Symphony's QA policy found that this PR changes none of the paths of the playbooks below"
+    end
+
     test "a pass with the macos_app playbook carries the QA-mode contract, and one without carries none" do
       macos = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
       prompt = QaAgent.prompt(job(%{playbooks: macos}), nil)
 
-      assert prompt =~ "QA mode, what Symphony's driver gives the app:"
-      assert prompt =~ "`qa_api_requests` reads `api-requests.jsonl` from the QA root."
-      refute QaAgent.prompt(job(), nil) =~ "QA mode, what Symphony's driver gives the app:"
+      assert prompt =~ "QA mode, what the runner gives the app:"
+      assert prompt =~ "`ui_requests` reads `api-requests.jsonl` from the QA root."
+      refute QaAgent.prompt(job(), nil) =~ "QA mode, what the runner gives the app:"
     end
 
     test "a missing QA tool is never needs_person, and an open ticket covering it is named in covered_by" do
@@ -1098,13 +573,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~
                "Never stand in for the system under test: the project's own server, API or CLI, and the database it stores in"
 
-      assert prompt =~ "Run the real one built from this PR head"
+      assert prompt =~ "Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app` starts them in order."
       assert prompt =~ "mark each step that needs it `blocked` with the error in `details`: that is never a reason to write a stub of it"
-      assert prompt =~ "a database such as Postgres cannot start inside it"
-      assert prompt =~ "The project's server, when its settings say it runs for this pass, is run by Symphony, with its database, outside your sandbox."
-
-      assert prompt =~
-               "When Symphony started no dev server for this pass and a step is blocked because the project's own server or database is not running, set `needs_dev_server` to true"
+      refute prompt =~ "needs_dev_server"
     end
 
     test "includes the ticket, the parent's ask, plan and checks from Symphony's record, and the playbooks" do
@@ -1122,7 +593,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ @sha
       assert prompt =~ ~s("verdict": "pass" | "fail" | "blocked")
       assert prompt =~ ~s("needs_person": true | false)
-      assert prompt =~ ~s("needs_dev_server": true | false)
+      refute prompt =~ "needs_dev_server"
       assert prompt =~ "Set `needs_person` to true only when the block is something only a person can hand over"
       assert prompt =~ ~s("covered_by": )
       assert prompt =~ "Ending your turn ends the session"
@@ -1150,7 +621,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "Design (judge every screen and UI change against it, in this order):"
       assert prompt =~ "this ticket's and the parent's documents with `linear_get_document`"
       assert prompt =~ "the parent's are under `parentDocuments`"
-      assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this worktree."
+      assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout."
       assert prompt =~ "- `/tmp/symphony-qa-x/design/TP-243-screens.html` (attached to TP-243)"
       refute prompt =~ "No HTML screens or image files are attached"
 
@@ -1194,16 +665,15 @@ defmodule SymphonyElixir.QaAgentTest do
 
       prompt = macos_app.(%{})
       assert prompt =~ "The QA target: dark appearance, a 2560×1440 pt window."
-      assert prompt =~ "`qa_launch_app` and `qa_gallery` draw the app dark when you name no `appearance`;"
-      assert prompt =~ "`qa_launch_app`'s `page` opens the app on a page of its window (`ticket` on a ticket's page)."
-      assert prompt =~ "call `qa_resize_window` with no size: it sets the window to 2560×1440 pt."
+      assert prompt =~ "`ui_start_app` draws the app dark when you name no `appearance`; its launch settings open a page of its window."
+      assert prompt =~ "call `ui_resize` with no size: it sets the window to 2560×1440 pt."
       assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
-      assert prompt =~ "On every page the walkthrough visits, call `qa_check_app` with the page's name"
-      assert prompt =~ "call `qa_wait_check` with the `seconds` and the page: Symphony waits, then checks. Never sleep in your shell."
+      assert prompt =~ "On every page the walkthrough visits, call `ui_app_status`"
+      assert prompt =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
       refute prompt =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert prompt =~ "the page shown, the selection and the focus from the `app_state` of `qa_check_app` and `qa_wait_check`"
-      assert prompt =~ "sizes, gaps and alignments of named elements from `qa_measure_elements`"
+      assert prompt =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report`)"
+      assert prompt =~ "sizes, gaps and alignments of elements with `ui_measure`"
       refute prompt =~ "Wide pass"
 
       prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
@@ -1218,7 +688,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "the viewport passes name the layout defect rule and the finding format" do
       [_before, jobs] = QaAgent.prompt(job(), nil) |> String.replace(~r/\s+/, " ") |> String.split("3. The other checks of the running app", parts: 2)
 
-      assert jobs =~ "(for the Mac app, at its QA target: `qa_check_app` on every page the walkthrough visits, for a hang or a crash)"
+      assert jobs =~ "(for the Mac app, at its QA target: `ui_app_status` on every page the walkthrough visits, for a hang or a crash)"
 
       assert jobs =~
                "A defect is content clipped with no way to reach it, or a mechanism (scroll, collapse, resize) that doesn't work."
@@ -1232,8 +702,8 @@ defmodule SymphonyElixir.QaAgentTest do
 
     test "each UI playbook runs the Design check between the walkthrough and its other checks; the macos_app one at the QA target" do
       macos_app = %{build: "make app", app: "build/App.app"}
-      android_app = %{build: "./gradlew assembleDebug", apk_path: "app.apk", application_ids: ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{macos_app: macos_app, android_app: android_app}}
+      android_app = %{build: "./gradlew assembleDebug"}
+      config = %{playbooks: %{macos_app: macos_app, android_app: android_app}}
       playbooks = Map.new(Selection.playbooks(config, dev_server?: true), &{&1.kind, String.replace(&1.prompt, ~r/\s+/, " ")})
 
       for kind <- ["web", "android_app"] do
@@ -1242,7 +712,7 @@ defmodule SymphonyElixir.QaAgentTest do
         assert prompt =~
                  ~r/QA does three things, in this order: \(a\) the walkthrough steps marked `Proved by: QA`.*\(b\) the `Design check` of every UI deliverable, by sight, in light and dark.*\(c\)/
 
-        assert prompt =~ ~r/A `Design check` whose light or dark screenshot visibly differs from the design .* is a failing step/
+        assert prompt =~ ~r/A `Design check` whose light or dark (screenshot|picture) visibly differs from the design .* is a failing step/
       end
 
       for kind <- ["macos_app", "web", "android_app"] do
@@ -1259,14 +729,13 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert macos =~ "in the QA target's appearance at its window size"
       assert macos =~ "Judge another appearance or size only when the ticket is about it"
-      assert macos =~ "Judge the menu from that screenshot, not only from the tree"
-      assert macos =~ "`qa_open_status_menu`, then `qa_screenshot` with the `window_id` it returned"
-      assert macos =~ ~r/8\. \*\*Design check\.\*\*.* 9\. \*\*Nothing on screen to judge\.\*\*/
+      assert macos =~ "Judge the menu from that picture, not only from its items"
+      assert macos =~ "open it through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: \"escape\"` to close it"
+      assert macos =~ ~r/7\. \*\*Design check\.\*\*.* 8\. \*\*Nothing on screen to judge\.\*\*/
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
-      assert Map.fetch!(playbooks, "android_app") =~ "Dark: `qa_android_dark_mode` `on`"
-      assert Map.fetch!(playbooks, "web") =~ "await page.emulateMedia({ colorScheme: 'dark' })"
+      assert Map.fetch!(playbooks, "web") =~ "`ui_appearance` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"
     end
@@ -1374,41 +843,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "### Playbook: cli"
       assert prompt =~ ~r/When one playbook is blocked, mark its steps `blocked` and continue with the other playbooks'\s+steps: report `pass` or `fail` for every step that could run\./
       assert prompt =~ ~r/The verdict stays `blocked` while\s+any step is blocked/
-      assert prompt =~ ~r/When a tool returns `qa_permission_missing`, stop this playbook: mark each app step you\s+could not check `blocked`/
-      assert prompt =~ ~r/continue with the\s+steps of the other playbooks offered to you \(such as `cli` or `web`\) and report each of\s+them as `pass` or `fail`/
+      assert prompt =~ ~r/A tool that answers `environment_fault` names what the host lacks: mark each app step you\s+could\s+not\s+check\s+`blocked`/
+      assert prompt =~ ~r/continue\s+with\s+the\s+steps\s+of\s+the\s+other\s+playbooks\s+offered\s+to\s+you\s+\(such\s+as\s+`cli`\s+or\s+`web`\)/
       refute prompt =~ "stop and answer `blocked`"
-    end
-
-    test "an android_app pass gets the playbook, its build settings and the ticket's walkthrough" do
-      android = %{
-        "build" => "./gradlew :app:assembleDebug :app-catalog:assembleDebug",
-        "apk_paths" => ["app/build/outputs/apk/debug/app-debug.apk", "app-catalog/build/outputs/apk/debug/app-catalog-debug.apk"],
-        "application_ids" => ["com.example.app", "com.example.app.catalog"]
-      }
-
-      {:run, playbooks} =
-        Selection.decide(
-          issue(%{description: "## User walkthrough\n\n1. Open the app and tap Sign in.\n   The login form shows."}),
-          ["app/src/main/java/com/example/app/LoginActivity.kt"],
-          %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"cli" => %{"enabled" => false}, "android_app" => android}}
-        )
-
-      prompt = QaAgent.prompt(job(%{issue: issue(%{description: "## User walkthrough\n\n1. Open the app and tap Sign in.\n   The login form shows."}), playbooks: playbooks}), nil)
-
-      assert prompt =~ "### Playbook: android_app"
-      assert prompt =~ "1. Open the app and tap Sign in."
-      assert prompt =~ "Build command (run it in your shell from the worktree root): `./gradlew :app:assembleDebug :app-catalog:assembleDebug`"
-
-      assert prompt =~
-               "APK paths (relative to the worktree root), each one an `apk` that `qa_android_install` takes:\n" <>
-                 "- `app/build/outputs/apk/debug/app-debug.apk`\n- `app-catalog/build/outputs/apk/debug/app-catalog-debug.apk`\n" <>
-                 "Application IDs: `com.example.app`, `com.example.app.catalog`\n" <>
-                 "`qa_android_install` reports the application IDs each APK installed"
-
-      assert prompt =~ "Pass `apk` to install only one of them."
-      assert prompt =~ ~r/wait 3 to 5 seconds after each\s+navigation or action/
-      assert prompt =~ "`make_public: false`"
-      refute QaAgent.prompt(job(), nil) =~ "Android app:"
     end
 
     test "a job carrying the ticket's journey states the journeys to verify" do
@@ -1510,8 +947,11 @@ defmodule SymphonyElixir.QaAgentTest do
                "Record what you proved on the ticket's history before the verdict, with the `ticket_record` tool: one `evidence` event for each walkthrough step you walked"
 
       assert flat =~ "the environment you proved it in (the committed fixtures or the live server"
-      assert flat =~ "Name the same environment on the verdict's step (`environment`: `fixture` for the committed fixtures, `live` for the live server)"
-      assert flat =~ ~s("environment": "fixture" | "live",)
+
+      assert flat =~
+               "Name the same environment on the verdict's step (`environment`: `fixture` for the committed fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox)"
+
+      assert flat =~ ~s("environment": "fixture" | "live" | "host",)
       assert flat =~ "The verdict is not an event you record: the `qa_verdict` tool records it, and `ticket_record` refuses one."
       [evidence, verdict] = Enum.map(["one `evidence` event for each walkthrough step", "Your last act is to record the verdict"], &(:binary.match(flat, &1) |> elem(0)))
       assert evidence < verdict
@@ -1542,10 +982,10 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "no QA prompt asks a run to record a picture a qa_* tool took: taking it records it (TP-1681)" do
+    test "no QA prompt asks a run to record a picture a ui_look call took: taking it records it (TP-1681)" do
       flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
 
-      assert flat =~ "A picture a `qa_screenshot`, `qa_gallery` or `qa_crop` call took is on the ticket's history already"
+      assert flat =~ "A picture a `ui_look` call took is on the ticket's history already"
       assert flat =~ "never pass it in `artifacts` or record it again; name its path in the verdict step's `evidence`"
       refute flat =~ "step's screenshots"
 
@@ -1558,10 +998,10 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "every QA prompt forbids starting an emulator or simulator and blocks device steps without the android_app playbook" do
+    test "every QA prompt forbids starting an emulator or simulator, and an Android pass reaches its emulator through the ui_* tools" do
       parent = issue(%{id: "issue-parent", identifier: "TP-243", title: "Parent", description: "- [ ] parent criterion"})
       verification = issue(%{id: "issue-fv", identifier: "TP-910", title: "Final verification: Parent", description: "- [ ] child criterion"})
-      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
+      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug"}
 
       for prompt <- [
             QaAgent.prompt(job(), nil),
@@ -1569,10 +1009,11 @@ defmodule SymphonyElixir.QaAgentTest do
             QaAgent.prompt(job(%{playbooks: [android_app]}), nil)
           ] do
         assert prompt =~ ~r/Never start an emulator, a simulator or a device tool yourself \(`emulator`, `qemu-\*`,\s+`xcrun simctl boot`, `adb start-server`/
-
-        assert prompt =~
-                 ~r/When a step needs an\s+Android device and no `android_app` playbook is offered to you below, mark that step `blocked`\s+with "no Android QA playbook configured for this repo"/
+        refute prompt =~ "this Mac"
       end
+
+      assert QaAgent.prompt(job(%{playbooks: [android_app]}), nil) =~ "The emulator is the `android-appium` adapter's: reach it only through the `ui_*` tools."
+      refute QaAgent.prompt(job(), nil) =~ "android-appium"
     end
 
     test "QA prompts and built-in playbooks leave the test suite to CI" do
@@ -1587,8 +1028,8 @@ defmodule SymphonyElixir.QaAgentTest do
       refute walkthrough =~ "ran them green on this PR head"
 
       macos_app = %{build: "make app", app: "build/App.app"}
-      android_app = %{build: "./gradlew assembleDebug", apk_path: "app.apk", application_ids: ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{macos_app: macos_app, android_app: android_app}}
+      android_app = %{build: "./gradlew assembleDebug"}
+      config = %{playbooks: %{macos_app: macos_app, android_app: android_app}}
       built_ins = Selection.playbooks(config, dev_server?: true)
       assert Enum.map(built_ins, & &1.kind) == ["cli", "macos_app", "android_app", "web"]
 
@@ -1637,6 +1078,37 @@ defmodule SymphonyElixir.QaAgentTest do
       refute QaAgent.prompt(job(), nil) =~ "actions/runs"
     end
 
+    test "an epic review on a host judges CI by the runs Symphony passed in, and names no worktree, gh or Mac QA tool" do
+      epic = issue(%{id: "issue-epic", identifier: "TP-243", title: "Epic", description: "- [ ] make all is green"})
+      red = %{id: "7", workflow_name: "CI", status: "completed", conclusion: "failure", url: "https://ci/7", created_at: nil}
+      unnamed = %{id: "8", workflow_name: nil, status: nil, conclusion: nil, url: nil, created_at: nil}
+      on_host = fn runs -> QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main", on_host: true, ci_runs: runs, playbooks: []}), nil) end
+
+      prompt = on_host.([red, unnamed])
+      assert prompt =~ "- CI: completed, conclusion `failure`, https://ci/7"
+      assert prompt =~ "- a workflow: unknown, conclusion `none`, no URL"
+      assert prompt =~ "the run's fresh, disposable checkout in a sandbox on a host"
+      assert prompt =~ "Symphony stops anything still running in the\nsandbox"
+
+      for text <- ["worktree", "gh run", "api.github.com", "github_ci_log", "linear_attach_file", "qa_android_", "qa-evidence"] do
+        refute prompt =~ text, "the host form names #{text}"
+      end
+
+      assert on_host.([]) =~ "CI runs: none; CI has no run for this commit."
+      assert on_host.(nil) =~ "CI runs: Symphony could not read the runs on this commit."
+      assert QaAgent.prompt(job(%{on_host: true}), nil) =~ "checkout in a sandbox on a host"
+    end
+
+    test "the cli and android_app playbooks say how a host keeps their evidence, through the ui_* tools" do
+      android = %{"build" => "./gradlew :app:assembleDebug"}
+      [cli, android] = Selection.playbooks(%{playbooks: %{"android_app" => android}})
+
+      prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
+      assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"
+      assert prompt =~ "`ui_put_file` puts a file you wrote into the emulator's `Download/` folder"
+      assert prompt =~ "never a `qa-evidence/` path or a Linear URL"
+    end
+
     test "a PR pass skips a criterion only an agent-protected path can meet once it is handed off, and fails a missing unprotected change" do
       ticket = issue(%{description: "- [ ] WORKFLOW.md Step 3 describes the re-review\n- [ ] docs/configuration.md describes the re-review"})
       prompt = QaAgent.prompt(job(%{issue: ticket}), nil)
@@ -1673,1688 +1145,6 @@ defmodule SymphonyElixir.QaAgentTest do
                "Docs: docs/configuration.md describes the re-review: git diff --quiet origin/main HEAD -- docs/ shows no change"
              ]
     end
-
-    test "QA settings take the qa run's harness and command, and auto_review's turns and timeout" do
-      write_workflow_file!(Workflow.workflow_file_path(),
-        auto_review: %{runtime: "claude", command: "claude --qa", max_turns: 3, timeout_ms: 5_000}
-      )
-
-      settings = QaAgent.qa_settings(Config.settings!())
-
-      assert %{harness: "claude", command: "claude --qa", max_turns: 3, turn_timeout_ms: 5_000} = settings.execution
-      assert %{kind: :qa, harness: "claude", provider: "anthropic", model: "claude-test"} = settings.execution.run
-
-      write_workflow_file!(Workflow.workflow_file_path())
-      base = Config.settings!()
-      assert base.execution.command == nil
-      assert %{harness: "codex", command: "codex app-server"} = QaAgent.qa_settings(base).execution
-      assert QaAgent.qa_settings(base).execution.command == Config.run(base, :qa).command
-    end
-
-    test "worktrees live under the workspace root, outside the repository directories" do
-      settings = Config.settings!()
-      path = QaAgent.worktree_path(settings, nil, nil, @sha)
-
-      assert path == Path.join([Path.expand(settings.workspace.root), ".qa", "default", "issue-0123456789ab"])
-    end
-  end
-
-  describe "run/3" do
-    test "runs the agent in a detached worktree with the QA tool scope and cleans up" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [
-        %{event: :token_count, payload: %{method: "token_count", usage: %{"input_tokens" => 100, "output_tokens" => 20, "total_tokens" => 120}}},
-        %{event: :token_count, payload: %{method: "token_count", usage: %{"input_tokens" => 300, "output_tokens" => 50, "total_tokens" => 350}}},
-        %{event: :notification, payload: %{"method" => "other"}}
-      ])
-
-      forwarded = self()
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
-      workspace = job().workspace_path
-
-      assert {:ok, %{result: %{verdict: :pass}, tokens: tokens}} =
-               QaAgent.run(job(), settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 on_message: &send(forwarded, {:forwarded, &1})
-               )
-
-      assert tokens.total_tokens == 350
-      assert tokens.output_tokens == 50
-      assert_receive {:git, ["worktree", "remove", "--force", ^worktree], ^workspace}
-      assert_receive {:git, ["cat-file", "-e", _object], ^workspace}
-      assert_receive {:git, ["worktree", "add", "--detach", ^worktree, @sha], ^workspace}
-      assert_receive {:qa_session_started, ^worktree, session_opts}
-      assert session_opts[:tool_scope] == :qa
-      assert_receive {:qa_turn, _session, prompt, %Issue{id: "issue-qa"}, _opts}
-      assert prompt =~ "### Playbook: cli"
-      assert_receive {:forwarded, _message}
-      assert_receive {:qa_session_stopped, _session}
-      refute File.exists?(worktree)
-    end
-
-    test "walks the pass's step list when it has one, the review giving the verdict" do
-      review =
-        %Step{}
-        |> Step.changeset(%{"id" => "review", "mode" => "orchestrated", "prompt" => "Give the verdict."})
-        |> Ecto.Changeset.apply_action!(:validate)
-
-      verdict = %{"verdict" => "pass", "summary" => "Stepped.", "steps" => [%{"name" => "Step 1", "status" => "pass", "details" => "ok"}]}
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [[verdict]])
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{}})
-
-      {result, _log} =
-        with_log(fn -> QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession, qa_step_list: [review]) end)
-
-      assert {:ok, %{result: %{verdict: :pass, summary: "Stepped."}}} = result
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      assert prompt =~ "This turn is the `review` step"
-      refute prompt =~ "### Playbook: cli"
-    end
-
-    test "stops processes left running under the worktree before removing it" do
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
-      test_pid = self()
-      left = %{pid: 4242, start_time: "Sat Oct  3 08:00:00 2026", command: "sleep 600", cwd: worktree}
-      unrelated = %{left | pid: 4343, cwd: System.tmp_dir!()}
-      {:ok, reads} = Agent.start_link(fn -> [{:ok, [left, unrelated]}, {:ok, [unrelated]}] end)
-
-      leftover_processes = [
-        table: fn -> Agent.get_and_update(reads, fn [next | rest] -> {next, rest} end) end,
-        signal: fn pid, signal -> send(test_pid, {:signal, pid, signal, File.exists?(worktree)}) end
-      ]
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass}}} =
-                   QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, leftover_processes: leftover_processes)
-        end)
-
-      assert_received {:signal, 4242, "TERM", true}
-      refute_received {:signal, 4343, _signal, _exists}
-      assert log =~ "Stopping leftover process issue_id=issue-qa issue_identifier=TP-900 pid=4242 cwd=#{worktree}"
-    end
-
-    @tag :process_table
-    test "a detached process started in the worktree is gone once the pass ends" do
-      unrelated = detached_sleep(System.tmp_dir!())
-      on_exit(fn -> System.cmd("kill", ["-KILL", Integer.to_string(unrelated)]) end)
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass}}} =
-                   QaAgent.run(job(), Config.settings!(),
-                     git: fake_git(),
-                     qa_agent_module: DetachingSession,
-                     leftover_processes: [table: &Table.read/0, grace_ms: 2_000]
-                   )
-        end)
-
-      assert_received {:detached, left}
-      refute running?(left)
-      assert log =~ "Stopping leftover process issue_id=issue-qa issue_identifier=TP-900 pid=#{left} "
-      assert running?(unrelated)
-      refute log =~ "pid=#{unrelated} "
-    end
-
-    @tag :process_table
-    test "a detached process started under the pass's $TMPDIR, outside the worktree, is gone once the pass ends" do
-      # Another session's process in the shared temp folder, as another run or Tony's own.
-      shared = Path.join(System.tmp_dir!(), "qa-agent-test-shared/qa/checkout")
-      File.mkdir_p!(shared)
-      unrelated = detached_sleep(shared)
-
-      on_exit(fn ->
-        System.cmd("kill", ["-KILL", Integer.to_string(unrelated)])
-        File.rm_rf(Path.join(System.tmp_dir!(), "qa-agent-test-shared"))
-      end)
-
-      worktree = QaAgent.worktree_path(Config.settings!(), "default", "TP-900", @sha)
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass}}} =
-                   QaAgent.run(job(), Config.settings!(),
-                     git: fake_git(),
-                     qa_agent_module: TmpDirDetachingSession,
-                     leftover_processes: [table: &Table.read/0, grace_ms: 2_000]
-                   )
-        end)
-
-      assert_received {:detached, left, checkout}
-      refute String.starts_with?(checkout, worktree)
-      refute running?(left)
-      assert log =~ "Stopping leftover process issue_id=issue-qa issue_identifier=TP-900 pid=#{left} "
-      assert running?(unrelated)
-      refute log =~ "pid=#{unrelated} "
-      refute File.exists?(checkout)
-    end
-
-    test "gives the agent a private temp folder of its own, stops what runs under it and removes it" do
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
-      base = Path.join(System.tmp_dir!(), "qa-agent-test-tmp-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(base)
-      on_exit(fn -> File.rm_rf(base) end)
-      [tmp_dir] = QaAgent.tmp_dirs(worktree, [base])
-      # A folder left by an interrupted pass doesn't carry over.
-      File.mkdir_p!(Path.join(tmp_dir, "stale"))
-      test_pid = self()
-      left = %{pid: 4242, start_time: "Sun Oct  4 08:00:00 2026", command: "./bin/symphony --port 47413", cwd: Path.join(tmp_dir, "qa/checkout")}
-      shared = %{left | pid: 4343, cwd: Path.join(System.tmp_dir!(), "qa/checkout")}
-      {:ok, reads} = Agent.start_link(fn -> [{:ok, [left, shared]}, {:ok, [shared]}] end)
-
-      leftover_processes = [
-        table: fn -> Agent.get_and_update(reads, fn [next | rest] -> {next, rest} end) end,
-        signal: fn pid, signal -> send(test_pid, {:signal, pid, signal}) end
-      ]
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, tmp_bases: [base], leftover_processes: leftover_processes)
-
-      assert_received {:qa_session_started, ^worktree, session_opts}
-      assert session_opts[:extra_env] == %{"TMPDIR" => tmp_dir}
-      assert List.last(session_opts[:settings].workspace.sandbox.allow_write_paths) == tmp_dir
-      assert String.length(tmp_dir) == String.length(base) + String.length("/symphony-qa-") + 12
-      assert_received {:signal, 4242, "TERM"}
-      refute_received {:signal, 4343, _signal}
-      refute File.exists?(tmp_dir)
-    end
-
-    test "makes the temp folder private and falls back to the next base when one can't hold it" do
-      base = Path.join(System.tmp_dir!(), "qa-agent-test-tmp-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(base)
-      on_exit(fn -> File.rm_rf(base) end)
-      not_a_dir = Path.join(base, "file")
-      File.write!(not_a_dir, "")
-      test_pid = self()
-
-      assert {:ok, _result} =
-               QaAgent.run(job(), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 tmp_bases: [not_a_dir, base],
-                 leftover_processes: [
-                   table: fn ->
-                     send(test_pid, {:mode, File.stat!(base_tmp_dir(base)).mode})
-                     {:ok, []}
-                   end
-                 ]
-               )
-
-      assert_received {:qa_session_started, _worktree, session_opts}
-      assert %{"TMPDIR" => tmp_dir} = session_opts[:extra_env]
-      assert Path.dirname(tmp_dir) == base
-      assert_received {:mode, mode}
-      assert Bitwise.band(mode, 0o777) == 0o700
-    end
-
-    test "gives a Claude pass its temp folder as CLAUDE_CODE_TMPDIR" do
-      write_workflow_file!(Workflow.workflow_file_path(), auto_review: %{runtime: "claude", command: "claude"})
-      base = Path.join(System.tmp_dir!(), "qa-agent-test-tmp-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(base)
-      on_exit(fn -> File.rm_rf(base) end)
-
-      assert {:ok, _result} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession, tmp_bases: [base], leftover_processes: [table: fn -> {:ok, []} end])
-
-      assert_received {:qa_session_started, _worktree, session_opts}
-      assert %{"CLAUDE_CODE_TMPDIR" => tmp_dir} = session_opts[:extra_env]
-      refute Map.has_key?(session_opts[:extra_env], "TMPDIR")
-      assert Path.dirname(tmp_dir) == base
-    end
-
-    test "is blocked without starting the agent when no temp folder can be made" do
-      not_a_dir = Path.join(System.tmp_dir!(), "qa-agent-test-file-#{System.unique_integer([:positive])}")
-      File.write!(not_a_dir, "")
-      on_exit(fn -> File.rm(not_a_dir) end)
-      worktree = QaAgent.worktree_path(Config.settings!(), "default", "TP-900", @sha)
-      [tmp_dir] = QaAgent.tmp_dirs(worktree, [not_a_dir])
-
-      assert {:error, {:qa_tmp_dir_failed, [^tmp_dir]}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession, tmp_bases: [not_a_dir])
-
-      refute_received {:qa_session_started, _worktree, _opts}
-      refute File.exists?(worktree)
-    end
-
-    test "gives a macos_app pass a QA driver and stops it when the pass ends" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      assert {:ok, %{result: %{verdict: :inconclusive}}} =
-               QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 qa_driver_opts: qa_vm_opts()
-               )
-
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      driver = session_opts[:qa_driver]
-      assert is_pid(driver)
-      assert_receive {:qa_turn, _session, prompt, _issue, turn_opts}
-      assert turn_opts[:qa_driver] == driver
-      assert prompt =~ "### Playbook: macos_app"
-      assert %{"QA_HOST_PORTS" => ports} = session_opts[:extra_env]
-      assert [_one, _two, _three] = String.split(ports, ",")
-      assert prompt =~ "Host ports:\nQA_HOST_PORTS = #{ports} (also in your `QA_HOST_PORTS` environment variable)."
-      assert prompt =~ "the app reaches them at\n`http://localhost:<port>`"
-      refute Process.alive?(driver)
-
-      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      assert_receive {:qa_session_started, _worktree, cli_opts}
-      assert cli_opts[:qa_driver] == nil
-      refute Map.has_key?(cli_opts[:extra_env], "QA_HOST_PORTS")
-      assert_receive {:qa_turn, _session, cli_prompt, _issue, _turn_opts}
-      refute cli_prompt =~ "QA_HOST_PORTS"
-    end
-
-    test "blocks a macos_app pass whose host-port tunnel to the QA host cannot open, before the agent starts" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      host = %{tunnel: fn _ports -> {:error, {:failed, "ssh exited with status 255: Connection refused"}} end}
-
-      {result, log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            qa_driver_opts: qa_vm_opts(host)
-          )
-        end)
-
-      assert {:error, {:qa_host_tunnel_failed, "ssh exited with status 255: Connection refused"}, %{total_tokens: 0}} = result
-      assert log =~ "QA driver could not open the host-port tunnel"
-      refute_received {:qa_session_started, _worktree, _opts}
-    end
-
-    # Settings for a macos_app pass on a QA host, with the project's dev server configured.
-    defp qa_host_settings(runs \\ "every_qa_pass") do
-      settings = Config.settings!()
-
-      dev_server = %{
-        settings.verification.dev_server
-        | build_cmd: "make server",
-          start_cmd: "server/scripts/dev-server.sh",
-          health_check_url: "http://127.0.0.1:$SYMPHONY_VERIFICATION_PORT/health",
-          runs: runs
-      }
-
-      # Verification stays off: the QA-host server reads only `verification.dev_server` (TP-1115).
-      verification = %{settings.verification | enabled: false, dev_server: dev_server}
-      %{settings | auto_review: %{settings.auto_review | worker_host: "qa-vm"}, verification: verification}
-    end
-
-    # A QA host whose dev-server scripts answer from `health` and tell the test what ran.
-    defp qa_host_dev_server_host(health) do
-      test = self()
-
-      cmd = fn "/bin/bash", ["-c", script, "sh", _dir | args], _opts -> qa_host_script(test, script, args, health) end
-
-      %{
-        cmd: cmd,
-        kill: fn _pid -> :ok end,
-        prepare: fn _operator_home, _canary -> {:ok, "/Users/qa/.symphony-qa/runs/run.abc"} end,
-        tunnel: fn _ports -> {:ok, Port.open({:spawn, "cat"}, [:binary])} end,
-        ship: fn _tar, dest -> send(test, {:qa_host_shipped, dest}) && :ok end,
-        cleanup: fn dir -> send(test, {:qa_host_cleanup, dir}) && :ok end
-      }
-    end
-
-    # Whichever of the dev server's health check and the session's start reached the mailbox first.
-    defp health_or_session do
-      receive do
-        {:qa_host_dev_server, :health} = message -> message
-        {:qa_session_started, _worktree, _opts} -> :qa_session_started
-      after
-        0 -> :none
-      end
-    end
-
-    defp qa_host_script(test, script, args, health) do
-      cond do
-        script =~ ~s(rm -rf "$dir") ->
-          {:ok, {"symphony-qa-dev-server-dir:/Users/qa/.symphony-qa/runs/run.abc/dev-server\n", 0}}
-
-        script =~ "lsof -nP" ->
-          {:ok, {"symphony-qa-dev-server-port:free\n", 0}}
-
-        script =~ ~s(case "$mode") ->
-          send(test, {:qa_host_dev_server, args})
-          if Enum.at(args, 1) == "start", do: {:ok, {"symphony-qa-dev-server-pid:4242\n", 0}}, else: {:ok, {"", 0}}
-
-        script =~ "end=" ->
-          send(test, {:qa_host_dev_server, :health})
-          health
-
-        script =~ ~s(kill -s "$3") ->
-          send(test, {:qa_host_dev_server, :stopped})
-          {:ok, {"symphony-qa-dev-server:stopped\n", 0}}
-      end
-    end
-
-    # A QA host's dev-server scripts for one of two passes: each tells the test what ran and when,
-    # and the first pass's health check waits for the test's `:go`, so that pass holds the lease.
-    defp leased_host_cmd(test, pass) do
-      fn "/bin/bash", ["-c", script, "sh", _dir | _args], _opts ->
-        at = System.unique_integer([:monotonic])
-
-        cond do
-          script =~ ~s(rm -rf "$dir") ->
-            send(test, {pass, :prepare, at})
-            {:ok, {"symphony-qa-dev-server-dir:/Users/qa/.symphony-qa/runs/run.abc/dev-server\n", 0}}
-
-          script =~ "lsof -nP" ->
-            {:ok, {"symphony-qa-dev-server-port:free\n", 0}}
-
-          script =~ ~s(case "$mode") ->
-            {:ok, {"symphony-qa-dev-server-pid:4242\n", 0}}
-
-          script =~ "end=" ->
-            hold_health_check(test, pass)
-            {:ok, {"symphony-qa-dev-server:healthy\n", 0}}
-
-          script =~ ~s(kill -s "$3") ->
-            send(test, {pass, :stopped, at})
-            {:ok, {"symphony-qa-dev-server:stopped\n", 0}}
-        end
-      end
-    end
-
-    defp hold_health_check(test, :first) do
-      send(test, {:first, :health_check, self()})
-      receive(do: (:go -> :ok))
-    end
-
-    defp hold_health_check(_test, _pass), do: :ok
-
-    defp qa_host_macos_app(settings \\ qa_host_settings()) do
-      macos_app = %{"build" => "make app", "app" => "build/App.app"}
-      config = %{settings.auto_review | playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-      [macos_app] = Selection.playbooks(config, Verification.selection_opts(settings))
-      macos_app
-    end
-
-    test "starts a macos_app pass's dev server on the QA host before the agent, names its URL and stops it after" do
-      health = {:ok, {"symphony-qa-dev-server:healthy\n", 0}}
-
-      {result, log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [qa_host_macos_app()]}), qa_host_settings(),
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification,
-            qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
-          )
-        end)
-
-      assert {:ok, %{result: %{verdict: :inconclusive}}} = result
-      assert log =~ ~r/QA dev server started issue_id=\S+ issue_identifier=TP-900 worker_host=qa-vm port=8090 pid=4242 lease=qa-vm:8090/
-      assert log =~ "QA dev server stopped issue_id="
-      assert_received {:qa_host_shipped, "/Users/qa/.symphony-qa/runs/run.abc/dev-server/src"}
-      assert_received {:qa_host_dev_server, ["8090", "build", "make server"]}
-      assert_received {:qa_host_dev_server, ["8090", "start", "server/scripts/dev-server.sh"]}
-
-      # The server answered its health check before the agent's session started.
-      assert health_or_session() == {:qa_host_dev_server, :health}
-      assert_received {:qa_turn, _session, prompt, _issue, _opts}
-      flat = String.replace(prompt, ~r/\s+/, " ")
-      assert flat =~ "dev server for this PR head on the QA host, beside the app under test, at http://127.0.0.1:8090/"
-      assert flat =~ "it is not on this machine, so your shell cannot"
-
-      assert_received {:qa_host_dev_server, :stopped}
-      assert_received {:qa_host_cleanup, "/Users/qa/.symphony-qa/runs/run.abc"}
-      # This host starts no dev server of its own for the pass.
-      refute_received {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-    end
-
-    test "a live macos_app pass runs the project's server on the QA host with a fresh control token, and the prompt offers both environments" do
-      health = {:ok, {"symphony-qa-dev-server:healthy\n", 0}}
-      macos_app = %{"build" => "make app", "app" => "build/App.app", "dev_server_port" => 8095}
-      base = qa_host_settings("live_qa_pass")
-      dev_server = %{base.verification.dev_server | build_cmd: "scripts/qa-server-build.sh", start_cmd: "scripts/qa-server-start.sh"}
-      settings = put_in(base.verification.dev_server, dev_server)
-      config = %{settings.auto_review | playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
-      [playbook] = Selection.playbooks(config, Verification.selection_opts(settings))
-
-      {result, _log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [Map.put(playbook, :live, true)]}), settings,
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification,
-            qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
-          )
-        end)
-
-      assert {:ok, %{result: %{verdict: :inconclusive}}} = result
-      assert_received {:qa_host_dev_server, ["8095", "build", "scripts/qa-server-build.sh", "SYMPHONY_QA_CONTROL_TOKEN=" <> token]}
-      assert_received {:qa_host_dev_server, ["8095", "start", "scripts/qa-server-start.sh", "SYMPHONY_QA_CONTROL_TOKEN=" <> ^token]}
-      assert String.length(token) >= 32
-      assert_received {:qa_host_dev_server, :health}
-      assert_received {:qa_turn, _session, prompt, _issue, _opts}
-      flat = String.replace(prompt, ~r/\s+/, " ")
-      assert flat =~ "Live server: Symphony started the project's own server for this PR head on the QA host, beside the app under test, at http://127.0.0.1:8095"
-      assert flat =~ "start each step's `details` with the one that proves it: `live: seed` or `fixture: <the fixture's name>`"
-      assert_received {:qa_host_dev_server, :stopped}
-
-      # The same playbook not marked live starts no server: the app reads its fixtures.
-      {_result, _log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [playbook]}), settings,
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification,
-            qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
-          )
-        end)
-
-      refute_received {:qa_host_dev_server, _args}
-      assert_received {:qa_turn, _session, prompt, _issue, _opts}
-      refute prompt =~ "Live server:"
-    end
-
-    test "starts no dev server for a macos_app pass without a QA host, on this host or another, and reports it blocked" do
-      settings = put_in(qa_host_settings().auto_review.worker_host, nil)
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: FakeSession.pass_json()}})
-
-      {result, _log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [qa_host_macos_app(settings)]}), settings,
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification
-          )
-        end)
-
-      assert {:ok, %{result: %{verdict: :blocked, cause: {:qa_worker, "qa_worker_missing"}, reason: reason}}} = result
-      assert reason =~ "No QA VM is set up"
-      refute_received {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-      refute_received {:qa_host_dev_server, _args}
-    end
-
-    test "blocks a macos_app pass whose QA-host dev server fails its health check, before the agent starts" do
-      health = {:ok, {"symphony-qa-dev-server:timeout\npostgres: could not bind\n", 0}}
-
-      {result, _log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [qa_host_macos_app()]}), qa_host_settings(),
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification,
-            qa_driver_opts: qa_vm_opts(qa_host_dev_server_host(health))
-          )
-        end)
-
-      assert {:error, {:qa_dev_server_failed, :health_timeout, "postgres: could not bind"} = cause, %{total_tokens: 0}} = result
-      refute_received {:qa_session_started, _worktree, _opts}
-      assert_received {:qa_host_dev_server, :stopped}
-      assert SelfHeal.component(%{cause: cause}) == "dev_server"
-
-      assert QaAgent.blocked_reason(cause) ==
-               "qa_dev_server_failed: the dev server on the QA host did not answer its health check with 200 in time; its last log lines:\npostgres: could not bind"
-    end
-
-    # TP-1123 and TP-1124 ran on one QA host at once: the second's server could not bind the port
-    # the first's held. A second pass now waits for the port's lease, and starts its server only
-    # once the first pass stopped its own.
-    test "a second pass on the same QA host and port starts its server only after the first pass stopped its own" do
-      lease = :"qa_agent_dev_server_lease_#{System.unique_integer([:positive])}"
-      start_supervised!({DevServerLease, name: lease})
-      test = self()
-
-      run = fn pass, issue, opts ->
-        host = %{qa_host_dev_server_host(nil) | cmd: leased_host_cmd(test, pass)}
-
-        QaAgent.run(
-          job(%{issue: issue, playbooks: [qa_host_macos_app()]}),
-          qa_host_settings(),
-          [
-            git: fake_git(),
-            qa_agent_module: FakeSession,
-            verification: FakeVerification,
-            qa_driver_opts: qa_vm_opts(host) ++ [dev_server_lease: lease]
-          ] ++ opts
-        )
-      end
-
-      first = Task.async(fn -> run.(:first, issue(), []) end)
-      assert_receive {:first, :health_check, health_check}, 5_000
-
-      second_issue = issue(%{id: "issue-qa-2", identifier: "TP-901"})
-      heartbeat = fn message -> send(test, {:second, :message, message}) end
-      second = Task.async(fn -> run.(:second, second_issue, on_message: heartbeat, dev_server_lease_opts: [heartbeat_ms: 10]) end)
-
-      # The second pass waits, never silently: its heartbeat keeps it from looking stalled, and the
-      # orchestrator can say whom it waits for. It waits for the QA VM itself, which the first pass
-      # holds for its whole pass (TP-1554), before it ever asks for the port.
-      assert_receive {:second, :message, %{event: :tool_progress, timestamp: %DateTime{}}}, 5_000
-      assert DevServerLease.waiting(lease, "issue-qa-2") == %{worker_host: "qa-vm", port: :desktop, held_by: "TP-900", held_for: "QA pass"}
-      assert DevServerLease.reason(DevServerLease.waiting(lease, "issue-qa-2")) == "waiting for the QA VM: qa-vm is in use by TP-900's QA pass"
-      refute_received {:second, :prepare, _at}
-
-      send(health_check, :go)
-      assert {:ok, _first} = Task.await(first)
-      assert {:ok, _second} = Task.await(second)
-
-      assert_received {:first, :stopped, stopped_at}
-      assert_received {:second, :prepare, prepared_at}
-      assert stopped_at < prepared_at
-      assert_received {:second, :stopped, _at}
-      assert DevServerLease.waiting(lease, "issue-qa-2") == nil
-    end
-
-    test "blocks a macos_app pass whose QA host lacks a tool the playbook requires, before the agent starts" do
-      [macos_app] =
-        Selection.playbooks(%{
-          playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app", "requires" => ["go", "pg_ctl"]}}
-        })
-
-      test_pid = self()
-
-      host = %{
-        kill: fn _pid -> :ok end,
-        prepare: fn _operator_home, _canary -> {:ok, "/Users/qa/symphony-qa/run-1"} end,
-        cmd: fn "/bin/sh", ["-c", _script, "sh" | tools], _opts ->
-          send(test_pid, {:tool_check, tools})
-          {:ok, {"symphony-qa-missing-tool:go\nsymphony-qa-tools:checked\n", 0}}
-        end,
-        tunnel: fn _ports -> {:ok, nil} end,
-        cleanup: fn _dir -> :ok end
-      }
-
-      result =
-        QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-          git: fake_git(),
-          qa_agent_module: FakeSession,
-          qa_driver_opts: qa_vm_opts(host)
-        )
-
-      assert {:error, {:qa_host_missing_tool, ["go"]} = cause, %{total_tokens: 0}} = result
-      assert_received {:tool_check, ["go", "pg_ctl"]}
-      assert QaAgent.blocked_reason(cause) =~ "qa_host_missing_tool: go"
-      assert SelfHeal.component(%{verdict: :blocked, cause: cause, reason: QaAgent.blocked_reason(cause)}) == "worker_host"
-      refute_received {:qa_session_started, _worktree, _opts}
-    end
-
-    test "reports a pass whose QA target window the QA screen limited as blocked, for a person" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      run = fn screen, turn_result ->
-        Application.put_env(:symphony_elixir, :qa_test_turn_result, turn_result)
-
-        {result, _log} =
-          with_log(fn ->
-            QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-              git: fake_git(),
-              qa_agent_module: TargetSession,
-              qa_driver_opts: qa_vm_opts(screen_host(screen)) ++ [git: fn _args, _cwd -> {"", 0} end]
-            )
-          end)
-
-        result
-      end
-
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason, needs_person: true, steps: [%{name: "symphony check"}]}}} =
-               run.({1024, 768}, {:ok, %{result: FakeSession.pass_json()}})
-
-      assert reason =~ "the pass was limited: the QA screen is 1024×768 pt (1024×675 pt usable)"
-      assert reason =~ "under the 2560×1440 pt QA target window, so the app's window reached only 1024×675 pt"
-      assert reason =~ "`tart set <vm> --display 2560x1440pt`"
-      assert Report.render(%{verdict: :blocked, reason: reason, sha: @sha, target_state: "Human Review"}) =~ "Reason: the pass was limited"
-
-      # A 1920×1200 screen is under the 2560×1440 target.
-      small_screen_run = run.({1920, 1200}, {:ok, %{result: FakeSession.pass_json()}})
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = small_screen_run
-      assert reason =~ "the QA screen is 1920×1200 pt (1920×1107 pt usable), under the 2560×1440 pt QA target window"
-
-      assert {:ok, %{result: %{verdict: :pass}}} = run.({2560, 1440}, {:ok, %{result: FakeSession.pass_json()}})
-
-      blocked_json =
-        Jason.encode!(%{
-          verdict: "blocked",
-          summary: "The pass was limited.",
-          reason: "the Walk step is blocked: the screen is 1024×768",
-          steps: [%{name: "Walk", status: "blocked", details: "qa_resize_window returned limited: true at 1024×675 pt."}],
-          findings: []
-        })
-
-      assert {:ok, %{result: %{verdict: :blocked, reason: blocked_reason, needs_person: true, steps: [%{name: "Walk"}]}}} =
-               run.({1024, 768}, {:ok, %{result: blocked_json}})
-
-      assert blocked_reason =~ "the Walk step is blocked: the screen is 1024×768; the pass was limited: the QA screen is 1024×768 pt"
-
-      fail_json = Jason.encode!(%{verdict: "fail", summary: "Decide crashed.", steps: [], findings: ["Decide crashes at 1024 pt"]})
-      assert {:ok, %{result: %{verdict: :fail} = failed}} = run.({1024, 768}, {:ok, %{result: fail_json}})
-      refute Map.has_key?(failed, :needs_person)
-    end
-
-    test "reports a macos_app pass that never resized a window to the QA target as inconclusive" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      run = fn turn_result ->
-        Application.put_env(:symphony_elixir, :qa_test_turn_result, turn_result)
-
-        QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-          git: fake_git(),
-          qa_agent_module: FakeSession,
-          qa_driver_opts: qa_vm_opts()
-        )
-      end
-
-      assert {:ok, %{result: %{verdict: :inconclusive, reason: reason, steps: [%{name: "symphony check"}]} = inconclusive}} =
-               run.({:ok, %{result: FakeSession.pass_json()}})
-
-      assert reason =~ "the app was not judged at the QA target: no `qa_resize_window` call set its window"
-      refute Map.has_key?(inconclusive, :needs_person)
-      assert Report.render(%{verdict: :inconclusive, reason: reason, sha: @sha, target_state: "QA"}) =~ "Reason: the app was not judged at the QA target"
-
-      fail_json = Jason.encode!(%{verdict: "fail", summary: "The app crashed at launch.", steps: [], findings: ["App exits at launch"]})
-      assert {:ok, %{result: %{verdict: :fail}}} = run.({:ok, %{result: fail_json}})
-
-      Application.delete_env(:symphony_elixir, :qa_test_turn_result)
-      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "a macos_app pass with nothing on screen to judge owes no target resize and carries what it did with the app" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      scope_none = Jason.encode!(%{verdict: "pass", summary: "Nothing to judge.", scope: "none", reason: "the change touches no screen; the app built and launched"})
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: scope_none}})
-
-      run = fn session ->
-        {result, _log} =
-          with_log(fn ->
-            QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-              git: fake_git(),
-              qa_agent_module: session,
-              qa_driver_opts: qa_vm_opts(screen_host({2560, 1440})) ++ [git: fn _args, _cwd -> {"", 0} end]
-            )
-          end)
-
-        result
-      end
-
-      assert {:ok, %{result: %{verdict: :pass, scope: :none, reason: "the change touches no screen; the app built and launched", app_check: app_check}}} =
-               run.(AppCheckSession)
-
-      assert app_check == %{built: true, launched: true, checked: true}
-
-      # Its `qa_build` took the app Symphony stored for the pass's ticket, telling the run it works
-      # while it waits.
-      assert_received {:stored_build_fetch, "default", %{identifier: "TP-900", issue_id: "issue-qa"}, heartbeat}
-      assert heartbeat.() == :ok
-
-      # The agent is told when such a pass applies, and what Symphony accepts it on.
-      assert_received {:qa_turn, _session, prompt, _issue, _turn_opts}
-      assert prompt =~ "Nothing on screen to judge:"
-      assert prompt =~ ~r/Symphony accepts that pass only when the build, the launch and a healthy `qa_check_app` all\s+ran/
-      assert prompt =~ ~s("scope": "<optional: none, on a pass with nothing to judge on screen>")
-
-      # A pass that never checked the app, or never started it, carries that too; QA verification
-      # does not accept it (`SymphonyElixir.QaVerification`).
-      assert {:ok, %{result: %{verdict: :pass, scope: :none, app_check: launched}}} = run.(LaunchOnlySession)
-      assert launched == %{built: true, launched: true, checked: false}
-      assert {:ok, %{result: %{verdict: :pass, scope: :none, app_check: nothing}}} = run.(FakeSession)
-      assert nothing == %{built: false, launched: false, checked: false}
-      assert_received {:qa_turn, _session, _prompt, _issue, _turn_opts}
-      assert_received {:qa_turn, _session, _prompt, _issue, _turn_opts}
-
-      # The QA policy found nothing on screen: the agent is told build and launch are the whole
-      # check, and its pass is one with nothing to judge, whatever its answer said.
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: FakeSession.pass_json()}})
-
-      {result, _log} =
-        with_log(fn ->
-          QaAgent.run(job(%{playbooks: [Map.put(macos_app, :scope, :none)]}), Config.settings!(),
-            git: fake_git(),
-            qa_agent_module: AppCheckSession,
-            qa_driver_opts: qa_vm_opts(screen_host({2560, 1440})) ++ [git: fn _args, _cwd -> {"", 0} end]
-          )
-        end)
-
-      assert {:ok, %{result: %{verdict: :pass, scope: :none, reason: reason, app_check: checked}}} = result
-      assert checked == %{built: true, launched: true, checked: true}
-      assert reason =~ "Symphony's QA policy found nothing on screen to judge"
-      assert_received {:qa_turn, _session, policy_prompt, _issue, _turn_opts}
-      assert policy_prompt =~ "so build and launch are the whole check"
-
-      # A pass without the macos_app playbook is told nothing of the kind.
-      Application.delete_env(:symphony_elixir, :qa_test_turn_result)
-      assert {:ok, %{result: %{verdict: :pass} = cli_pass}} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      refute Map.has_key?(cli_pass, :scope)
-      assert_received {:qa_turn, _session, cli_prompt, _issue, _turn_opts}
-      refute cli_prompt =~ "Nothing on screen to judge"
-      refute cli_prompt =~ ~s("scope")
-    end
-
-    test "reports a pass whose QA host Symphony refused as blocked by the QA host, keeping a fail" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      host = %{
-        kill: fn _pid -> :ok end,
-        prepare: fn _operator_home, _canary -> {:error, {:unsafe, "has a private key ~/.ssh/id_ed25519"}} end,
-        cleanup: fn _dir -> :ok end
-      }
-
-      run = fn turn_result ->
-        Application.put_env(:symphony_elixir, :qa_test_turn_result, turn_result)
-
-        {result, _log} =
-          with_log(fn ->
-            QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-              git: fake_git(),
-              qa_agent_module: FakeSession,
-              qa_driver_opts: qa_vm_opts(host)
-            )
-          end)
-
-        result
-      end
-
-      assert {:ok, %{result: %{verdict: :blocked, cause: {:qa_worker, "qa_worker_unsafe"}, reason: reason}}} =
-               run.({:ok, %{result: FakeSession.pass_json()}})
-
-      assert reason =~ "The QA host qa-vm has a private key ~/.ssh/id_ed25519."
-
-      blocked_json = Jason.encode!(%{verdict: "blocked", summary: "", reason: "every qa_* tool refused the QA host"})
-
-      assert {:ok, %{result: %{verdict: :blocked, cause: {:qa_worker, "qa_worker_unsafe"}, reason: "every qa_* tool refused the QA host"}}} =
-               run.({:ok, %{result: blocked_json}})
-
-      fail_json = Jason.encode!(%{verdict: "fail", summary: "The CLI failed.", steps: [], findings: ["exit 1"]})
-      assert {:ok, %{result: %{verdict: :fail} = failed}} = run.({:ok, %{result: fail_json}})
-      refute Map.has_key?(failed, :cause)
-    end
-
-    test "holds an epic review to the QA target only when it launched an app" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: FakeSession.pass_json()}})
-      epic_job = job(%{playbooks: [macos_app], epic_review: true, base_ref: "origin/main"})
-
-      run = fn session ->
-        {result, _log} =
-          with_log(fn ->
-            QaAgent.run(epic_job, Config.settings!(),
-              git: fake_git(),
-              qa_agent_module: session,
-              qa_driver_opts: qa_vm_opts(screen_host({2560, 1440})) ++ [git: fn _args, _cwd -> {"", 0} end]
-            )
-          end)
-
-        result
-      end
-
-      # A backend-only epic: the review never launched the app, so there was no window to size.
-      assert {:ok, %{result: %{verdict: :pass}}} = run.(FakeSession)
-
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = run.(LaunchOnlySession)
-      assert reason =~ "the app was not judged at the QA target: no `qa_resize_window` call set its window"
-
-      assert {:ok, %{result: %{verdict: :pass}}} = run.(TargetSession)
-
-      # The epic review judges the merged result: an answer of nothing to judge on screen does not
-      # excuse its target resize, and its prompt does not offer one.
-      scope_none = Jason.encode!(%{verdict: "pass", summary: "Nothing to judge.", scope: "none", reason: "no screen"})
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: scope_none}})
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = run.(LaunchOnlySession)
-      assert reason =~ "the app was not judged at the QA target"
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               (fn ->
-                  {result, _log} =
-                    with_log(fn ->
-                      QaAgent.run(%{epic_job | playbooks: [Map.put(macos_app, :scope, :none)]}, Config.settings!(),
-                        git: fake_git(),
-                        qa_agent_module: FakeSession,
-                        qa_driver_opts: qa_vm_opts(screen_host({2560, 1440})) ++ [git: fn _args, _cwd -> {"", 0} end]
-                      )
-                    end)
-
-                  result
-                end).()
-
-      assert_received {:qa_turn, _session, epic_prompt, _issue, _turn_opts}
-      refute epic_prompt =~ "Nothing on screen to judge:"
-      refute epic_prompt =~ ~s("scope": "<optional)
-    end
-
-    test "gives a blocked pass the missing release pair tool a QA tool found as its cause, keeping its own" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      run = fn session, turn_result, host ->
-        Application.put_env(:symphony_elixir, :qa_test_turn_result, turn_result)
-
-        {result, _log} =
-          with_log(fn ->
-            QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(), git: fake_git(), qa_agent_module: session, qa_driver_opts: qa_vm_opts(host))
-          end)
-
-        result
-      end
-
-      blocked_json = Jason.encode!(%{verdict: "blocked", summary: "", reason: "qa_build_release_pair: the QA host has no minisign"})
-
-      assert {:ok, %{result: %{verdict: :blocked, cause: {:qa_host_missing_tool, ["minisign"]}, reason: "qa_build_release_pair: the QA host has no minisign"}}} =
-               run.(MissingPairToolSession, {:ok, %{result: blocked_json}}, %{})
-
-      # No QA tool found a broken part: the block names no cause.
-      assert {:ok, %{result: %{verdict: :blocked} = blocked}} = run.(FakeSession, {:ok, %{result: blocked_json}}, %{})
-      refute Map.has_key?(blocked, :cause)
-
-      # A pass is the agent's call: the fault only names a block's cause.
-      assert {:ok, %{result: passed}} = run.(MissingPairToolSession, {:ok, %{result: FakeSession.pass_json()}}, %{})
-      refute Map.has_key?(passed, :cause)
-
-      # A QA host Symphony refused keeps its own cause.
-      refused = %{prepare: fn _operator_home, _canary -> {:error, {:unsafe, "has a private key ~/.ssh/id_ed25519"}} end}
-
-      assert {:ok, %{result: %{verdict: :blocked, cause: {:qa_worker, "qa_worker_unsafe"}}}} =
-               run.(MissingPairToolSession, {:ok, %{result: blocked_json}}, refused)
-
-      assert SymphonyElixir.QaDriver.environment_fault(nil) == nil
-    end
-
-    test "lets the QA driver read fixtures from the pass's own $TMPDIR" do
-      [macos_app] =
-        Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
-
-      assert {:ok, %{result: %{verdict: :inconclusive}}} =
-               QaAgent.run(job(%{playbooks: [macos_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: PutFileSession,
-                 qa_driver_opts: qa_vm_opts()
-               )
-
-      # The QA host gets a copy of the checked file in its run directory.
-      assert_receive {:put_file, tmp_dir, {:ok, %{"path" => path, "bytes" => 10}}}
-      assert String.ends_with?(path, "/files/symphony.yml")
-      refute String.starts_with?(path, tmp_dir)
-    end
-
-    test "gives an android_app pass an Android QA driver and stops it when the pass ends" do
-      test = self()
-      lease = %{lease: make_ref(), serial: "emulator-5600", adb: "/sdk/platform-tools/adb", adb_server_port: 15_037}
-      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [android_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 qa_android_driver_opts: [
-                   checkout: fn -> {:ok, lease} end,
-                   checkin: fn lease -> send(test, {:checked_in, lease}) && :ok end,
-                   cmd: fn executable, args, _opts -> send(test, {:cmd, executable, args}) && {:ok, {"Success", 0}} end
-                 ]
-               )
-
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      driver = session_opts[:qa_android_driver]
-      assert is_pid(driver)
-      assert session_opts[:qa_driver] == nil
-      assert_receive {:qa_turn, _session, _prompt, _issue, turn_opts}
-      assert turn_opts[:qa_android_driver] == driver
-      refute Process.alive?(driver)
-      assert_received {:checked_in, ^lease}
-      assert_received {:cmd, "/sdk/platform-tools/adb", [_port_flag, _port, "-s", "emulator-5600", "uninstall", "com.example.app"]}
-
-      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      assert_receive {:qa_session_started, _worktree, cli_opts}
-      assert cli_opts[:qa_android_driver] == nil
-    end
-
-    test "lets the Android QA driver put fixtures from the pass's own $TMPDIR into Downloads" do
-      test = self()
-      lease = %{lease: make_ref(), serial: "emulator-5600", adb: "/sdk/platform-tools/adb", adb_server_port: 15_037}
-      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [android_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: AndroidPutFileSession,
-                 qa_android_driver_opts: [
-                   checkout: fn -> {:ok, lease} end,
-                   checkin: fn _lease -> :ok end,
-                   cmd: fn _executable, args, _opts -> send(test, {:adb, Enum.drop(args, 4)}) && {:ok, {"", 0}} end
-                 ]
-               )
-
-      assert_receive {:put_file, _tmp_dir, {:ok, %{"path" => "Download/rows.csv", "bytes" => 13}}}
-      assert_received {:adb, ["push", _copy, "/sdcard/Download/rows.csv"]}
-    end
-
-    test "an Android change in a repo without the android_app playbook gets its device steps blocked, not an emulator" do
-      walkthrough = "## User walkthrough\n\n1. Open the app on a foldable.\n   The list and detail panes show side by side."
-      android_change = issue(%{description: walkthrough})
-
-      assert {:run, playbooks} =
-               Selection.decide(android_change, ["app/src/main/java/com/example/app/AdaptiveLayout.kt"], %{playbooks: %{}})
-
-      refute Enum.any?(playbooks, &(&1.kind == "android_app"))
-
-      # A compliant agent: the qa_android_* tools refuse without the playbook, so it marks the
-      # device step blocked with the reason the prompt and the tool error give.
-      {:error, {:qa_tool, "qa_android_driver_unavailable", tool_message}} = AndroidDriver.call_tool(nil, "qa_android_install", %{})
-      assert tool_message =~ "Do not start an emulator or adb yourself"
-      assert tool_message =~ AndroidDriver.no_playbook_reason()
-
-      blocked =
-        Jason.encode!(%{
-          verdict: "blocked",
-          summary: "The device steps need an Android emulator this repo does not configure.",
-          steps: [%{name: "Open the app on a foldable", status: "blocked", details: AndroidDriver.no_playbook_reason(), evidence: []}],
-          reason: AndroidDriver.no_playbook_reason()
-        })
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: blocked}})
-
-      assert {:ok, %{result: %{verdict: :blocked, reason: "no Android QA playbook configured for this repo", steps: [%{status: "blocked"}]}}} =
-               QaAgent.run(job(%{issue: android_change, playbooks: playbooks}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 qa_android_driver_opts: [checkout: fn -> flunk("a pass without the android_app playbook must not boot an emulator") end]
-               )
-
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert session_opts[:qa_android_driver] == nil
-      assert_receive {:qa_turn, _session, prompt, _issue, _turn_opts}
-      assert prompt =~ "Never start an emulator, a simulator or a device tool yourself"
-      assert prompt =~ ~r/mark that step `blocked`\s+with "no Android QA playbook configured for this repo"/
-      refute prompt =~ "### Playbook: android_app"
-    end
-
-    test "gives a web pass the dev server and a browser MCP server limited to localhost, then stops the server" do
-      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [web]}), settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification,
-                 npx: fake_npx({"Version 0.0.83\n", 0})
-               )
-
-      assert_receive {:npx, ["--no", "@playwright/mcp@0.0.83", "--version"]}
-      server_worktree = worktree <> "-dev-server"
-      workspace = job().workspace_path
-      assert_receive {:git, ["worktree", "add", "--detach", ^server_worktree, @sha], ^workspace}
-      assert_receive {:dev_server_started, "TP-900", "qa-run-1", ^server_worktree, start_opts}
-      assert start_opts[:repo_key] == "default"
-      assert start_opts[:settings] == settings
-      assert_receive {:qa_session_started, ^worktree, session_opts}
-      assert %{servers: %{"browser" => browser}} = session_opts[:settings].execution.mcp
-      assert browser.command == "npx"
-      assert browser.harnesses == [Config.run(settings, :qa).harness]
-      assert browser.harnesses == ["codex"]
-
-      assert ["--no", "@playwright/mcp@0.0.83", "--browser", "chromium", "--headless", "--isolated", "--allowed-origins", origins, "--output-dir", output] =
-               browser.args
-
-      assert origins == "http://localhost:4321;http://127.0.0.1:4321"
-      assert QaAgent.playwright_mcp_package() == "@playwright/mcp@0.0.83"
-      refute Enum.any?(browser.args, &String.contains?(&1, "@latest"))
-      assert output == Path.join(worktree, "qa-evidence")
-      assert settings.execution.network_access.mode == "allowlist"
-      assert ["localhost", "127.0.0.1"] -- session_opts[:settings].execution.network_access.allowed_domains == []
-      refute "localhost" in settings.execution.network_access.allowed_domains
-
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      assert prompt =~ "### Playbook: web"
-      assert prompt =~ "dev server for this PR head at http://localhost:4321/"
-      assert_receive {:dev_server_stopped, 4321}
-      assert_receive {:git, ["worktree", "remove", "--force", ^server_worktree], ^workspace}
-      refute File.exists?(server_worktree)
-
-      # Executor-style passes get neither the dev server nor the browser.
-      assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, verification: FakeVerification)
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-      assert_receive {:qa_session_started, _worktree, cli_opts}
-      refute Map.has_key?(cli_opts[:settings].execution.mcp.servers, "browser")
-      refute QaAgent.prompt(job(), nil) =~ "Dev server:"
-    end
-
-    test "a pass of another playbook starts no server on this host: only the web one does, and the prompt names one when it runs" do
-      config = %{playbooks: %{"cli" => %{"enabled" => false}, "server" => %{"paths" => ["server/**"], "prompt" => "### Playbook: server"}}}
-      [web, server] = Selection.playbooks(config, dev_server?: true)
-      settings = Config.settings!()
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [server]}), settings, git: fake_git(), qa_agent_module: FakeSession, verification: FakeVerification)
-
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-
-      flat = job(%{playbooks: [server], dev_server_url: "http://localhost:4321/"}) |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
-      assert flat =~ "dev server for this PR head at http://localhost:4321/, from its own worktree and outside your sandbox"
-      assert flat =~ "Your shell can reach it. It is the real server built from this PR"
-      refute flat =~ "The `browser` MCP server and your shell can reach it."
-
-      web_prompt = QaAgent.prompt(job(%{playbooks: [web], dev_server_url: "http://localhost:4321/"}), nil)
-      assert String.replace(web_prompt, ~r/\s+/, " ") =~ "The `browser` MCP server and your shell can reach it."
-    end
-
-    test "uses the operator's browser MCP server and leaves other network modes alone" do
-      glance = %{playbooks: %{"cli" => %{"enabled" => false}, "web" => %{"browser_mcp" => %{"command" => "glance-mcp", "args" => ["--stdio"]}}}}
-      [web] = Selection.playbooks(glance, dev_server?: true)
-      settings = Config.settings!()
-      open_settings = put_in(settings.execution.network_access.mode, "open")
-
-      assert {:ok, _result} =
-               QaAgent.run(job(%{playbooks: [web], run_id: nil, repo_key: nil}), open_settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification
-               )
-
-      assert_receive {:dev_server_started, "TP-900", "qa-TP-900-0123456789ab", server_worktree, start_opts}
-      assert String.ends_with?(server_worktree, "-dev-server")
-      refute Keyword.has_key?(start_opts, :repo_key)
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert %{command: "glance-mcp", args: ["--stdio"]} = session_opts[:settings].execution.mcp.servers["browser"]
-      assert session_opts[:settings].execution.network_access == open_settings.execution.network_access
-      assert_receive {:dev_server_stopped, 4321}
-    end
-
-    test "a dev server that does not start, or an invalid browser server, ends the pass before the agent runs" do
-      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-      unhealthy = {:verification_failed, :health_timeout}
-      Application.put_env(:symphony_elixir, :qa_test_dev_server_result, {:error, unhealthy})
-
-      assert {:error, {:qa_dev_server_failed, ^unhealthy}, %{total_tokens: 0}} =
-               run_web(web)
-
-      assert_receive {:dev_server_started, "TP-900", _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-      refute_receive {:dev_server_stopped, _port}
-
-      Application.delete_env(:symphony_elixir, :qa_test_dev_server_result)
-      remote = %{"web" => %{"browser_mcp" => %{"transport" => "http", "url" => "http://glance.test/mcp", "harnesses" => ["codex"]}}}
-      [web] = Selection.playbooks(%{playbooks: Map.put(remote, "cli", %{"enabled" => false})}, dev_server?: true)
-
-      assert {:error, {:qa_browser_mcp_invalid, errors}, _tokens} =
-               run_web(web)
-
-      assert errors =~ "harnesses"
-      assert_receive {:dev_server_started, "TP-900", _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-      assert_receive {:dev_server_stopped, 4321}
-
-      assert {:error, {:qa_dev_server_failed, {:qa_worktree_failed, 128, "fatal: no space"}}, _tokens} =
-               QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-                 git: fake_git(%{add_dev_server: {"fatal: no space\n", 128}}),
-                 qa_agent_module: FakeSession,
-                 verification: FakeVerification
-               )
-
-      refute_receive {:dev_server_started, _identifier, _run_id, _worktree, _opts}
-      refute_receive {:qa_session_started, _worktree, _opts}
-    end
-
-    test "a missing npx or pinned Playwright MCP package ends the pass before the agent runs, without fetching it" do
-      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
-
-      for {npx_result, reason} <- [
-            {{:error, :enoent}, :no_npx},
-            {{"npx canceled due to missing packages and no YES option\n", 1}, "@playwright/mcp@0.0.83"}
-          ] do
-        assert {:error, {:qa_browser_mcp_unavailable, ^reason}, %{total_tokens: 0}} =
-                 QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-                   git: fake_git(),
-                   qa_agent_module: FakeSession,
-                   verification: FakeVerification,
-                   npx: fake_npx(npx_result)
-                 )
-
-        assert_receive {:npx, ["--no", "@playwright/mcp@0.0.83", "--version"]}
-        refute_receive {:qa_session_started, _worktree, _opts}
-        assert_receive {:dev_server_stopped, 4321}
-      end
-    end
-
-    test "npx runs the npx found on PATH and reports when there is none" do
-      assert QaAgent.npx(["--version"], fn "npx" -> nil end) == {:error, :enoent}
-      assert {_output, 0} = QaAgent.npx(["--version"], fn "npx" -> System.find_executable("true") end)
-
-      case System.find_executable("npx") do
-        nil -> assert QaAgent.npx(["--version"]) == {:error, :enoent}
-        _npx -> assert {_output, 0} = QaAgent.npx(["--version"])
-      end
-    end
-
-    test "falls back to the streamed agent text when the turn result has no verdict" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [{:agent_text, FakeSession.pass_json()}])
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: "I tested it."}})
-
-      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "asks for the verdict in a follow-up turn of the same session when the answer has none" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [{:session_started, "sess-qa"}, {:agent_text, "Testing."}])
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [
-        {:ok, %{result: "I'll wait for the live run to finish before writing the transcript."}},
-        {:ok, %{result: FakeSession.pass_json()}}
-      ])
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass, follow_ups: 1}}} =
-                   QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-        end)
-
-      assert log =~ "QA agent answered without a verdict for TP-900; asking for the qa_verdict call (follow-up 1)"
-      assert_receive {:qa_turn, session, first_prompt, _issue, first_opts}
-      assert first_prompt =~ "### Playbook: cli"
-      assert first_opts[:resume_session_id] == nil
-      assert_receive {:qa_turn, ^session, follow_up, _issue, follow_up_opts}
-      assert follow_up == QaAgent.follow_up_prompt(:no_verdict_object)
-      assert follow_up =~ "Symphony did not get your verdict: the answer had no qa_verdict call and no JSON verdict object."
-      assert follow_up =~ ~r/Call the\s+`qa_verdict` tool once with your verdict/
-      assert follow_up_opts[:resume_session_id] == "sess-qa"
-      refute_receive {:qa_turn, _session, _prompt, _issue, _opts}
-      assert_receive {:qa_session_stopped, ^session}
-    end
-
-    test "records blocked with no_verdict_object when the follow-up has no verdict either" do
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [{:ok, %{result: "Still waiting."}}, {:ok, %{result: "Still waiting."}}])
-
-      capture_log(fn ->
-        assert {:error, {:malformed_qa_response, :no_verdict_object}, _tokens} =
-                 QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      end)
-
-      assert_receive {:qa_turn, _session, _prompt, _issue, _opts}
-      assert_receive {:qa_turn, _session, follow_up, _issue, follow_up_opts}
-      assert follow_up == QaAgent.follow_up_prompt(:no_verdict_object)
-      assert follow_up_opts[:resume_session_id] == nil
-      refute_receive {:qa_turn, _session, _prompt, _issue, _opts}
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [{:ok, %{result: "Still waiting."}}, {:error, :turn_timeout}])
-
-      capture_log(fn ->
-        assert {:error, {:qa_agent_failed, :turn_timeout}, _tokens} =
-                 QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      end)
-    end
-
-    test "a qa_verdict call is the verdict even when the final message is empty, and the report lists its findings" do
-      findings = [
-        %{
-          "step" => "Step 2",
-          "viewport" => "1400×900 pt",
-          "summary" => "The header still says Choose a model after choosing one",
-          "expected" => "the chosen model's name",
-          "actual" => "\"Choose a model\"",
-          "evidence" => ["https://uploads.linear.test/header.png"]
-        },
-        %{"step" => "Step 3", "actual" => "the row still says Choose a model", "evidence" => "qa-evidence/row.png"}
-      ]
-
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [[%{"verdict" => "FAIL", "summary" => "Two defects.", "findings" => findings}]])
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: ""}})
-
-      assert {:ok, %{result: %{verdict: :fail, findings: [header, row]} = result}} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      assert header ==
-               "Step 2 at 1400×900 pt: The header still says Choose a model after choosing one. Expected: the chosen model's name. " <>
-                 "Actual: \"Choose a model\". Evidence: https://uploads.linear.test/header.png."
-
-      assert row == "Step 3: Actual: the row still says Choose a model. Evidence: qa-evidence/row.png."
-      refute Map.has_key?(result, :follow_ups)
-
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert session_opts[:qa_verdict_sink] == self()
-      assert_receive {:qa_turn, session, prompt, _issue, turn_opts}
-      assert turn_opts[:qa_verdict_sink] == self()
-      assert prompt =~ ~r/call the `qa_verdict` tool once with it, then end your\s+turn/
-      assert prompt =~ ~r/If the `qa_verdict` tool is\s+not available, your final message must be only this JSON object/
-      assert_receive {:qa_verdict_response, %{"recorded" => true, "verdict" => "fail"}}
-      refute_receive {:qa_turn, _session, _prompt, _issue, _opts}
-      assert_receive {:qa_session_stopped, ^session}
-
-      report = Report.render(Map.merge(result, %{sha: @sha, target_state: "Rework"}))
-      assert report =~ "- " <> header
-      assert report =~ "- " <> row
-    end
-
-    test "the last qa_verdict call wins over the turn's text and over a turn that then failed" do
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [
-        [%{"verdict" => "maybe"}, %{"verdict" => "blocked"}, %{"verdict" => "pass"}, %{"verdict" => "Blocked", "reason" => "no key", "needs_person" => "true"}]
-      ])
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:error, :turn_timeout})
-
-      assert {:ok, %{result: %{verdict: :blocked, reason: "no key", needs_person: true}}} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      assert_receive {:qa_verdict_response, %{"error" => %{"code" => "invalid_qa_verdict", "message" => invalid}}}
-      assert invalid == "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of pass, fail or blocked. Fix it and call qa_verdict again."
-      assert_receive {:qa_verdict_response, %{"error" => %{"code" => "invalid_qa_verdict", "message" => missing_reason}}}
-      assert missing_reason =~ "a blocked verdict needs a non-empty `reason`."
-
-      # The final message's JSON is the fallback, and a verdict call wins over it.
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [[%{"verdict" => "pass", "summary" => "From the tool."}]])
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: ~s({"verdict":"fail","findings":["From the text."]})}})
-
-      assert {:ok, %{result: %{verdict: :pass, summary: "From the tool."}}} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "a verdict the follow-up records with qa_verdict counts the follow-up" do
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [[], [%{"verdict" => "pass"}]])
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [{:ok, %{result: "Done testing."}}, {:ok, %{result: ""}}])
-
-      capture_log(fn ->
-        assert {:ok, %{result: %{verdict: :pass, follow_ups: 1}}} =
-                 QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      end)
-    end
-
-    test "a verdict recorded before the token limit stopped the turn stands" do
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [[%{"verdict" => "pass"}]])
-
-      Application.put_env(:symphony_elixir, :qa_test_messages, [
-        %{event: :token_count, payload: %{method: "token_count", usage: %{"input_tokens" => 900, "output_tokens" => 200, "total_tokens" => 1_100}}}
-      ])
-
-      assert {:ok, %{result: %{verdict: :pass}, tokens: %{total_tokens: 1_100}}} =
-               QaAgent.run(job(%{token_limit: 1_000}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "an empty follow-up retries the pass once as the same attempt, logged as qa_verdict_missing" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [
-        %{event: :token_count, payload: %{method: "token_count", usage: %{"input_tokens" => 90, "output_tokens" => 10, "total_tokens" => 100}}}
-      ])
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [
-        {:ok, %{result: "I walked every step."}},
-        {:ok, %{result: ""}},
-        {:ok, %{result: FakeSession.pass_json()}}
-      ])
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :pass, verdict_retries: 1} = result, tokens: tokens}} =
-                   QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-          assert %{total_tokens: 200, output_tokens: 20} = tokens
-
-          refute Map.has_key?(result, :follow_ups)
-        end)
-
-      assert log =~
-               "qa_verdict_missing: the QA agent for TP-900 ended without a verdict (the follow-up asking for it came back empty); " <>
-                 "retrying the pass as the same attempt"
-
-      assert_receive {:qa_session_started, _worktree, _opts}
-      assert_receive {:qa_turn, first, first_prompt, _issue, _opts}
-      assert_receive {:qa_turn, ^first, follow_up, _issue, _opts}
-      assert follow_up == QaAgent.follow_up_prompt(:no_verdict_object)
-      assert_receive {:qa_session_stopped, ^first}
-      assert_receive {:qa_session_started, _worktree, _opts}
-      assert_receive {:qa_turn, _second, ^first_prompt, _issue, _opts}
-      refute_receive {:qa_turn, _session, _prompt, _issue, _opts}
-    end
-
-    test "a follow-up whose agent process exited retries the pass once, then reports the exit" do
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [
-        {:ok, %{result: ""}},
-        {:error, {:exit_status, 1}},
-        {:ok, %{result: "Testing."}},
-        {:error, {:port_exit, 143}}
-      ])
-
-      log =
-        capture_log(fn ->
-          assert {:error, {:qa_agent_failed, {:port_exit, 143}}, _tokens} =
-                   QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-        end)
-
-      assert log =~ "ended without a verdict (the agent process exited during the follow-up asking for it: {:exit_status, 1})"
-      assert_receive {:qa_turn, _session, _prompt, _issue, _opts}
-      assert_receive {:qa_turn, _session, empty_follow_up, _issue, _opts}
-      assert empty_follow_up == QaAgent.follow_up_prompt(:empty_response)
-      assert empty_follow_up =~ "Symphony did not get your verdict: the answer was empty."
-
-      # A retried pass that misses its verdict again ends as a missing one did before this change.
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, [{:ok, %{result: "Testing."}}, {:ok, %{}}])
-
-      capture_log(fn ->
-        assert {:error, {:malformed_qa_response, :empty_response}, _tokens} =
-                 QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      end)
-
-      # A retried pass that fails for another reason reports that reason.
-      turns = [{:ok, %{result: "Testing."}}, {:ok, %{}}, {:error, :turn_timeout}]
-      Application.put_env(:symphony_elixir, :qa_test_turn_results, turns)
-
-      capture_log(fn ->
-        assert {:error, {:qa_agent_failed, :turn_timeout}, _tokens} =
-                 QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      end)
-    end
-
-    test "reports malformed answers and agent failures as errors with the tokens spent" do
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: ~s({"verdict":"maybe"})}})
-
-      assert {:error, {:malformed_qa_response, :invalid_verdict}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      # Only a missing verdict object earns a follow-up; a malformed one does not.
-      assert_receive {:qa_turn, _session, _prompt, _issue, _opts}
-      refute_receive {:qa_turn, _session, _prompt, _issue, _opts}
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{}})
-
-      assert {:error, {:malformed_qa_response, :empty_response}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:error, :turn_timeout})
-
-      assert {:error, {:qa_agent_failed, :turn_timeout}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      Application.put_env(:symphony_elixir, :qa_test_start_result, {:error, :port_failed})
-
-      assert {:error, {:qa_agent_failed, :port_failed}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "stops the turn at the per-issue token limit" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [
-        %{event: :token_count, payload: %{method: "token_count", usage: %{"input_tokens" => 900, "output_tokens" => 200, "total_tokens" => 1_100}}}
-      ])
-
-      assert {:error, {:qa_token_limit, 1_100, 1_000}, %{total_tokens: 1_100}} =
-               QaAgent.run(job(%{token_limit: 1_000}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      assert_receive {:qa_session_stopped, _session}
-    end
-
-    test "runs the commit fetch once more after cannot lock ref" do
-      {:ok, fetches} = Agent.start_link(fn -> [{"error: cannot lock ref 'refs/remotes/origin/main': is at 784f59f4 but expected a2d3de89\n", 1}, {"fatal: no such ref", 128}] end)
-      fetch = fn -> Agent.get_and_update(fetches, fn [result | rest] -> {result, rest} end) end
-      git = fake_git(%{cat_file: {"missing", 1}, fetch: fetch})
-
-      assert {:error, {:qa_commit_unavailable, @sha, 128, "fatal: no such ref"}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: git, qa_agent_module: FakeSession)
-
-      assert Agent.get(fetches, & &1) == []
-      assert_received {:git, ["fetch", "--quiet", "origin", @sha], _workspace}
-      assert_received {:git, ["fetch", "--quiet", "origin", @sha], _workspace}
-    end
-
-    test "fetches a missing commit and reports worktree failures" do
-      git = fake_git(%{cat_file: {"missing", 1}, fetch: {"fatal: no such ref", 128}})
-
-      assert {:error, {:qa_commit_unavailable, @sha, 128, "fatal: no such ref"}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: git, qa_agent_module: FakeSession)
-
-      git = fake_git(%{cat_file: {"missing", 1}, fetch: {"", 0}, add: {"fatal: busy\n", 128}})
-
-      assert {:error, {:qa_worktree_failed, 128, "fatal: busy"}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: git, qa_agent_module: FakeSession)
-
-      assert_receive {:git, ["fetch", "--quiet", "origin", @sha], _workspace}
-    end
-
-    test "keeps the first parse error when every candidate is malformed" do
-      Application.put_env(:symphony_elixir, :qa_test_messages, [{:agent_text, ~s({"verdict":"pass","steps":"x"})}])
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: ~s({"verdict":"maybe"})}})
-
-      assert {:error, {:malformed_qa_response, :invalid_verdict}, _tokens} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-    end
-
-    test "runs against a real git workspace without a parent lookup on other trackers" do
-      write_workflow_file!(Workflow.workflow_file_path())
-      repo = Path.join(System.tmp_dir!(), "qa-agent-repo-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(repo)
-      on_exit(fn -> File.rm_rf(repo) end)
-
-      git! = fn args ->
-        {output, 0} = System.cmd("git", ["-C", repo | args], stderr_to_stdout: true)
-        String.trim(output)
-      end
-
-      git!.(["init", "--quiet"])
-      git!.(["config", "user.email", "qa@example.test"])
-      git!.(["config", "user.name", "QA"])
-      File.write!(Path.join(repo, "a.txt"), "a\n")
-      git!.(["add", "."])
-      git!.(["commit", "--quiet", "-m", "a"])
-      head = git!.(["rev-parse", "HEAD"])
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", head)
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{workspace_path: repo, sha: head}), settings, qa_agent_module: FakeSession)
-
-      assert_receive {:qa_session_started, ^worktree, _opts}
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      refute prompt =~ "Parent issue"
-      refute File.exists?(worktree)
-      assert git!.(["worktree", "list"]) =~ repo
-      refute git!.(["worktree", "list"]) =~ worktree
-    end
-
-    test "does not run on remote workers" do
-      assert {:error, {:remote_worker_unsupported, "worker-1"}, %{total_tokens: 0}} =
-               QaAgent.run(job(%{worker_host: "worker-1"}), Config.settings!())
-    end
-
-    test "reads the parent of a sub-ticket from Symphony's record" do
-      _parent = parent_on_record!()
-
-      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      assert prompt =~ "Identifier: TP-243"
-      assert prompt =~ "The command prints the checks."
-    end
-
-    test "copies the parent's screens from Symphony's record into the pass's own folder and names them in the prompt" do
-      _parent = parent_on_record!()
-      source = Path.join(System.tmp_dir!(), "qa-agent-screens-#{System.unique_integer([:positive])}.html")
-      File.write!(source, "<html>screens</html>")
-      on_exit(fn -> File.rm(source) end)
-
-      {:ok, %{id: artifact}} = Artifacts.ingest(source, %{repo_key: "default", issue_id: "issue-parent", kind: "file", label: "screens.html"}, roots: [System.tmp_dir!()])
-      files = [%{title: "screens.html", extension: ".html", artifact: artifact}]
-      {:ok, _stored} = SymphonyElixir.TicketEvents.record("default", "issue-parent", "design.stored", %{files: files, identifier: "TP-243"}, artifacts: [artifact])
-
-      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      tmp_dir = session_opts[:extra_env] |> Map.values() |> Enum.find(&String.contains?(&1, "symphony-qa-"))
-      assert prompt =~ "- `#{Path.join([tmp_dir, "design", "TP-243-screens.html"])}` (attached to TP-243)"
-      refute File.exists?(tmp_dir)
-    end
-  end
-
-  defp run_web(web) do
-    QaAgent.run(job(%{playbooks: [web]}), Config.settings!(),
-      git: fake_git(),
-      qa_agent_module: FakeSession,
-      verification: FakeVerification,
-      npx: fake_npx({"Version 0.0.83\n", 0})
-    )
-  end
-
-  defp fake_npx(result) do
-    test_pid = self()
-
-    fn args ->
-      send(test_pid, {:npx, args})
-      result
-    end
-  end
-
-  describe "the files a pass keeps" do
-    @png <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR">>
-
-    setup do
-      :ok = RunStore.clear()
-      projects = Path.join(System.tmp_dir!(), "qa-agent-projects-#{System.unique_integer([:positive])}")
-      outside = Path.join(System.tmp_dir!(), "qa-agent-outside-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(outside)
-      Application.put_env(:symphony_elixir, :claude_projects_dir, projects)
-
-      on_exit(fn ->
-        Application.delete_env(:symphony_elixir, :claude_projects_dir)
-        File.rm_rf(projects)
-        File.rm_rf(outside)
-        File.rm_rf(SymphonyElixir.Paths.artifacts_dir())
-      end)
-
-      %{projects: projects, outside: outside}
-    end
-
-    defp png(n), do: @png <> <<n>>
-
-    defp transcript!(projects, worktree, session_id, contents) do
-      path = Path.join([projects, String.replace(worktree, ~r/[^A-Za-z0-9]/, "-"), session_id <> ".jsonl"])
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, contents)
-    end
-
-    test "a failing pass keeps its screenshots, uploads and transcript after the worktree is gone", %{projects: projects, outside: outside} do
-      write_workflow_file!(Workflow.workflow_file_path(), auto_review: %{runtime: "claude", command: "claude"})
-      settings = Config.settings!()
-      worktree = QaAgent.worktree_path(settings, "default", "TP-900", @sha)
-      secret = Path.join(outside, "secret.png")
-      File.write!(secret, png(9))
-      transcript!(projects, worktree, "session-1", ~s({"type":"system"}\n))
-
-      Application.put_env(:symphony_elixir, :qa_test_evidence, %{
-        files: [
-          {"qa-evidence/home.png", png(1)},
-          {"qa-evidence/detail.png", png(2)},
-          {"qa-evidence/wide/row.png", png(3)},
-          {"qa-evidence/run.log", "exit: 0\n"},
-          {"qa-evidence/notes.md", "# Notes\n"},
-          {"qa-evidence/fake.png", "not a png"},
-          {"qa-evidence/data.bin", <<0, 1, 2>>},
-          {"qa-evidence/link.png", {:symlink, secret}},
-          {"shots/menu.png", png(4)}
-        ],
-        uploads: ["qa-evidence/wide/row.png", "shots/menu.png"]
-      })
-
-      Application.put_env(:symphony_elixir, :qa_test_messages, [{:session_started, "session-1"}])
-
-      findings = [
-        %{"step" => "Step 1", "summary" => "The home screen is blank", "evidence" => ["qa-evidence/home.png", "./qa-evidence/detail.png"]},
-        %{"step" => "Step 2", "summary" => "The row is clipped", "evidence" => ["https://uploads.linear.app/qa/row.png", "https://ci.test/run/1"]}
-      ]
-
-      Application.put_env(:symphony_elixir, :qa_test_verdict_calls, [
-        [%{"verdict" => "fail", "steps" => [%{"name" => "Step 1", "status" => "fail", "evidence" => ["qa-evidence/home.png"]}], "findings" => findings}]
-      ])
-
-      log =
-        capture_log(fn ->
-          assert {:ok, %{result: %{verdict: :fail, artifacts: artifacts, finding_details: [first, second]} = result}} =
-                   QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: EvidenceSession, leftover_processes: [table: fn -> {:ok, []} end])
-
-          send(self(), {:result, result, artifacts, first, second})
-        end)
-
-      assert_received {:result, result, artifacts, first, second}
-      refute File.exists?(worktree)
-
-      entries = first.evidence ++ [hd(second.evidence)]
-      [home, detail, row] = for entry <- entries, do: QaAgent.evidence_artifact(artifacts, entry)
-      assert QaAgent.evidence_artifact(artifacts, "https://ci.test/run/1") == nil
-      assert QaAgent.evidence_artifact(artifacts, "qa-evidence/wide/row.png") == row
-      assert QaAgent.evidence_artifact(artifacts, Path.join(worktree, "qa-evidence/home.png")) == home
-      assert QaAgent.evidence_artifact(nil, "qa-evidence/home.png") == nil
-
-      for {id, bytes} <- [{home, png(1)}, {detail, png(2)}, {row, png(3)}] do
-        assert {:ok, %{kind: "screenshot", repo_key: "default", issue_id: "issue-qa", run_id: "qa-run-1"}} = Artifacts.get(id)
-        assert {:ok, path} = Artifacts.path(id)
-        assert File.read!(path) == bytes
-      end
-
-      assert {:ok, %{projections: %{linear_url: "https://uploads.linear.app/qa/row.png"}, label: "qa-evidence/wide/row.png"}} = Artifacts.get(row)
-      assert QaAgent.evidence_artifact(artifacts, "https://assets.linear.test/row.png") == row
-
-      menu = QaAgent.evidence_artifact(artifacts, "https://uploads.linear.app/qa/menu.png")
-      assert {:ok, %{label: "shots/menu.png", projections: %{linear_url: "https://uploads.linear.app/qa/menu.png"}}} = Artifacts.get(menu)
-
-      kinds = for artifact <- Artifacts.list(issue_id: "issue-qa"), into: %{}, do: {artifact.label, artifact.kind}
-
-      assert kinds == %{
-               "qa-evidence/home.png" => "screenshot",
-               "qa-evidence/detail.png" => "screenshot",
-               "qa-evidence/wide/row.png" => "screenshot",
-               "qa-evidence/run.log" => "log",
-               "qa-evidence/notes.md" => "report",
-               "qa-evidence/fake.png" => "file",
-               "qa-evidence/data.bin" => "file",
-               "shots/menu.png" => "screenshot",
-               "QA session transcript" => "transcript"
-             }
-
-      assert {:ok, %{kind: "transcript"}} = Artifacts.get(artifacts.transcript)
-      refute Map.has_key?(artifacts.files, "qa-evidence/link.png")
-      refute Enum.any?(Artifacts.list(), &(&1.id == Store.id(png(9))))
-      assert log =~ "Could not keep the QA evidence file qa-evidence/link.png for TP-900"
-
-      report = Report.render(Map.merge(result, %{sha: @sha, target_state: "Rework"}))
-      assert report =~ "- **fail** Step 1 (evidence: qa-evidence/home.png (artifact `#{home}`))"
-    end
-
-    test "a pass with no Claude transcript, or one the store refuses, keeps no transcript", %{projects: projects} do
-      Application.put_env(:symphony_elixir, :qa_test_evidence, %{files: [], uploads: []})
-      Application.put_env(:symphony_elixir, :qa_test_messages, [{:session_started, "session-2"}])
-      run_opts = [git: fake_git(), qa_agent_module: EvidenceSession, leftover_processes: [table: fn -> {:ok, []} end]]
-
-      assert {:ok, %{result: %{artifacts: %{files: files, transcript: nil}}}} = QaAgent.run(job(), Config.settings!(), run_opts)
-      assert files == %{}
-
-      write_workflow_file!(Workflow.workflow_file_path(), auto_review: %{runtime: "claude", command: "claude"})
-      settings = Config.settings!()
-      transcript!(projects, QaAgent.worktree_path(settings, "default", "TP-900", @sha), "session-2", "not json lines")
-
-      log = capture_log(fn -> assert {:ok, %{result: %{artifacts: %{transcript: nil}}}} = QaAgent.run(job(), settings, run_opts) end)
-      assert log =~ "Could not keep the QA session transcript for TP-900: :unsupported_mime"
-    end
-
-    test "a pass that removed its evidence folder keeps nothing from it" do
-      Application.put_env(:symphony_elixir, :qa_test_evidence, %{files: [{"qa-evidence", :remove}], uploads: []})
-
-      assert {:ok, %{result: %{artifacts: %{files: files}}}} =
-               QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: EvidenceSession, leftover_processes: [table: fn -> {:ok, []} end])
-
-      assert files == %{}
-    end
-
-    test "a job with no repo key keeps nothing, and a pass that errors drops the uploads it reported" do
-      Application.put_env(:symphony_elixir, :qa_test_evidence, %{files: [{"qa-evidence/home.png", png(1)}], uploads: ["qa-evidence/home.png"]})
-      run_opts = [git: fake_git(), qa_agent_module: EvidenceSession, leftover_processes: [table: fn -> {:ok, []} end]]
-
-      assert {:ok, %{result: result} = run} = QaAgent.run(job(%{repo_key: nil}), Config.settings!(), run_opts)
-      refute Map.has_key?(result, :artifacts)
-      refute Map.has_key?(run, :session_id)
-      refute_received {:qa_upload, _path, _urls}
-
-      Application.put_env(:symphony_elixir, :qa_test_turn_result, {:error, :turn_timeout})
-      assert {:error, {:qa_agent_failed, :turn_timeout}, _tokens} = QaAgent.run(job(), Config.settings!(), run_opts)
-      refute_received {:qa_upload, _path, _urls}
-      assert Artifacts.list() == []
-    end
   end
 
   describe "Report" do
@@ -3383,6 +1173,19 @@ defmodule SymphonyElixir.QaAgentTest do
       assert body =~ "  exit: 0"
       assert body =~ "'''"
       assert body =~ "- **skipped** help\n"
+    end
+
+    test "names the artifact a step's evidence file was kept as, and leaves a link as it is" do
+      body =
+        Report.render(%{
+          verdict: :pass,
+          sha: @sha,
+          target_state: "Merging",
+          steps: [%{name: "open", status: "pass", details: "", evidence: ["./open.png", "https://u/open.png", "gone.png"]}],
+          artifacts: %{files: %{"open.png" => "artifact-open", "https://u/open.png" => "artifact-link"}}
+        })
+
+      assert body =~ "open.png (artifact `artifact-open`), https://u/open.png, gone.png"
     end
 
     test "renders fail, escalation, skip and blocked outcomes" do

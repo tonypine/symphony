@@ -1,0 +1,1099 @@
+defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
+  # A ticket's run sent to a host (SymphonyElixir.RemoteRuns.Dispatcher), against a real managed clone
+  # of a repository with or without a manifest, real hosts in the infrastructure store and the
+  # command stream the host's agent would read.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions, Situation}
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
+  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
+
+  @issue_id "issue-1"
+  @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
+  @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+  @manifests Path.expand("../../fixtures/manifests", __DIR__)
+  @git_env [
+    {"GIT_AUTHOR_NAME", "Symphony Test"},
+    {"GIT_AUTHOR_EMAIL", "symphony@example.com"},
+    {"GIT_COMMITTER_NAME", "Symphony Test"},
+    {"GIT_COMMITTER_EMAIL", "symphony@example.com"},
+    {"GIT_CONFIG_GLOBAL", "/dev/null"},
+    {"GIT_CONFIG_SYSTEM", "/dev/null"}
+  ]
+
+  # A Linux repository (`cal_com`: installs at the root, two secrets) unless a test names another
+  # manifest, or none.
+  @moduletag manifest: "cal_com"
+
+  setup context do
+    # The real dispatcher, which the dispatch gate reads (`HostRun.dispatcher/0`).
+    Application.delete_env(:symphony_elixir, :host_dispatcher)
+    :ok = RunStore.clear()
+    root = Path.join(System.tmp_dir!(), "symphony-dispatcher-#{System.unique_integer([:positive])}")
+    previous = Application.get_env(:symphony_elixir, :managed_clone_url_base)
+    previous_host_agent = Application.get_env(:symphony_elixir, :host_agent)
+    Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
+    # The runner tarballs of this build's tree, for every platform: a host fetches its own.
+    runners = Path.join(root, "runners")
+    File.mkdir_p!(runners)
+    for platform <- RunnerTarball.platforms(), do: File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), platform)), "runner #{platform}")
+    Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous_host_agent || [], :runner_dir, runners))
+
+    # Claude is connected for Symphony's runs on hosts, unless a test disconnects it.
+    {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+    # And the image pull credential is set: every Linux run needs one, unless a test drops it.
+    :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+
+    on_exit(fn ->
+      restore_app_env(:managed_clone_url_base, previous)
+      restore_app_env(:host_agent, previous_host_agent)
+      RunStore.clear()
+      File.rm_rf(root)
+    end)
+
+    base_commit = origin!(root, context.manifest)
+    write_symphony!(root)
+    clone = Path.join([root, "clones", "acme/web"])
+    :ok = ManagedClone.sync("web", "acme/web", clone)
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
+    :ok = put_ticket_record(@issue_id, "web")
+
+    %{root: root, clone: clone, base_commit: base_commit, runners: runners}
+  end
+
+  describe "dispatch/3" do
+    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation,
+               run_id: "run-1",
+               prompt: "Fix it.",
+               credentials: ["CLAUDE_CODE_OAUTH_TOKEN"],
+               agent: %{harness: "claude", model: "claude-test-model", effort: "low"}
+             ) ==
+               {:ok, "run-1"}
+
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"} = start}
+      %{spec: spec, run_token: token, caches: caches, runner: runner, claude_code: claude_code} = start
+      assert RunToken.verify("run-1", token) == :ok
+      assert runner == %{tree: BuildInfo.runner_tree(), platform: "linux-arm64", sha256: sha256("runner linux-arm64")}
+      assert {:ok, ^claude_code} = Release.for_platform("linux-arm64")
+      assert %{version: version, sha256: <<_::binary-size(64)>>} = claude_code
+      assert caches == [%{path: "yarn.lock", sha256: :sha256 |> :crypto.hash("lock\n") |> Base.encode16(case: :lower)}]
+
+      assert RunStore.get_run_spec("run-1") == spec
+      assert {:ok, ^spec} = RunSpec.stored("run-1")
+      assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
+      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
+      assert spec.api_url == "https://symphony.test/run-api/run-1"
+      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
+      assert spec.limits == %{cpus: 2, memory_mb: 4096}
+      assert spec.runner_tree == BuildInfo.runner_tree()
+      assert spec.claude_code_version == version
+      assert spec.image == BuildInfo.run_image()
+      assert spec.internet_access == "strict"
+      refute spec |> Jason.encode!() |> String.contains?(token)
+
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
+    end
+
+    test "a repository with open internet access sends its runs' sandboxes to any host" do
+      host!("linux", 2, 0)
+      path = Workflow.symphony_file_path()
+      File.write!(path, String.replace(File.read!(path), "    workspace:\n      source:", "    internet_access: open\n    workspace:\n      source:"))
+      Cache.clear()
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").internet_access == "open"
+    end
+
+    test "a ticket whose run that asked a question is gone enters at the question's step with its answer, in that run's session" do
+      host!("linux", 2, 0)
+      ticket = {:ticket, "web", @issue_id}
+
+      request = %{
+        title: "Pick the wording",
+        question: "Which wording?",
+        why: "Two fit.",
+        if_unanswered: "The step waits.",
+        recommendation_reason: "A reads better.",
+        options: [%{label: "A", effect: "Uses A", recommended: true}, %{label: "B", effect: "Uses B"}]
+      }
+
+      {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :run, name: "The run", run_id: "run-0"}, step: "code")
+      session = %{run_id: "run-0", kind: "session", data: %{"session_id" => "session-0"}}
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "agent.event", session, run_id: "run-0")
+      paused = %{step_id: "code", mode: "delegated", title: "Code", outcome: "paused", question_id: question.id}
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "step.completed", paused, run_id: "run-0")
+
+      # Open: the run walks as it would.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").resume == nil
+
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+
+      assert %{entry_step: "code", answer: %{text: _text, option: 1, label: "A"}, session_id: "session-0"} =
+               RunStore.get_run_spec("run-2").resume
+    end
+
+    test "starts the run from its base branch as origin has it now: the dispatch fetches it first", %{root: root, clone: clone} do
+      seed = Path.join(root, "seed")
+      File.write!(Path.join(seed, "README.md"), "moved\n")
+      git!(seed, ["commit", "-q", "-am", "moved"])
+      git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+      moved = rev_parse!(seed, "HEAD")
+      refute rev_parse!(clone, "refs/remotes/origin/main") == moved
+
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      assert {:ok, "run-moved"} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-moved", prompt: "Fix it.")
+
+      assert rev_parse!(clone, "refs/remotes/origin/main") == moved
+      assert %{repo: %{base_commit: ^moved}} = RunStore.get_run_spec("run-moved")
+    end
+
+    test "names the image, the limits, the branch and the address it is given" do
+      host_id = host!("linux", 2, 0, %{}, run_images: ["ghcr.io/symphony/sandbox:abc"])
+
+      opts = [run_id: "run-1", image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, branch: "sy-1", symphony_url: "https://mac.tailnet:4000/"]
+      assert Dispatcher.dispatch(@ticket, :rework, opts) == {:ok, "run-1"}
+
+      spec = RunStore.get_run_spec("run-1")
+      assert %{image: "ghcr.io/symphony/sandbox:abc", limits: %{cpus: 4, memory_mb: 8192}, host_id: ^host_id, kind: "rework"} = spec
+      assert %{branch: "sy-1", git_url: "https://mac.tailnet:4000/run-api/run-1/git"} = spec.repo
+    end
+
+    test "an address of Symphony that is not HTTPS holds the run with why before it touches a clone, and nothing is kept or sent; HTTPS goes" do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      host_agent = Application.get_env(:symphony_elixir, :host_agent)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "http://mac.example:4000/agent"))
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      held = {:symphony_not_https, "http://mac.example:4000"}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, held}
+      # Checked first: a repository whose settings name no clone is held for the address, and no clone is made.
+      assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:held, held}
+
+      # The gate reads only the address its caller read for the poll, and never asks for one itself.
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.hold(@ticket, symphony_url: "http://mac.example:4000/agent") == held
+      assert Dispatcher.hold(@ticket, symphony_url: nil) == nil
+      # A repository it cannot read is no hold, whatever the address: its dispatch reports it.
+      assert Dispatcher.hold(@ticket, base_commit: nil, symphony_url: "http://mac.example:4000/agent") == nil
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation], symphony_url: "http://mac.example:4000/agent") ==
+               {"Symphony's configured address for hosts, http://mac.example:4000, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
+
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(host_agent, :url, "https://mac.example/agent"))
+
+      assert Dispatcher.hold(@ticket, symphony_url: "https://mac.example/agent") == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").repo.git_url == "https://mac.example/run-api/run-1/git"
+    end
+
+    test "a run that names the Claude token is held while Claude is not connected or expired, before it touches a clone, and goes once connected" do
+      host!("linux", 2, 0)
+      :ok = Infrastructure.disconnect_claude()
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      credentials = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+      log =
+        capture_log(fn ->
+          options = [run_id: "run-1", credentials: credentials]
+          assert Dispatcher.dispatch(@ticket, :implementation, options) == {:held, :claude_not_connected}
+          held = Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, options)
+          assert held == {:held, :claude_not_connected}
+        end)
+
+      assert Dispatcher.hold(@ticket) == :claude_not_connected
+      assert Dispatcher.hold(@ticket, base_commit: nil) == nil
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Claude is not connected, so Symphony has no token to hand to runs on hosts", :claude_not_connected}
+
+      assert HostHold.describe(:claude_not_connected) =~ "Claude is not connected"
+      assert RunStore.get_run_spec("run-1") == nil
+      refute log =~ "sk-ant"
+
+      # A token past its year holds them too.
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      expire_claude_token!()
+      assert Dispatcher.hold(@ticket) == :claude_connection_expired
+      held = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials)
+      assert held == {:held, :claude_connection_expired}
+      assert HostHold.describe(:claude_connection_expired) =~ "expired"
+
+      {:ok, %{connected: true, expired: false}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", credentials: credentials) == {:ok, "run-1"}
+      assert %{credentials: ^credentials} = RunStore.get_run_spec("run-1")
+      refute RunStore.get_run_spec("run-1") |> Jason.encode!() |> String.contains?("sk-ant")
+    end
+
+    test "Symphony's address is read in a task of its own for a bounded time" do
+      assert Dispatcher.read_symphony_url() == "https://symphony.test/agent"
+      assert Dispatcher.read_symphony_url(resolve: fn -> "https://mac.example/agent" end) == "https://mac.example/agent"
+      assert Dispatcher.read_symphony_url(resolve: fn -> nil end) == nil
+
+      stuck = fn -> Process.sleep(:infinity) end
+      {micros, read} = :timer.tc(fn -> Dispatcher.read_symphony_url(resolve: stuck, wait_ms: 50) end)
+      assert read == nil
+      assert micros < 1_000_000
+    end
+
+    @tag manifest: nil
+    test "a repository without a manifest is held, and nothing is kept or sent" do
+      _host_id = host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_manifest}
+      assert Dispatcher.hold(@ticket) == :no_manifest
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
+    end
+
+    test "the gate reads a base commit's manifest once, and reads again when the base moves", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      key = {Dispatcher, :manifest, clone}
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      assert Dispatcher.hold(@ticket) == nil
+      assert {^base_commit, {:ok, %RepoManifest{}}} = :persistent_term.get(key)
+
+      # The same commit is answered from memory, not read again.
+      :persistent_term.put(key, {base_commit, {:held, :no_manifest}})
+      assert Dispatcher.hold(@ticket) == :no_manifest
+
+      # The base moves to a commit of an empty tree, which has no manifest.
+      {moved, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      moved = String.trim(moved)
+      git!(clone, ["update-ref", "refs/remotes/origin/main", moved])
+      :persistent_term.put(key, {base_commit, {:ok, :stale}})
+
+      assert Dispatcher.hold(@ticket) == :no_manifest
+      assert :persistent_term.get(key) == {moved, {:held, :no_manifest}}
+    end
+
+    @tag manifest: "symphony"
+    test "a kind no host takes is held for a host of that kind" do
+      _linux = host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_host}
+      assert HostHold.describe(:no_host) == "no enrolled host takes its runs"
+      assert Dispatcher.hold(@ticket) == {:no_host, :macos}
+    end
+
+    @tag manifest: "symphony"
+    test "a macOS run names the runner tree and no image: the host VM's image plays its part" do
+      host_id = host!("macos", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{host_id: ^host_id, image: nil, runner_tree: runner_tree} = RunStore.get_run_spec("run-1")
+      assert runner_tree == BuildInfo.runner_tree()
+      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{tree: ^runner_tree, platform: "darwin-arm64", sha256: digest}}}
+      assert digest == sha256("runner darwin-arm64")
+    end
+
+    test "a run waits while Symphony does not hold the runner tarball of its host's platform, and needs no other", %{runners: runners} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")))
+
+      # The runner folder is configured, as a release's is: Symphony builds none into it.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_runner, "linux-arm64", :not_buildable}}
+      assert Dispatcher.hold(@ticket) == {:no_runner, "linux-arm64", :not_buildable}
+      assert RunStore.get_run_spec("run-1") == nil
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"This Symphony build has no runner for Linux (ARM). Update Symphony", :no_runner}
+
+      # A linux-amd64 host's run needs only its own tarball.
+      File.rm!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-amd64")))
+      File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), "linux-arm64")), "runner linux-arm64")
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert_receive {CommandStream, :command, %{type: "run.start", runner: %{platform: "linux-arm64"}}}
+    end
+
+    test "from a source checkout, a run waits while Symphony builds the runner of its host's platform", %{root: root} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      # A checkout whose build script holds until the test lets it fail; no runner folder configured.
+      checkout = Path.join(root, "checkout")
+      script = Path.join(checkout, "scripts/build-runner.sh")
+      File.mkdir_p!(Path.dirname(script))
+      File.write!(script, "#!/bin/sh\nwhile [ ! -f \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho 'docker: Cannot connect to the Docker daemon'\nexit 1\n")
+      File.chmod!(script, 0o755)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.delete(Application.get_env(:symphony_elixir, :host_agent), :runner_dir))
+      test = self()
+      start_supervised!({RunnerBuild, checkout: checkout, notify: fn -> send(test, :dispatch_cycle) end})
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert {:held, {:no_runner, "linux-arm64", {:building, since}}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert Dispatcher.hold(@ticket) == {:no_runner, "linux-arm64", {:building, since}}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony is building the Linux (ARM) runner for this version · since #{Situation.clock(since)}", :runner_building}
+
+      File.write!(Path.join(checkout, "scripts/go"), "")
+      assert_receive :dispatch_cycle
+      assert {:no_runner, "linux-arm64", {:failed, "Docker isn't running on this Mac", retry_at}} = Dispatcher.hold(@ticket)
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony couldn't build the Linux (ARM) runner: Docker isn't running on this Mac. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      # A builder that did not answer in time, and a build the checkout's uncommitted changes failed.
+      assert HostHold.describe({:no_runner, "linux-amd64", {:building, nil}}) == "Symphony is building the Linux runner for this version"
+
+      assert HostHold.describe({:no_runner, "darwin-arm64", {:failed, "the source checkout has uncommitted changes", nil}}) ==
+               "Symphony couldn't build the macOS runner: the source checkout has uncommitted changes. It tries again once they're committed"
+    end
+
+    test "a run waits while its host reports no platform" do
+      _host_id = host!("linux", 2, 0, %{}, platform: nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_platform}
+      assert Dispatcher.hold(@ticket) == :no_platform
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) == {"its host reports no platform to fetch the runner for", :no_platform}
+    end
+
+    test "a run waits until its host reports the pinned Claude Code ready, with what the host said as the reason" do
+      version = Release.version()
+      host_id = host!("linux", 2, 0, %{}, claude_code: nil)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+      reason = fn -> HostHold.reason(issue, "web", host_kinds: [:implementation]) end
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:no_claude_code, nil}}
+      assert Dispatcher.hold(@ticket) == {:no_claude_code, nil}
+      assert reason.() == {"its host has not fetched Claude Code #{version} yet", :no_claude_code}
+
+      # Another version, ready or not, is not the pinned one.
+      report_facts!(host_id, claude_code: %{version: "1.0.0", state: "ready"})
+      assert reason.() == {"its host has not fetched Claude Code #{version} yet", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "fetching"})
+      assert Dispatcher.hold(@ticket) == {:no_claude_code, %{"version" => version, "state" => "fetching"}}
+      assert reason.() == {"its host is fetching Claude Code #{version}", :no_claude_code}
+
+      retrying = %{version: version, state: "retrying", error: "GET claude: 503 Service Unavailable", next_attempt_at: "2026-12-08T10:00:30Z"}
+      report_facts!(host_id, claude_code: retrying)
+      at = SymphonyElixir.Situation.clock(~U[2026-12-08 10:00:30Z])
+      assert reason.() == {"its host could not fetch Claude Code #{version} (GET claude: 503 Service Unavailable) and tries again at #{at}", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "retrying", next_attempt_at: "soon"})
+      assert reason.() == {"its host could not fetch Claude Code #{version} and tries again", :no_claude_code}
+
+      report_facts!(host_id, claude_code: %{version: version, state: "mismatch", error: "the download's SHA-256 is not the one given"})
+      assert reason.() == {"Claude Code #{version} from Anthropic does not match the checksum Symphony pins", :claude_code_mismatch}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      # The hold lifts at the report that says it is ready.
+      report_facts!(host_id, claude_code: %{version: version, state: "ready"})
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", claude_code: %{platform: "linux-arm64"}}}
+    end
+
+    test "a Linux run waits for an image pull credential, even on a host that reported holding the image" do
+      # The host's report lists the run image, but it prunes images: its report may be stale.
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      drop_pull_credential!()
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_pull_credential}
+      assert Dispatcher.hold(@ticket) == :no_pull_credential
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony can't pull the run image", :no_pull_credential}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start"} = start}
+      refute start |> inspect(limit: :infinity, printable_limit: :infinity) |> String.contains?("fake-pull-token")
+    end
+
+    test "a pull credential whose value the secret store no longer holds holds the run, never sends it" do
+      host_id = host!("linux", 2, 0, %{}, run_images: [])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      [secret] = pull_credential_records()
+      :ok = SymphonyElixir.Infrastructure.Secrets.Store.delete(secret.id)
+
+      assert Dispatcher.hold(@ticket) == :no_pull_credential
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_pull_credential}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+    end
+
+    @tag manifest: "symphony"
+    test "a macOS run needs no image pull credential" do
+      host_id = host!("macos", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      drop_pull_credential!()
+
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
+    test "a run that needs a pull waits while ghcr refused the credential, and goes once a person replaces it" do
+      host_id = host!("linux", 2, 0, %{}, run_images: [])
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ticket = %{repo_key: "web", issue_id: @issue_id}
+      placed = %{run_id: "run-0", host_id: host_id, ticket: ticket, image: BuildInfo.run_image()}
+      :ok = RunStore.put_run_spec("run-0", placed)
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      {:ok, %{"set_at" => set_at}} = Infrastructure.image_pull_credential(host_id, "run-0")
+      assert :ok = Infrastructure.refuse_image_pull_credential(host_id, "run-0", set_at)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :pull_credential_refused}
+      assert Dispatcher.hold(@ticket) == :pull_credential_refused
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
+
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+
+      assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-new-token")
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
+    test "a kind whose hosts are all full is held for a slot" do
+      _full = host!("linux", 1, 1)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_free_slot}
+      assert Dispatcher.hold(@ticket) == :no_free_slot
+    end
+
+    test "a ticket that can go is not held; one whose repository names no clone is held, never dispatched", %{root: root} do
+      _host_id = host!("linux", 2, 0)
+
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.hold(%{@ticket | repo_key: "nope"}) == :no_clone
+      assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:held, :no_clone}
+
+      # A repository whose workspaces its hooks make names no clone of Symphony's.
+      write_symphony!(root, "  - key: hooks\n    route: {projects: [hooks]}\n")
+      hooks = %{@ticket | repo_key: "hooks"}
+      assert Dispatcher.hold(hooks) == :no_clone
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "hooks") ==
+               {"its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", :no_clone}
+
+      assert RunStore.get_run_spec("run-1") == nil
+    end
+
+    test "a checkout workspace.repo names that is not on this Mac holds the run, naming it, and loses none", %{root: root} do
+      _host_id = host!("linux", 2, 0)
+      absent = Path.join(root, "absent")
+      write_symphony!(root, "  - key: absent\n    route: {projects: [absent]}\n    workspace: {repo: #{absent}}\n")
+      :ok = put_ticket_record("issue-absent", "absent")
+      ticket = %{repo_key: "absent", issue_id: "issue-absent", identifier: "SY-3"}
+      missing = {:clone_missing, absent, "it is not a git checkout"}
+
+      assert Dispatcher.hold(ticket) == missing
+      assert Dispatcher.dispatch(ticket, :implementation, run_id: "run-absent") == {:held, missing}
+      assert Dispatcher.base_commit("absent") == {:error, missing}
+      assert RunStore.get_run_spec("run-absent") == nil
+
+      assert HostHold.reason(%Issue{id: "issue-absent", identifier: "SY-3", title: "Fix it", state: "Todo"}, "absent") ==
+               {"its repository's clone #{absent} is not on this Mac: it is not a git checkout", :clone_missing}
+
+      # The checkout is made: the run goes.
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), absent])
+      assert Dispatcher.hold(ticket) == nil
+    end
+
+    test "the gate never makes Symphony's own clone: it holds the run while the poll's read or the dispatch makes it", %{clone: clone, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      File.rm_rf!(clone)
+      cloning = {:clone_missing, clone, "Symphony is cloning it"}
+
+      # The gate, as the orchestrator reads it, runs no git: the clone stays missing.
+      assert Dispatcher.hold(@ticket) == cloning
+      assert Dispatcher.hold(@ticket, kind: :qa) == cloning
+      refute File.exists?(clone)
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"its repository's clone #{clone} is not on this Mac: Symphony is cloning it", :clone_missing}
+
+      # The poll task's read of the base commit makes it.
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
+      assert Dispatcher.hold(@ticket) == nil
+
+      # So does a dispatch, which runs in the run's own task.
+      File.rm_rf!(clone)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert File.dir?(Path.join(clone, ".git"))
+    end
+
+    test "the poll reads every repository's base commit at once, and a clone stuck on its lock delays none of the others",
+         %{root: root, base_commit: base_commit} do
+      remotes = Path.join(root, "remotes")
+      git!(root, ["clone", "-q", "--bare", Path.join(remotes, "acme/web.git"), Path.join(remotes, "acme/api.git")])
+      write_symphony!(root, "  - key: api\n    route: {projects: [api]}\n    workspace: {source: git@github.com:acme/api.git}\n")
+      api_clone = Path.join([root, "clones", "acme/api"])
+
+      # Another clone of api holds its lock.
+      {resource, _requester} = ManagedClone.lock_id(api_clone)
+      parent = self()
+
+      holder =
+        spawn(fn ->
+          true = :global.set_lock({resource, self()}, [node()])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+
+      assert_receive :locked
+      on_exit(fn -> send(holder, :release) end)
+
+      {micros, base_commits} = :timer.tc(fn -> Dispatcher.read_base_commits(["web", "api", "nope"], wait_ms: 500) end)
+
+      assert base_commits == %{"web" => base_commit, "api" => nil, "nope" => nil}
+      assert micros < 2_000_000
+      assert Dispatcher.hold(%{@ticket | repo_key: "api"}) == {:clone_missing, api_clone, "Symphony is cloning it"}
+
+      # The clone goes on in its own task once the lock is free.
+      send(holder, :release)
+      assert SymphonyElixir.TestSupport.eventually(fn -> File.dir?(Path.join(api_clone, ".git")) end, 15_000)
+    end
+
+    test "a repository named by its own checkout (workspace.repo) is dispatched from it", %{root: root, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+      own = Path.join(root, "own")
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), own])
+      write_symphony!(root, "  - key: own\n    route: {projects: [own]}\n    workspace: {repo: #{own}}\n")
+      :ok = put_ticket_record("issue-own", "own")
+      ticket = %{repo_key: "own", issue_id: "issue-own", identifier: "SY-2"}
+
+      assert Dispatcher.hold(ticket) == nil
+      assert Dispatcher.base_commit("own") == {:ok, base_commit}
+      assert Dispatcher.dispatch(ticket, :implementation, run_id: "run-own") == {:ok, "run-own"}
+      assert %{host_id: ^host_id, repo: %{base_commit: ^base_commit}} = RunStore.get_run_spec("run-own")
+    end
+
+    test "a host whose agent declined a start permanently takes no run: the ticket is held naming it, until its agent restarts" do
+      host_id = host!("linux", 2, 0)
+      [%{name: name}] = Infrastructure.list_hosts()
+      :ok = Infrastructure.refuse_run_starts(host_id, "run-0", nil, "this host has no runner cache")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:start_refused, name, "this host has no runner cache"}}
+      assert Dispatcher.hold(@ticket) == {:start_refused, name, "this host has no runner cache"}
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"host #{name} refuses its runs: this host has no runner cache", :start_refused}
+
+      report_facts!(host_id, agent_started_at: "2026-12-08T10:00:00Z")
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
+    test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
+      assert Dispatcher.base_commit("nope") == {:error, :no_clone}
+
+      # A commit of an empty tree has no manifest: the gate reads the commit it is given, not the clone's base.
+      {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      assert Dispatcher.hold(@ticket, base_commit: String.trim(bare)) == :no_manifest
+      assert Dispatcher.hold(@ticket, base_commit: base_commit) == nil
+      assert Dispatcher.hold(@ticket, base_commit: nil) == nil
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web", base_commit: String.trim(bare)) ==
+               {"its repository has no .symphony/manifest.yml", :no_manifest}
+    end
+
+    test "the base branch the clone fetched comes first, then its local branch, and none is an error", %{clone: clone, base_commit: base_commit} do
+      git!(clone, ["update-ref", "-d", "refs/remotes/origin/main"])
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
+
+      git!(clone, ["update-ref", "-d", "refs/heads/main"])
+      assert Dispatcher.base_commit("web") == {:error, {:no_base_commit, "main"}}
+    end
+
+    test "a run the ledger cannot record is taken back: no spec, no token, no slot held" do
+      host_id = host!("linux", 1, 0)
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host_id}
+    end
+
+    test "a pull request's run goes on its head branch to the roomiest host, never back to its last, and its sandbox is removed once it ended",
+         %{root: root, clone: clone} do
+      full = host!("linux", 1, 0)
+      roomy = host!("linux", 3, 0)
+      ledger = %{repo_key: "web", issue_id: "pr:web:7", identifier: "PR-7"}
+      head_sha = pull_request_head!(root, "fix-it")
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: head_sha}}
+      {:ok, _pending} = CommandStream.connect(roomy, nil)
+      # A run.dispatched on its ledger names the full host: a ticket would go back there, a pull request's run does not.
+      {:ok, _event} = TicketEvents.record("web", "pr:web:7", "run.dispatched", %{run_id: "pr-web-7-0", host_id: full, kind: "implementation"}, run_id: "pr-web-7-0")
+
+      assert Dispatcher.hold(ledger, subject: subject) == nil
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-7-1", subject: subject, branch: "fix-it") == {:ok, "pr-web-7-1"}
+
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "pr-web-7-1", spec: spec}}
+      assert %{host_id: ^roomy, subject: %{type: "pull_request", repository: "acme/web", number: 7}, repo: %{branch: "fix-it"}} = spec
+      assert RunSpec.subject(spec) == subject
+
+      # The runner clones Symphony's clone and checks out the head branch as `origin` has it: the
+      # pull request's head, never the base.
+      work = Path.join(root, "runner-clone")
+      git!(root, ["clone", "-q", clone, work])
+      assert rev_parse!(work, "refs/remotes/origin/fix-it") == head_sha
+      refute head_sha == spec.repo.base_commit
+
+      assert Dispatcher.remove_pull_request_sandbox(spec) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "pr-web-7-1"}}
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "pr-web-7-1"}}
+      assert [%{payload: %{run_id: "pr-web-7-1", host_id: ^roomy}}] = TicketEvents.query("pr:web:7", types: ["run.removed"])
+      assert RunStore.get_run_spec("pr-web-7-1") == nil
+      assert Dispatcher.remove_pull_request_sandbox(%{spec | host_id: nil}) == :ok
+    end
+
+    test "a pull request's run whose head the clone cannot get, or whose head moved, or that names no head branch, is not dispatched",
+         %{root: root} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ledger = %{repo_key: "web", issue_id: "pr:web:8", identifier: "PR-8"}
+      head_sha = pull_request_head!(root, "moved")
+      subject = fn sha -> {:pull_request, %{repository: "acme/web", number: 8, head_sha: sha}} end
+      stale = String.duplicate("a", 40)
+
+      assert {:error, {:pull_request_head_unreachable, "gone", output}} =
+               Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-1", subject: subject.(stale), branch: "gone")
+
+      assert output =~ "gone"
+
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-2", subject: subject.(stale), branch: "moved") ==
+               {:error, {:pull_request_head_moved, "moved", stale, head_sha}}
+
+      unnamed = Dispatcher.dispatch(ledger, :implementation, run_id: "pr-web-8-3", subject: subject.(head_sha))
+      assert unnamed == {:error, :pull_request_head_unnamed}
+      refute_received {CommandStream, :command, %{type: "run.start"}}
+      assert RunStore.get_run_spec("pr-web-8-2") == nil
+    end
+
+    test "no address a host can reach Symphony at is an error" do
+      _host_id = host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", symphony_url: "") == {:error, :no_agent_url}
+    end
+  end
+
+  describe "stop, cancel and finish" do
+    setup do
+      host_id = host!("linux", 1, 0)
+      {:ok, "run-1"} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert {:ok, [%{type: "run.start", run_id: "run-1"}]} = CommandStream.connect(host_id, nil)
+      %{host_id: host_id}
+    end
+
+    test "stop sends run.stop and keeps the sandbox, the token and the spec" do
+      assert Dispatcher.stop("run-1") == :ok
+
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+      refute_receive {CommandStream, :command, %{type: "run.remove"}}
+      assert is_binary(RunStore.get_run_token_digest("run-1"))
+    end
+
+    test "cancel sends stop then remove, revokes the token, frees the slot and serves no more secrets", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      {:ok, _secret_id} = Infrastructure.put_secret("application_secret", "web/DATABASE_URL", "test-database-url")
+      :ok = RunStore.put_run_reports("run-1", %{applied_through: 1, repo_key: "web", issue_id: @issue_id})
+      assert Placement.pick(other, :linux) == {:error, :no_free_slot}
+      assert {:ok, "test-database-url"} = Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL")
+
+      assert Dispatcher.cancel("run-1") == :ok
+
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1", id: stop_id}}
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1", id: remove_id}}
+      assert stop_id < remove_id
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_reports("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+      assert Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL") == {:error, :not_found}
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert Placement.sandbox(@issue_id) == nil
+    end
+
+    test "a ticket's stop sends run.stop to its runs on hosts only, and none is :ok", %{host_id: host_id} do
+      :ok = RunStore.put_run_spec("run-other", %{run_id: "run-other", host_id: host_id, ticket: %{repo_key: "web", issue_id: "issue-2"}})
+
+      assert Dispatcher.stop_ticket(%{issue_id: @issue_id, identifier: "SY-1"}) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+      refute_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-other"}}
+      assert is_binary(RunStore.get_run_token_digest("run-1"))
+
+      assert Dispatcher.stop_ticket(%{issue_id: "issue-none", identifier: "SY-9"}) == :ok
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a ticket's stop that cannot read the runs on hosts logs it and is :ok, sending nothing" do
+      stop = fn -> Dispatcher.stop_ticket(%{issue_id: @issue_id, identifier: "SY-1"}) end
+      log = capture_log(fn -> assert run_specs_unreadable(stop) == :ok end)
+
+      assert log =~ "Remote run stop failed issue_id=#{@issue_id} issue_identifier=SY-1 reason="
+      refute_receive {CommandStream, :command, %{type: "run.stop"}}
+    end
+
+    test "removing a ticket's sandbox stops and removes its last run on its host, records it and frees the slot", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      assert Placement.pick(other, :linux) == {:error, :no_free_slot}
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a removal the ledger cannot record still cleans up the run: no token, no spec, no slot held", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.cancel("run-1")
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert RunStore.get_run_spec("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+    end
+
+    test "a sandbox whose run already finished is still removed from its host", %{host_id: host_id} do
+      :ok = Dispatcher.finish("run-1")
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert [%{payload: %{host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+    end
+
+    test "finish revokes the token and forgets the spec and how far the reports were applied" do
+      :ok = RunStore.put_run_reports("run-1", %{applied_through: 3, repo_key: "web", issue_id: @issue_id})
+
+      assert Dispatcher.finish("run-1") == :ok
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_reports("run-1") == nil
+    end
+
+    test "a run Symphony keeps no spec for is unknown" do
+      :ok = Dispatcher.finish("run-1")
+
+      assert Dispatcher.stop("run-1") == {:error, :unknown_run}
+      assert Dispatcher.cancel("run-1") == {:error, :unknown_run}
+    end
+  end
+
+  describe "the dispatch gate (HostHold)" do
+    @host_kinds [host_kinds: [:implementation]]
+
+    defp issue(state \\ "Todo"), do: %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: state}
+
+    @tag manifest: nil
+    test "a run that goes to a host waits for its repository's manifest; any other run is not held" do
+      assert HostHold.reason(issue(), "web", @host_kinds) == {"its repository has no .symphony/manifest.yml", :no_manifest}
+
+      # The coding kinds go to a host: a Todo ticket's implementation run, a Rework ticket's rework run.
+      assert HostHold.reason(issue(), "web") == {"its repository has no .symphony/manifest.yml", :no_manifest}
+      assert HostHold.reason(issue("Rework"), "web") == {"its repository has no .symphony/manifest.yml", :no_manifest}
+      assert HostHold.reason(issue("Merging"), "web") == nil
+      assert HostHold.reason(issue(), "web", host_kinds: []) == nil
+      assert HostHold.reason(issue("Rework"), "web", @host_kinds) == nil
+      assert HostHold.reason(issue(), nil, @host_kinds) == nil
+    end
+
+    @tag manifest: "symphony"
+    test "a run waits for a host of its manifest's kind" do
+      assert HostHold.reason(issue(), "web", @host_kinds) == {"no enrolled host takes macos runs", :no_macos_host}
+    end
+
+    test "the orchestrator's poll reads each repository's base commit once, and its gate reads the manifest there", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+
+      repos = [%{name: "web"}, %{name: "nope"}]
+      {result, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, repos, 0, fn -> [] end)
+      assert result.base_commits == %{"web" => base_commit, "nope" => nil}
+      assert result.symphony_url == "https://symphony.test/agent"
+
+      {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      issue = %Issue{issue() | repo_key: "web"}
+      refute Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => String.trim(bare)}})
+      assert Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => base_commit}})
+
+      # The gate holds for the address the poll read, and asks for none itself.
+      not_https = %Orchestrator.State{base_commits: %{"web" => base_commit}, symphony_url: "http://mac.example:4000/agent"}
+      refute Orchestrator.should_dispatch_issue_for_test(issue, not_https)
+      assert Orchestrator.should_dispatch_issue_for_test(issue, %{not_https | symphony_url: result.symphony_url})
+    end
+
+    test "a run waits for a host of its kind with a free slot, and goes when one has" do
+      assert HostHold.reason(issue(), "web", @host_kinds) == {"no enrolled host takes linux runs", :no_linux_host}
+
+      _full = host!("linux", 1, 1)
+      assert HostHold.reason(issue(), "web", @host_kinds) == {"every host that takes its runs is full", :no_free_slot}
+
+      _free = host!("linux", 1, 0)
+      assert HostHold.reason(issue(), "web", @host_kinds) == nil
+    end
+  end
+
+  # An Android product with an app environment, which a QA pass drives on an emulator, beside an iOS
+  # product (no default adapter) and a backend (no platform) with app environments of their own.
+  @android_app {:yaml,
+                """
+                version: 6
+                status: empty
+                products:
+                  - {name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, app: {foreground: true}}
+                  - {name: Phone, kind: frontend, platform: ios, path: ios, source: Package.swift, app: {foreground: true}}
+                  - {name: Api, kind: backend, roles: [api], path: api, source: package.json, app: {foreground: true}}
+                """}
+
+  describe "a QA run" do
+    @tag manifest: "formbricks"
+    test "goes to a host when a product has an app environment: its spec carries the adapters, the pass and its steps, and the clone keeps its head",
+         %{clone: clone, base_commit: base_commit} do
+      host_id = host!("linux", 2, 0)
+
+      unprovable = %{unselected: [], dev_server_ruled_out: nil}
+      qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
+
+      spec = RunStore.get_run_spec("run-qa")
+      assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
+      assert [%{name: "web-playwright"}] = spec.adapters
+      assert "Verify it.\n\n## The products this pass drives" <> products = spec.prompt
+      assert products =~ "driven by `web-playwright`"
+      assert [%{id: "qa_pass", mode: "delegated"}] = spec.steps
+      assert rev_parse!(clone, "refs/heads/qa/SY-1") == base_commit
+    end
+
+    @tag manifest: "formbricks"
+    test "fetches a head the clone does not hold from the pull request's branch, and is not sent when no branch holds it", %{root: root, clone: clone} do
+      _host_id = host!("linux", 2, 0)
+      head = pull_request_head!(root, "feature")
+      qa = %{head: head, pr_branch: "feature"}
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1") == {:ok, "run-qa"}
+      assert rev_parse!(clone, "refs/heads/qa/SY-1") == head
+
+      missing = String.duplicate("a", 40)
+      unreachable = {:error, {:qa_head_unreachable, missing, "origin's feature does not hold it"}}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-2", qa: %{qa | head: missing}, branch: "qa/SY-1") == unreachable
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-3", qa: %{head: missing}, branch: "qa/SY-1") ==
+               {:error, {:qa_head_unreachable, missing, "the clone does not hold it and the pull request's branch is unknown"}}
+
+      # A branch git cannot keep the head on.
+      kept_on_bad_branch = Dispatcher.dispatch(@ticket, :qa, run_id: "run-4", qa: %{head: head}, branch: "bad..branch")
+      assert {:error, {:qa_head_unreachable, ^head, _output}} = kept_on_bad_branch
+      assert RunStore.get_run_spec("run-2") == nil
+    end
+
+    test "reads its pull request's head into the clone, where the guards before it run, and names a branch it cannot read",
+         %{root: root, clone: clone} do
+      head = pull_request_head!(root, "feature")
+
+      assert Dispatcher.qa_head(@ticket, "feature") == {:ok, %{clone: clone, head: head}}
+      assert rev_parse!(clone, "refs/remotes/origin/feature") == head
+
+      # A pull request whose branch is not known is read on its own head.
+      git!(Path.join(root, "seed"), ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "#{head}:refs/pull/7/head"])
+      assert Dispatcher.qa_head(@ticket, {:pull, 7}) == {:ok, %{clone: clone, head: head}}
+      assert {:error, {:qa_head_unreachable, {:pull, 8}, _output}} = Dispatcher.qa_head(@ticket, {:pull, 8})
+
+      assert Dispatcher.qa_head(@ticket, nil) == {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
+      assert {:error, {:qa_head_unreachable, "gone", _output}} = Dispatcher.qa_head(@ticket, "gone")
+      assert Dispatcher.qa_head(%{@ticket | repo_key: "nope"}, "feature") == {:error, :no_clone}
+    end
+
+    @tag manifest: {:yaml, "version: 6\nstatus: empty\nproducts:\n  - {name: Web, kind: frontend, platform: web, path: web, source: package.json}\n"}
+    test "goes to a host when no product has an app environment, with no UI adapter",
+         %{base_commit: base_commit} do
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:no_host, :linux}
+
+      _host_id = host!("linux", 2, 0)
+      qa = %{head: base_commit}
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
+      assert %{kind: "qa", adapters: []} = RunStore.get_run_spec("run-qa")
+    end
+
+    @tag manifest: @android_app
+    test "of an Android product waits for a host with an emulator, and goes to the macOS host that has one" do
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:no_host, :linux}
+      _linux = host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa") == {:held, {:missing, ["android-emulator"]}}
+      assert Dispatcher.hold(@ticket, kind: :qa) == {:missing, ["android-emulator"]}
+      assert HostHold.reason(issue("QA"), "web", host_kinds: [:qa]) == {"No host with android-emulator", :no_capable_host}
+
+      mac = host!("macos", 2, 0, %{"android-emulator" => "hvf"})
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa") == {:ok, "run-qa"}
+      assert %{host_id: ^mac, image: nil, adapters: [%{name: "android-appium"}]} = RunStore.get_run_spec("run-qa")
+    end
+  end
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
+  defp restore_app_env(key, value), do: Application.put_env(:symphony_elixir, key, value)
+
+  # A host that reports its kind's usual platform and, on Linux, holds this build's run image, unless
+  # `facts` names another `platform` (nil: none) or other `run_images`.
+  defp pull_credential_records, do: Enum.filter(Store.read(fn -> Store.all(Secret) end), &(&1.name == "@symphony/image-pull:ghcr.io"))
+
+  defp drop_pull_credential! do
+    for secret <- pull_credential_records(), do: :ok = :mnesia.dirty_delete({Secret.table(), secret.id})
+    :ok
+  end
+
+  defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
+    report_facts!(host.id, [host_kind: host_kind, slots_total: slots_total, slots_used: slots_used, capabilities: capabilities] ++ facts)
+    host.id
+  end
+
+  # Reports host `host_id` with its kind's usual facts, overridden by `facts`.
+  defp report_facts!(host_id, facts) do
+    host_kind = Keyword.get(facts, :host_kind, "linux")
+    {platform, images} = if host_kind == "linux", do: {"linux-arm64", [BuildInfo.run_image()]}, else: {"darwin-arm64", []}
+
+    capacity = %{
+      host_kind: host_kind,
+      slots_total: Keyword.get(facts, :slots_total, 2),
+      slots_used: Keyword.get(facts, :slots_used, 0),
+      capabilities: Keyword.get(facts, :capabilities, %{}),
+      platform: Keyword.get(facts, :platform, platform),
+      run_images: Keyword.get(facts, :run_images, images),
+      claude_code: Keyword.get(facts, :claude_code, %{version: Release.version(), state: "ready"})
+    }
+
+    report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+  end
+
+  # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
+  # manifest of that name (or the YAML of `{:yaml, yaml}`) as `.symphony/manifest.yml`. Answers the
+  # commit.
+  defp origin!(root, manifest) do
+    origin = Path.join([root, "remotes", "acme/web.git"])
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(Path.dirname(origin))
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(root, ["init", "-q", "-b", "main", seed])
+    File.write!(Path.join(seed, "README.md"), "hello\n")
+    File.write!(Path.join(seed, "yarn.lock"), "lock\n")
+    File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
+
+    case manifest do
+      nil ->
+        :ok
+
+      {:yaml, yaml} ->
+        File.mkdir_p!(Path.join(seed, ".symphony"))
+        File.write!(Path.join(seed, ".symphony/manifest.yml"), yaml)
+
+      name ->
+        File.mkdir_p!(Path.join(seed, ".symphony"))
+        File.cp!(Path.join(@manifests, name <> ".yml"), Path.join(seed, ".symphony/manifest.yml"))
+    end
+
+    git!(seed, ["add", "."])
+    git!(seed, ["commit", "-q", "-m", "seed"])
+    git!(seed, ["push", "-q", origin, "main"])
+    {commit, 0} = System.cmd("git", ["-C", seed, "rev-parse", "HEAD"], env: @git_env)
+    String.trim(commit)
+  end
+
+  # The repository `web`, Symphony's managed clone of `acme/web`, and the `more` repositories' YAML.
+  defp write_symphony!(root, more \\ "") do
+    File.write!(Workflow.symphony_file_path(), """
+    issues:
+      provider: memory
+    repositories:
+      - key: web
+        route:
+          projects: [web]
+        workspace:
+          source: git@github.com:acme/web.git
+    #{more}workspaces:
+      root: #{Path.join(root, "workspaces")}
+      clones_root: #{Path.join(root, "clones")}
+    execution:
+      harnesses:
+        codex:
+          command: codex app-server
+    runs:
+      default: {harness: codex, provider: openai, model: gpt-test}
+    """)
+
+    Cache.clear()
+  end
+
+  # A pull request's head branch on `origin`, one commit past its base: its head commit.
+  defp pull_request_head!(root, branch) do
+    seed = Path.join(root, "seed")
+    git!(seed, ["checkout", "-q", "-B", branch, "main"])
+    File.write!(Path.join(seed, "#{branch}.txt"), "work\n")
+    git!(seed, ["add", "."])
+    git!(seed, ["commit", "-q", "-m", branch])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), branch])
+    git!(seed, ["checkout", "-q", "main"])
+    rev_parse!(seed, branch)
+  end
+
+  defp rev_parse!(dir, ref) do
+    {sha, 0} = System.cmd("git", ["-C", dir, "rev-parse", ref], env: @git_env)
+    String.trim(sha)
+  end
+
+  defp sha256(contents), do: :sha256 |> :crypto.hash(contents) |> Base.encode16(case: :lower)
+
+  defp git!(dir, args) do
+    {_output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
+  end
+
+  defp expire_claude_token! do
+    past = DateTime.utc_now() |> DateTime.add(-1, :day) |> DateTime.to_iso8601()
+    secret = Store.read(fn -> Enum.find(Store.all(Secret), &(&1.name == "@symphony/CLAUDE_CODE_OAUTH_TOKEN")) end)
+    {:ok, _updated, []} = Store.write(fn -> with {:ok, updated} <- Store.update(Secret, secret.id, %{expires_at: past}, DateTime.utc_now()), do: {:ok, updated, []} end)
+  end
+end

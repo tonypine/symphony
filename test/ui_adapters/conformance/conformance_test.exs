@@ -1,0 +1,33 @@
+defmodule SymphonyElixir.UiAdapters.ConformanceTest do
+  # The conformance suite against the adapter `mix ui_adapters.conformance <adapter>` names. It
+  # runs in order (the task passes `--seed 0`): the core verbs, each group, then the error
+  # semantics.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.UiAdapterConformance, as: Cases
+
+  @moduletag :ui_adapter_conformance
+  @moduletag timeout: 600_000
+
+  setup_all do
+    %{context: Cases.context_from_environment()}
+  end
+
+  test("core verbs", %{context: context}, do: Cases.core_verbs(context))
+  test("test ids are read from the target's test id attribute", %{context: context}, do: Cases.test_id_attribute(context))
+  test("a find reaches an element after more than 1,000 siblings", %{context: context}, do: Cases.crowd(context))
+  test("a find matches the whole value, case-sensitive", %{context: context}, do: Cases.exact_match(context))
+  test("a broad find describes the find limit's first elements, quickly", %{context: context}, do: Cases.find_limit(context))
+
+  for group <- Cases.groups() do
+    test("group #{group}", %{context: context}, do: Cases.group(context, unquote(group)))
+  end
+
+  for tool <- Cases.tool_cases() do
+    test("tool #{tool}", %{context: context}, do: Cases.tool_case(context, unquote(tool)))
+  end
+
+  test("error semantics: a stale handle after a view change", %{context: context}, do: Cases.stale_handle(context))
+  test("error semantics: a bounded timeout", %{context: context}, do: Cases.bounded_timeout(context))
+  test("error semantics: every declared gap answers gap", %{context: context}, do: Cases.declared_gaps(context))
+end

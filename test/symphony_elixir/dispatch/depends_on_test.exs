@@ -19,7 +19,6 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
     terminal = ["Done", "Canceled"]
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: terminal
     )
 

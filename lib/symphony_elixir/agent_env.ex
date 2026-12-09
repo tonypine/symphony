@@ -20,6 +20,14 @@ defmodule SymphonyElixir.AgentEnv do
   agent's `HEX_HOME` then points at a cache folder its sandbox may write (see
   `SymphonyElixir.AgentCaches`).
 
+  The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and their lowercase forms) pass
+  through too. In a remote run's sandbox the only way out is the host agent's CONNECT proxy
+  (`SymphonyElixir.Runner.EgressProxy`), so without them `mise install` and the agent's CLI
+  cannot resolve any name. They hold no credential: the runner refuses a credentialed proxy at
+  start. A proxy URL that carries userinfo (`user[:password]@host`) is dropped as if unset
+  (`credentialed_proxy?/2`), so a credential never reaches an agent. A local agent that has none
+  set sees no change.
+
   A local agent in a Gradle project also gets its own Gradle daemon registry in
   its workspace (see `gradle_env/1`).
   """
@@ -46,7 +54,22 @@ defmodule SymphonyElixir.AgentEnv do
     MIX_HOME
     MIX_ARCHIVES
     HEX_HOME
+    HTTPS_PROXY
+    HTTP_PROXY
+    NO_PROXY
+    https_proxy
+    http_proxy
+    no_proxy
   )
+
+  @proxy_urls ~w(HTTPS_PROXY HTTP_PROXY https_proxy http_proxy)
+
+  @doc """
+  Whether `name` is a proxy URL variable whose `value` carries userinfo (`user[:password]@host`).
+  Such a variable never reaches an agent or an app.
+  """
+  @spec credentialed_proxy?(String.t(), String.t()) :: boolean()
+  def credentialed_proxy?(name, value), do: name in @proxy_urls and Regex.match?(~r{^(?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@}, value)
 
   @doc """
   Returns the constant marker env var name used to identify an agent subprocess.
@@ -59,14 +82,6 @@ defmodule SymphonyElixir.AgentEnv do
   """
   @spec runtime_marker_value() :: String.t()
   def runtime_marker_value, do: @agent_runtime_env_value
-
-  @doc """
-  Folders Symphony itself may create in an agent's workspace. Git ignores
-  them, and the QA worktree's clean check skips what is in them (see
-  `SymphonyElixir.QaDriver`).
-  """
-  @spec owned_dirs() :: [String.t()]
-  def owned_dirs, do: [@gradle_daemon_dir]
 
   @doc """
   The env that keeps an agent's Gradle builds on daemons of its own.
@@ -151,6 +166,8 @@ defmodule SymphonyElixir.AgentEnv do
         ]
   def build(env_source, extra_env) when is_map(env_source) and is_map(extra_env) do
     {pass, strip} = Map.split(env_source, @passthrough)
+    {credentialed, pass} = Map.split_with(pass, fn {name, value} -> credentialed_proxy?(name, value) end)
+    strip = Map.merge(strip, credentialed)
     pass = Map.drop(pass, Map.keys(extra_env))
 
     strip_entries =

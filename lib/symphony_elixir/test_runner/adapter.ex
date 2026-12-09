@@ -1,16 +1,21 @@
 defmodule SymphonyElixir.TestRunner.Adapter do
   @moduledoc """
-  A test framework, as the `run_tests` agent tool (`SymphonyElixir.AgentTools.RunTests`) runs it: the
-  marker of its projects, which paths are its test files, the command that runs exactly some of
-  them, and how to read their results. The tool never knows a framework: `SymphonyElixir.TestRunner`
-  finds each file's project, the nearest directory holding an adapter's marker, and calls that
-  adapter.
+  Reads a test framework's results, for `SymphonyElixir.TestRunner`. The repository's manifest names
+  each test runner's command and its `tool`; Symphony knows only how to read the tool's results.
+  `SymphonyElixir.TestRunner.adapter/1` picks the adapter whose `c:name/0` is the manifest's
+  `tool`, and `SymphonyElixir.TestRunner.ExitStatus` reads any other by its exit status.
+
+  An adapter whose reader needs a report the tool does not write by default names the arguments
+  that ask for it (`c:report_arguments/1`): Symphony adds them to the manifest's command. One that
+  can name a test file's tests the way its framework filters them (a JUnit class, a Swift suite)
+  gives the manifest's `{test_names}` placeholder its value (`c:test_names/2`).
 
   The adapters are siblings: `SymphonyElixir.TestRunner.ExUnit`, `SymphonyElixir.TestRunner.Gradle`,
   `SymphonyElixir.TestRunner.SwiftPackage`, `SymphonyElixir.TestRunner.GoTest`,
-  `SymphonyElixir.TestRunner.Vitest` and `SymphonyElixir.TestRunner.Jest`. Gradle, Swift and Vitest
-  write a JUnit XML report (`SymphonyElixir.TestRunner.JUnitReport`); ExUnit's text, `go test -json`
-  and Jest's JSON have readers of their own.
+  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest` and
+  `SymphonyElixir.TestRunner.ExitStatus`. Gradle, Swift and Vitest write a JUnit XML report
+  (`SymphonyElixir.TestRunner.JUnitReport`); ExUnit's text, `go test -json` and Jest's JSON have
+  readers of their own.
   """
 
   @typedoc "How many tests passed, failed (an error counts as a failure), were skipped, and were excluded by a filter."
@@ -34,29 +39,29 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @type setup :: %{workspace: Path.t(), project_dir: Path.t(), report_path: Path.t()}
 
   @typedoc """
-  One finished command, for `c:read_results/1`: its `setup/0`, the `files` it ran (relative to the
-  project directory), what it printed (`output`) and when it started (`started_at`, POSIX seconds).
+  One finished command, for `c:read_results/1`: its `setup/0`, the manifest's name of its runner
+  (`runner`), the `files` it ran (relative to the project directory), what it printed (`output`),
+  its `exit_status` and when it started (`started_at`, POSIX seconds).
   """
   @type finished_command :: %{
           workspace: Path.t(),
           project_dir: Path.t(),
           report_path: Path.t(),
+          runner: String.t(),
           files: [String.t()],
           output: String.t(),
+          exit_status: integer(),
           started_at: integer()
         }
 
-  @doc "The framework's name, as a refusal names it."
+  @doc "The framework's name as a manifest's `tool` names it (`exunit`, `vitest`, `swift`)."
   @callback name() :: String.t()
 
-  @doc "Whether the directory `dir` is the root of one of the framework's projects (it holds `mix.exs`, `Package.swift`, …)."
-  @callback project?(dir :: Path.t()) :: boolean()
+  @doc "The arguments added to the manifest's command so the framework writes what `c:read_results/1` reads."
+  @callback report_arguments(setup()) :: [String.t()]
 
-  @doc "Whether `path`, relative to the project directory, is one of the framework's test files."
-  @callback test_file?(path :: String.t()) :: boolean()
-
-  @doc "The command, as its argv, that runs exactly `files` (relative to the project directory) from the project directory."
-  @callback command(files :: [String.t()], setup()) :: [String.t()]
+  @doc "The names the framework filters `files` (relative to `project_dir`) by: the manifest's `{test_names}`."
+  @callback test_names(files :: [String.t()], project_dir :: Path.t()) :: [String.t()]
 
   @doc "The results the finished command left, or `:none` when it reached none (a build error, a crash)."
   @callback read_results(finished_command()) :: {:ok, results()} | :none
@@ -68,5 +73,5 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback failures_in_output(output :: String.t()) :: [failure()]
 
-  @optional_callbacks failures_in_output: 1
+  @optional_callbacks report_arguments: 1, test_names: 2, failures_in_output: 1
 end

@@ -1,0 +1,383 @@
+version: 3
+status: mapped
+
+environments:
+  workspace:
+    runtimes:
+      java: "21"
+    install:
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"'
+        source: ".github/workflows/ci.yml jobs.build.steps (Install the Android SDK platform)"
+      - run: ./gradlew --quiet assembleDebug writeRobolectricDeps
+        source: "WORKFLOW.md hooks.after_create; README.md Agent sandbox (writeRobolectricDeps fetches the android-all jar the tests read)"
+    prepare:
+      - run: git config core.hooksPath .githooks
+        source: "WORKFLOW.md hooks.after_create; .githooks/pre-push header"
+      - run: |
+          if [ ! -f local.properties ]; then
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+            [ -d "$sdk" ] && echo "sdk.dir=$sdk" > local.properties
+          fi
+        source: "WORKFLOW.md hooks.after_create; README.md (sdk.dir in local.properties)"
+    network:
+      - services.gradle.org
+      - dl.google.com
+      - plugins.gradle.org
+      - repo.maven.apache.org
+      - api.foojay.io
+
+projects:
+  - name: cycle
+    path: "."
+    host: linux
+    produces:
+      - kind: tooling
+        name: build-logic
+        source: build-logic/settings.gradle.kts
+    format:
+      - name: ktlint
+        check: ./gradlew :ktlintCheck
+        fix: ./gradlew :ktlintFormat
+        dir: root
+        files: ["*.kts", "build-logic/**/*.kt", "build-logic/**/*.kts"]
+        when: ["*.kts", "build-logic/**", ".editorconfig", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: "build.gradle.kts (root ktlintCheck depends on build-logic:convention:ktlintCheck); .githooks/pre-push needs_ktlint"
+    tests:
+      - name: pre-push hook
+        test_files: [".githooks/pre-push_test.sh"]
+        run: .githooks/pre-push_test.sh
+        when: [".githooks/pre-push"]
+        dir: root
+        tool: shell
+        source: ".github/workflows/ci.yml (Test the git hooks); AGENTS.md Validation"
+      - name: release changelog script
+        test_files: ["scripts/release/changelog_test.sh"]
+        run: scripts/release/changelog_test.sh
+        when: ["scripts/release/changelog.sh"]
+        dir: root
+        tool: shell
+        source: ".github/workflows/ci.yml (Test the release scripts); AGENTS.md Validation"
+      - name: release linear update script
+        test_files: ["scripts/release/linear_update_test.sh"]
+        run: scripts/release/linear_update_test.sh
+        when: ["scripts/release/linear_update.sh"]
+        dir: root
+        tool: shell
+        source: ".github/workflows/ci.yml (Test the release scripts); AGENTS.md Validation"
+  - name: ":app"
+    path: app
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: frontend
+        name: Cycle
+        platform: android
+        build: ./gradlew :app:assembleRelease
+        artifact: app/build/outputs/apk/release/app-release.apk
+        app_ids: ["com.tonypine.cycle"]
+        source: ".github/workflows/release.yml (Build the signed release APKs, verify); app/build.gradle.kts applicationId"
+    format:
+      - name: ktlint
+        check: ./gradlew :app:ktlintCheck
+        fix: ./gradlew :app:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["app/**/*.kt", "app/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :app:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    types:
+      - name: assembleDebug
+        check: ./gradlew :app:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml (assembleDebug); AGENTS.md Validation (also runs checkNoMaterialDependencies)"
+    tests:
+      - name: unit and screenshot tests
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :app:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (targeted run with -Proborazzi.test.verify=true); app/build.gradle.kts (cycle.screenshot.tests)"
+  - name: ":app-catalog"
+    path: app-catalog
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: frontend
+        name: Cycle design-system catalog
+        platform: android
+        build: ./gradlew :app-catalog:assembleRelease
+        artifact: app-catalog/build/outputs/apk/release/app-catalog-release.apk
+        app_ids: ["com.tonypine.cycle.catalog"]
+        source: ".github/workflows/release.yml (Build the signed release APKs, verify); app-catalog/build.gradle.kts applicationId"
+    format:
+      - name: ktlint
+        check: ./gradlew :app-catalog:ktlintCheck
+        fix: ./gradlew :app-catalog:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["app-catalog/**/*.kt", "app-catalog/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :app-catalog:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    types:
+      - name: assembleDebug
+        check: ./gradlew :app-catalog:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml (assembleDebug); AGENTS.md Validation (also runs checkNoMaterialDependencies)"
+    tests:
+      - name: unit and screenshot tests
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :app-catalog:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (targeted run with -Proborazzi.test.verify=true); app-catalog/build.gradle.kts (cycle.screenshot.tests)"
+  - name: ":core:data"
+    path: core/data
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: library
+        name: ":core:data"
+        source: "core/data/build.gradle.kts"
+    ignore: ["schemas/**"]
+    format:
+      - name: ktlint
+        check: ./gradlew :core:data:ktlintCheck
+        fix: ./gradlew :core:data:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["core/data/**/*.kt", "core/data/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :core:data:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    types:
+      - name: assembleDebug
+        check: ./gradlew :core:data:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml (assembleDebug); AGENTS.md Validation (also runs checkNoMaterialDependencies)"
+    tests:
+      - name: unit tests
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:data:testDebugUnitTest {test_names:--tests '*%'}"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (testDebugUnitTest); core/data/build.gradle.kts"
+  - name: ":core:designsystem"
+    path: core/designsystem
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: library
+        name: ":core:designsystem"
+        source: "core/designsystem/build.gradle.kts"
+    format:
+      - name: ktlint
+        check: ./gradlew :core:designsystem:ktlintCheck
+        fix: ./gradlew :core:designsystem:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["core/designsystem/**/*.kt", "core/designsystem/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :core:designsystem:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    types:
+      - name: assembleDebug
+        check: ./gradlew :core:designsystem:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml (assembleDebug); AGENTS.md Validation (also runs checkNoMaterialDependencies)"
+    tests:
+      - name: unit and screenshot tests
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:designsystem:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:designsystem:verifyRoborazziDebug :core:ui:testDebugUnitTest :app-catalog:verifyRoborazziDebug :app:verifyRoborazziDebug"
+          when: ["core/designsystem/src/main/**", "core/designsystem/build.gradle.kts"]
+          source: "AGENTS.md Validation (modules that depend on the touched module)"
+        source: "AGENTS.md Validation (targeted run with -Proborazzi.test.verify=true); core/designsystem/build.gradle.kts (cycle.screenshot.tests)"
+  - name: ":core:domain"
+    path: core/domain
+    host: linux
+    produces:
+      - kind: library
+        name: ":core:domain"
+        source: "core/domain/build.gradle.kts"
+    format:
+      - name: ktlint
+        check: ./gradlew :core:domain:ktlintCheck
+        fix: ./gradlew :core:domain:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["core/domain/**/*.kt", "core/domain/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :core:domain:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    tests:
+      - name: junit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:domain:test {test_names:--tests '*%'}"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:domain:testDebugUnitTest :core:data:testDebugUnitTest"
+          when: ["core/domain/src/main/**", "core/domain/build.gradle.kts"]
+          source: "AGENTS.md Validation (modules that depend on the touched module)"
+        source: "AGENTS.md Validation (pure Kotlin modules run test); build-logic JvmLibraryConventionPlugin.kt"
+  - name: ":core:model"
+    path: core/model
+    host: linux
+    produces:
+      - kind: library
+        name: ":core:model"
+        source: "core/model/build.gradle.kts"
+    format:
+      - name: ktlint
+        check: ./gradlew :core:model:ktlintCheck
+        fix: ./gradlew :core:model:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["core/model/**/*.kt", "core/model/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :core:model:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    tests:
+      - name: junit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:model:test {test_names:--tests '*%'}"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:model:testDebugUnitTest :core:domain:testDebugUnitTest :core:data:testDebugUnitTest"
+          when: ["core/model/src/main/**", "core/model/build.gradle.kts"]
+          source: "AGENTS.md Validation (modules that depend on the touched module)"
+        source: "AGENTS.md Validation (pure Kotlin modules run test); build-logic JvmLibraryConventionPlugin.kt"
+  - name: ":core:ui"
+    path: core/ui
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: library
+        name: ":core:ui"
+        source: "core/ui/build.gradle.kts"
+    format:
+      - name: ktlint
+        check: ./gradlew :core:ui:ktlintCheck
+        fix: ./gradlew :core:ui:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        when: ["core/ui/**/*.kt", "core/ui/**/*.kts", ".editorconfig", "build-logic/**", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: gradle
+        source: ".github/workflows/ci.yml (ktlintCheck); .githooks/pre-push needs_ktlint; AGENTS.md Validation"
+    lint:
+      - name: android lint
+        check: ./gradlew :core:ui:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml (lint); AGENTS.md Validation"
+    types:
+      - name: assembleDebug
+        check: ./gradlew :core:ui:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml (assembleDebug); AGENTS.md Validation (also runs checkNoMaterialDependencies)"
+    tests:
+      - name: unit tests
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:ui:testDebugUnitTest {test_names:--tests '*%'}"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:ui:testDebugUnitTest :app:verifyRoborazziDebug"
+          when: ["core/ui/src/main/**", "core/ui/build.gradle.kts"]
+          source: "AGENTS.md Validation (modules that depend on the touched module)"
+        source: "AGENTS.md Validation (testDebugUnitTest); core/ui/build.gradle.kts"
+
+actions:
+  - name: record-screenshots
+    run: ./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug
+    when_to_use: After an intended UI change in core:designsystem, app-catalog or app; commit the new images under src/test/screenshots.
+    source: AGENTS.md Validation (re-record the screenshots of the same modules)
+  - name: record-screenshots-all
+    run: ./gradlew recordRoborazziDebug
+    when_to_use: After an intended UI change that reaches every module with screenshots.
+    source: README.md Screenshot tests
+
+ci:
+  - name: build
+    projects: ["cycle", ":app", ":app-catalog", ":core:data", ":core:designsystem", ":core:domain", ":core:model", ":core:ui"]
+    boxes: [format, lint, types, tests]
+    trigger: always
+    source: ".github/workflows/ci.yml jobs.build (pull_request, push to main)"
+  - name: release
+    boxes: [none]
+    trigger: "after CI succeeds on a push to main (workflow_run)"
+    source: ".github/workflows/release.yml jobs.release"
+  - name: linear-update
+    boxes: [none]
+    trigger: "after a release this run created, or workflow_dispatch"
+    source: ".github/workflows/release.yml jobs.linear-update"
+
+unmapped:
+  - what: actionlint on workflow changes
+    source: AGENTS.md Validation (A change to a workflow under .github/workflows/ is checked with actionlint)
+    reason: "no repository file installs or configures actionlint, and CI does not run it; a command here could fail every run on a host without it"
+  - what: "Room schema export (core/data/schemas) kept current with the entities"
+    source: core/data/build.gradle.kts room.schemaDirectory
+    reason: "the repository names no command that regenerates it and no check that it is stale; the migration tests open each committed version"

@@ -1,0 +1,267 @@
+package docker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
+)
+
+const adapterTree = "0123456789abcdef0123456789abcdef01234567"
+
+// artifact is the folder a fake adapter image holds at /adapter.
+func artifact(t *testing.T, withExecutable bool) string {
+	t.Helper()
+	folder := filepath.Join(t.TempDir(), "adapter")
+	if err := os.MkdirAll(filepath.Join(folder, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if withExecutable {
+		if err := os.WriteFile(filepath.Join(folder, "bin", "adapter"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return folder
+}
+
+func openSession(t *testing.T, socket, body string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	connection, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: agent\r\nContent-Length: %d\r\n\r\n%s", uisession.Path, len(body), body)
+	reader := bufio.NewReader(connection)
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("status %q", status)
+	}
+	for line := ""; line != "\r\n"; {
+		if line, err = reader.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return connection, reader
+}
+
+func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(f.control, box.Key, "agent.sock")
+
+	connection, reader := openSession(t, socket, `{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{}}`)
+	fmt.Fprintln(connection, `{"jsonrpc":"2.0","id":1,"method":"hello"}`)
+	if line, err := reader.ReadString('\n'); err != nil || line != `{"jsonrpc":"2.0","id":1,"method":"hello"}`+"\n" {
+		t.Fatalf("relayed %q %v", line, err)
+	}
+	folder := "/opt/symphony/adapters/web-playwright-" + adapterTree
+	launch := f.linesStarting(t, "exec -i -u runner -w "+folder+" symphony-sbx-formbricks-SY-1 setsid ")
+	if len(launch) != 1 || !strings.HasSuffix(launch[0], " /tmp/symphony-ui-evidence "+folder+"/bin/adapter") {
+		t.Fatalf("launch %v", f.commandLines(t))
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree, "bin", "adapter")); err != nil {
+		t.Fatal("the adapter is not in the cache")
+	}
+
+	// A dropped connection kills the adapter's whole session in the container.
+	connection.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 sh -c ")) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter's session was not killed: %v", f.commandLines(t))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := net.Dial("unix", socket); err == nil {
+		t.Fatal("the agent socket still answers")
+	}
+}
+
+func TestAnAdapterIsFetchedOncePerTree(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	fetcher := f.driver.fetcher()
+	for range 2 {
+		folder, err := fetcher.Fetch(context.Background(), "web-playwright", adapterTree)
+		if err != nil || folder != filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree) {
+			t.Fatalf("folder %q %v", folder, err)
+		}
+	}
+	if creates := f.linesStarting(t, "create ghcr.io/tonypine/symphony-ui-adapter-web-playwright:"+adapterTree); len(creates) != 1 {
+		t.Fatalf("creates %v", creates)
+	}
+	if removes := f.linesStarting(t, "rm -f adapter-box"); len(removes) != 1 {
+		t.Fatalf("removes %v", removes)
+	}
+}
+
+func TestAnArtifactWithoutAnAdapterIsRefused(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, false))
+	if _, err := f.driver.fetcher().Fetch(context.Background(), "web-playwright", adapterTree); err == nil {
+		t.Fatal("an empty artifact was accepted")
+	}
+	if entries, _ := os.ReadDir(f.driver.AdapterRoot); len(entries) != 0 {
+		t.Fatalf("the cache kept %v", entries)
+	}
+	t.Setenv("FAKE_ADAPTER", "")
+	if _, err := f.driver.fetcher().Fetch(context.Background(), "web-playwright", adapterTree); err == nil {
+		t.Fatal("a missing artifact was accepted")
+	}
+}
+
+func TestTheLauncherRunsOnlyAdaptersInTheCache(t *testing.T) {
+	launcher := adapterLauncher{root: "/var/cache/adapters", container: "symphony-sbx-x"}
+	for _, folder := range []string{"/etc", "/var/cache/adapters/a/b", "/var/cache/other"} {
+		if _, err := launcher.Launch(context.Background(), folder, uisession.Request{EvidenceDir: "/tmp/e"}); err == nil {
+			t.Errorf("%s was launched", folder)
+		}
+	}
+}
+
+func TestALinuxHostOffersTheRunImagesNode(t *testing.T) {
+	if got := New(nil).Capabilities(); got["node"] != CapabilityNode {
+		t.Fatalf("capabilities %v", got)
+	}
+	dockerfile, err := os.ReadFile("../../../../images/run/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "\nARG NODE_VERSION="+CapabilityNode+"\n") {
+		t.Fatalf("the run image's Node is not %s", CapabilityNode)
+	}
+}
+
+func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	executable := filepath.Join(t.TempDir(), "adapter")
+	script := "#!/bin/sh\nenv > \"$UI_EVIDENCE_DIR.env\"\nexec cat\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ADAPTER_EXEC", executable)
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+	evidence := filepath.Join(f.state, "evidence")
+
+	connection, reader := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"),
+		`{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{},"evidence_dir":"`+evidence+`"}`)
+	defer connection.Close()
+	fmt.Fprintln(connection, "ping")
+	if line, err := reader.ReadString('\n'); err != nil || line != "ping\n" {
+		t.Fatalf("relayed %q %v", line, err)
+	}
+
+	data, err := os.ReadFile(evidence + ".env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		names[name] = true
+	}
+	delete(names, "PWD") // the shell's own
+	delete(names, "SHLVL")
+	delete(names, "_")
+	want := map[string]bool{"PATH": true, "HOME": true, "LC_ALL": true, "UI_EVIDENCE_DIR": true}
+	if fmt.Sprint(names) != fmt.Sprint(want) {
+		t.Fatalf("the adapter's environment is %v, want %v", names, want)
+	}
+	if !strings.Contains(string(data), "UI_EVIDENCE_DIR="+evidence+"\n") {
+		t.Fatalf("environment %s", data)
+	}
+}
+
+func TestALinuxHostWithKVMOffersTheEmulatorAndGivesItsSandboxesTheDevice(t *testing.T) {
+	f := setup(t)
+	f.driver.KVMDevice = filepath.Join(t.TempDir(), "kvm")
+	if got := f.driver.Capabilities(); got["android-emulator"] != "" {
+		t.Fatalf("a host without KVM offers %v", got)
+	}
+	if err := os.WriteFile(f.driver.KVMDevice, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(f.driver.KVMDevice, 0o660)
+	f.driver.Arch = "amd64"
+	if got := f.driver.Capabilities(); got["android-emulator"] != "kvm" || got["node"] != CapabilityNode {
+		t.Fatalf("capabilities %v", got)
+	}
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	create := f.linesStarting(t, "create ")[0]
+	want := fmt.Sprintf("--device %s --group-add %d ", f.driver.KVMDevice, os.Getgid())
+	if !strings.Contains(create, want) {
+		t.Fatalf("create lacks %q: %s", want, create)
+	}
+}
+
+func TestKVMIsOfferedOnlyWhenTheSandboxsUserCanOpenItAndTheImageHasTheEmulator(t *testing.T) {
+	f := setup(t)
+	var logged bytes.Buffer
+	f.driver.Log = log.New(&logged, "", 0)
+	f.driver.Arch = "amd64"
+	f.driver.KVMDevice = filepath.Join(t.TempDir(), "kvm")
+	if err := os.WriteFile(f.driver.KVMDevice, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 0600 root: the agent opens it, the image's runner would not.
+	for range 2 {
+		if got := f.driver.Capabilities()["android-emulator"]; got != "" {
+			t.Fatalf("a 0600 device offers %q", got)
+		}
+	}
+	if args := f.driver.kvmArgs(); args != nil {
+		t.Fatalf("a sandbox was given an unusable device: %v", args)
+	}
+	want := "android-emulator not offered: " + f.driver.KVMDevice + " is 0600, which the sandbox's user cannot open (make it group or world read-write)\n"
+	if logged.String() != want {
+		t.Fatalf("logged %q, want it once: %q", logged.String(), want)
+	}
+
+	_ = os.Chmod(f.driver.KVMDevice, 0o666)
+	if got := f.driver.Capabilities()["android-emulator"]; got != "kvm" {
+		t.Fatalf("a world read-write device offers %q", got)
+	}
+
+	// An arm64 host's run image may carry no emulator: the host falls through to the next entry.
+	f.driver.Arch = "arm64"
+	if got := f.driver.Capabilities()["android-emulator"]; got != "" {
+		t.Fatalf("an arm64 host offers %q", got)
+	}
+	if !strings.HasSuffix(logged.String(), "android-emulator not offered: the arm64 run image carries no Android emulator\n") {
+		t.Fatalf("logged %q", logged.String())
+	}
+	f.driver.Arch = ""
+	if got := f.driver.Capabilities()["android-emulator"]; (got == "kvm") != ImageArchesWithEmulator[runtime.GOARCH] {
+		t.Fatalf("the host's own architecture %s offers %q", runtime.GOARCH, got)
+	}
+}

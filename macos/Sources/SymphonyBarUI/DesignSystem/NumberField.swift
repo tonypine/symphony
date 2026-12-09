@@ -57,6 +57,8 @@ struct FieldStepper: View {
 ///
 /// `drawnAs` draws the field still in a state, for the Component Gallery; it is live otherwise.
 public struct NumberField: View {
+    public var componentName = "number-field"
+
     let label: String?
     @Binding var value: Int
     let range: ClosedRange<Int>
@@ -124,7 +126,9 @@ public struct NumberField: View {
             for: longest, fontSize: size.fontSize, padding: size.padding * DesignTokens.Field.paddingScale)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
             if let label, !label.isEmpty {
                 Text(label)
@@ -225,3 +229,5 @@ public struct NumberField: View {
         text = DesignTokens.NumberField.digits(next)
     }
 }
+
+extension NumberField: NamedComponent {}

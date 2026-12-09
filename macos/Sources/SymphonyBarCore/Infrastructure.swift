@@ -67,6 +67,8 @@ public struct InfrastructureProvider: Equatable, Identifiable {
     public var id: String
     public var name: String
     public var driver: String
+    /// What the provider is for: `host`, or `network` (a tailnet machines join, Tailscale).
+    public var role: String
     public var credentialFields: [InfrastructureCredentialField]
     public var regions: [String]
     /// Each size's id and its monthly list price in reais, when the row has one.
@@ -78,12 +80,14 @@ public struct InfrastructureProvider: Equatable, Identifiable {
     public var pricesAsOf: String?
 
     public init(
-        id: String, name: String, driver: String, credentialFields: [InfrastructureCredentialField] = [], regions: [String] = [],
-        prices: [String: Double] = [:], accounts: [InfrastructureAccount] = [], sizes: [Size] = [], pricesAsOf: String? = nil
+        id: String, name: String, driver: String, role: String = "host", credentialFields: [InfrastructureCredentialField] = [],
+        regions: [String] = [], prices: [String: Double] = [:], accounts: [InfrastructureAccount] = [], sizes: [Size] = [],
+        pricesAsOf: String? = nil
     ) {
         self.id = id
         self.name = name
         self.driver = driver
+        self.role = role
         self.credentialFields = credentialFields
         self.regions = regions
         self.prices = prices
@@ -94,6 +98,9 @@ public struct InfrastructureProvider: Equatable, Identifiable {
 
     /// Owned: the person's own machines, with no API and no credential.
     public var isOwned: Bool { driver == "none" }
+
+    /// A network: a tailnet a machine joins at enrolment, not a place hosts run.
+    public var isNetwork: Bool { role == "network" }
 }
 
 /// What `GET /api/v1/infrastructure/providers` answers: the host providers and the domain providers, each with its
@@ -145,6 +152,7 @@ public struct InfrastructureProviders: Equatable {
             let id: String
             let name: String
             let driver: String?
+            let role: String?
             let credentialFields: [Field]?
             let regions: [String]?
             let sizes: [Size]?
@@ -153,7 +161,7 @@ public struct InfrastructureProviders: Equatable {
 
             var provider: InfrastructureProvider {
                 InfrastructureProvider(
-                    id: id, name: name, driver: driver ?? "",
+                    id: id, name: name, driver: driver ?? "", role: role ?? "host",
                     credentialFields: (credentialFields ?? []).map { InfrastructureCredentialField(name: $0.name, secret: $0.secret ?? true) },
                     regions: regions ?? [],
                     prices: Dictionary((sizes ?? []).compactMap { size in size.priceBrlPerMonth.map { (size.id, $0) } }, uniquingKeysWith: { a, _ in a }),
@@ -214,11 +222,28 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var diskUsedGB: Double?
     /// Each service's health in the last report (`healthy`, `running`, `unhealthy`), by service.
     public var services: [String: String]
+    /// `machine` for a Windows PC or a Mac whose agent owns a host VM; `host` for a host (a host VM among them).
+    public var kind: String
+    /// The machine a host VM runs on; nil for any other host.
+    public var machineID: String?
+    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline"; nil when none.
+    public var status: String?
+    /// A machine's host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
+    public var hostVMState: String?
+    /// A machine's host VM settings: the ones it has, a change waiting or being applied, why the last change failed, and
+    /// what each may be on the machine (nil before the machine said what it has).
+    public var vmSettings: InfrastructureVMSettings?
+    public var vmSettingsWanted: InfrastructureVMSettings?
+    public var vmSettingsFailed: String?
+    public var vmSettingsLimits: InfrastructureVMSettingsLimits?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
         lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = [], agentVersion: String? = nil,
-        ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:]
+        ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
+        machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
+        vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil
     ) {
         self.id = id
         self.name = name
@@ -233,7 +258,18 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.ramUsedMB = ramUsedMB
         self.diskUsedGB = diskUsedGB
         self.services = services
+        self.kind = kind
+        self.machineID = machineID
+        self.status = status
+        self.hostVMState = hostVMState
+        self.vmSettings = vmSettings
+        self.vmSettingsWanted = vmSettingsWanted
+        self.vmSettingsFailed = vmSettingsFailed
+        self.vmSettingsLimits = vmSettingsLimits
     }
+
+    /// A Windows PC or a Mac whose agent owns a host VM.
+    public var isMachine: Bool { kind == "machine" }
 
     /// Memory and disk in use, in percent of the machine, when its report says both.
     public var memoryPercent: Int? {
@@ -269,7 +305,10 @@ public struct InfrastructureHosts: Equatable {
                     report.vcpu.map { InfrastructureHost.Machine(vcpu: $0, ramGB: report.ramGb ?? 0, diskGB: report.diskGb ?? 0) }
                 },
                 repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
-                diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:]
+                diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
+                machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
+                vmSettings: host.vmSettings?.settings, vmSettingsWanted: host.vmSettingsChange?.wanted?.settings,
+                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits
             )
         })
     }
@@ -282,6 +321,44 @@ public struct InfrastructureHosts: Equatable {
             let ramUsedMb: Double?
             let diskUsedGb: Double?
             let services: [String: String]?
+            let hostVm: HostVM?
+        }
+
+        struct HostVM: Decodable {
+            let state: String?
+        }
+
+        struct Settings: Decodable {
+            let cpuCores: Int
+            let memoryGb: Int
+            let diskGb: Int
+
+            var settings: InfrastructureVMSettings { InfrastructureVMSettings(cpuCores: cpuCores, memoryGB: memoryGb, diskGB: diskGb) }
+        }
+
+        struct SettingsChange: Decodable {
+            let wanted: Settings?
+            let failed: String?
+        }
+
+        struct Limit: Decodable {
+            let min: Int
+            let max: Int
+
+            /// Nil when the machine is too small for a VM: the engine answers a least above its most.
+            var range: ClosedRange<Int>? { min <= max ? min...max : nil }
+        }
+
+        struct Limits: Decodable {
+            let cpuCores: Limit
+            let memoryGb: Limit
+            let diskGb: Limit
+
+            /// Nil when any setting has no value the machine allows: the settings can't be changed.
+            var limits: InfrastructureVMSettingsLimits? {
+                guard let cpu = cpuCores.range, let memory = memoryGb.range, let disk = diskGb.range else { return nil }
+                return InfrastructureVMSettingsLimits(cpuCores: cpu, memoryGB: memory, diskGB: disk)
+            }
         }
 
         struct Host: Decodable {
@@ -295,16 +372,59 @@ public struct InfrastructureHosts: Equatable {
             let lastReport: Report?
             let repositories: [String]?
             let agentVersion: String?
+            let kind: String?
+            let machineId: String?
+            let status: String?
+            let vmSettings: Settings?
+            let vmSettingsChange: SettingsChange?
+            let vmSettingsLimits: Limits?
         }
 
         let hosts: [Host]?
     }
 }
 
-/// Which list an account is on: Hosts (an account at a host provider) or Domains (at a domain provider). The control
-/// API's `kind`.
+/// What a machine gives its host VM: cores, memory and disk in GB.
+public struct InfrastructureVMSettings: Equatable {
+    public var cpuCores: Int
+    public var memoryGB: Int
+    public var diskGB: Int
+
+    public init(cpuCores: Int, memoryGB: Int, diskGB: Int) {
+        self.cpuCores = cpuCores
+        self.memoryGB = memoryGB
+        self.diskGB = diskGB
+    }
+
+    /// "8 cores · 16 GB · 100 GB".
+    public var line: String { "\(cpuCores) cores · \(memoryGB) GB · \(diskGB) GB" }
+}
+
+/// What each of a host VM's settings may be on its machine: the machine keeps 2 cores, 4 GB of memory and 20 GB of disk
+/// for itself, and the disk only grows.
+public struct InfrastructureVMSettingsLimits: Equatable {
+    public var cpuCores: ClosedRange<Int>
+    public var memoryGB: ClosedRange<Int>
+    public var diskGB: ClosedRange<Int>
+
+    public init(cpuCores: ClosedRange<Int>, memoryGB: ClosedRange<Int>, diskGB: ClosedRange<Int>) {
+        self.cpuCores = cpuCores
+        self.memoryGB = memoryGB
+        self.diskGB = diskGB
+    }
+
+    public func allows(_ settings: InfrastructureVMSettings) -> Bool {
+        cpuCores.contains(settings.cpuCores) && memoryGB.contains(settings.memoryGB) && diskGB.contains(settings.diskGB)
+    }
+}
+
+/// Which list an account is on: Hosts (an account at a host provider), Networks (at a network provider) or Domains (at
+/// a domain provider).
 public enum InfrastructureKind: String, Equatable, CaseIterable {
-    case host, domain
+    case host, network, domain
+
+    /// The control API's `kind`: a network provider is a row of the host providers' table.
+    public var apiKind: String { self == .domain ? "domain" : "host" }
 }
 
 /// A write of the page, one `POST /api/v1/control/infrastructure/*` each.
@@ -317,8 +437,24 @@ public enum InfrastructureControl: Equatable {
     case remove(kind: InfrastructureKind, accountID: String)
     /// Mints an enrolment token under the account `ownerID` (Owned), with the user-data a machine boots with.
     case mintEnrolmentToken(ownerID: String)
+    /// Mints the pairing code a person types on a Windows PC's setup page, under the account `ownerID` (Owned).
+    case mintPairingCode(ownerID: String)
+    /// Gives a machine's host VM new settings: kept at once, applied once the VM holds no run (`PUT`).
+    case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
+    /// Has the machine restart its host VM, a Director move the host's ledger records.
+    case restartHost(hostID: String)
+    /// Has the machine recreate its host VM from its image; the sandboxes on it are lost.
+    case recreateHost(hostID: String)
+    /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
+    case setImagePullCredential(username: String, token: String)
+    /// Starts Connect Claude: Symphony runs Claude Code's own login and answers its id and the sign-in address.
+    case startClaudeLogin
+    /// Sends the code the sign-in page showed to the login `loginID`; Symphony keeps the token Claude Code prints.
+    case submitClaudeLoginCode(loginID: String, code: String)
+    /// Deletes the Claude token Symphony keeps; runs on hosts are held until Claude is connected again.
+    case disconnectClaude
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -328,7 +464,15 @@ public enum InfrastructureControl: Equatable {
         case let .check(_, id): Self.prefix + "provider_accounts/\(id)/check"
         case let .remove(_, id): Self.prefix + "provider_accounts/\(id)/remove"
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
+        case .mintPairingCode: Self.prefix + "pairing_codes"
+        case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
+        case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
+        case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
+        case .setImagePullCredential: Self.prefix + "image_pull_credential"
+        case .startClaudeLogin: Self.prefix + "claude/login"
+        case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
+        case .disconnectClaude: Self.prefix + "claude/disconnect"
         }
     }
 
@@ -336,16 +480,41 @@ public enum InfrastructureControl: Equatable {
         switch self {
         case let .addAccount(kind, providerID, name, region, credentials):
             var body: [String: Any] = [
-                "kind": kind.rawValue, "provider_id": providerID, "name": name, "credentials": credentials, "require_accepted_check": true,
+                "kind": kind.apiKind, "provider_id": providerID, "name": name, "credentials": credentials, "require_accepted_check": true,
             ]
             if let region { body["default_region"] = region }
             return body
         case let .check(kind, _), let .remove(kind, _):
-            return ["kind": kind.rawValue]
-        case let .mintEnrolmentToken(ownerID):
+            return ["kind": kind.apiKind]
+        case let .mintEnrolmentToken(ownerID), let .mintPairingCode(ownerID):
             return ["owner_id": ownerID]
+        case let .changeVMSettings(_, settings):
+            return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
+        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude:
+            return [:]
+        case let .setImagePullCredential(username, token):
+            return ["username": username, "token": token]
+        case let .submitClaudeLoginCode(_, code):
+            return ["code": code]
+        }
+    }
+
+    /// The request's method: a settings change replaces them, every other write is a `POST`.
+    public var method: String {
+        if case .changeVMSettings = self { return "PUT" }
+        return "POST"
+    }
+
+    /// How long the request may take. Symphony waits up to 30 s for Claude Code's sign-in address and up to 120 s for
+    /// the token after the code (`SymphonyElixir.Infrastructure.ClaudeLogin`), so Connect and Finish wait longer than
+    /// that: an answer arriving late is never shown as a failure while the engine went on.
+    public var timeout: TimeInterval {
+        switch self {
+        case .startClaudeLogin: 30 + 15
+        case .submitClaudeLoginCode: 120 + 30
+        default: InfrastructureAPI.timeout
         }
     }
 
@@ -356,21 +525,35 @@ public enum InfrastructureControl: Equatable {
         case .check: "Couldn't check the account"
         case .remove: "Couldn't remove the account"
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
+        case .mintPairingCode: "Couldn't make a pairing code"
+        case .changeVMSettings: "Couldn't change the host VM's settings"
         case .saveEnvironment: "Couldn't save the environment"
+        case .restartHost: "Couldn't restart the host"
+        case .recreateHost: "Couldn't recreate the host"
+        case .setImagePullCredential: "Couldn't set the pull credential"
+        case .startClaudeLogin: "Couldn't connect Claude"
+        case .submitClaudeLoginCode: "Couldn't finish connecting Claude"
+        case .disconnectClaude: "Couldn't disconnect Claude"
         }
     }
 }
 
-/// A minted enrolment token and the cloud-init user-data that carries it.
+/// A minted enrolment token and the cloud-init user-data that carries it, for a Linux machine; and, for a Windows PC, the
+/// pairing code minted beside it (nil from a Symphony older than pairing).
 public struct InfrastructureEnrolment: Equatable {
     public var token: String
     public var expiresAt: Date?
     public var userData: String
+    public var pairing: InfrastructurePairing?
+    /// Why the engine minted no pairing code, nil when it did or when Symphony predates pairing.
+    public var pairingRefusal: String?
 
-    public init(token: String, expiresAt: Date?, userData: String) {
+    public init(token: String, expiresAt: Date?, userData: String, pairing: InfrastructurePairing? = nil, pairingRefusal: String? = nil) {
         self.token = token
         self.expiresAt = expiresAt
         self.userData = userData
+        self.pairing = pairing
+        self.pairingRefusal = pairingRefusal
     }
 
     static func decode(_ data: Data) -> InfrastructureEnrolment? {
@@ -380,9 +563,31 @@ public struct InfrastructureEnrolment: Equatable {
             let userData: String?
         }
         guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
-        return InfrastructureEnrolment(
-            token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? ""
-        )
+        return InfrastructureEnrolment(token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? "")
+    }
+}
+
+/// A pairing code: what a person types on a Windows PC's setup page once the installer from the join address ran; one
+/// use, for 10 minutes. The join address is nil while Symphony has no address a machine can reach.
+public struct InfrastructurePairing: Equatable {
+    public var code: String
+    public var expiresAt: Date?
+    public var joinURL: String?
+
+    public init(code: String, expiresAt: Date?, joinURL: String?) {
+        self.code = code
+        self.expiresAt = expiresAt
+        self.joinURL = joinURL
+    }
+
+    static func decode(_ data: Data) -> InfrastructurePairing? {
+        struct Payload: Decodable {
+            let code: String
+            let expiresAt: String?
+            let joinUrl: String?
+        }
+        guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
+        return InfrastructurePairing(code: payload.code, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), joinURL: payload.joinUrl)
     }
 }
 
@@ -434,23 +639,29 @@ public struct InfrastructureAPI {
 
     /// Sends `control` with the control token.
     public func send(_ control: InfrastructureControl) async -> InfrastructureAnswer {
-        guard let endpoint = endpoint() else { return .failed("\(control.failurePrefix): Symphony isn't answering") }
-        guard let token = endpoint.token else { return .failed("\(control.failurePrefix): no control token") }
+        await sendAnswering(control).answer
+    }
+
+    /// Sends `control` and gives the HTTP status beside the answer (nil when nothing answered): a 404 is also how a
+    /// Symphony older than the route answers.
+    public func sendAnswering(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?) {
+        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil) }
+        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil) }
         var request = URLRequest(
-            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout
+            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
-        request.httpMethod = "POST"
+        request.httpMethod = control.method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys])
         guard let (data, response) = try? await transport(request) else {
-            return .failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)")
+            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 200 { return .done(data) }
-        if let message = Self.errorMessage(data) { return .refused(message) }
-        return .failed("\(control.failurePrefix): HTTP \(status)")
+        if status == 200 { return (.done(data), status) }
+        if let message = Self.errorMessage(data) { return (.refused(message), status) }
+        return (.failed("\(control.failurePrefix): HTTP \(status)"), status)
     }
 
     static func errorMessage(_ data: Data) -> String? {

@@ -304,8 +304,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @doc """
   The ticket the session `context` names (its `issue_id`, else its issue's) with the repository its
   record belongs to, or the `no_ticket` (no ticket) or `no_repo` (no configured repository)
-  refusal. The qa_* picture tools check it before they take a picture
-  (`SymphonyElixir.AgentTools.QaPictures`).
+  refusal.
   """
   @spec current_ticket(context()) :: {:ok, %{issue_id: String.t(), repo_key: String.t()}} | {:error, error()}
   def current_ticket(context), do: ticket(context)

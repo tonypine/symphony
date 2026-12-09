@@ -1,0 +1,237 @@
+defmodule SymphonyElixir.RemoteRuns.Control do
+  @moduledoc """
+  What Symphony sends down a host's command stream (`SymphonyElixir.Infrastructure.CommandStream`)
+  to the runs placed on it, and what the host's agent acks.
+
+  An answer to a run's question is an `answer` command naming the run (`run_id`), the question
+  (`question_id`) and the `answer`: the Director's text, the option it picked (by number, nil for
+  words of their own) and that option's label (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1`
+  sends it). The command stream keeps commands in memory, so an answer is also sent from what is
+  stored: when a host's stream connects (`connect/2`), every answer to a question one of its runs
+  asked that its agent never acked goes down it, whether it was given while no stream was
+  connected, while the run's spec named no host, or before Symphony restarted. Once the agent acks
+  it (`acknowledge/2`), it is recorded as delivered and not sent again.
+
+  The Conductor's steer of a run on a host is a `run.steer` command naming the run, the steer
+  (`steer_id`) and its `text` (`send_steer/2`); the host's agent hands it to the run's runner, which
+  opens the agent's next turn with it (`SymphonyElixir.Runner.Steers`). The steer is stored as pending
+  when it is sent (`RunStore.put_pending_steer/2`), so a restart does not lose it: the pending steers
+  of a run still on a host go down its stream again at startup (`resend_pending_steers/0`) and when
+  the host connects. It leaves the store once answered: acked, it is recorded on the ticket as
+  delivered at the run's next turn (`SymphonyElixir.Conductor.Steer.record/3`); declined by the agent
+  (`decline/4`: no runner of the run on the host will take it), or still pending when the run ends
+  (`drop_pending_steers/2`), it is recorded as undelivered with the reason, which the Conductor reads
+  (`SymphonyElixir.Conductor.Steer.record_undelivered/3`). A steer for a run that ended, or that no
+  host holds yet, is refused, saying so.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, HostVm}
+  alias SymphonyElixir.{Questions, RunStore}
+  alias SymphonyElixir.RemoteRuns.RunnerLoss
+
+  @typedoc "An answer as a run receives it."
+  @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
+
+  @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
+  @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
+
+  @ended "the run ended before its runner took it"
+
+  @doc "Sends the answer to run `run_id`'s question `question_id` down `host_id`'s command stream."
+  @spec send_answer(String.t(), String.t(), String.t(), answer()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send_answer(host_id, run_id, question_id, answer) when is_binary(host_id) and is_binary(question_id) and is_map(answer) do
+    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, answer: answer})
+  end
+
+  @doc """
+  Sends the Conductor's `steer` to run `run_id` down its host's command stream, stored as pending
+  until the host's agent answers it: `:ok`, or `{:refused, why}` when the run has ended (Symphony
+  keeps no spec of it) or no host holds it yet.
+  """
+  @spec send_steer(String.t(), Steer.steer()) :: :ok | {:refused, String.t()}
+  def send_steer(run_id, %{text: _text} = steer) when is_binary(run_id) do
+    pending = %{steer_id: "steer-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false), steer: steer}
+
+    with %{host_id: host_id} when is_binary(host_id) <- RunStore.get_run_spec(run_id),
+         :ok <- RunStore.put_pending_steer(run_id, pending) do
+      send_pending_steer(host_id, run_id, pending)
+    else
+      %{} -> {:refused, "run #{run_id} is on no host yet"}
+      nil -> {:refused, "run #{run_id} has ended on its host"}
+      {:error, reason} -> {:refused, "Symphony could not keep it: #{inspect(reason)}"}
+    end
+  end
+
+  # The host gets the steer's id and text only: what is recorded of it stays here.
+  defp send_pending_steer(host_id, run_id, %{steer_id: steer_id, steer: steer}) do
+    {:ok, _id} = CommandStream.send(host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id, text: steer.text})
+    :ok
+  end
+
+  @doc """
+  Once, at startup: each pending steer (`send_steer/2`) goes down its run's host's stream again, as
+  the commands Symphony kept in memory are gone; one whose run no host holds any more has ended, and
+  is recorded as undelivered.
+  """
+  @spec resend_pending_steers() :: :ok
+  def resend_pending_steers do
+    with %{} = pending_by_run <- read("the pending steers", &RunStore.list_pending_steers/0),
+         specs when is_list(specs) <- read("the runs on hosts", &RunStore.list_run_specs/0) do
+      hosts = for %{run_id: run_id, host_id: host_id} when is_binary(host_id) <- specs, into: %{}, do: {run_id, host_id}
+
+      Enum.each(pending_by_run, fn {run_id, pending} -> resend_pending_steers(Map.get(hosts, run_id), run_id, pending) end)
+    end
+
+    :ok
+  end
+
+  defp resend_pending_steers(nil, run_id, _pending), do: drop_pending_steers(run_id)
+  defp resend_pending_steers(host_id, run_id, pending), do: Enum.each(pending, &send_pending_steer(host_id, run_id, &1))
+
+  @doc "Records each steer still pending for run `run_id` (`send_steer/2`) as undelivered, saying `why`: the run ended."
+  @spec drop_pending_steers(String.t(), String.t()) :: :ok
+  def drop_pending_steers(run_id, why \\ @ended) when is_binary(run_id) and is_binary(why) do
+    pending = read("the pending steers of run #{run_id}", fn -> RunStore.take_pending_steers(run_id) end) || []
+    Enum.each(pending, &Steer.record_undelivered(&1.steer, run_id, why))
+  end
+
+  # What the store answers, or nil, said in the log, when it cannot be read.
+  defp read(what, read) do
+    case read.() do
+      {:error, reason} ->
+        Logger.warning("Symphony could not read #{what} reason=#{inspect(reason)}")
+        nil
+
+      value ->
+        value
+    end
+  end
+
+  @doc "The answer to `question` as a run receives it."
+  @spec answer_of(map()) :: answer()
+  def answer_of(%{answer: answer} = question), do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question)}
+
+  @doc """
+  Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
+  yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked,
+  and its runs' pending steers, are then sent down it, and a machine's settings change sent and not
+  settled (`HostVm.resend_settings/1`).
+  """
+  @spec connect(String.t(), integer() | nil) :: {:ok, [CommandStream.command()]}
+  def connect(host_id, last_event_id) when is_binary(host_id) do
+    {:ok, commands} = CommandStream.connect(host_id, last_event_id)
+    send_undelivered_answers(host_id)
+    HostVm.resend_settings(host_id)
+    {:ok, commands}
+  end
+
+  @doc "Takes `host_id`'s agent's ack of command `command_id`; an acked answer or steer is recorded as delivered."
+  @spec acknowledge(String.t(), integer()) :: {:ok, CommandStream.command()} | {:error, :not_found}
+  def acknowledge(host_id, command_id) when is_binary(host_id) and is_integer(command_id) do
+    with {:ok, command} <- CommandStream.ack(host_id, command_id) do
+      :ok = record_delivered(command)
+      {:ok, command}
+    end
+  end
+
+  @doc """
+  Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
+  take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
+  declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/4`), and a declined
+  `vm.reconfigure` records the machine's settings change failed with it, and a declined
+  `agent.update` records the update refused (`AgentUpdate.declined/3`). A `run.start` declined
+  permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
+  acts, said by the agent started then) first records that the host refuses runs
+  (`Infrastructure.refuse_run_starts/4`), so placement holds the runs it would take rather than
+  send them again, and the run's ticket is held, not retried (`HostRun`); a `:transient` one may
+  succeed when the run is sent again.
+  """
+  @spec decline(String.t(), integer(), String.t(), permanence()) ::
+          {:ok, CommandStream.command()} | {:error, :not_found}
+  def decline(host_id, command_id, why, permanence \\ :transient)
+      when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
+    with {:ok, command} <- CommandStream.ack(host_id, command_id) do
+      :ok = refuse_run_starts(host_id, command, why, permanence)
+      :ok = record_declined(host_id, command, why, permanence)
+      {:ok, command}
+    end
+  end
+
+  defp refuse_run_starts(host_id, %{type: "run.start", run_id: run_id}, why, {:permanent, agent_started_at}),
+    do: Infrastructure.refuse_run_starts(host_id, run_id, agent_started_at, why)
+
+  defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
+
+  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id}), do: RunStore.put_answer_delivered(run_id, question_id)
+
+  defp record_delivered(%{type: "run.steer", run_id: run_id, steer_id: steer_id}) do
+    case take_pending_steer(run_id, steer_id) do
+      %{steer: steer} -> Steer.record(steer, run_id, %{how: "next_turn", at: DateTime.to_iso8601(DateTime.utc_now())})
+      nil -> :ok
+    end
+  end
+
+  defp record_delivered(_command), do: :ok
+
+  defp record_declined(machine_id, %{type: "vm.reconfigure"}, why, _permanence), do: HostVm.settings_declined(machine_id, why)
+  defp record_declined(host_id, %{type: "agent.update"}, why, _permanence), do: AgentUpdate.declined(host_id, why)
+
+  defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why, _permanence) do
+    case take_pending_steer(run_id, steer_id) do
+      %{steer: steer} -> Steer.record_undelivered(steer, run_id, why)
+      nil -> :ok
+    end
+  end
+
+  defp record_declined(host_id, %{type: "run.start", run_id: run_id}, why, permanence),
+    do: RunnerLoss.start_declined(host_id, run_id, why, permanence)
+
+  defp record_declined(_host_id, command, why, _permanence) do
+    Logger.warning("The host declined command #{command.id} (#{command.type}): #{why}")
+  end
+
+  # A steer answered twice (sent again after a restart, or never stored) is recorded once, or not at all.
+  defp take_pending_steer(run_id, steer_id), do: read("steer #{steer_id} of run #{run_id}", fn -> RunStore.take_pending_steer(run_id, steer_id) end)
+
+  defp send_undelivered_answers(host_id) do
+    case RunStore.list_run_specs() do
+      {:error, reason} ->
+        Logger.warning("Answers to the runs on host #{host_id} were not sent on its connect: the runs on hosts could not be read reason=#{inspect(reason)}")
+
+      specs ->
+        send_undelivered_answers(host_id, specs)
+    end
+
+    :ok
+  end
+
+  defp send_undelivered_answers(host_id, specs) do
+    send_pending_steers(host_id, specs)
+
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+        delivered = RunStore.get_answers_delivered(run_id),
+        question <- answered(ticket, run_id),
+        question.id not in delivered do
+      {:ok, _id} = send_answer(host_id, run_id, question.id, answer_of(question))
+    end
+
+    :ok
+  end
+
+  defp send_pending_steers(host_id, specs) do
+    pending_by_run = read("the pending steers of the runs on host #{host_id}", &RunStore.list_pending_steers/0) || %{}
+    for %{host_id: ^host_id, run_id: run_id} <- specs, pending <- Map.get(pending_by_run, run_id, []), do: send_pending_steer(host_id, run_id, pending)
+    :ok
+  end
+
+  # The questions run `run_id` asked at a step that the Director answered.
+  defp answered(%{repo_key: repo_key, issue_id: issue_id}, run_id) do
+    {:ticket, repo_key, issue_id}
+    |> Questions.answered()
+    |> Enum.filter(&(is_binary(&1.step) and match?(%{run_id: ^run_id}, &1.asked_by)))
+  end
+end

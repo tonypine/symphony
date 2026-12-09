@@ -1,0 +1,2 @@
+# Each adapter installs its own packages from its lock file (npm ci); they are never committed.
+node_modules/

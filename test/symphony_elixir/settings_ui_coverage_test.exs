@@ -127,7 +127,7 @@ defmodule SymphonyElixir.SettingsUICoverageTest do
     end
 
     test "every setting of the project's server has a control in the app and no exemption, and the playbook switch is gone (TP-1663)" do
-      keys = for key <- ~w(build_cmd start_cmd health_check_url health_timeout_ms stop_signal stop_timeout_ms runs), do: "verification.dev_server." <> key
+      keys = for key <- ~w(build_cmd start_cmd health_check_url health_timeout_ms stop_signal stop_timeout_ms), do: "verification.dev_server." <> key
       exempt = Enum.flat_map(exemptions(), & &1.keys)
 
       for key <- keys do
@@ -138,7 +138,7 @@ defmodule SymphonyElixir.SettingsUICoverageTest do
 
       refute "verification.dev_server.*" in exempt
 
-      for gone <- ~w(auto_review.playbooks.macos_app.dev_server auto_review.playbooks.macos_app.live) do
+      for gone <- ~w(auto_review.playbooks.macos_app.dev_server auto_review.playbooks.macos_app.live verification.dev_server.runs) do
         refute gone in SystemSchema.operator_key_paths()
         refute gone in manifest()
       end

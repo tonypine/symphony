@@ -1,0 +1,251 @@
+version: 3
+status: mapped
+
+environments:
+  workspace:
+    runtimes:
+      java: "21"
+    install:
+      - run: "\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\" --install \"platforms;android-37.0\""
+        source: ".github/workflows/ci.yml steps 'Install the Android SDK platform'"
+      - run: "./gradlew --quiet writeRobolectricDeps"
+        source: "WORKFLOW.md hooks.after_create; build-logic/convention RobolectricRuntime.kt writeRobolectricDeps"
+    prepare:
+      - run: "git config core.hooksPath .githooks"
+        source: "WORKFLOW.md hooks.after_create; AGENTS.md Validation"
+    network:
+      - "dl.google.com"
+      - "plugins.gradle.org"
+      - "api.foojay.io"
+    # Source for the network list: settings.gradle.kts repositories google(), gradlePluginPortal(), and the foojay toolchain resolver.
+
+projects:
+  - name: cycle
+    path: "."
+    ignore:
+      - "build/**"
+      - ".gradle/**"
+      - "build-logic/build/**"
+      - "build-logic/.gradle/**"
+    format:
+      - name: ktlint
+        check: "./gradlew ktlintCheck"
+        fix: "./gradlew ktlintFormat"
+        dir: root
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml job build 'Lint, test, verify screenshots and build'; AGENTS.md Validation (ktlintFormat)"
+    lint:
+      - name: android lint
+        check: "./gradlew lint"
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml job build step 'Lint, test, verify screenshots and build'; AGENTS.md (lint)"
+    types:
+      - name: compile debug
+        check: "./gradlew assembleDebug"
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml job build step 'Lint, test, verify screenshots and build'; AGENTS.md (assembleDebug also runs checkNoMaterialDependencies)"
+    tests:
+      - name: changelog script
+        test_files:
+          - "scripts/release/changelog_test.sh"
+        run: "scripts/release/changelog_test.sh"
+        when:
+          - "scripts/release/**"
+        tool: shell
+        source: ".github/workflows/ci.yml job build step 'Test the release scripts'; AGENTS.md (scripts/release)"
+      - name: linear update script
+        test_files:
+          - "scripts/release/linear_update_test.sh"
+        run: "scripts/release/linear_update_test.sh"
+        when:
+          - "scripts/release/**"
+        tool: shell
+        source: ".github/workflows/ci.yml job build step 'Test the release scripts'; AGENTS.md (scripts/release)"
+      - name: pre-push hook
+        test_files:
+          - ".githooks/pre-push_test.sh"
+        run: ".githooks/pre-push_test.sh"
+        when:
+          - ".githooks/pre-push"
+        tool: shell
+        source: ".github/workflows/ci.yml job build step 'Test the git hooks'; AGENTS.md (pre-push)"
+    requires:
+      - "android-sdk 37"
+    produces: []
+
+  - name: ":app"
+    path: "app"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit and screenshots
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :app:verifyRoborazziDebug"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (verifyRoborazziDebug runs the module's unit tests and verifies screenshots); .github/workflows/ci.yml"
+    requires:
+      - "android-sdk 37"
+    produces:
+      - kind: frontend
+        platform: android
+        name: Cycle
+        build: "./gradlew :app:assembleDebug"
+        artifact: "app/build/outputs/apk/debug/app-debug.apk"
+        app_ids:
+          - "com.tonypine.cycle"
+        source: "app/src/main/res/values/strings.xml app_name; app/build.gradle.kts applicationId; WORKFLOW.md auto_review.playbooks.android_app"
+
+  - name: ":app-catalog"
+    path: "app-catalog"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit and screenshots
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :app-catalog:verifyRoborazziDebug"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation; .github/workflows/ci.yml"
+    requires:
+      - "android-sdk 37"
+    produces:
+      - kind: frontend
+        platform: android
+        name: Cycle Catalog
+        build: "./gradlew :app-catalog:assembleDebug"
+        app_ids:
+          - "com.tonypine.cycle.catalog"
+        source: "app-catalog/src/main/res/values/strings.xml app_name; app-catalog/build.gradle.kts applicationId"
+
+  - name: ":core:designsystem"
+    path: "core/designsystem"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit and screenshots
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :core:designsystem:verifyRoborazziDebug"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:ui:testDebugUnitTest :app-catalog:verifyRoborazziDebug :app:verifyRoborazziDebug"
+          when:
+            - "core/designsystem/**"
+          source: "AGENTS.md Validation (map of dependent modules for :core:designsystem)"
+        source: "AGENTS.md Validation; .github/workflows/ci.yml"
+    requires:
+      - "android-sdk 37"
+    produces:
+      - kind: library
+        name: ":core:designsystem"
+        source: "core/designsystem/build.gradle.kts"
+
+  - name: ":core:data"
+    path: "core/data"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :core:data:testDebugUnitTest"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation; .github/workflows/ci.yml"
+    requires:
+      - "android-sdk 37"
+    produces:
+      - kind: library
+        name: ":core:data"
+        source: "core/data/build.gradle.kts"
+
+  - name: ":core:domain"
+    path: "core/domain"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :core:domain:testDebugUnitTest"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:data:testDebugUnitTest"
+          when:
+            - "core/domain/**"
+          source: "AGENTS.md Validation (map of dependent modules for :core:domain)"
+        source: "AGENTS.md Validation; core/domain/build.gradle.kts"
+    produces:
+      - kind: library
+        name: ":core:domain"
+        source: "core/domain/build.gradle.kts"
+
+  - name: ":core:model"
+    path: "core/model"
+    ignore:
+      - "build/**"
+    tests:
+      - name: unit
+        test_files:
+          - "src/test/kotlin/**/*Test.kt"
+        run: "./gradlew :core:model:testDebugUnitTest"
+        dir: root
+        tool: gradle
+        wider:
+          run: "./gradlew :core:domain:testDebugUnitTest :core:data:testDebugUnitTest"
+          when:
+            - "core/model/**"
+          source: "AGENTS.md Validation (map of dependent modules for :core:model)"
+        source: "AGENTS.md Validation; core/model/build.gradle.kts"
+    produces:
+      - kind: library
+        name: ":core:model"
+        source: "core/model/build.gradle.kts"
+
+  - name: ":core:ui"
+    path: "core/ui"
+    ignore:
+      - "build/**"
+    requires:
+      - "android-sdk 37"
+    produces:
+      - kind: library
+        name: ":core:ui"
+        source: "core/ui/build.gradle.kts"
+
+actions:
+  - name: record screenshots
+    run: "./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug"
+    dir: root
+    when_to_use: "After an intended UI change in core:designsystem, re-record the references of the modules that render it, then commit the images."
+    source: "AGENTS.md (After an intended UI change, re-record); README.md Screenshot tests"
+
+ci:
+  - name: build
+    projects:
+      - "cycle"
+      - ":app"
+      - ":app-catalog"
+      - ":core:designsystem"
+      - ":core:data"
+      - ":core:domain"
+      - ":core:model"
+      - ":core:ui"
+    trigger: always
+    pushes_commits: false
+    boxes:
+      - format
+      - lint
+      - types
+      - tests
+    source: ".github/workflows/ci.yml job build (workflow CI, no paths filter)"

@@ -1,0 +1,47 @@
+// macos-appium: the UI driver protocol (priv/ui_driver/protocol.schema.json) on stdin and stdout,
+// driving a macOS app through an Appium server and its Mac2 driver, with WebdriverIO. Pictures and
+// reports go under $UI_EVIDENCE_DIR.
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { remote } from "webdriverio";
+import { createDriver } from "../lib/driver.mjs";
+import * as host from "../lib/host.mjs";
+import { serve } from "../lib/protocol.mjs";
+
+const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+
+const capabilities = readJson(join(folder, "capabilities.json"));
+const ownVersion = readJson(join(folder, "package.json")).version;
+const appiumVersion = readJson(require.resolve("appium/package.json")).version;
+const mac2Version = readJson(require.resolve("appium-mac2-driver/package.json")).version;
+
+const evidenceDirectory = process.env.UI_EVIDENCE_DIR;
+if (!evidenceDirectory) {
+  process.stderr.write("macos-appium: UI_EVIDENCE_DIR is not set\n");
+  process.exit(2);
+}
+
+// The adapter's own logs (stage.log, xcodebuild.log, appium.log, WebDriverAgentMac's result
+// bundle), one folder per adapter process, under the evidence directory.
+mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
+const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
+const stage = host.stageLog(logs);
+
+const driver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage });
+// A signal ends the adapter as input ending does: the driver closes first, which puts the desktop
+// user's appearance back.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.once(signal, () => Promise.resolve(driver.close()).catch(() => {}).finally(() => process.exit(0)));
+}
+
+await serve({
+  input: process.stdin,
+  output: process.stdout,
+  identity: { adapter: capabilities.adapter, version: `${ownVersion} (appium ${appiumVersion}, mac2 ${mac2Version})`, capabilities },
+  driver,
+});
+process.exit(0);

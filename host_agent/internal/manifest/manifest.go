@@ -1,0 +1,157 @@
+// Package manifest holds what Symphony sends a host (GET /agent/manifest) and what the host sends
+// back (POST /agent/report). The shapes are shared with the server through the contract fixtures in
+// test/support/fixtures/host_agent/: the server's tests render the manifest fixture and accept the
+// report fixture, and this package's tests decode and emit them.
+package manifest
+
+// Manifest is everything one host runs: one Compose project per environment saved on it.
+type Manifest struct {
+	ID       string    `json:"id"`
+	Projects []Project `json:"projects"`
+}
+
+// Project is one environment as a Compose project: its files, written into the project's folder,
+// and the secrets it reads, each fetched by name and written to its file.
+type Project struct {
+	Name     string            `json:"name"`
+	Services []string          `json:"services"`
+	Files    map[string]string `json:"files"`
+	Secrets  []Secret          `json:"secrets"`
+}
+
+// Secret names a secret of the vault and the file, relative to the project's folder, it is
+// written to.
+type Secret struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+}
+
+// The statuses a report carries.
+const (
+	StatusLive     = "live"
+	StatusApplying = "applying"
+	StatusFailed   = "failed"
+)
+
+// Report is what the agent says after each pass: the manifest it applied, how each service is
+// (keyed "project/service"), what the machine is and how loaded it is, its slots for runs, and why
+// a pass failed.
+type Report struct {
+	Status         string            `json:"status"`
+	HostManifestID string            `json:"host_manifest_id,omitempty"`
+	Services       map[string]string `json:"services"`
+	Machine        Machine           `json:"machine"`
+	Capacity       *Capacity         `json:"capacity,omitempty"`
+	AgentVersion   string            `json:"agent_version"`
+	// AgentDigest is the SHA-256 (lowercase hex) of the agent's own program, and AgentArch the
+	// architecture it was built for, as Symphony serves the agent's binary (amd64, arm64,
+	// windows-amd64, darwin-arm64): Symphony sends agent.update when the digest is not its build's.
+	AgentDigest string `json:"agent_digest,omitempty"`
+	AgentArch   string `json:"agent_arch,omitempty"`
+	// AgentStartedAt is when the agent started (RFC 3339): Symphony ends a host's recovery on a
+	// report from an agent started after the step.
+	AgentStartedAt string `json:"agent_started_at,omitempty"`
+	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
+	HostVM *HostVM `json:"host_vm,omitempty"`
+	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
+	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
+	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
+	// says nothing of its runs.
+	Runs  []Run  `json:"runs"`
+	Error string `json:"error,omitempty"`
+}
+
+// Run is a run the host holds: its id, whether its run.start is still being carried out
+// (Starting: its sandbox being made, its image pulled, its runner started), and whether its runner
+// is gone (its sandbox runs no runner past the start's grace, so the run cannot report again). A
+// starting run's runner is never gone.
+type Run struct {
+	RunID      string `json:"run_id"`
+	Starting   bool   `json:"starting"`
+	RunnerGone bool   `json:"runner_gone"`
+}
+
+// HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
+// "Off", or "Missing" when there is none), its heartbeat, whether the guest answers at its fixed
+// address, and that address; and how the last command Symphony sent for it ended, until a report
+// has carried it.
+type HostVM struct {
+	State          string         `json:"state"`
+	Heartbeat      string         `json:"heartbeat,omitempty"`
+	GuestReachable bool           `json:"guest_reachable"`
+	Address        string         `json:"address,omitempty"`
+	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+	// The VM's cores, memory and disk now: Symphony settles a settings change from them when the
+	// command's outcome was lost.
+	CPUCores int `json:"cpu_cores,omitempty"`
+	MemoryGB int `json:"memory_gb,omitempty"`
+	DiskGB   int `json:"disk_gb,omitempty"`
+	// ImageDiskGB is the least disk a VM made now would have (a Mac's image's): Symphony keeps the
+	// disk setting from going below it. Omitted where there is no floor.
+	ImageDiskGB int `json:"image_disk_gb,omitempty"`
+}
+
+// HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
+type HostVMCommand struct {
+	Type  string `json:"type"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// Machine is what the host is and how much of it is in use.
+type Machine struct {
+	VCPU       int     `json:"vcpu"`
+	RAMGB      float64 `json:"ram_gb"`
+	DiskGB     float64 `json:"disk_gb"`
+	CPUPercent float64 `json:"cpu_percent"`
+	RAMUsedMB  float64 `json:"ram_used_mb"`
+	DiskUsedGB float64 `json:"disk_used_gb"`
+	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
+	// may grow into.
+	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
+	// VMPlatform is the platform the host runs on: "hyperv" (a host VM on a Windows machine),
+	// "orbstack" (OrbStack's Linux VM on a Mac) or "none". Symphony places an Android emulator's
+	// runs by it (Placement.pick_in_order).
+	VMPlatform string `json:"vm_platform,omitempty"`
+}
+
+// Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
+// runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by; and what
+// its sandboxes offer a run beyond their kind (Capabilities: a runtime and its version, such as
+// node: "24", or a permission granted), which places the runs that require it. Platform is what
+// its sandboxes run, as Symphony names a runner tarball (linux-arm64): Symphony sends that
+// platform's runner. RunImages are the run images a host that pulls its own holds: a run on one of
+// them needs no image pull credential. ClaudeCode is how the host stands with the Claude Code
+// version Symphony pins (ClaudeCodeStatus): a run waits until it is ready.
+type Capacity struct {
+	HostKind     string            `json:"host_kind"`
+	Platform     string            `json:"platform,omitempty"`
+	SlotsTotal   int               `json:"slots_total"`
+	SlotsUsed    int               `json:"slots_used"`
+	Capabilities map[string]string `json:"capabilities,omitempty"`
+	RunImages    []string          `json:"run_images,omitempty"`
+	ClaudeCode   *ClaudeCodeStatus `json:"claude_code,omitempty"`
+}
+
+// The states of the pinned Claude Code on a host (ClaudeCodeStatus.State).
+const (
+	// ClaudeCodeFetching: the host is fetching it for the first time.
+	ClaudeCodeFetching = "fetching"
+	// ClaudeCodeReady: the host holds it, checked.
+	ClaudeCodeReady = "ready"
+	// ClaudeCodeRetrying: the last fetch failed (the network, a stall, the disk) and the host tries
+	// again at NextAttemptAt.
+	ClaudeCodeRetrying = "retrying"
+	// ClaudeCodeMismatch: what Anthropic serves is not the SHA-256 Symphony pins; the host does not
+	// try again until the pin changes.
+	ClaudeCodeMismatch = "mismatch"
+)
+
+// ClaudeCodeStatus is how the host stands with the Claude Code version Symphony pins: its state,
+// why the last fetch failed, and when the host tries again (RFC 3339, while retrying).
+type ClaudeCodeStatus struct {
+	Version       string `json:"version"`
+	State         string `json:"state"`
+	Error         string `json:"error,omitempty"`
+	NextAttemptAt string `json:"next_attempt_at,omitempty"`
+}

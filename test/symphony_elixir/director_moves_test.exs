@@ -9,7 +9,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.Inbox.{FromRecord, Item}
   alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
-  alias SymphonyElixir.PhaseSteps.WindowTests
+  alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.PrWatch.Competitors
   alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TokenBudget}
@@ -99,17 +99,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
     def handle_cast(message, {test_pid, _running} = state) do
       send(test_pid, message)
       {:noreply, state}
-    end
-  end
-
-  # The QA pre-build as an Unblock asks it again: it tells the test, and whether the ticket was
-  # still held when it was asked.
-  defmodule RetryingBuilder do
-    @moduledoc false
-    def retry(repo_key, head, ticket) do
-      held? = SymphonyElixir.Pauses.paused?({:ticket, repo_key, ticket.issue_id})
-      send(self(), {:retried, repo_key, head, ticket, held?})
-      :ok
     end
   end
 
@@ -666,7 +655,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       issue = %{pr("QA") | repo_key: "repo-director"}
       put_issues([issue])
       ticket = {:ticket, "repo-director", "pr"}
-      outcome = %{verdict: :blocked, cause: {:qa_worker, "qa_worker_unreachable"}, reason: "the QA host did not answer", needs_person: true}
+      outcome = %{verdict: :blocked, cause: {:remote_worker_unsupported, "qa-vm"}, reason: "the QA host did not answer", needs_person: true}
 
       assert :held = SelfHeal.heal(issue, outcome: outcome, attempts: 2, repo_key: "repo-director")
       {:ok, _pause} = CiWait.pause("repo-director", "pr", "26758a2471558f89fc0411dcf1f81aa82c0e1dc4")
@@ -678,20 +667,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert Pauses.why(ticket) == ["Waiting for MOT-9 to finish"]
       assert [%{payload: %{by: %{kind: :person, name: "Director"}}} | _] = RunStore.list_ticket_events("pr", types: ["pause.reason_cleared"])
-    end
-
-    test "lifts a QA hold whose build could not run, asking the builder for it again first", %{opts: opts} do
-      put_issues([%{pr("QA") | repo_key: "repo-director"}])
-      ticket = {:ticket, "repo-director", "pr"}
-      head = "26758a2471558f89fc0411dcf1f81aa82c0e1dc4"
-      reason = %{kind: :environment, waits_on: %{condition: "qa_build:" <> head}, text: "The QA build could not run: ssh: timeout", releasable: true}
-      {:ok, _pause} = Pauses.set(ticket, reason, set_by: %{kind: :rule, name: "QA build hold"})
-
-      assert {:ok, %{move: "unblock", moved: false}} = DirectorMoves.move(:unblock, "MOT-40", %{}, Keyword.put(opts, :builder, RetryingBuilder))
-
-      # The build was asked for while the hold still stood, so the dispatch the lift starts finds it.
-      assert_received {:retried, "repo-director", ^head, %{identifier: "MOT-40", issue_id: "pr"}, true}
-      refute Pauses.paused?(ticket)
     end
 
     test "releases a wait on competing PRs after the PR watcher releases them (TP-989)", %{opts: opts} do
@@ -893,11 +868,11 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert :ok = DirectorMoves.project_answer("repo-director", "pr", "q-none", "comment-1")
     end
 
-    test "any answer to the Window tests step's question ends its pause and writes no other, so the run resumes without an Unblock (TP-1569)",
+    test "any answer to the End-to-end tests step's question ends its pause and writes no other, so the run resumes without an Unblock (TP-1569)",
          %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       ticket = {:ticket, "repo-director", "pr"}
-      request = WindowTests.question(%{identifier: "MOT-40"}, :base, "the scroll test also fails in the QA VM on the base branch")
+      request = EndToEndTests.question(%{identifier: "MOT-40"}, "the host refused the App end-to-end suite")
 
       answers = [
         {"Send it back to the code", "Send it back to the code", :words},
@@ -906,7 +881,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       ]
 
       for {answer, option, resume} <- answers do
-        {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "window_tests", asked_in: "In Progress")
+        {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "e2e_tests", asked_in: "In Progress")
         assert Pauses.paused?(ticket)
         refute Questions.held_question?(question)
         assert Questions.held(ticket) == nil
@@ -1848,7 +1823,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   describe "a question Symphony paused the ticket on" do
     @director %{kind: :person, name: "Director"}
 
-    # The question the orchestrator asks for a dispatch loop or a quiet handoff, which pauses the ticket.
+    # The question the orchestrator asks for a dispatch loop, which pauses the ticket.
     defp ask_and_hold(repo_key, stop) do
       {:ok, question} = Questions.ask({:ticket, repo_key, "pr"}, DispatchLoop.question_attrs(stop, "MOT-40"))
       question
@@ -1856,9 +1831,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
     defp loop, do: %{kind: "implementation", count: 4, window_ms: 600_000, runs: []}
 
-    test "the Inbox lists a quiet handoff, and Unblock lifts it, answering its question with Run it again", %{opts: opts} do
+    test "the Inbox lists a dispatch loop, and Unblock lifts it, answering its question with Run it again", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
-      question = ask_and_hold("repo-director", {:quiet_handoff, 2})
+      question = ask_and_hold("repo-director", loop())
 
       assert %{kind: :action} = Item.from_question(TicketState.normalize(RunStore.get_ticket_state("pr")), question)
 
@@ -1869,17 +1844,15 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_comment, "pr", "Unblocked by the Director: MOT-40 continues in place."}
     end
 
-    test "Restart lifts a dispatch loop or a quiet handoff, answering its question with Start it over from main", %{opts: opts} do
-      for stop <- [loop(), {:quiet_handoff, 2}] do
-        github_activity(state: "OPEN")
-        put_issues([restart_issue()])
-        question = ask_and_hold("repo-restart", stop)
+    test "Restart lifts a dispatch loop, answering its question with Start it over from main", %{opts: opts} do
+      github_activity(state: "OPEN")
+      put_issues([restart_issue()])
+      question = ask_and_hold("repo-restart", loop())
 
-        assert {:ok, %{to_state: "In Progress"}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "Start over"}, restart_opts(opts))
+      assert {:ok, %{to_state: "In Progress"}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "Start over"}, restart_opts(opts))
 
-        assert %{state: :answered, answer: %{option: 2}} = Questions.find({:ticket, "repo-restart", "pr"}, question.id)
-        refute Pauses.paused?({:ticket, "repo-restart", "pr"})
-      end
+      assert %{state: :answered, answer: %{option: 2}} = Questions.find({:ticket, "repo-restart", "pr"}, question.id)
+      refute Pauses.paused?({:ticket, "repo-restart", "pr"})
     end
 
     test "answering \"Run it again\" is Unblock: the pause goes and the ticket continues in place", %{opts: opts} do
@@ -1947,7 +1920,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
 
       for {answer, said} <- [{"Keep it paused", "You kept it paused: "}, {"Let me look first", "You answered in your own words: "}] do
-        question = ask_and_hold("repo-director", {:quiet_handoff, String.length(answer)})
+        question = ask_and_hold("repo-director", loop())
 
         assert {:ok, %{move: "decide", moved: false, commented: false}} = DirectorMoves.answer_held_question("MOT-40", question.id, answer, opts)
 
@@ -2671,7 +2644,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{move: "unblock"}} = DirectorMoves.answer_held_question("MOT-40", question.id, "Run it again", opts)
       refute Pauses.paused?(@held)
 
-      {:ok, kept} = Questions.ask(@held, DispatchLoop.question_attrs({:quiet_handoff, 2}, "MOT-40"))
+      {:ok, kept} = Questions.ask(@held, DispatchLoop.question_attrs(loop(), "MOT-40"))
       assert {:ok, %{move: "decide"} = result} = DirectorMoves.answer_held_question("MOT-40", kept.id, "Keep it paused", opts)
       refute Map.has_key?(result, :conductor)
       assert ["You kept it paused: " <> _title] = Pauses.why(@held)

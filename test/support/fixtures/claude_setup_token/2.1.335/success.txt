@@ -1,0 +1,13 @@
+
+[35C[2A[?25h[?25l[35D[2B[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[G[1A[1C[1A[38;5;231m✢[39m Finishing sign-i[21G…[23G[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[1B[K[8A[1C[1A[38;5;231m✳[39m
+[1C[1A[38;5;231m✶[39m
+[1C[1A[38;5;114m✓[4GLong-lived[15Gauthentication[30Gtoken[36Gcreated[39m
+
+[2GYour[7GOAuth[13Gtoken[19G(valid[26Gfor[30G1[32Gyear):
+
+[2G[38;5;220msk-ant-oat01-FAKE_fake-FAKE_fake-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_fake-FAKE[39m
+
+[2G[38;5;246mStore[8Gthis[13Gtoken[19Gsecurely.[29GYou[33Gwon't[39Gbe[42Gable[47Gto[50Gsee[54Git[57Gagain.[39m
+
+[2GUse[6Gthis[11Gtoken[17Gby[20Gsetting:[29Gexport[36GCLAUDE_CODE_OAUTH_TOKEN=<token>
+[?25h[?2004l

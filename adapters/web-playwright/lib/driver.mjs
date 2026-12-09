@@ -1,0 +1,561 @@
+// The protocol's methods on Chromium, through the Playwright library. One driver drives one app:
+// `start` launches a headless Chromium on the target's base URL, `stop` closes it.
+//
+// A find is Playwright's own query (locators.mjs): getByRole, getByText and getByTestId, from the
+// page or chained from the element it is found within. Only look reads the whole page, since
+// reporting the whole page is its job.
+//
+// Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs), which the
+// page keeps mapped to the element itself, and the view's generation, which every navigation of
+// the page's main frame moves on. A handle of an earlier generation is stale, never looked up
+// again; one whose element left the page is not_found.
+//
+// A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
+// bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
+// (protocol.mjs), closes the browser under whatever call waits on it.
+//
+// Every tab of the browser's context is watched: one a link opens is listed by `tabs` and acted on
+// once selected. A dialog the page opens (alert, confirm, prompt) stays open until `dialog` answers
+// it, as it would for a person: the action that opened it answers at once, and every other call on
+// the page is refused, naming the dialog, until it is answered.
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { AdapterError } from "./errors.mjs";
+import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
+import { inPage } from "./page_model.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
+
+const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
+const VIEWPORT = { width: 1280, height: 800 };
+// How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
+const ACTION_TIMEOUT_MS = 15_000;
+const RESPONSIVE_WITHIN_MS = 2_000;
+// How long the page has to answer one evaluate (the page model, finding an element).
+const EVALUATE_TIMEOUT_MS = ACTION_TIMEOUT_MS;
+const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta" };
+const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
+const API_REQUESTS = new Set(["fetch", "xhr"]);
+const MAX_REQUESTS = 500;
+// A file upload gives: its name (protocol.schema.json, file_name) and its most bytes.
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_FILE_BYTES = 1024 * 1024;
+
+// A URL's path, without its query.
+export function pathOf(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url.split("?")[0];
+  }
+}
+
+// The Playwright libraries the element selector engine is registered with: once a process.
+const registriesWithElementEngine = new WeakSet();
+
+async function registerElementEngine(playwright) {
+  if (registriesWithElementEngine.has(playwright.selectors)) return;
+  registriesWithElementEngine.add(playwright.selectors);
+  await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
+}
+
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
+  let browser = null;
+  // Moves on at every stop, so a start that a stop overtook closes what it launched.
+  let stops = 0;
+  let context = null;
+  let page = null;
+  let target = null;
+  let attribute = DEFAULT_TEST_ID_ATTRIBUTE;
+  let generation = 0;
+  let crashed = false;
+  let requests = [];
+  let logs = [];
+  let pictures = 0;
+  // The dialog a tab opened and no call has answered yet, and the signal its opening gives the
+  // action waiting on it.
+  let openDialog = null;
+  let dialogOpened = signal();
+
+  function signal() {
+    let resolve;
+    const promise = new Promise((done) => (resolve = done));
+    return { promise, resolve };
+  }
+
+  function running() {
+    if (!page) throw new AdapterError("app_crashed", "the app is not started: call start first");
+    if (crashed) throw new AdapterError("app_crashed", "the page crashed");
+    if (openDialog) throw new AdapterError("invalid_params", `a ${openDialog.type()} dialog is open ("${openDialog.message()}"): answer it with dialog first`);
+    return page;
+  }
+
+  // An action that may open a dialog: it answers once it is done, or as soon as the dialog opens,
+  // since the page waits on the dialog and the action with it.
+  async function acting(action) {
+    const opened = dialogOpened.promise;
+    action.catch(() => {});
+    await Promise.race([action, opened]);
+  }
+
+  function makeCurrent(tab) {
+    page = tab;
+    generation += 1;
+  }
+
+  async function launch() {
+    try {
+      return await playwright.chromium.launch({ headless: true, ...launchOptions });
+    } catch (error) {
+      // A host without Chromium's libraries, or without the browser build, is the host's fault.
+      throw new AdapterError("environment_fault", `Chromium cannot start on this host: ${String(error?.message ?? error).trim()}`);
+    }
+  }
+
+  // A new context and page on the target: the test id attribute is set first, so no page ever
+  // opens reading another.
+  async function openApp() {
+    playwright.selectors.setTestIdAttribute(attribute);
+    await registerElementEngine(playwright);
+    context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
+    context.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    crashed = false;
+    requests = [];
+    logs = [];
+    openDialog = null;
+    dialogOpened = signal();
+    context.on("page", watch);
+    page = await context.newPage();
+    // The route a launch setting picked (start_route), else the app's root.
+    await go(target.start_route ?? "/");
+    return { state: "running" };
+  }
+
+  function watch(watched) {
+    watched.on("framenavigated", (frame) => {
+      if (watched === page && frame === watched.mainFrame()) generation += 1;
+    });
+    watched.on("crash", () => {
+      if (watched === page) crashed = true;
+    });
+    watched.on("dialog", (dialog) => {
+      openDialog = dialog;
+      dialogOpened.resolve();
+    });
+    watched.on("console", (message) => {
+      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: message.text(), source: "console" });
+    });
+    watched.on("pageerror", (error) => logs.push({ level: "error", text: String(error?.message ?? error), source: "page" }));
+    watched.on("requestfinished", (request) => record(request, false));
+    watched.on("requestfailed", (request) => record(request, true));
+  }
+
+  async function record(request, failed) {
+    if (!API_REQUESTS.has(request.resourceType())) return;
+    const timing = request.timing();
+    const response = failed ? null : await request.response().catch(() => null);
+    const entry = {
+      method: request.method(),
+      url: request.url(),
+      status: response ? response.status() : null,
+      duration_ms: timing.responseEnd >= 0 ? timing.responseEnd : null,
+    };
+    const body = request.method() === "GET" ? null : request.postData();
+    if (body !== null && body !== undefined) entry.body = parsedBody(body);
+    requests.push(entry);
+  }
+
+  // What a move sent: its JSON as data, any other body as its text.
+  function parsedBody(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+
+  async function go(location) {
+    let response;
+    try {
+      response = await page.goto(location);
+    } catch (error) {
+      throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
+    }
+    if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
+  }
+
+  // An evaluate that the page answers in time, or a timeout naming the page as not responding.
+  async function answered(evaluation) {
+    let timer;
+    const limit = new Promise((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new AdapterError("timeout", `the page did not answer within ${evaluateTimeoutMs} ms: it is not responding`)),
+        evaluateTimeoutMs,
+      );
+    });
+    try {
+      return await Promise.race([evaluation, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function model(args) {
+    return { attribute, ...args };
+  }
+
+  // The page model of the whole page: page.evaluate hands a function only its argument, so the
+  // model is sent as an expression that calls it with no element.
+  function pageModel(args) {
+    return answered(running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`));
+  }
+
+  function toWire(described) {
+    const { id, children, ...element } = described;
+    const wire = { ...element, handle: `${generation}.${id}` };
+    if (children) wire.children = children.map(toWire);
+    return wire;
+  }
+
+  function idOf(handle) {
+    const match = /^(\d+)\.(\d+)$/.exec(handle);
+    if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
+    if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
+    return Number(match[2]);
+  }
+
+  async function element(handle) {
+    const live = running();
+    const id = idOf(handle);
+    const found = await answered(
+      live.evaluateHandle((wanted) => {
+        const node = window.__symphonyElements?.elements.get(wanted);
+        return node?.isConnected ? node : null;
+      }, id),
+    );
+    const node = found.asElement();
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    return node;
+  }
+
+  async function describe(node) {
+    return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
+  }
+
+  // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
+  // in one call, and how many it found.
+  async function describeElements(query, limit = FIND_LIMIT) {
+    if (!query) return { elements: [], matched: 0 };
+    const { elements, matched } = await answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
+    return { elements: elements.map(toWire), matched };
+  }
+
+  // Where a find starts: the page, or the element of the handle it is found within.
+  async function scopeOf(within) {
+    if (within === undefined) return running();
+    const scope = elementLocator(running(), idOf(within));
+    if ((await answered(scope.count())) === 0) throw new AdapterError("not_found", `${within} is no longer in the view`);
+    return scope;
+  }
+
+  async function center(targetParams) {
+    if (targetParams.point) return targetParams.point;
+    const box = await (await element(targetParams.handle)).boundingBox();
+    if (!box) throw new AdapterError("not_found", `${targetParams.handle} is not shown`);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }
+
+  async function picture(prefix, options) {
+    await mkdir(evidenceDirectory, { recursive: true });
+    pictures += 1;
+    const name = `${prefix}-${process.pid}-${pictures}.png`;
+    await running().screenshot({ path: join(evidenceDirectory, name), timeout: ACTION_TIMEOUT_MS, ...options });
+    return name;
+  }
+
+  async function closeBrowser() {
+    const closing = browser;
+    browser = context = page = null;
+    openDialog = null;
+    if (closing) await closing.close().catch(() => {});
+  }
+
+  const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  return {
+    async start({ target: appTarget }) {
+      const stopsBefore = stops;
+      await closeBrowser();
+      target = appTarget;
+      attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
+      const launched = await launch();
+      if (stops !== stopsBefore) {
+        await launched.close().catch(() => {});
+        throw new AdapterError("app_crashed", "the app was stopped while it started");
+      }
+      browser = launched;
+      return openApp();
+    },
+
+    async stop() {
+      stops += 1;
+      await closeBrowser();
+      return { state: "stopped" };
+    },
+
+    async status() {
+      if (!page) return { state: "stopped" };
+      if (crashed) return { state: "crashed", detail: "the page crashed" };
+      // A page waiting on its dialog answers nothing until the dialog is answered; it runs.
+      if (openDialog) return { state: "running" };
+      const answered = await Promise.race([page.evaluate(() => true).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
+      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
+      return answered ? { state: "running" } : { state: "crashed", detail: "the page is gone" };
+    },
+
+    async relaunch() {
+      running();
+      await context.close().catch(() => {});
+      return openApp();
+    },
+
+    async open({ location, back }) {
+      const live = running();
+      if (back) {
+        const before = live.url();
+        const response = await live.goBack().catch((error) => {
+          throw new AdapterError("not_found", `the page did not go back: ${String(error?.message ?? error).trim()}`);
+        });
+        // A page the history API changed goes back with no response; one with no earlier page
+        // stays where it was.
+        if (response === null && live.url() === before) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
+        return {};
+      }
+      await go(location);
+      return {};
+    },
+
+    // Files given to a file input, as a person picks them, or dropped onto an element that takes
+    // dropped files (a drop zone), as a person drags them in from outside the page.
+    async upload({ target: uploadTarget, files }) {
+      if (!uploadTarget.handle) throw new AdapterError("invalid_params", "upload takes the handle of a file input or a drop zone, not a point");
+      const payloads = files.map(({ name, content_base64: content, mime_type: mimeType }) => {
+        if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+        const buffer = Buffer.from(content ?? "", "base64");
+        if (buffer.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${buffer.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+        return { name, mimeType: mimeType ?? "application/octet-stream", buffer };
+      });
+      const node = await element(uploadTarget.handle);
+      const fileInput = await answered(node.evaluate((input) => input instanceof HTMLInputElement && input.type === "file"));
+      if (fileInput) {
+        await acting(node.setInputFiles(payloads));
+      } else {
+        const dropped = payloads.map(({ name, mimeType, buffer }) => ({ name, mimeType, content: buffer.toString("base64") }));
+        await acting(
+          node.evaluate((zone, given) => {
+            const transfer = new DataTransfer();
+            for (const file of given) {
+              const bytes = Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0));
+              transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
+            }
+            for (const type of ["dragenter", "dragover", "drop"]) zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          }, dropped),
+        );
+      }
+      return { uploaded: payloads.map(({ name, buffer }) => ({ name, size: buffer.length })) };
+    },
+
+    // Options of a select, each by its value or its label; answers the values selected.
+    async select({ target: selectTarget, values }) {
+      if (!selectTarget.handle) throw new AdapterError("invalid_params", "select takes the handle of a select, not a point");
+      const node = await element(selectTarget.handle);
+      const chosen = await answered(
+        node.evaluate((select, wanted) => {
+          if (!(select instanceof HTMLSelectElement)) return { refused: "it is not a select" };
+          const options = Array.from(select.options);
+          const missing = wanted.filter((each) => !options.some((option) => option.value === each || option.label === each));
+          if (missing.length > 0) return { refused: `it has no option ${missing.join(", ")}` };
+          return { values: wanted.map((each) => (options.find((option) => option.value === each) ?? options.find((option) => option.label === each)).value) };
+        }, values),
+      );
+      if (chosen.refused) throw new AdapterError("not_found", `${selectTarget.handle} cannot be chosen from: ${chosen.refused}`);
+      await acting(node.selectOption(chosen.values));
+      return { selected: chosen.values };
+    },
+
+    // The dialog a tab opened: read, or accepted (with a prompt's text) or dismissed.
+    async dialog({ accept, prompt_text: promptText }) {
+      if (!page) throw new AdapterError("app_crashed", "the app is not started: call start first");
+      if (!openDialog) throw new AdapterError("not_found", "no dialog is open");
+      const dialog = openDialog;
+      const described = { type: dialog.type(), message: dialog.message() };
+      if (dialog.type() === "prompt") described.default_value = dialog.defaultValue();
+      if (accept === undefined) return described;
+      // Cleared before the answer: the answer may open the next dialog (a confirm, then an alert)
+      // before it resolves, and that one must stay open; a page gone mid-answer leaves none.
+      openDialog = null;
+      dialogOpened = signal();
+      const next = dialogOpened.promise;
+      if (accept) await dialog.accept(promptText);
+      else await dialog.dismiss();
+      // The answer resolves as the page takes it, before the page's script goes on: a dialog that
+      // script opens next (a confirm's alert) comes after. A round trip through the page waits for
+      // the script to finish, or ends as that dialog opens, so the next call finds it open.
+      await Promise.race([answered(page.evaluate(() => true)).catch(() => {}), next]);
+      return { ...described, handled: accept ? "accepted" : "dismissed" };
+    },
+
+    // The browser's tabs: listed, or one selected, opened on a URL or closed. The tab acted on is
+    // the current one; a change of tab is a new view.
+    async tabs({ action = "list", index, url }) {
+      running();
+      const tabs = context.pages();
+      const at = (wanted) => {
+        if (wanted === undefined || wanted >= tabs.length) throw new AdapterError("not_found", `there is no tab ${wanted}: the browser has ${tabs.length}`);
+        return tabs[wanted];
+      };
+      if (action === "select") {
+        const chosen = at(index);
+        await chosen.bringToFront();
+        makeCurrent(chosen);
+      } else if (action === "new") {
+        if (!url) throw new AdapterError("invalid_params", "a new tab takes the url it opens");
+        makeCurrent(await context.newPage());
+        await go(url);
+      } else if (action === "close") {
+        const closing = index === undefined ? page : at(index);
+        if (tabs.length === 1) throw new AdapterError("invalid_params", "the last tab is the app: stop it with ui_stop_app");
+        await closing.close();
+        if (closing === page) makeCurrent(context.pages().at(-1));
+      }
+      const listed = [];
+      for (const [position, tab] of context.pages().entries()) {
+        listed.push({ index: position, url: tab.url(), title: await answered(tab.title()), current: tab === page });
+      }
+      return { tabs: listed };
+    },
+
+    async look({ within, depth, crop }) {
+      const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
+      if (!tree) throw new AdapterError("not_found", `${within} is no longer in the view`);
+      const options = crop ? { clip: crop } : {};
+      const name = await picture("look", options);
+      const size = crop ? { width: Math.max(1, Math.round(crop.width)), height: Math.max(1, Math.round(crop.height)) } : page.viewportSize();
+      return { picture: name, width: size.width, height: size.height, tree: toWire(tree) };
+    },
+
+    async find({ role, name, test_id: testId, text, within }) {
+      const wanted = { role, name, test_id: testId, text };
+      const { elements, matched } = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
+      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      return findResult(elements, matched);
+    },
+
+    async read({ handle }) {
+      return { element: await describe(await element(handle)) };
+    },
+
+    async click({ target: clickTarget, button = "left", count = 1 }) {
+      if (clickTarget.handle) {
+        const node = await element(clickTarget.handle);
+        await acting(node.click({ button, clickCount: count }));
+      } else {
+        await acting(running().mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count }));
+      }
+      return {};
+    },
+
+    async type({ target: typeTarget, text, replace = false }) {
+      const keyboard = running().keyboard;
+      if (typeTarget?.handle) {
+        const node = await element(typeTarget.handle);
+        if (replace) await node.fill("");
+        else await node.focus();
+      } else {
+        if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
+        if (replace) await keyboard.press("ControlOrMeta+A");
+      }
+      await acting(keyboard.type(text));
+      return {};
+    },
+
+    async key({ key, modifiers = [] }) {
+      await acting(running().keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+")));
+      return {};
+    },
+
+    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
+      if (reveal) {
+        await (await element(reveal)).scrollIntoViewIfNeeded();
+        return {};
+      }
+      const point = await center(scrollTarget);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel(x, y);
+      await pause(100);
+      return {};
+    },
+
+    async drag({ from, to, hold_ms: holdMs = 0, steps = 10 }) {
+      const start = await center(from);
+      const end = await center(to);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await pause(holdMs);
+      await page.mouse.move(end.x, end.y, { steps });
+      await page.mouse.up();
+      // Playwright dispatches the mouse's events into the browser, not through the OS.
+      return { via: "synthetic", moves: steps };
+    },
+
+    async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
+      const point = await center(hoverTarget);
+      await running().mouse.move(point.x, point.y);
+      await pause(holdMs);
+      return {};
+    },
+
+    // The menu the page draws itself on a right click; the browser's own menu is not in the page.
+    async context_menu({ target: menuTarget }) {
+      const point = await center(menuTarget);
+      await running().mouse.click(point.x, point.y, { button: "right" });
+      await pause(100);
+      const { elements } = await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null);
+      return { items: elements.filter((item) => item.states.includes("visible")) };
+    },
+
+    async resize({ width, height }) {
+      await running().setViewportSize({ width, height });
+      return { width, height };
+    },
+
+    // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
+    async appearance({ mode, reduced_motion: reducedMotion }) {
+      const media = { colorScheme: mode };
+      if (reducedMotion !== undefined) media.reducedMotion = reducedMotion ? "reduce" : "no-preference";
+      await running().emulateMedia(media);
+      return { mode };
+    },
+
+    // The requests no earlier call returned, narrowed by method (any case) and path (the URL's path,
+    // whole); the ones left out are kept for a later call. At most the last MAX_REQUESTS that
+    // match, `dropped` counting the older ones left out. A page has one root.
+    async requests({ method, path, root = 1 } = {}) {
+      running();
+      if (root !== 1) throw new AdapterError("invalid_params", `the page has one root, 1; there is no root ${root}`);
+      const matches = (request) => (method === undefined || request.method.toUpperCase() === method.toUpperCase()) && (path === undefined || pathOf(request.url) === path);
+      const selected = requests.filter(matches);
+      requests = requests.filter((request) => !matches(request));
+      const dropped = Math.max(selected.length - MAX_REQUESTS, 0);
+      return { requests: selected.slice(dropped), dropped, root: 1 };
+    },
+
+    async logs() {
+      running();
+      return { entries: [...logs] };
+    },
+
+    async close() {
+      await closeBrowser();
+    },
+  };
+}

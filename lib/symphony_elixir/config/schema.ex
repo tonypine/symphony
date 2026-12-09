@@ -110,7 +110,6 @@ defmodule SymphonyElixir.Config.Schema do
       field(:labels, {:array, :string}, default: [])
       field(:assignee, :string)
       field(:memory_issues_file, :string)
-      field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
       field(:waiting_on_sub_issues_state, :string, default: "Waiting on sub-tickets")
       field(:code_review_state, :string, default: "Code Review")
@@ -132,7 +131,6 @@ defmodule SymphonyElixir.Config.Schema do
       :labels,
       :assignee,
       :memory_issues_file,
-      :active_states,
       :terminal_states,
       :waiting_on_sub_issues_state
     ]
@@ -147,7 +145,6 @@ defmodule SymphonyElixir.Config.Schema do
       |> normalize_optional_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_optional_string(:waiting_on_sub_issues_state)
-      |> put_waiting_on_sub_issues_state_active()
       |> normalize_machine_states()
       |> validate_machine_states_distinct()
     end
@@ -172,21 +169,6 @@ defmodule SymphonyElixir.Config.Schema do
         end
       end)
       |> elem(1)
-    end
-
-    # Breakdown parents wait in this state and are dispatched from it for close-out, so it is active.
-    defp put_waiting_on_sub_issues_state_active(changeset) do
-      active_states = get_field(changeset, :active_states) || []
-
-      case get_field(changeset, :waiting_on_sub_issues_state) do
-        state when is_binary(state) ->
-          if Enum.any?(active_states, &(is_binary(&1) and String.downcase(String.trim(&1)) == String.downcase(state))),
-            do: changeset,
-            else: put_change(changeset, :active_states, active_states ++ [state])
-
-        nil ->
-          changeset
-      end
     end
 
     defp normalize_optional_string(changeset, field) do
@@ -1508,10 +1490,6 @@ defmodule SymphonyElixir.Config.Schema do
 
       @primary_key false
       @stop_signals ["TERM", "INT", "QUIT", "HUP", "KILL"]
-      # When the project's server runs (TP-1663): on Symphony's host for agent runs and `web`
-      # passes while `verification.enabled` is on, on the QA host for every `macos_app` pass, or
-      # on the QA host for a `macos_app` pass the ticket's plan marks live.
-      @runs ["symphony_host", "every_qa_pass", "live_qa_pass"]
 
       embedded_schema do
         field(:build_cmd, :string)
@@ -1520,19 +1498,14 @@ defmodule SymphonyElixir.Config.Schema do
         field(:health_timeout_ms, :integer, default: 30_000)
         field(:stop_signal, :string, default: "TERM")
         field(:stop_timeout_ms, :integer, default: 10_000)
-        field(:runs, :string, default: "symphony_host")
       end
-
-      @doc "The values `runs` takes: when the project's server runs."
-      @spec runs_values() :: [String.t()]
-      def runs_values, do: @runs
 
       @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
       def changeset(schema, attrs) do
         schema
         |> cast(
           attrs,
-          [:build_cmd, :start_cmd, :health_check_url, :health_timeout_ms, :stop_signal, :stop_timeout_ms, :runs],
+          [:build_cmd, :start_cmd, :health_check_url, :health_timeout_ms, :stop_signal, :stop_timeout_ms],
           empty_values: []
         )
         |> normalize_optional_string(:build_cmd)
@@ -1542,7 +1515,6 @@ defmodule SymphonyElixir.Config.Schema do
         |> validate_number(:health_timeout_ms, greater_than: 0)
         |> validate_number(:stop_timeout_ms, greater_than_or_equal_to: 0)
         |> validate_inclusion(:stop_signal, @stop_signals)
-        |> validate_inclusion(:runs, @runs, message: "must be one of #{Enum.join(@runs, ", ")}")
         |> validate_health_check_url_when_start_cmd_set()
       end
 
@@ -1778,39 +1750,6 @@ defmodule SymphonyElixir.Config.Schema do
 
     @type t :: %__MODULE__{}
 
-    defmodule Android do
-      @moduledoc false
-      use Ecto.Schema
-      import Ecto.Changeset
-
-      @type t :: %__MODULE__{}
-
-      @primary_key false
-      @fields [:avd, :sdk_root, :boot_timeout_ms, :idle_timeout_ms]
-
-      # Host settings for the Android emulator; the build command and APK path are per-repository
-      # playbook settings.
-      embedded_schema do
-        field(:avd, :string)
-        field(:sdk_root, :string)
-        field(:boot_timeout_ms, :integer, default: 180_000)
-        field(:idle_timeout_ms, :integer, default: 600_000)
-      end
-
-      @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
-      def changeset(schema, attrs) do
-        schema
-        |> cast(attrs, @fields, empty_values: [], message: fn field, _meta -> cast_message(field) end)
-        |> validate_format(:avd, ~r/\A[A-Za-z0-9._-]+\z/, message: "must be an AVD name such as Pixel_3a_API_34")
-        |> validate_format(:sdk_root, ~r/\S/, message: "must not be blank")
-        |> validate_number(:boot_timeout_ms, greater_than: 0, message: "must be a positive integer")
-        |> validate_number(:idle_timeout_ms, greater_than: 0, message: "must be a positive integer")
-      end
-
-      defp cast_message(field) when field in [:avd, :sdk_root], do: "must be a string"
-      defp cast_message(_field), do: "must be a positive integer"
-    end
-
     @primary_key false
     @fields [
       :enabled,
@@ -1820,8 +1759,7 @@ defmodule SymphonyElixir.Config.Schema do
       :max_fix_attempts,
       :run_on,
       :skip_globs,
-      :playbooks,
-      :worker_host
+      :playbooks
     ]
 
     embedded_schema do
@@ -1833,8 +1771,6 @@ defmodule SymphonyElixir.Config.Schema do
       field(:run_on, :string, default: "every_push")
       field(:skip_globs, {:array, :string}, default: [])
       field(:playbooks, :map, default: %{})
-      field(:worker_host, :string)
-      embeds_one(:android, Android, on_replace: :update, defaults_to_struct: true)
       embeds_one(:acceptance_gate, DeprecatedGateSettings, on_replace: :update, defaults_to_struct: true)
     end
 
@@ -1842,9 +1778,7 @@ defmodule SymphonyElixir.Config.Schema do
     def changeset(schema, attrs) do
       schema
       |> cast(attrs, @fields, empty_values: [])
-      |> cast_embed(:android, with: &Android.changeset/2)
       |> cast_embed(:acceptance_gate, with: &DeprecatedGateSettings.changeset/2)
-      |> validate_format(:worker_host, ~r/\A[^\s-]\S*\z/, message: "must be an SSH host such as qa@qa-vm.local or qa-vm:2222")
       |> validate_inclusion(:run_on, ["every_push", "first_pass"])
       |> validate_number(:max_turns, greater_than: 0)
       |> validate_number(:timeout_ms, greater_than: 0)
@@ -2160,11 +2094,10 @@ defmodule SymphonyElixir.Config.Schema do
     `prompt`) or a `delegated` step (work the agent does in its session and reports itself); the
     step model is `SymphonyElixir.TicketEvents.Types`'s.
 
-    A kind the file doesn't set follows its default list (`default_steps/1`): the steps of
-    decision 2 for `implementation` (`code`, `build`, `checks`, `tests`, then TP-1554's
-    `window_tests`, the `plan_checks` guard of a ticket with a plan, and `handoff`), the same with
-    `findings` before them for `rework`, TP-1555's list for `ci_fix` (`fix`, the same checks, then
-    `failed_check` before `window_tests`, and `handoff`), none for every other kind. A step list is refused at load, naming the step, when a step's `on_fail` names a step
+    The coding kinds (Implementation, Rework, CI Fix, Review Feedback) are not `phases`' to set: they follow
+    Symphony's central list (`SymphonyElixir.StepList`), with the commands of the repository's
+    manifest. A kind the file doesn't set has no steps (`default_steps/1`). A step list is refused at
+    load, naming the step, when a step's `on_fail` names a step
     not in the list, when failures can loop with no delegated step in the loop (the same commands
     would run again with nothing changed), and when a machine step has no command.
     """
@@ -2181,10 +2114,9 @@ defmodule SymphonyElixir.Config.Schema do
     @kinds RunKind.phase_kinds()
     @kind_names Map.new(@kinds, &{Atom.to_string(&1), &1})
     @findings_command "symphony:findings"
-    @window_tests_command "symphony:window_tests"
+    @e2e_tests_command "symphony:e2e_tests"
     @checks_command "symphony:checks"
     @failed_check_command "symphony:failed_check"
-    @static_checks_command "symphony:static_checks"
     # The checks the CI Fix run's failed-check step can't run outside GitHub (TP-1555): a check, or
     # one step of it, and why. Short on purpose; the Director's Settings › Phases lists them
     # (`PhaseDefaults.ciOnlyChecks`).
@@ -2193,6 +2125,7 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "protected-paths-check", step: nil, why: "it reads the pull request's author and reviews on GitHub"},
       %{check: "pr-description-check", step: nil, why: "it reads the pull request's description on GitHub"},
       %{check: "macos-ci", step: nil, why: "it only sums up the Mac checks, which the step runs itself"},
+      %{check: "ui-adapters-ci", step: nil, why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"},
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
@@ -2209,8 +2142,8 @@ defmodule SymphonyElixir.Config.Schema do
       `list` or `object`), which Symphony checks before the step passes.
 
       A machine step's `command` is a shell command, or a list of `{run, when}` entries run in
-      order, each only when its condition holds: `build` runs `make build` (`swift build`)
-      when `macos/` changed and `mix compile` when Elixir files did.
+      order. `always` is the one condition (`conditions/0`): what a coding step runs for the changed
+      files is the repository manifest's to say (`SymphonyElixir.StepList`).
 
       An agent step (orchestrated or delegated) may also set what its turn runs with and where:
       `model` (a model id of the run's provider, or `small` for the run's small model) and `effort`
@@ -2229,7 +2162,7 @@ defmodule SymphonyElixir.Config.Schema do
 
       @primary_key false
       @modes ~w(machine orchestrated delegated)
-      @conditions ~w(always macos_changed elixir_changed elixir_source_changed)
+      @conditions ~w(always)
       @keys ~w(id title mode command prompt answer timeout_ms on_fail no_result_limit when model effort session repeat)
       @agent_keys ~w(model effort session repeat)
       @cast ~w(id title mode prompt answer timeout_ms on_fail no_result_limit when model effort session repeat)a
@@ -2648,11 +2581,11 @@ defmodule SymphonyElixir.Config.Schema do
     def findings_command, do: @findings_command
 
     @doc """
-    The machine step command Symphony runs itself for the Window tests step: it runs the window
-    tests the change selects in the QA VM (`SymphonyElixir.PhaseSteps.WindowTests`).
+    The machine step command Symphony runs itself for the End-to-end tests step: it runs the whole
+    end-to-end suite of each product the change touches (`SymphonyElixir.PhaseSteps.EndToEndTests`).
     """
-    @spec window_tests_command() :: String.t()
-    def window_tests_command, do: @window_tests_command
+    @spec e2e_tests_command() :: String.t()
+    def e2e_tests_command, do: @e2e_tests_command
 
     @doc """
     The machine step command Symphony runs itself for the step that guards the handoff of a ticket
@@ -2668,15 +2601,6 @@ defmodule SymphonyElixir.Config.Schema do
     """
     @spec failed_check_command() :: String.t()
     def failed_check_command, do: @failed_check_command
-
-    @doc """
-    The machine step command Symphony runs itself for the step that checks the changed files: each
-    formatter's check and each fast static check their projects declare, the ones the `run_checks`
-    tool runs for an agent (`SymphonyElixir.StaticChecks`). It fails with their findings and is
-    skipped when no changed file has one.
-    """
-    @spec static_checks_command() :: String.t()
-    def static_checks_command, do: @static_checks_command
 
     @doc """
     The checks that only CI can prove (TP-1555): the failed-check step does not run them, says so
@@ -2724,36 +2648,14 @@ defmodule SymphonyElixir.Config.Schema do
     end
 
     @doc """
-    A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>` (decision 2 of
-    TP-1085): `implementation` writes the code (delegated), builds it (`make build` when
-    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (`checks`,
-    Symphony's own `static_checks_command/0`: the formatters' checks and the fast static checks the
-    changed files' projects declare, skipped when no changed file has one), tests it (`mix cover.changed` with the changed test files: one pass
-    runs them and the tests of the changed modules and checks those modules' coverage, never the
-    whole suite, only when an Elixir source or test file changed, plus
-    `swift test` for the changed targets when `macos/` changed), runs the window tests the change
-    selects in the QA VM (`window_tests`, Symphony's own `window_tests_command/0`; skipped when the
-    change touches nothing a declared window test covers), each returning to `code` on failure, then
-    makes sure the plan's checks a test or an attachment proves are proved (`plan_checks`, Symphony's
-    own `checks_command/0`, which returns to `code` too and passes at once for a ticket with no
-    plan), then hands off (delegated). `rework` reads the open findings first (`findings`, machine),
-    which pauses on a Question when a failure came back, then follows the same steps. `ci_fix`
-    (TP-1555) fixes the failed check (`fix`, delegated), runs the same build, checks and tests,
-    then runs again what failed on GitHub (`failed_check`, Symphony's own `failed_check_command/0`),
-    then the window tests, each returning to `fix` on failure, and hands off (delegated). Every
-    other kind has none: its run is one agent session.
-
-    The changed files come from the environment the step runner gives a machine step:
-    `SYMPHONY_CHANGED_ELIXIR_FILES`, `SYMPHONY_CHANGED_TEST_FILES` and
-    `SYMPHONY_CHANGED_SWIFT_TEST_FILTER`.
+    A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>`: none, so its
+    run is one agent session. The coding kinds follow Symphony's central list instead
+    (`SymphonyElixir.StepList`), which `phases` does not hold.
     """
     @spec default_steps(RunKind.t()) :: [Step.t()]
-    def default_steps(:implementation), do: default_list(default_implementation_steps())
-    def default_steps(:rework), do: default_list([default_findings_step() | default_implementation_steps()])
-    def default_steps(:ci_fix), do: default_list(default_ci_fix_steps())
     def default_steps(kind) when kind in @kinds, do: []
 
-    defp default_list(steps, owner \\ :run_kind) do
+    defp default_list(steps, owner) do
       %Phase{}
       |> Phase.changeset(%{"steps" => steps}, owner)
       |> apply_action!(:validate)
@@ -2809,105 +2711,6 @@ defmodule SymphonyElixir.Config.Schema do
         %{"id" => "attach", "title" => "Attach the evidence", "mode" => "machine", "command" => "symphony:qa_attach", "timeout_ms" => 60_000},
         %{"id" => "review", "title" => "Review and verdict", "mode" => "orchestrated", "session" => "lead", "effort" => "high", "prompt" => prompt.("review")}
       ]
-    end
-
-    defp default_findings_step do
-      %{
-        "id" => "findings",
-        "title" => "Read the open findings",
-        "mode" => "machine",
-        "command" => @findings_command,
-        "timeout_ms" => 60_000,
-        "on_fail" => "code"
-      }
-    end
-
-    defp default_implementation_steps do
-      [%{"id" => "code", "title" => "Write the code", "mode" => "delegated"}] ++
-        default_check_steps("code") ++
-        [
-          default_window_tests_step("code"),
-          default_plan_checks_step(),
-          %{"id" => "handoff", "title" => "Hand off: push and open the pull request", "mode" => "delegated"}
-        ]
-    end
-
-    # The guard reads the ticket's events and runs no shell: a ticket with no plan passes it at once.
-    defp default_plan_checks_step do
-      %{
-        "id" => "plan_checks",
-        "title" => "The plan's checks are proved",
-        "mode" => "machine",
-        "command" => @checks_command,
-        "timeout_ms" => 60_000,
-        "on_fail" => "code"
-      }
-    end
-
-    # The failed check runs after the build, checks and tests, on what they passed, and before the
-    # window tests, which take the QA VM.
-    defp default_ci_fix_steps do
-      [%{"id" => "fix", "title" => "Fix the failed check", "mode" => "delegated"}] ++
-        default_check_steps("fix") ++
-        [
-          %{
-            "id" => "failed_check",
-            "title" => "The failed check",
-            "mode" => "machine",
-            "command" => @failed_check_command,
-            "timeout_ms" => 3_600_000,
-            "on_fail" => "fix"
-          },
-          default_window_tests_step("fix"),
-          %{"id" => "handoff", "title" => "Hand off: push the fix", "mode" => "delegated"}
-        ]
-    end
-
-    defp default_check_steps(agent_step) do
-      [
-        %{
-          "id" => "build",
-          "title" => "Build",
-          "mode" => "machine",
-          "command" => [
-            %{"run" => "cd macos && make build", "when" => "macos_changed"},
-            %{"run" => "mix compile --warnings-as-errors", "when" => "elixir_changed"}
-          ],
-          "timeout_ms" => 900_000,
-          "on_fail" => agent_step
-        },
-        %{
-          "id" => "checks",
-          "title" => "Format and static checks",
-          "mode" => "machine",
-          "command" => @static_checks_command,
-          "timeout_ms" => 600_000,
-          "on_fail" => agent_step
-        },
-        %{
-          "id" => "tests",
-          "title" => "Tests and coverage",
-          "mode" => "machine",
-          "command" => [
-            %{"run" => "mix cover.changed $SYMPHONY_CHANGED_TEST_FILES", "when" => "elixir_source_changed"},
-            %{"run" => "cd macos && swift test --filter \"$SYMPHONY_CHANGED_SWIFT_TEST_FILTER\"", "when" => "macos_changed"}
-          ],
-          "timeout_ms" => 1_800_000,
-          "on_fail" => agent_step
-        }
-      ]
-    end
-
-    # The wait for the QA VM, while a QA pass holds it, is part of the step's time.
-    defp default_window_tests_step(agent_step) do
-      %{
-        "id" => "window_tests",
-        "title" => "Window tests",
-        "mode" => "machine",
-        "command" => @window_tests_command,
-        "timeout_ms" => 7_200_000,
-        "on_fail" => agent_step
-      }
     end
   end
 

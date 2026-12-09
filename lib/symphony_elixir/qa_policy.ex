@@ -27,17 +27,16 @@ defmodule SymphonyElixir.QaPolicy do
   the QA agent is told up front that building and launching the app are the whole check, and the
   merge stays gated on the app starting (`SymphonyElixir.QaVerification`).
 
-  A `macos_app` playbook whose project server runs on live passes (`verification.dev_server.runs:
-  live_qa_pass`, carried as `live_server: true`) is marked
-  `live: true` when the pass should run that server on the QA host beside the app
-  (`SymphonyElixir.QaAgent.Selection.live/1`): the ticket's plan sets a QA check QA still walks on
-  the live server. The plan decides, never the words of a step or the changed paths; a plan with no
-  setting on its QA checks, and a ticket with no plan, get fixtures only. A `qa:live` label marks it
-  live and a `qa:fixture` label never does. The same rule selects the playbook for a diff outside its
-  paths. A pass not marked live starts no server, and the app reads its fixtures only. Either way the
-  playbook keeps the reason as `live_reason`, which the QA report's header states. A `macos_app`
-  playbook without that server is never live: when the plan asks for the server it keeps that
-  reason too.
+  A `macos_app` playbook whose app the repository's manifest at the head gives a server to start
+  first (`app.needs`, `SymphonyElixir.RepoManifest.macos_app_needs_server?/1`, carried as
+  `live_server: true`) is marked `live: true` when the ticket's plan asks for the live server (`SymphonyElixir.QaAgent.Selection.live/1`):
+  it sets a QA check QA still walks on the live server. The plan decides, never the words of a step
+  or the changed paths; a plan with no setting on its QA checks, and a ticket with no plan, get
+  fixtures only. A `qa:live` label marks it live and a `qa:fixture` label never does. The same rule
+  selects the playbook for a diff outside its paths. The mark is a fact the pass's prompt and plan
+  checks read (`SymphonyElixir.QaAgent.PlanCheck`). Either way the playbook keeps the reason as `live_reason`, which the
+  QA report's header states. A `macos_app` playbook without `live_server` is never live: when the
+  plan asks for the server it keeps that reason too.
   """
 
   require Logger
@@ -45,6 +44,7 @@ defmodule SymphonyElixir.QaPolicy do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Verification
   alias SymphonyElixir.Workspace
@@ -62,37 +62,48 @@ defmodule SymphonyElixir.QaPolicy do
   @doc """
   The decision for `issue`'s change: the paths `sha` (default `HEAD`) changes against the merge
   base of `origin/<base>` in `workspace`. A diff that cannot be read runs QA rather than skipping
-  it, so a broken read never smuggles a change past verification.
+  it, so a broken read never smuggles a change past verification. Whether the app has a live
+  server is read from the repository's manifest at `sha` (`opts[:read_manifest]`, default
+  `SymphonyElixir.RepoManifest.read/2`).
   """
   @spec decide(Issue.t(), map(), keyword()) :: decision()
   def decide(%Issue{} = issue, settings, opts) do
     workspace = Keyword.fetch!(opts, :workspace)
     repo_key = Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key)
     sha = Keyword.get(opts, :sha) || "HEAD"
+    selection = [live_server?: live_server?(workspace, sha, Keyword.get(opts, :read_manifest, &RepoManifest.read/2))]
 
     decision =
       case changed_paths(workspace, repo_key, sha, opts) do
         {:ok, paths} ->
-          decision(issue, settings, paths)
+          decision(issue, settings, paths, selection)
 
         {:error, reason} ->
-          {:run, enabled_playbooks(settings), "the changed paths could not be read (#{format_reason(reason)})"}
+          {:run, enabled_playbooks(settings, selection), "the changed paths could not be read (#{format_reason(reason)})"}
       end
 
-    log_selection(issue, sha, decision, settings)
+    log_selection(issue, sha, decision, settings, selection)
     decision
+  end
+
+  # A manifest that cannot be read gives the app no live server.
+  defp live_server?(workspace, sha, read_manifest) do
+    case read_manifest.(workspace, sha) do
+      {:ok, manifest} -> RepoManifest.macos_app_needs_server?(manifest)
+      {:error, _reason} -> false
+    end
   end
 
   # One line per decision: the playbooks it runs, and why each other one does not run, which names
   # the setting an off playbook needs (`verification.enabled` or `verification.dev_server`, say).
-  defp log_selection(issue, sha, decision, settings) do
+  defp log_selection(issue, sha, decision, settings, selection) do
     {verdict, selected} =
       case decision do
         {:run, playbooks, _reason} -> {"run", Enum.map(playbooks, & &1.kind)}
         {verdict, reason} -> {"#{verdict} reason=#{inspect(reason)}", []}
       end
 
-    opts = Verification.selection_opts(settings)
+    opts = selection_opts(settings, selection)
     untriggered = for %{kind: kind} <- Selection.playbooks(settings.auto_review, opts), kind not in selected, do: "#{kind}: not triggered"
     off = for {kind, why} <- Selection.unavailable(settings.auto_review, opts), do: "#{kind}: #{why}"
 
@@ -102,24 +113,29 @@ defmodule SymphonyElixir.QaPolicy do
     )
   end
 
+  def decision(issue, settings, paths, selection \\ [])
+
   @doc """
   The decision for an already-listed set of changed paths. No changed path is nothing to verify,
-  whatever the labels say: an empty diff never skips QA into `Merging`.
+  whatever the labels say: an empty diff never skips QA into `Merging`. `selection` adds to the
+  settings' selection options (`live_server?: true` when the app has a live server).
   """
-  @spec decision(Issue.t(), map(), [String.t()]) :: decision()
-  def decision(%Issue{}, _settings, []), do: {:nothing_to_verify, "the head changes no files against its base branch"}
+  @spec decision(Issue.t(), map(), [String.t()], keyword()) :: decision()
+  def decision(%Issue{}, _settings, [], _selection), do: {:nothing_to_verify, "the head changes no files against its base branch"}
 
-  def decision(%Issue{} = issue, settings, paths) when is_list(paths) do
-    case Selection.decide(issue, paths, settings.auto_review, Verification.selection_opts(settings)) do
-      {:skip, reason} -> skip(issue, settings, reason)
+  def decision(%Issue{} = issue, settings, paths, selection) when is_list(paths) do
+    case Selection.decide(issue, paths, settings.auto_review, selection_opts(settings, selection)) do
+      {:skip, reason} -> skip(issue, settings, reason, selection)
       {:run, playbooks} -> run(issue, playbooks, paths)
     end
   end
 
+  defp selection_opts(settings, selection), do: Verification.selection_opts(settings) ++ selection
+
   # A groomed ticket whose plan holds an open check only QA proves is never skipped: the plan asked
   # for the pass, whatever a label or the diff says. With no playbook on, nothing can run it.
-  defp skip(issue, settings, reason) do
-    case {TicketJourney.owed_by_qa(issue), enabled_playbooks(settings)} do
+  defp skip(issue, settings, reason, selection) do
+    case {TicketJourney.owed_by_qa(issue), enabled_playbooks(settings, selection)} do
       {[_ | _] = checks, [_ | _] = playbooks} ->
         ids = Enum.map_join(checks, ", ", & &1.id)
         {playbooks, live_note} = mark_live(issue, playbooks)
@@ -164,8 +180,8 @@ defmodule SymphonyElixir.QaPolicy do
     end
   end
 
-  # Marks the `macos_app` playbook live when the plan asks for the live server, which the project's
-  # server gives when its `runs` rule is `live_qa_pass`, and says why in the reason.
+  # Marks the `macos_app` playbook live when the plan asks for the live server, which the manifest's
+  # server for the app gives, and says why in the reason.
   defp mark_live(issue, playbooks) do
     Enum.map_reduce(playbooks, "", fn
       %{kind: "macos_app", live_server: _live_server} = playbook, note ->
@@ -177,7 +193,7 @@ defmodule SymphonyElixir.QaPolicy do
       %{kind: "macos_app"} = playbook, note ->
         case Selection.live(issue) do
           {true, why} ->
-            why = "the project's server does not run on live passes (`verification.dev_server.runs: live_qa_pass`), though #{why}"
+            why = "the repository's manifest gives the app no server to start (`app.needs`), though #{why}"
             {Map.put(playbook, :live_reason, why), note <> "; the app reads fixtures only: " <> why}
 
           {false, _why} ->
@@ -199,9 +215,12 @@ defmodule SymphonyElixir.QaPolicy do
   defp scope_none(%{kind: "macos_app"} = playbook), do: Map.put(playbook, :scope, :none)
   defp scope_none(playbook), do: playbook
 
-  @doc "Every enabled playbook, the broad set a run falls back to when the diff cannot be read."
-  @spec enabled_playbooks(map()) :: [Selection.playbook()]
-  def enabled_playbooks(settings), do: Selection.playbooks(settings.auto_review, Verification.selection_opts(settings))
+  @doc """
+  Every enabled playbook, the broad set a run falls back to when the diff cannot be read.
+  `selection` adds to the settings' selection options, as in `decision/4`.
+  """
+  @spec enabled_playbooks(map(), keyword()) :: [Selection.playbook()]
+  def enabled_playbooks(settings, selection \\ []), do: Selection.playbooks(settings.auto_review, selection_opts(settings, selection))
 
   @doc """
   The kinds of the enabled playbooks a run did not select: the `macos_app` playbook on a server-only

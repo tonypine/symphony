@@ -9,8 +9,7 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       workspace_root: Path.join(test_root, "workspaces"),
-      quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress", "Rework"]
+      quality_gate: %{enabled: false}
     )
 
     on_exit(fn ->

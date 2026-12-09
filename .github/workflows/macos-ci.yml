@@ -35,7 +35,6 @@ jobs:
       unit: ${{ steps.groups.outputs.unit }}
       sandbox: ${{ steps.groups.outputs.sandbox }}
       helpers: ${{ steps.groups.outputs.helpers }}
-      driver: ${{ steps.groups.outputs.driver }}
       update: ${{ steps.groups.outputs.update }}
       smoke: ${{ steps.groups.outputs.smoke }}
       installer: ${{ steps.groups.outputs.installer }}
@@ -71,7 +70,6 @@ jobs:
       unit: ${{ needs.changes.outputs.unit == 'true' }}
       sandbox: ${{ needs.changes.outputs.sandbox == 'true' }}
       helpers: ${{ needs.changes.outputs.helpers == 'true' }}
-      driver: ${{ needs.changes.outputs.driver == 'true' }}
       update: ${{ needs.changes.outputs.update == 'true' }}
       smoke: ${{ needs.changes.outputs.smoke == 'true' }}
       installer: ${{ needs.changes.outputs.installer == 'true' }}

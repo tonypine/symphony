@@ -244,7 +244,7 @@ defmodule SymphonyElixir.Conductor do
     "after_rework" => "a rework run handed off; Code Review or QA judges it again next",
     "before_merge" => "QA passed or was skipped; the pull request merges next",
     "during_run" => "a run is working on the ticket now",
-    "before_park" => "the run's last turns changed nothing; Symphony parks the ticket and asks the person next, unless you route it"
+    "before_park" => "the run changed nothing, or its end waited on GitHub past its hour; Symphony parks the ticket and asks the person next, unless you route it"
   }
   @review_kinds ["code_review", "qa"]
   @blocked_qa "after_qa_blocked"
@@ -503,8 +503,8 @@ defmodule SymphonyElixir.Conductor do
   end
 
   @doc """
-  The turn before the idle park asks the person (`SymphonyElixir.AgentRunner`): the run's last
-  turns changed nothing, and the ticket is about to be paused with a question. Its facts say so
+  The turn before the idle park asks the person (`SymphonyElixir.RunEnd`): the run changed nothing,
+  or its end waited on GitHub past its hour, and the ticket is about to be paused with a question. Its facts say so
   (`parking`: the stage and why), with the checks and their proofs and the last runs; its answer may
   move the ticket through the same guarded path as any turn's move, prove a check from QA's own
   record, or leave it, and the park then asks. One turn per park: none runs when a turn at this
@@ -1779,14 +1779,16 @@ defmodule SymphonyElixir.Conductor do
   defp steer_run(nil, _plan, _watch), do: :ok
 
   defp steer_run(%{message: text, when: moment}, plan, %{run: run, trigger: trigger}) do
-    Steer.queue(run.run_id, %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id})
-    if moment == "now" and claude_run?(run), do: Steer.interrupt(run.run_id)
+    steer = %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
+    steer = Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})
+
+    case Steer.deliver(run, steer) do
+      :ok -> :ok
+      {:refused, why} -> not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
+    end
+
     :ok
   end
-
-  # The run's profile is a `Config.Runs.Run` struct or a plain map: match the key, never `Access`.
-  defp claude_run?(%{run_profile: %{harness: harness}}), do: to_string(harness) == "claude"
-  defp claude_run?(_run), do: false
 
   defp stop_run(nil, _held, _plan, _watch), do: :ok
 

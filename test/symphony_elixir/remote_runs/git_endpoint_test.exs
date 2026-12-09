@@ -1,0 +1,538 @@
+defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
+  # Symphony's smart-HTTP git endpoint for remote runs (SymphonyElixir.RemoteRuns.GitEndpoint), driven
+  # by a real `git` client against a real server: a run clones Symphony's managed clone and may push
+  # its own branch only, which Symphony then pushes to GitHub (stubbed at the push's git runner).
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, post: 3, get: 2, response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.{ManagedClone, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunToken}
+  alias SymphonyElixirWeb.Endpoint
+
+  @endpoint Endpoint
+  @issue_id "issue-1"
+  @branch "sy-1"
+  @zero String.duplicate("0", 40)
+  @git_env [
+    {"GIT_AUTHOR_NAME", "Symphony Test"},
+    {"GIT_AUTHOR_EMAIL", "symphony@example.com"},
+    {"GIT_COMMITTER_NAME", "Symphony Test"},
+    {"GIT_COMMITTER_EMAIL", "symphony@example.com"},
+    {"GIT_CONFIG_GLOBAL", "/dev/null"},
+    {"GIT_CONFIG_SYSTEM", "/dev/null"},
+    {"GIT_TERMINAL_PROMPT", "0"}
+  ]
+
+  setup context do
+    root = Path.join(System.tmp_dir!(), "symphony-git-endpoint-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    previous = Map.new([Endpoint, :managed_clone_url_base, :remote_runs_github_git_runner, :remote_runs_git_executable], &{&1, Application.get_env(:symphony_elixir, &1)})
+    Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
+
+    origin = origin!(root, context[:push_check])
+    # A repository named by its own checkout (`workspace.repo`), whose origin is the same remote,
+    # and one whose checkout has no origin.
+    git!(root, ["clone", "-q", origin, Path.join(root, "own")])
+    git!(root, ["init", "-q", "-b", "main", Path.join(root, "loose")])
+    write_symphony!(root)
+    clone = Path.join([root, "clones", "acme/web"])
+    :ok = ManagedClone.sync("web", "acme/web", clone)
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
+
+    test_pid = self()
+
+    # Only the network push to GitHub is stubbed; the guards before it run real git.
+    Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+      ["push" | _rest] = args, opts ->
+        send(test_pid, {:github_push, args, Keyword.fetch!(opts, :cd)})
+        {"pushed\n", 0}
+
+      args, opts ->
+        Workspace.safe_git(args, opts)
+    end)
+
+    :ok = put_ticket_record(@issue_id, "web")
+
+    endpoint_config =
+      (previous[Endpoint] || [])
+      |> Keyword.merge(server: true, http: [ip: {127, 0, 0, 1}, port: 0], secret_key_base: String.duplicate("s", 64))
+
+    Application.put_env(:symphony_elixir, Endpoint, endpoint_config)
+    start_supervised!({Endpoint, []})
+    {:ok, {_ip, port}} = Bandit.PhoenixAdapter.server_info(Endpoint, :http)
+
+    :ok = put_spec("run-1", "web")
+    {token, _digest} = RunToken.mint("run-1")
+
+    on_exit(fn ->
+      Enum.each(previous, fn
+        {key, nil} -> Application.delete_env(:symphony_elixir, key)
+        {key, value} -> Application.put_env(:symphony_elixir, key, value)
+      end)
+
+      File.rm_rf(root)
+    end)
+
+    %{root: root, origin: origin, clone: clone, token: token, url: "http://127.0.0.1:#{port}/run-api/run-1/git"}
+  end
+
+  describe "a run's git client" do
+    test "clones Symphony's managed clone with its run token", %{root: root, url: url, token: token, origin: origin} do
+      work = Path.join(root, "work")
+      assert {_output, 0} = git(root, token, ["clone", url, work])
+      assert File.read!(Path.join(work, "README.md")) == "hello\n"
+      assert rev!(work, "HEAD") == rev!(origin, "main")
+    end
+
+    test "is refused with a wrong token", %{root: root, url: url, token: token} do
+      assert {output, status} = git(root, token <> "x", ["clone", url, Path.join(root, "work")])
+      assert status != 0
+      # The 401 makes git ask for a user, which a runner never has.
+      assert output =~ "could not read Username"
+
+      assert {:ok, %{status: 401}} = Req.get(url <> "/info/refs?service=git-upload-pack", headers: [{"authorization", "Bearer wrong"}], retry: false)
+    end
+
+    test "pushes its own branch: the clone is updated, then GitHub, then the ledger", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert rev!(clone, "refs/heads/#{@branch}") == head
+      assert_received {:github_push, ["push", "origin", @branch], ^clone}
+
+      assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
+      assert payload.branch == @branch and payload.head == head and payload.run_id == "run-1"
+    end
+
+    test "a person's worktree with the branch checked out keeps it, and the push is refused", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      own = Path.join(root, "my-review")
+      git!(clone, ["worktree", "add", "-q", "-b", @branch, own, "main"])
+
+      assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert status != 0
+      assert output =~ "checked out"
+      assert {"refs/heads/" <> @branch <> "\n", 0} = System.cmd("git", ["-C", own, "symbolic-ref", "-q", "HEAD"], env: @git_env)
+      refute_received {:github_push, _args, _clone}
+    end
+
+    test "pushes its branch while a Symphony workspace of the clone has it checked out, detaching that workspace", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      main = rev!(clone, "refs/heads/main")
+      review = Path.join([root, "workspaces", "web", "review"])
+      git!(clone, ["worktree", "add", "-q", "-b", @branch, review, "main"])
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      assert {_output, 1} = System.cmd("git", ["-C", review, "symbolic-ref", "-q", "HEAD"], env: @git_env)
+      assert rev!(review, "HEAD") == main
+    end
+
+    test "a large push arrives in chunks and is pushed too", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "noise.bin"), :crypto.strong_rand_bytes(300_000))
+      git!(work, ["add", "noise.bin"])
+      git!(work, ["commit", "-q", "-m", "noise"])
+
+      assert {_output, 0} = git(work, token, ["-c", "http.postBuffer=65536", "push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+    end
+
+    test "pushing main is refused, with the reason on git's stderr", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      main = rev!(clone, "refs/heads/main")
+
+      assert {output, status} = git(work, token, ["push", "origin", "HEAD:main"])
+      assert status != 0
+      assert output =~ "may push only refs/heads/#{@branch}"
+      assert output =~ "[remote rejected]"
+      assert rev!(clone, "refs/heads/main") == main
+      refute_received {:github_push, _args, _cd}
+    end
+
+    test "deleting its branch is refused", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      head = rev!(clone, "refs/heads/#{@branch}")
+
+      assert {output, status} = git(work, token, ["push", "origin", ":refs/heads/#{@branch}"])
+      assert status != 0
+      assert output =~ "may not delete refs/heads/#{@branch}"
+      assert rev!(clone, "refs/heads/#{@branch}") == head
+    end
+
+    test "a push that is not a fast-forward is refused by git itself", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      head = rev!(clone, "refs/heads/#{@branch}")
+      assert_received {:github_push, _args, _cd}
+
+      git!(work, ["commit", "-q", "--amend", "-m", "rewritten"])
+      assert {output, status} = git(work, token, ["push", "--force", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert status != 0
+      assert output =~ "non-fast-forward"
+      assert rev!(clone, "refs/heads/#{@branch}") == head
+      refute_received {:github_push, _args, _cd}
+    end
+
+    test "a failed GitHub push is refused to the client, undone in the clone and recorded", %{root: root, url: url, token: token, clone: clone} do
+      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+        ["push" | _rest], _opts -> {"remote: permission denied\n", 128}
+        args, opts -> Workspace.safe_git(args, opts)
+      end)
+
+      work = clone_and_commit!(root, url, token)
+
+      log =
+        capture_log(fn ->
+          assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+          assert status != 0
+          assert output =~ "refs/heads/#{@branch} was not updated: Symphony could not push it to GitHub"
+        end)
+
+      assert log =~ "remote_runs.git_push"
+      assert log =~ "outcome=failed"
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+      assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert payload.error =~ "permission denied"
+    end
+  end
+
+  describe "the guards of github_push_branch" do
+    test "a push changing a protected path is refused and undone", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.mkdir_p!(Path.join(work, ".github/workflows"))
+      File.write!(Path.join(work, ".github/workflows/x.yml"), "on: push\n")
+      git!(work, ["add", ".github"])
+      git!(work, ["commit", "-q", "-m", "workflow"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it changes protected paths (.github/workflows/x.yml)"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+      assert [%{payload: %{error: error}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert error =~ "protected_paths_changed"
+    end
+
+    test "a push adding a secret is refused", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "config.txt"), "token = ghp_" <> String.duplicate("A", 36) <> "\n")
+      git!(work, ["add", "config.txt"])
+      git!(work, ["commit", "-q", "-m", "config"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it adds a line that looks like a secret"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+    end
+
+    test "an added line that starts with ++ is scanned too", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "notes.txt"), "++ ghp_" <> String.duplicate("A", 36) <> "\n")
+      git!(work, ["add", "notes.txt"])
+      git!(work, ["commit", "-q", "-m", "notes"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it adds a line that looks like a secret"
+      end)
+    end
+
+    test "what the base gained after the branch left it is not the branch's", %{root: root, url: url, token: token, origin: origin} do
+      work = clone_and_commit!(root, url, token)
+      seed = Path.join(root, "seed")
+      File.write!(Path.join(seed, "fixture.txt"), "ghp_" <> String.duplicate("B", 36) <> "\n")
+      git!(seed, ["add", "fixture.txt"])
+      git!(seed, ["commit", "-q", "-m", "fixture"])
+      git!(seed, ["push", "-q", origin, "main"])
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
+  end
+
+  describe "the push check, proved from the run's recorded steps" do
+    @describetag push_check: true
+
+    test "a push whose checks have not passed at its head is refused", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      record_step!("fast_checks", "passed", String.duplicate("c", 40))
+      record_step!("types", "failed", head)
+      File.mkdir_p!(Path.join(work, "tmp"))
+      File.write!(Path.join(work, "tmp/push-check"), head <> " pass\n")
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "the push check is not proved: the run's fast_checks and types steps have not passed at #{head}"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+    end
+
+    test "a push whose check steps passed at its head is pushed", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      record_step!("fast_checks", "passed", head)
+      record_step!("types", "passed", head)
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, ["push", "origin", @branch], ^clone}
+      assert [%{payload: %{head: ^head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
+    end
+
+    test "a run whose spec has no types step needs only fast_checks", %{root: root, url: url, token: token} do
+      :ok = put_spec("run-1", "web", [%{id: "fast_checks"}])
+      work = clone_and_commit!(root, url, token)
+      record_step!("fast_checks", "passed", rev!(work, "HEAD"))
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
+  end
+
+  describe "what a run can fetch" do
+    test "its own branch and the base branch, never another ticket's", %{root: root, url: url, token: token, clone: clone} do
+      main = rev!(clone, "refs/heads/main")
+      git!(clone, ["update-ref", "refs/heads/sy-2", main])
+      git!(clone, ["update-ref", "refs/heads/#{@branch}", main])
+
+      assert {output, 0} = git(root, token, ["ls-remote", url])
+      refs = for line <- String.split(output, "\n", trim: true), do: line |> String.split("\t") |> List.last()
+      assert "refs/heads/#{@branch}" in refs
+      assert "refs/heads/main" in refs
+      assert "refs/remotes/origin/main" in refs
+      refute Enum.any?(refs, &String.contains?(&1, "sy-2"))
+    end
+
+    test "protocol v2 is not served, so a hidden branch's commit cannot be asked for by id", %{root: root, url: url, token: token, clone: clone} do
+      hidden = clone |> git!(["commit-tree", "main^{tree}", "-p", "main", "-m", "another ticket's work"]) |> String.trim()
+      git!(clone, ["update-ref", "refs/heads/sy-2", hidden])
+      work = clone_and_commit!(root, url, token)
+
+      assert {output, status} = git(work, token, ["-c", "protocol.version=2", "fetch", "origin", hidden])
+      assert status != 0, output
+      assert {_output, status} = System.cmd("git", ["-C", work, "cat-file", "-e", hidden], env: @git_env, stderr_to_stdout: true)
+      assert status != 0
+    end
+  end
+
+  describe "requests outside a git client's" do
+    setup %{token: token} do
+      %{conn: put_req_header(build_conn(), "authorization", "Bearer " <> token)}
+    end
+
+    test "a path git does not serve, a dumb-protocol read and an unknown service are not found", %{conn: conn} do
+      assert get(conn, "/run-api/run-1/git/HEAD") |> response(404)
+      assert get(conn, "/run-api/run-1/git/info/refs") |> response(404)
+      assert get(conn, "/run-api/run-1/git/info/refs?service=git-annex") |> response(404)
+      assert conn |> put_req_header("content-type", "application/x-git-upload-pack-request") |> post("/run-api/run-1/git/objects", "") |> response(404)
+    end
+
+    test "a run with no spec, or whose repository Symphony does not clone, is not found" do
+      {other, _digest} = RunToken.mint("run-2")
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> other)
+      assert get(conn, "/run-api/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "No such run"
+
+      :ok = put_spec("run-2", "elsewhere")
+      assert get(conn, "/run-api/run-2/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+    end
+
+    test "a repository named by its own checkout is served from it; one whose checkout has no origin is not", %{root: root, origin: origin, url: url} do
+      :ok = put_spec("run-3", "own")
+      {own, _digest} = RunToken.mint("run-3")
+      work = Path.join(root, "own-work")
+      assert {_output, 0} = git(root, own, ["clone", "-q", String.replace(url, "run-1", "run-3"), work])
+      assert rev!(work, "HEAD") == rev!(origin, "main")
+
+      :ok = put_spec("run-4", "loose")
+      {loose, _digest} = RunToken.mint("run-4")
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> loose)
+      assert get(conn, "/run-api/run-4/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+    end
+
+    test "Symphony's own clone, removed, is made again; a person's checkout that is gone is not found", %{root: root, conn: conn, clone: clone} do
+      File.rm_rf!(clone)
+      assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(200)
+      assert File.dir?(Path.join(clone, ".git"))
+
+      :ok = put_spec("run-3", "own")
+      {own, _digest} = RunToken.mint("run-3")
+      File.rm_rf!(Path.join(root, "own"))
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> own)
+      assert get(conn, "/run-api/run-3/git/info/refs?service=git-upload-pack") |> response(404) =~ "not served"
+    end
+
+    test "a body of another content type is refused", %{conn: conn} do
+      conn = put_req_header(conn, "content-type", "application/octet-stream")
+      assert post(conn, "/run-api/run-1/git/git-receive-pack", "0000") |> response(415)
+    end
+
+    test "an upload request over its limit is refused", %{conn: conn} do
+      conn = put_req_header(conn, "content-type", "application/x-git-upload-pack-request")
+      assert post(conn, "/run-api/run-1/git/git-upload-pack", :binary.copy("0", 32 * 1024 * 1024 + 1)) |> response(413)
+    end
+
+    test "a receive-pack body that is not commands is refused", %{conn: conn} do
+      conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
+
+      for body <- ["", "zzzz", "0005", "00aa" <> "short", pkt("push-cert\0report-status\n") <> "0000"] do
+        assert post(conn, "/run-api/run-1/git/git-receive-pack", body) |> response(400) =~ "receive-pack"
+      end
+    end
+
+    test "a refused push without side-band gets a plain report naming every refused ref", %{conn: conn} do
+      conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
+      new = String.duplicate("1", 40)
+      refs = for n <- 1..30, do: "refs/heads/other-#{n}"
+      [first | rest] = Enum.map(refs, &"#{@zero} #{new} #{&1}")
+      body = pkt("shallow #{new}\n") <> pkt(first <> "\0report-status\n") <> Enum.map_join(rest, &pkt(&1 <> "\n")) <> "0000"
+
+      report = post(conn, "/run-api/run-1/git/git-receive-pack", body) |> response(200)
+      assert report =~ "unpack ok"
+      for ref <- refs, do: assert(report =~ "ng #{ref} ")
+
+      sideband = post(conn, "/run-api/run-1/git/git-receive-pack", pkt(first <> "\0report-status side-band-64k\n") <> Enum.map_join(rest, &pkt(&1 <> "\n")) <> "0000")
+      assert sideband |> response(200) =~ "\x02error: "
+    end
+
+    test "a push naming no ref goes to git, which updates nothing", %{conn: conn} do
+      conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
+      assert post(conn, "/run-api/run-1/git/git-receive-pack", "0000") |> response(200)
+      refute_received {:github_push, _args, _cd}
+    end
+
+    test "git http-backend that ends before its headers is a bad gateway", %{conn: conn, root: root} do
+      fake = Path.join(root, "fake-git")
+      File.write!(fake, "#!/bin/sh\nexit 3\n")
+      File.chmod!(fake, 0o755)
+      Application.put_env(:symphony_elixir, :remote_runs_git_executable, fake)
+
+      log = capture_log(fn -> assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(502) end)
+      assert log =~ "exit_status=3"
+    end
+  end
+
+  describe "check_push/2" do
+    @spec_map %{repo: %{branch: "sy-1"}}
+    @new String.duplicate("a", 40)
+
+    test "the run's branch, created or moved, is allowed" do
+      assert GitEndpoint.check_push(@spec_map, [{@zero, @new, "refs/heads/sy-1"}]) == :ok
+      assert GitEndpoint.check_push(@spec_map, [{String.duplicate("b", 40), @new, "refs/heads/sy-1"}]) == :ok
+      assert GitEndpoint.check_push(@spec_map, []) == :ok
+    end
+
+    test "another branch, a tag or a deletion is refused" do
+      assert {:refused, "this run may push only refs/heads/sy-1, not refs/heads/main"} = GitEndpoint.check_push(@spec_map, [{@zero, @new, "refs/heads/main"}])
+      assert {:refused, _reason} = GitEndpoint.check_push(@spec_map, [{@zero, @new, "refs/heads/sy-1"}, {@zero, @new, "refs/tags/v1"}])
+      assert {:refused, "this run may not delete refs/heads/sy-1"} = GitEndpoint.check_push(@spec_map, [{@new, @zero, "refs/heads/sy-1"}])
+    end
+  end
+
+  defp put_spec(run_id, repo_key, steps \\ [%{id: "fast_checks"}, %{id: "types"}]) do
+    RunStore.put_run_spec(run_id, %{
+      run_id: run_id,
+      ticket: %{repo_key: repo_key, issue_id: @issue_id, identifier: "SY-1"},
+      repo: %{git_url: "unused", base_commit: "unused", branch: @branch},
+      steps: steps
+    })
+  end
+
+  defp record_step!(step_id, outcome, head) do
+    payload = %{step_id: step_id, title: step_id, mode: "machine", outcome: outcome}
+    payload = if outcome == "failed", do: Map.merge(payload, %{returns_to: "code", returns_to_title: "Write the code", reason: "a check failed"}), else: payload
+    {:ok, _event} = TicketEvents.record("web", @issue_id, "step.completed", payload, run_id: "run-1", head_sha: head)
+  end
+
+  defp pkt(line), do: (byte_size(line) + 4) |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0") |> Kernel.<>(line)
+
+  defp clone_and_commit!(root, url, token) do
+    work = Path.join(root, "work")
+    {_output, 0} = git(root, token, ["clone", "-q", url, work])
+    File.write!(Path.join(work, "change.txt"), "change\n")
+    git!(work, ["add", "change.txt"])
+    git!(work, ["commit", "-q", "-m", "change"])
+    work
+  end
+
+  defp git(dir, token, args) do
+    System.cmd("git", ["-C", dir, "-c", "http.extraHeader=Authorization: Bearer #{token}" | args], env: @git_env, stderr_to_stdout: true)
+  end
+
+  defp git!(dir, args) do
+    {output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
+    output
+  end
+
+  defp rev!(dir, ref), do: dir |> git!(["rev-parse", ref]) |> String.trim()
+
+  # GitHub's stand-in: the bare repository the managed clone is made from.
+  defp origin!(root, push_check) do
+    origin = Path.join([root, "remotes", "acme/web.git"])
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(Path.dirname(origin))
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(root, ["init", "-q", "-b", "main", seed])
+    File.write!(Path.join(seed, "README.md"), "hello\n")
+    front_matter = if push_check, do: "---\npush_check:\n  command: make check\n---\n", else: ""
+    File.write!(Path.join(seed, "WORKFLOW.md"), front_matter <> "Work the ticket.\n")
+    git!(seed, ["add", "README.md", "WORKFLOW.md"])
+    git!(seed, ["commit", "-q", "-m", "seed"])
+    git!(seed, ["push", "-q", origin, "main"])
+    origin
+  end
+
+  defp write_symphony!(root) do
+    path = Workflow.symphony_file_path()
+
+    File.write!(path, """
+    issues:
+      provider: memory
+    repositories:
+      - key: web
+        route:
+          projects: [web]
+        workspace:
+          source: git@github.com:acme/web.git
+      - key: own
+        route:
+          projects: [own]
+        workspace:
+          repo: #{Path.join(root, "own")}
+      - key: loose
+        route:
+          projects: [loose]
+        workspace:
+          repo: #{Path.join(root, "loose")}
+    workspaces:
+      root: #{Path.join(root, "workspaces")}
+      clones_root: #{Path.join(root, "clones")}
+    execution:
+      harnesses:
+        codex:
+          command: codex app-server
+    runs:
+      default: {harness: codex, provider: openai, model: gpt-test}
+    """)
+
+    Cache.clear()
+  end
+end

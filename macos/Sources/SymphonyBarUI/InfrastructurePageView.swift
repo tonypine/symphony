@@ -15,17 +15,30 @@ public struct InfrastructurePageActions {
     public var check: (String, InfrastructureKind) -> Void
     public var remove: (String, InfrastructureKind) -> Void
     public var addMachine: () -> Void
+    /// Restart and Recreate on a machine's host VM, by the host's id.
+    public var restartHost: (String) -> Void
+    public var recreateHost: (String) -> Void
+    /// VM settings… on a machine, by the machine's id.
+    public var vmSettings: (String) -> Void
+    /// Set… or Replace… beside the run image's pull credential.
+    public var setPullCredential: () -> Void
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
-        addMachine: @escaping () -> Void
+        addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
+        recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in },
+        setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
         self.add = add
         self.check = check
         self.remove = remove
         self.addMachine = addMachine
+        self.restartHost = restartHost
+        self.recreateHost = recreateHost
+        self.vmSettings = vmSettings
+        self.setPullCredential = setPullCredential
     }
 
     /// Actions that do nothing, for a still picture.
@@ -40,19 +53,25 @@ public struct InfrastructurePageView: View {
     let selection: String?
     /// The account a Check again or Remove is on its way for.
     let acting: String?
+    /// The host VM a Restart or Recreate is on its way for.
+    let actingHost: String?
     /// The engine's refusal of the last Check again or Remove.
     let notice: InfrastructureNotice?
     let actions: InfrastructurePageActions
+    /// Where the run image's pull credential stands; nil draws no Run image group (a Symphony older than it).
+    let pullCredential: PullCredentialState?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
 
     public init(
-        page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, scrolls: Bool = true
+        page: InfrastructurePage, selection: String?, acting: String? = nil, actingHost: String? = nil, notice: InfrastructureNotice? = nil,
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, scrolls: Bool = true
     ) {
         self.page = page
+        self.pullCredential = pullCredential
         self.selection = selection
         self.acting = acting
+        self.actingHost = actingHost
         self.notice = notice
         self.actions = actions
         self.scrolls = scrolls
@@ -66,7 +85,7 @@ public struct InfrastructurePageView: View {
             column {
                 if let detail = page.detail(selection) {
                     InfrastructureDetailView(
-                        detail: detail, acting: acting == detail.id,
+                        detail: detail, acting: acting == detail.id, actingHost: actingHost,
                         notice: notice.flatMap { $0.accountID == detail.id ? $0.message : nil }, actions: actions
                     )
                     .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
@@ -94,7 +113,11 @@ public struct InfrastructurePageView: View {
     private var lists: some View {
         VStack(alignment: .leading, spacing: DesignTokens.ProvidersPage.groupGap) {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
+            list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
+            if let pullCredential {
+                runImage(pullCredential)
+            }
         }
         .onMoveCommand { direction in
             let step = direction == .up ? -1 : direction == .down ? 1 : 0
@@ -103,6 +126,27 @@ public struct InfrastructurePageView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(SettingsSection.infrastructure.title)
+    }
+
+    /// The run image's pull credential: set, not set or refused, never its value, with Set… or Replace….
+    private func runImage(_ state: PullCredentialState) -> some View {
+        VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(InfrastructurePage.runImageTitle)
+            SettingsGroup {
+                SettingsRow(InfrastructurePage.pullCredentialLabel) {
+                    HStack(spacing: DesignTokens.Space.s3) {
+                        // A refused credential holds the runs that pull: it reads as a problem.
+                        Text(InfrastructurePage.pullCredentialState(state))
+                            .textStyle(.body)
+                            .foregroundStyle(state == .refused ? DesignTokens.Status.problem.tint : DesignTokens.TextColor.secondary.color)
+                        Button(state == .notSet ? InfrastructurePage.setTitle : InfrastructurePage.replaceTitle, action: actions.setPullCredential)
+                            .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                            .fixedSize()
+                            .qaName("infrastructure-pull-credential-set")
+                    }
+                }
+            }
+        }
     }
 
     /// A list's title, its cards when it has any, and its Add….
@@ -138,6 +182,8 @@ public struct InfrastructurePageView: View {
 struct InfrastructureDetailView: View {
     let detail: InfrastructurePage.Detail
     let acting: Bool
+    /// The host VM a Restart or Recreate is on its way for: its row shows the working mark.
+    var actingHost: String? = nil
     let notice: String?
     let actions: InfrastructurePageActions
     @State private var confirmingRemove = false
@@ -176,7 +222,7 @@ struct InfrastructureDetailView: View {
                 machines
             } else if !detail.hosts.isEmpty {
                 SettingsGroup(InfrastructurePage.hostsTitle) {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
                 }
             }
             if !detail.zones.isEmpty {
@@ -246,7 +292,7 @@ struct InfrastructureDetailView: View {
             }
             if !detail.hosts.isEmpty {
                 SettingsGroup {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
                 }
             }
         }
@@ -254,14 +300,25 @@ struct InfrastructureDetailView: View {
 }
 
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
-/// on it, then its price or when it enrolled, and its heartbeat or that it has none.
+/// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
+/// shows its host VM's settings with VM settings…; its host VM is drawn under it, indented, with Restart and Recreate…
+/// (confirmed: its sandboxes are lost).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
+    /// A Restart or Recreate is on its way for it.
+    var acting = false
+    var actions: InfrastructurePageActions = .none
+    @State private var confirmingRecreate = false
 
     var body: some View {
         SettingsLine {
             HStack(spacing: DesignTokens.Space.s3) {
-                StatusDot(host.reporting ? .done : .idle, live: host.reporting)
+                if host.hostVM {
+                    Image(systemName: "arrow.turn.down.right")
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .accessibilityHidden(true)
+                }
+                StatusDot(host.dot, live: host.reporting)
                 Text(host.name)
                     .textStyle(.rowTitle)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
@@ -285,9 +342,43 @@ struct InfrastructureHostLine: View {
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .lineLimit(1)
                     .fixedSize()
+                if let settings = host.vmSettings {
+                    Text(settings)
+                        .textStyle(.secondary)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .qaPart("vm-settings")
+                }
+                if host.vmSettingsEditable {
+                    Button(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("VM settings of \(host.name)")
+                        .qaPart("edit-vm-settings")
+                }
+                if host.hostVM {
+                    if acting {
+                        InfrastructureWorkingMark()
+                    }
+                    Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Restart \(host.name)")
+                        .qaPart("restart")
+                    Button(InfrastructurePage.recreateHostTitle) { confirmingRecreate = true }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Recreate \(host.name)")
+                        .qaPart("recreate")
+                        .confirmationDialog(InfrastructurePage.recreateConfirmation, isPresented: $confirmingRecreate) {
+                            Button("Recreate", role: .destructive) { actions.recreateHost(host.id) }
+                                .directorButton(.destructiveFilled)
+                        }
+                }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: host.hostVM || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 }
@@ -395,20 +486,26 @@ public struct InfrastructureAddSheet: View {
     }
 }
 
-/// Owned's Add a machine…: the enrolment token with its expiry, the cloud-init user-data to boot an Ubuntu cloud image
-/// with, the wait for the machine, and Copy user-data.
+/// Owned's Add a machine…: for a Windows PC, the join address (Copy address) and the pairing code with its expiry; for a
+/// Linux machine, the enrolment token with its expiry and the cloud-init user-data to boot an Ubuntu cloud image with;
+/// the wait for the machine, and Copy user-data.
 public struct InfrastructureEnrolmentSheetView: View {
     let sheet: InfrastructureEnrolmentSheet
     let now: Date
     let copy: () -> Void
+    let copyAddress: () -> Void
     let close: () -> Void
 
     public static let width: CGFloat = 560
 
-    public init(sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, close: @escaping () -> Void) {
+    public init(
+        sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, copyAddress: @escaping () -> Void = {},
+        close: @escaping () -> Void
+    ) {
         self.sheet = sheet
         self.now = now
         self.copy = copy
+        self.copyAddress = copyAddress
         self.close = close
     }
 
@@ -425,6 +522,16 @@ public struct InfrastructureEnrolmentSheetView: View {
                 FieldFootnote(footnote: .error(message))
                     .textSelection(.enabled)
             case let .minted(enrolment):
+                if let pairing = enrolment.pairing {
+                    pairingGroup(pairing)
+                } else if let refusal = enrolment.pairingRefusal {
+                    VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+                        ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+                        FieldFootnote(footnote: .error(refusal))
+                            .textSelection(.enabled)
+                            .qaName("infrastructure-pairing-refusal")
+                    }
+                }
                 SettingsGroup {
                     SettingsRow(InfrastructureEnrolmentSheet.tokenLabel) {
                         HStack(spacing: DesignTokens.Space.s2) {
@@ -483,6 +590,174 @@ public struct InfrastructureEnrolmentSheetView: View {
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-enrolment-sheet")
+    }
+
+    /// The Windows PC's way in: the join address with Copy address (or why there is none) and the pairing code.
+    private func pairingGroup(_ pairing: InfrastructurePairing) -> some View {
+        VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+            SettingsGroup {
+                SettingsRow(InfrastructureEnrolmentSheet.joinLabel) {
+                    HStack(spacing: DesignTokens.Space.s2) {
+                        if let address = pairing.joinURL {
+                            Text(address)
+                                .textStyle(.mono)
+                                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .qaName("infrastructure-join-address")
+                            Button(InfrastructureEnrolmentSheet.copyAddressTitle, action: copyAddress)
+                                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "doc.on.doc")
+                                .fixedSize()
+                                .qaName("infrastructure-copy-join-address")
+                        } else {
+                            Text(InfrastructureEnrolmentSheet.noJoinAddress)
+                                .textStyle(.secondary)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                SettingsRow(InfrastructureEnrolmentSheet.pairingLabel) {
+                    HStack(spacing: DesignTokens.Space.s2) {
+                        Text(pairing.code)
+                            .textStyle(.mono)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .qaName("infrastructure-pairing-code")
+                        Text(InfrastructureEnrolmentSheet.expiry(pairing.expiresAt, now: now))
+                            .textStyle(.secondary)
+                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+    }
+}
+
+/// VM settings… on a machine: its host VM's cores, memory and disk, each a number field within what the machine allows
+/// (the disk only grows), the engine's refusal, and Save.
+public struct InfrastructureVMSettingsSheet: View {
+    let draft: InfrastructureVMSettingsDraft
+    let edit: ((inout InfrastructureVMSettingsDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureVMSettingsDraft, edit: @escaping ((inout InfrastructureVMSettingsDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
+                    NumberField(value: binding(\.cpuCores), in: draft.limits.cpuCores, unit: "cores", size: .small)
+                        .controlLabel("Cores")
+                }
+                SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
+                    NumberField(value: binding(\.memoryGB), in: draft.limits.memoryGB, unit: "GB", size: .small)
+                        .controlLabel("Memory in GB")
+                }
+                SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: draft.refusal) {
+                    NumberField(value: binding(\.diskGB), in: draft.limits.diskGB, step: 10, unit: "GB", size: .small)
+                        .controlLabel("Disk in GB")
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle, action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .directorButton(.primary, disabledReason: draft.waitReason)
+                    .qaName("infrastructure-vm-settings-save")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-vm-settings-sheet")
+    }
+
+    private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
+        Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
+    }
+}
+
+/// The run image's pull credential sheet: a username and a token, sent once to Symphony's store and never shown again.
+public struct InfrastructurePullCredentialSheet: View {
+    let draft: InfrastructurePullCredentialDraft
+    let edit: ((inout InfrastructurePullCredentialDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructurePullCredentialDraft, edit: @escaping ((inout InfrastructurePullCredentialDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(InfrastructurePullCredentialDraft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructurePullCredentialDraft.usernameLabel) {
+                    DirectorTextField(nil, text: binding(\.username), size: .small)
+                        .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+                SettingsRow(InfrastructurePullCredentialDraft.tokenLabel, error: draft.refusal) {
+                    DirectorTextField(
+                        nil, text: binding(\.token), placeholder: "Pasted here, kept in Symphony’s store", size: .small, mono: true, secure: true
+                    )
+                    .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(
+                    draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
+                    action: submit
+                )
+                .keyboardShortcut(.defaultAction)
+                .directorButton(.primary, disabledReason: draft.waitReason)
+                .qaName("infrastructure-pull-credential-save")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-pull-credential-sheet")
+    }
+
+    private func binding(_ path: WritableKeyPath<InfrastructurePullCredentialDraft, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: path] }, set: { value in edit { $0[keyPath: path] = value } })
     }
 }
 

@@ -119,7 +119,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
     PrDecision,
     ProtectedPathsGate,
     PrReviewPoller,
-    QaBuild,
     Questions,
     RunStore,
     Situation,
@@ -135,6 +134,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
+  alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -1036,9 +1036,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
       watch = silence(watch, entry, previous, now, state, settings)
       store(state).put_ticket_pr_watch(state.repo_key, entry.issue.id, entry.issue.identifier, watch) |> log_write(entry)
       settle_holds(entry, watch, state)
+      report_ci_result(watch, previous)
       announce_dispatch(watch, previous, entry, state)
       announce_situation(watch, previous, entry)
-      request_qa_build(watch, previous, entry, state)
       watch
     end
   end
@@ -1109,28 +1109,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp quieter?(%{silent: %{}}, _previous), do: true
   defp quieter?(_watch, _previous), do: false
 
-  # A new head of a ticket in Code Review or QA (branch upkeep, a person's push), and the head a
-  # ticket comes back to one of them with (a CI Fix return), is built for QA at once
-  # (`SymphonyElixir.QaBuild`), so its build runs beside the review and CI, when its QA pass selects
-  # the app: the builder reads that from the head with the ticket's issue. Asking again for a head
-  # already asked for changes nothing. A ticket without a slot asks for none: the orchestrator asks
-  # for its build once it holds one (`QaBuildHold`).
-  defp request_qa_build(%{head_sha: head}, previous, %{phase: phase, slot: true, issue: %{identifier: identifier} = issue}, state)
-       when is_binary(head) and is_binary(identifier) and phase in [:code_review, :qa] do
-    new_head? = carried(previous, :head_sha, nil) != head
-
-    if new_head? or not built_phase?(previous) do
-      Keyword.get(state.opts, :qa_build, QaBuild).request(state.repo_key, head, %{identifier: identifier, issue_id: issue.id, new_head: new_head?, issue: issue})
-    end
-
-    :ok
-  end
-
-  defp request_qa_build(_watch, _previous, _entry, _state), do: :ok
-
-  # Reached only with the record of an earlier read, which holds the phase it was read in.
-  defp built_phase?(%{facts: %{phase: phase}}), do: phase in [:code_review, :qa]
-
   # A ticket's situation reads the PR, its CI and the phase they were read in: a read that changed any
   # of them is a reason to compute it.
   defp announce_situation(%{facts: %{ci: ci, pr: pr, phase: phase}}, %{facts: %{ci: ci, pr: pr, phase: phase}}, _entry), do: :ok
@@ -1173,6 +1151,19 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp observe(health, _read, _watches, _seen, _state, _settings), do: health
+
+  # A read that brings a CI result on a head (now green or red) is what a host run's end may wait on,
+  # as a GitHub delivery is: runs waiting on that head or that PR are decided again. A repository
+  # that sends no deliveries is read only here.
+  defp report_ci_result(%{pr_url: pr_url} = watch, previous) when is_binary(pr_url) do
+    before = previous && (previous.read_ci || previous.facts.ci)
+
+    if Health.new_result?(before, watch.read_ci),
+      do: FinishedRun.start_redecide_reported(%{head: watch.head_sha, pr_urls: [pr_url]}),
+      else: :ok
+  end
+
+  defp report_ci_result(_watch, _previous), do: :ok
 
   # The decision keeps since when it stands while the watcher makes the same one on the same head,
   # and an action applied joins the last five.

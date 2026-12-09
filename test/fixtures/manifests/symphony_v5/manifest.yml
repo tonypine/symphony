@@ -1,0 +1,461 @@
+# Symphony's repo manifest, schema v5 (docs/design/repo-manifest/README.md). Coding runs run only the
+# commands named here; the step list is Symphony's. Started from the gold dry run
+# (docs/design/repo-manifest/dry-runs/gold/symphony/manifest.yml), then:
+# - Dialyzer is back in types as a slow check, as the coding runs ran it (Tony, 2026-11-24).
+# - The wider run is scripts/test-parts.sh on the shared engine files (Tony, 2026-12-01).
+# - exunit and swift tests gained a related command, so a change to sources alone still runs its tests.
+# - The QA driver tests left tests: they drive a window, so the Window tests step runs them as a
+#   desktop job from macos/Tests/window-tests.json, for the desktop app Symphony.app.
+# - The window tests are XCUITest (macos/UITests): prepare makes their Xcode project with XcodeGen,
+#   which the toolchain pins; the project is generated, never committed.
+# - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
+#   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
+# - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
+version: 5
+status: mapped
+facts_hash: 390a0f77947812fe
+
+products:
+  - name: Symphony server
+    kind: backend
+    roles: [api, worker, scheduled]
+    path: .
+    build: make release
+    artifact: _build/prod/rel/symphony
+    port: 4000
+    source: "Makefile release; macos/README.md Status (http://127.0.0.1:4000)"
+  - name: symphony CLI
+    kind: cli
+    path: .
+    build: mix escript.build
+    artifact: bin/symphony
+    source: "mix.exs escript (name symphony, path bin/symphony)"
+  - name: Symphony.app
+    kind: frontend
+    platform: macos
+    path: macos
+    build: make -C macos app
+    artifact: macos/build/Symphony.app
+    source: "macos/Makefile app"
+  - name: SymphonyGallery
+    kind: frontend
+    platform: macos
+    path: macos
+    build: make -C macos build-gallery
+    artifact: macos/build/SymphonyGallery
+    source: "macos/Makefile build-gallery"
+
+toolchain:
+  host: linux
+  runtimes:
+    erlang: "28"
+    elixir: "1.19.5-otp-28"
+    go: "1.26"
+    xcodegen: "2.49.0"
+  install:
+    - run: mise install
+      source: "docs/development.md Toolchain"
+    - run: mix local.hex --force
+      source: ".github/workflows/pr-description-check.yml Validate PR description format"
+    - run: mix local.rebar --force
+      source: ".github/workflows/pr-description-check.yml Validate PR description format"
+    - run: mix deps.get
+      source: ".github/workflows/backend-ci.yml lint Install dependencies"
+  prepare:
+    - run: xcodegen generate --spec macos/UITests/project.yml --quiet
+      source: "macos/UITests/project.yml (the window tests' Xcode project, macos/Tests/window-tests.json)"
+  ignore:
+    - "_build/**"
+    - "deps/**"
+    - "cover/**"
+    - "bin/**"
+    - "tmp/**"
+    - "priv/static/assets/**"
+    - "macos/build/**"
+    - "macos/.build/**"
+    - "macos/UITests/SymphonyWindowTests.xcodeproj/**"
+  format:
+    - name: mix format
+      check: mix format --check-formatted
+      fix: mix format
+      files: ["mix.exs", ".formatter.exs", "config/**/*.exs", "lib/**/*.ex", "test/**/*.exs"]
+      cost: fast
+      tool: mix-format
+      source: ".githooks/pre-push mix format --check-formatted"
+    - name: gofmt
+      fix: gofmt -w {files}
+      dir: host_agent
+      files: ["host_agent/**/*.go"]
+      cost: fast
+      tool: other
+      source: "Makefile host-agent-test (gofmt -l .)"
+  lint:
+    - name: credo
+      check: mix credo --strict {files}
+      files: ["lib/**/*.ex", "test/**/*.exs", "config/**/*.exs", "mix.exs"]
+      cost: fast
+      tool: credo
+      source: ".githooks/pre-push mix credo --strict"
+    - name: specs check
+      check: mix specs.check
+      files: ["lib/**/*.ex"]
+      cost: fast
+      tool: other
+      source: "mix.exs aliases.lint specs.check"
+    - name: run store repo key audit
+      check: mix audit.run_store
+      files: ["lib/**/*.ex"]
+      cost: fast
+      tool: other
+      source: "mix.exs aliases.audit.run_store"
+    - name: settings UI coverage
+      check: mix settings.ui_coverage
+      files: ["lib/**/*.ex", "config/settings_ui_exempt.yml", "macos/Sources/SymphonyBarCore/SettingsUIManifest.swift"]
+      cost: fast
+      tool: other
+      source: "mix.exs aliases.lint settings.ui_coverage"
+    - name: hex audit
+      check: mix hex.audit
+      files: ["mix.lock", "mix.exs"]
+      cost: fast
+      tool: other
+      source: "Makefile audit"
+    - name: go vet
+      check: go vet ./...
+      dir: host_agent
+      files: ["host_agent/**/*.go", "host_agent/go.mod"]
+      cost: fast
+      tool: other
+      source: "Makefile host-agent-test (go vet ./...)"
+    - name: shellcheck install script
+      check: shellcheck scripts/install-macos.sh
+      files: ["scripts/install-macos.sh"]
+      cost: fast
+      hosts: [macos]
+      requires: [shellcheck]
+      tool: other
+      source: ".github/workflows/macos-checks.yml app Test the install script"
+  types:
+    - name: compile
+      check: mix compile --warnings-as-errors
+      files: ["mix.exs", "mix.lock", "config/**/*.exs", "lib/**/*.ex"]
+      cost: fast
+      tool: mix-compile
+      source: ".githooks/pre-push mix compile --warnings-as-errors"
+    - name: dialyzer
+      check: mix dialyzer --format short
+      files: ["lib/**/*.ex"]
+      cost: slow
+      env:
+        MIX_ENV: dev
+      tool: other
+      source: ".github/workflows/backend-ci.yml dialyzer (mix dialyzer --format short)"
+    - name: swift build
+      check: swift build --disable-sandbox --build-system native
+      dir: macos
+      files: ["macos/Sources/**/*.swift", "macos/Package.swift"]
+      cost: slow
+      hosts: [macos]
+      requires: [xcode 26.6]
+      tool: swift
+      source: "AGENTS.md Tests and Validation (swift build --disable-sandbox --build-system native)"
+  tests:
+    - name: exunit
+      test_files: ["test/**/*_test.exs"]
+      run: mix cover.changed {files}
+      related: mix cover.changed
+      coverage: true
+      tool: exunit
+      source: "AGENTS.md Tests and Validation (mix cover.changed <test files>)"
+    - name: swift tests
+      test_files: ["macos/Tests/SymphonyBarCoreTests/**/*Tests.swift", "macos/Tests/SymphonyBarUITests/**/*Tests.swift"]
+      run: swift test --disable-sandbox --build-system native {test_names:--filter %}
+      related: swift test --disable-sandbox --build-system native
+      dir: macos
+      when: ["macos/Sources/**/*.swift", "macos/Package.swift", "test/fixtures/api/**", "docs/design/catalog/**", "docs/design/catalog-counterparts.md", "macos/Gallery/component-variations.txt"]
+      hosts: [macos]
+      requires: [xcode 26.6]
+      tool: swift
+      source: "AGENTS.md Tests and Validation (swift test --disable-sandbox --build-system native)"
+    - name: gallery check
+      test_files: ["macos/Tests/gallery-portable-test.sh"]
+      run: make build-gallery
+      related: make build-gallery
+      dir: macos
+      when: ["macos/Gallery/**", "macos/Sources/**/*.swift", "macos/Tests/Fixtures/**"]
+      hosts: [macos]
+      requires: [xcode 26.6]
+      tool: shell
+      source: ".github/workflows/macos-checks.yml tests Build the gallery"
+    - name: update helper test
+      test_files: ["macos/Tests/update-helper-test.sh"]
+      run: sh Tests/update-helper-test.sh
+      dir: macos
+      when: ["macos/Resources/update-helper.sh"]
+      hosts: [macos]
+      tool: shell
+      source: "macos/Makefile test (sh Tests/update-helper-test.sh)"
+    - name: host agent tests
+      test_files: ["host_agent/**/*_test.go"]
+      run: go test -race ./...
+      related: go test -race ./...
+      dir: host_agent
+      tool: go
+      source: "Makefile host-agent-test (go test -race ./...)"
+    - name: shared test helpers
+      test_files: ["test/support/tests/test*.py"]
+      run: python3 -m unittest discover -s test/support/tests
+      when: ["test/support/stubs/**", "test/support/macos_release/**"]
+      tool: other
+      source: "Makefile support-test"
+    - name: apt install retry test
+      test_files: ["scripts/ci/apt-install-test.sh"]
+      run: sh scripts/ci/apt-install-test.sh
+      when: ["scripts/ci/apt-install.sh"]
+      tool: shell
+      source: ".github/workflows/backend-ci.yml coverage Test the apt install retry"
+    - name: sweep failures report test
+      test_files: ["scripts/ci/sweep-failures-test.sh"]
+      run: sh scripts/ci/sweep-failures-test.sh
+      when: ["scripts/ci/sweep-failures.sh"]
+      tool: shell
+      source: ".github/workflows/flaky-test-sweep.yml report Test the failure report"
+    - name: Xcode selection test
+      test_files: ["scripts/ci/xcode-developer-dir-test.sh"]
+      run: sh scripts/ci/xcode-developer-dir-test.sh
+      when: ["scripts/ci/xcode-developer-dir.sh", ".xcode-version"]
+      tool: shell
+      source: ".github/workflows/macos-checks.yml scripts Test the Xcode selection script"
+    - name: build store test
+      test_files: ["scripts/ci/build-store-test.sh"]
+      run: bash scripts/ci/build-store-test.sh
+      when: ["scripts/ci/build-store.sh"]
+      hosts: [macos]
+      tool: shell
+      source: ".github/workflows/macos-checks.yml app Test the build store"
+    - name: desktop lock test
+      test_files: ["scripts/ci/desktop-lock-test.sh"]
+      run: bash scripts/ci/desktop-lock-test.sh
+      when: ["scripts/ci/desktop-lock.sh"]
+      hosts: [macos]
+      tool: shell
+      source: ".github/workflows/macos-checks.yml app Test the desktop lock"
+    - name: QA signing identity script test
+      test_files: ["scripts/qa/install-test-signing-identity-test.sh"]
+      run: sh scripts/qa/install-test-signing-identity-test.sh
+      when: ["scripts/qa/install-test-signing-identity.sh"]
+      hosts: [macos]
+      tool: shell
+      source: ".github/workflows/macos-checks.yml app Test the QA signing identity script"
+    - name: release launcher contract test
+      test_files: ["scripts/release/launcher_test.sh"]
+      run: scripts/release/launcher_test.sh
+      when: ["rel/overlays/bin/symphony-app"]
+      tool: shell
+      source: ".github/workflows/backend-ci.yml release-launcher Test the release launcher's argument contract"
+    - name: release launcher boot test
+      test_files: ["scripts/release/launcher_boot_test.sh"]
+      run: scripts/release/launcher_boot_test.sh
+      when: ["rel/**", "mix.exs", "mix.lock"]
+      tool: shell
+      source: ".github/workflows/backend-ci.yml release-launcher Boot a real release through the launcher"
+    - name: escript smoke test
+      test_files: ["scripts/release/smoke_test.sh"]
+      run: make smoke
+      when: ["rel/**", "mix.exs", "mix.lock", "mise.toml", "Makefile", "config/config.exs", "config/runtime.exs", "lib/symphony_elixir/cli.ex", "lib/symphony_elixir/paths.ex", "lib/symphony_elixir/release_node.ex", "lib/symphony_elixir/release_cookie.ex", "symphony.yml"]
+      tool: shell
+      source: "Makefile smoke"
+  wider:
+    - run: scripts/test-parts.sh
+      when: ["lib/symphony_elixir/orchestrator.ex", "lib/symphony_elixir/orchestrator/**", "lib/symphony_elixir/dispatch/**", "lib/symphony_elixir/run_store.ex", "lib/symphony_elixir/run_store/**", "lib/symphony_elixir/ticket_state.ex", "lib/symphony_elixir/pauses/**"]
+      source: "AGENTS.md Tests and Validation (scripts/test-parts.sh: the orchestrator, dispatch/, the run store, the ticket record, pauses/)"
+
+qa:
+  host: macos
+  prepare:
+    - run: scripts/qa-server-build.sh
+      source: "WORKFLOW.md verification.dev_server.build_cmd"
+  start:
+    run: scripts/qa-server-start.sh
+    env:
+      SYMPHONY_VERIFICATION_PORT: "8090"
+    source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
+  foreground: true
+  ready: "http://127.0.0.1:8090/api/v1/state"
+
+actions:
+  - name: record test weights
+    run: scripts/test-parts.sh --record
+    when_to_use: After adding or moving slow Elixir tests, so the parallel parts stay even.
+    source: "docs/development.md Testing (scripts/test-parts.sh --record)"
+  - name: run every Elixir test
+    run: scripts/test-parts.sh
+    when_to_use: Run the whole Elixir suite without the coverage check, in 8 processes.
+    source: "docs/development.md Testing (scripts/test-parts.sh)"
+  - name: build the packaged release
+    run: make release
+    when_to_use: Build the mix release Symphony.app embeds (_build/prod/rel/symphony).
+    source: "Makefile release"
+  - name: build the macOS release pair
+    run: make -C macos release-pair
+    when_to_use: Build signed release N and update N+1 for update and rollback testing on macOS.
+    source: "macos/Makefile release-pair"
+  - name: build the QA app
+    run: make -C macos qa-app
+    when_to_use: Build Symphony.app with this checkout's escript and the gallery embedded, for macos_app QA.
+    source: "macos/Makefile qa-app"
+
+ci:
+  - name: changes
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/backend-ci.yml changes"
+  - name: format
+    trigger: always
+    boxes: [format]
+    source: ".github/workflows/backend-ci.yml format"
+  - name: release launcher
+    trigger: always
+    boxes: [tests]
+    products: [Symphony server]
+    source: ".github/workflows/backend-ci.yml release-launcher"
+  - name: host agent
+    trigger: always
+    boxes: [format, lint, tests]
+    source: ".github/workflows/backend-ci.yml host-agent"
+  - name: audit
+    trigger: always
+    boxes: [lint]
+    source: ".github/workflows/backend-ci.yml audit"
+  - name: lint
+    trigger: always
+    boxes: [lint]
+    source: ".github/workflows/backend-ci.yml lint"
+  - name: build
+    trigger: always
+    boxes: [types, tests, unmapped]
+    products: [Symphony server]
+    source: ".github/workflows/backend-ci.yml build"
+  - name: coverage
+    trigger: always
+    boxes: [tests]
+    shards: 4
+    source: ".github/workflows/backend-ci.yml coverage"
+  - name: coverage report
+    trigger: always
+    boxes: [tests]
+    source: ".github/workflows/backend-ci.yml coverage-report"
+  - name: dialyzer
+    trigger: always
+    boxes: [types]
+    source: ".github/workflows/backend-ci.yml dialyzer"
+  - name: backend-ci
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/backend-ci.yml backend-ci"
+  - name: changes (macos-ci)
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/macos-ci.yml changes"
+  - name: checks / macos checks (scripts)
+    trigger: "paths: scripts/ci/*, scripts/qa/*, test/support/*, macos/Resources/update-helper.sh, macos/Tests/update-helper-test.sh, .xcode-version"
+    boxes: [tests]
+    source: ".github/workflows/macos-checks.yml scripts"
+  - name: checks / macos checks (app)
+    trigger: "paths: macos/Sources/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, macos/Info.plist, macos/Resources/*, priv/qa_driver/*, scripts/ci/*, scripts/qa/*, test/support/*, rel/*, mix.exs, mix.lock, scripts/release/*, scripts/install-macos.sh, .xcode-version"
+    boxes: [types, lint, tests, app, unmapped]
+    products: [Symphony.app]
+    source: ".github/workflows/macos-checks.yml app"
+  - name: checks / macos checks (tests)
+    trigger: "paths: macos/Sources/*, macos/Tests/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, priv/qa_driver/*, test/fixtures/api/*, docs/design/catalog/*, .xcode-version"
+    boxes: [types, tests]
+    products: [Symphony.app, SymphonyGallery]
+    source: ".github/workflows/macos-checks.yml tests"
+  - name: macos-ci
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/macos-ci.yml macos-ci"
+  - name: macos-dialog-check
+    trigger: "paths: lib/symphony_elixir/agent_sandbox_config.ex, lib/symphony_elixir/claude_code/app_launch_hook.ex, priv/claude_hooks/**, test/support/appkit_probe/**, test/symphony_elixir/agent_sandbox_appkit_test.exs, test/test_helper.exs, .github/workflows/macos-dialog-check.yml"
+    boxes: [unmapped]
+    source: ".github/workflows/macos-dialog-check.yml macos-dialog-check"
+  - name: pr-description-check
+    trigger: always
+    boxes: [none]
+    source: ".github/workflows/pr-description-check.yml pr-description-check"
+  - name: protected-paths-check
+    trigger: "always (only on auto/ head branches)"
+    boxes: [none]
+    source: ".github/workflows/protected-paths-check.yml protected-paths-check"
+  - name: sandbox-ci tests
+    trigger: "paths: lib/symphony_elixir/verification/**, lib/symphony_elixir/agent_sandbox_config.ex, lib/symphony_elixir/http_server.ex, scripts/qa-dashboard-server.sh, scripts/qa-dashboard-build.sh, lib/symphony_elixir_web/router.ex, lib/symphony_elixir_web/presenter.ex, lib/symphony_elixir_web/controllers/observability_api_controller.ex, lib/symphony_elixir/github/webhook_setup.ex, lib/symphony_elixir/github/webhook_setup/**, test/support/dev_server.py, test/symphony_elixir/verification/dev_server_sandbox_test.exs, test/symphony_elixir/verification_test.exs, test/test_helper.exs, .github/workflows/sandbox-ci.yml"
+    boxes: [unmapped]
+    source: ".github/workflows/sandbox-ci.yml sandbox-ci"
+  - name: srt profile
+    trigger: "paths: lib/symphony_elixir/verification/dev_server_sandbox.ex, test/symphony_elixir/verification/dev_server_sandbox_test.exs, test/test_helper.exs, .github/workflows/sandbox-profile-check.yml"
+    boxes: [unmapped]
+    source: ".github/workflows/sandbox-profile-check.yml srt-profile"
+  - name: "sweep (${{ matrix.partition }}/4, run ${{ matrix.run }})"
+    trigger: "manual (workflow_dispatch)"
+    boxes: [tests]
+    shards: 4
+    source: ".github/workflows/flaky-test-sweep.yml sweep"
+  - name: release gate
+    trigger: "push: main and v* tags"
+    boxes: [types, lint, tests, app, unmapped]
+    source: ".github/workflows/release.yml gate"
+  - name: release
+    trigger: "push: main and v* tags"
+    boxes: [none]
+    products: [Symphony.app]
+    source: ".github/workflows/release.yml release"
+
+unmapped:
+  - what: "Window tests (macos/Tests/window-tests.json: the XCUITest classes QaScrollTests, QaKeyTests, QaDragTests, QaAppearanceTests and HomeDragTests in macos/UITests) and the QA driver they cover (priv/qa_driver)"
+    source: "macos/Tests/window-tests.json tests"
+    reason: "They drive a window on the desktop: the Window tests step runs them as a desktop job for the desktop app Symphony.app, never a per-run user's tests tier."
+  - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)
+    source: ".github/workflows/backend-ci.yml build Load the previous release's symphony.yml"
+    reason: Fetches the newest v* tag from origin and writes a git ref; needs the network and the remote, so it stays in CI.
+  - what: macOS release build and bundle smoke test (make app, make bundle, smoke_test.sh on Symphony.app)
+    source: ".github/workflows/macos-checks.yml app Smoke-test the release"
+    reason: Needs the CI build store's prebuilt server release and app; builds and signs the whole bundle.
+  - what: update, restart and rollback end to end (make -C macos e2e)
+    source: "macos/Makefile e2e"
+    reason: "needs the app running: belongs to QA (builds releases N and N+1 and drives the app)"
+  - what: install script test (bash scripts/install-macos.sh)
+    source: ".github/workflows/macos-checks.yml app Test the install script"
+    reason: Downloads and installs the latest published release from GitHub; not a check of the change.
+  - what: Seatbelt tests (mix test --only seatbelt)
+    source: ".github/workflows/sandbox-ci.yml Run the Seatbelt tests"
+    reason: Needs sandbox-exec on a Mac outside any sandbox; test_helper.exs skips them inside an agent's sandbox (docs/development.md Seatbelt tests).
+  - what: AppKit dialog probe (mix test test/symphony_elixir/agent_sandbox_appkit_test.exs --only appkit_dialog)
+    source: ".github/workflows/macos-dialog-check.yml Run the AppKit probe"
+    reason: Puts windows and crash dialogs on screen; docs/development.md says never run it on a Mac, only on a disposable runner.
+  - what: SRT profile check (mix test test/symphony_elixir/verification/dev_server_sandbox_test.exs --only srt_profile)
+    source: ".github/workflows/sandbox-profile-check.yml Check the agent profiles' mach services"
+    reason: Needs the latest @anthropic-ai/sandbox-runtime from npm installed at run time (SRT_PACKAGE_DIR).
+  - what: Swift build and test inside sandbox-exec
+    source: ".github/workflows/macos-checks.yml tests Build and test in a sandbox like an agent's"
+    reason: A probe of the CI runner's sandbox; the swift build and swift test entries already use its flags.
+  - what: PR description format (mix pr_body.check)
+    source: ".github/workflows/pr-description-check.yml Validate PR description format"
+    reason: Checks the pull request body, not code.
+  - what: protected paths check (mix protected_paths.check)
+    source: ".github/workflows/protected-paths-check.yml Check the pull request's own commits"
+    reason: Checks a pull request's commits against its base with GitHub reviews; not a check of a file.
+  - what: .agents/skills (1 python file)
+    source: ".agents/skills"
+    reason: Skill helper script; no check or runner in the repository covers it.
+  - what: .codex (1 shell file)
+    source: ".codex"
+    reason: Codex config helper; no check or runner covers it.
+  - what: docs/design (6 node files)
+    source: "docs/design"
+    reason: Design prototypes and tools; no package.json, check or runner covers them.
+  - what: scripts/qa-vm (1 shell file)
+    source: "scripts/qa-vm/provision.sh"
+    reason: Provisions a QA VM over ssh; no check or test covers it.
+  - what: scripts/*.sh other than install-macos.sh (test-parts.sh, qa-server-*.sh, qa-dashboard-*.sh)
+    source: "scripts/test-parts.sh"
+    reason: No check or test runs them directly; qa-server scripts are QA prepare/start, test-parts.sh is an action.

@@ -8,14 +8,20 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
 
   The file is AES-256-GCM over the whole map of values, written whole to a temporary file (0600)
   and renamed over the old one. Its key comes from the configured key source
-  (`SymphonyElixir.Infrastructure.Secrets.KeySource`, the macOS Keychain in the app), read once
+  (`SymphonyElixir.Infrastructure.Secrets.KeySource`: the macOS Keychain on a Mac, the key file
+  `secrets.key` beside the store elsewhere or when `SYMPHONY_SECRETS_KEY_SOURCE=file`), read once
   when this process starts and held only in its memory: never in a record, an event, a log line or
   an environment variable, and left out of the process's status. A source that fails, or raises,
   leaves the store unavailable, and every call answers why; the engine runs on without it.
 
+  A key is made only while no store file exists. A source that holds no key while the file exists
+  (a Keychain item deleted, a key file lost) makes none, since a new key could never read what the
+  old one locked and the next write would lose every secret: every call answers `:key_missing` and
+  the file is left as it is.
+
   Options (`start_link/1`), else `config :symphony_elixir, infrastructure_secrets: [...]`:
-  `key_source:` (default the Keychain), `key_source_opts:`, `file:` (default under the state root,
-  resolved at each call) and `name:`.
+  `key_source:` (default `default_key_source/1`), `key_source_opts:`, `file:` (default under the
+  state root, resolved at each call) and `name:`.
   """
 
   use GenServer
@@ -24,11 +30,46 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
 
   @magic "SYMSEC1"
   @aad "symphony-infrastructure-secrets-v1"
-  @default_source SymphonyElixir.Infrastructure.Secrets.Keychain
+  @key_source_env "SYMPHONY_SECRETS_KEY_SOURCE"
+  @key_sources %{
+    "keychain" => SymphonyElixir.Infrastructure.Secrets.Keychain,
+    "file" => SymphonyElixir.Infrastructure.Secrets.KeyFile
+  }
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  @doc """
+  The key source when none is configured: the macOS Keychain on a Mac, the key file anywhere else
+  (`os_type` as `:os.type/0` answers).
+  """
+  @spec default_key_source({atom(), atom()}) :: module()
+  def default_key_source(os_type \\ :os.type()) do
+    if os_type == {:unix, :darwin}, do: @key_sources["keychain"], else: @key_sources["file"]
+  end
+
+  @doc """
+  Reads `SYMPHONY_SECRETS_KEY_SOURCE` at boot, before the application starts (`SymphonyElixir.CLI`
+  in every environment but test, and `config/runtime.exs` in a release): `keychain` or `file` sets
+  the key source, overriding the default (a Mac process with no Keychain it can reach uses `file`);
+  unset or empty changes nothing. Any other value is an error naming the values it takes, which
+  stops the boot.
+  """
+  @spec set_key_source_from_env(String.t() | nil) :: :ok | {:error, String.t()}
+  def set_key_source_from_env(value \\ System.get_env(@key_source_env)) do
+    case {String.trim(value || ""), Map.fetch(@key_sources, String.trim(value || ""))} do
+      {"", _source} ->
+        :ok
+
+      {_value, {:ok, source}} ->
+        config = Application.get_env(:symphony_elixir, :infrastructure_secrets, [])
+        Application.put_env(:symphony_elixir, :infrastructure_secrets, Keyword.put(config, :key_source, source))
+
+      {value, :error} ->
+        {:error, "#{@key_source_env} is #{inspect(value)}; it takes keychain or file"}
+    end
   end
 
   @doc "The file the store writes when no `file:` is configured."
@@ -57,9 +98,12 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
   def init(opts) do
     config = Application.get_env(:symphony_elixir, :infrastructure_secrets, [])
     option = &Keyword.get(opts, &1, Keyword.get(config, &1))
-    source = option.(:key_source) || @default_source
+    source = option.(:key_source) || default_key_source()
+    file = option.(:file)
+    # A key is made only while no store exists: one made over a store could never read it.
+    source_opts = Keyword.put(option.(:key_source_opts) || [], :create, not File.exists?(file(%{file: file})))
 
-    {:ok, %{key: fetch_key(source, option.(:key_source_opts) || []), file: option.(:file)}}
+    {:ok, %{key: fetch_key(source, source_opts), file: file}}
   end
 
   # A source that fails or crashes (the `security` command missing, say) leaves the engine running
@@ -78,6 +122,7 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
   end
 
   @impl true
+  def handle_call(_message, _from, %{key: {:error, :key_missing}} = state), do: {:reply, {:error, :key_missing}, state}
   def handle_call(_message, _from, %{key: {:error, reason}} = state), do: {:reply, {:error, {:secret_store_unavailable, reason}}, state}
 
   def handle_call({:fetch, id}, _from, state) do

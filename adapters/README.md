@@ -1,0 +1,212 @@
+# Write a UI adapter
+
+A UI adapter lets Symphony's QA tools drive one platform's apps. The tools (`ui_open`, `ui_look`,
+`ui_find`, `ui_click`, …) are the same on every platform; an adapter turns them into one driver's
+calls. Adding or replacing an adapter changes only its folder here and its line in `registry.yml`.
+If it needs a change anywhere else, that is a defect in the interface: say so, don't work around it.
+
+The design is `2026-12-07.02-qa-tools-design.md`; the protocol is
+[`priv/ui_driver/protocol.schema.json`](../priv/ui_driver/protocol.schema.json).
+
+## Name
+
+`<platform>-<tool>`, lower case: `web-playwright`, `macos-appium`, `android-appium`. The same string
+is the folder, the manifest's `ui.adapter`, the key in `registry.yml`, the image
+`ghcr.io/tonypine/symphony-ui-adapter-<name>` and the CI job `ui adapters (<platform>: <tool>)`.
+
+## Start from the template
+
+```bash
+cp -R adapters/_template adapters/<platform>-<tool>
+```
+
+The folder holds:
+
+| File | What it is |
+|---|---|
+| `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. Its stderr is not read. |
+| `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
+| `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
+| `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
+
+Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
+to `registry.yml`.
+
+## What the adapter gets
+
+- Of Symphony's environment, only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_*` and `UI_EVIDENCE_DIR`. No
+  token or secret ever reaches it; it needs none.
+- `start {target}`: the product's `ui.target` (`base_url`, `bundle_id`, `app_package`, …). On the web,
+  `target.test_id_attribute` (default `data-testid`) is the attribute `find {test_id}` reads.
+- `target.builds`: each of the product's `app.builds` with an artifact, by name, its absolute path
+  in the run's workspace. `install {build}` installs that artifact once Symphony has built it.
+- `target.app_path`: the artifact of the build the product's `ui.target.build` names, the app the
+  session starts.
+- `target.qa_root`: the folder a QA-mode launch of the app writes its own reports in, when the
+  product has one: the variable the app reads its path from (`env`), its element report
+  (`element_report`, `{pid}` filled in) and its request logs (`request_logs`). The adapter sets that
+  variable to a folder of its own at each start, reads the report for `look {app_report}` and the
+  logs for `requests`, and with no `qa_root` sets nothing and answers both `gap`. An adapter never
+  carries one product's names: every name the app reads or writes comes in the target.
+- `target.update`: the variables the app's own updater reads (`feed_url_env`, `relaunch_env`).
+  `install {build, feed}` serves the `feed` build to that updater from a feed of the adapter's own,
+  whose mode `update_feed` switches (`publish`, `none`, `forbidden`) and whose requests it lists;
+  `relaunch {follow_update}` waits for the update helper's relaunch, checks the app it names is the
+  product's, and starts and drives it.
+- `target.catalog`: the catalog the product draws (`kind`, `launch_arguments` with `{component}` and
+  `{state}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
+  `{appearance}` and `{out}`), for `open {component, state}`, `catalog_list` and `catalog_draw`. On
+  the catalog's own product when it names one (`catalog.product`).
+- Every call is bounded by Symphony. The adapter answers each one, once, in order.
+
+## What it answers
+
+- Elements in the protocol's element model: a role from the closed list (mapped from the platform's,
+  ARIA as the reference), name, test id, text, value, states, frame in screen points, and a handle.
+- A handle is valid for one view. After the view changes, the old handle answers `stale`.
+- `find` describes at most the first 20 elements its query matched (`FIND_LIMIT` in
+  `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
+  than that where its query can stop early, and read their attributes with its bulk call where it
+  has one.
+- Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
+  `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
+  `data.detail`, never as a type or a code.
+- A missing OS permission grant answers `environment_fault` with `data.grant` naming it (and is listed
+  in `requires` as `<what>-grant`). It never hangs, loops or fails a test.
+
+## Capabilities
+
+Declare every tool and variant: `supported`, `limited` with the `limit`, or `unsupported` with the
+`reason`. The core tools must be `supported`. A tool declared `unsupported` answers `gap` with its
+reason. Declare only what the conformance suite proves; never guess.
+
+A supported tool whose native query is slower than the protocol expects (a broad `ui_find` must
+answer within a sixth of a call's bound) declares `max_ms`, the longest one call takes on the
+fixture's slowest view, and `limit`, why: `{"status": "supported", "max_ms": 300000, "limit": "..."}`.
+It is listed among the gaps, and the conformance suite holds the adapter to that bound instead.
+
+`requires` lists what the host must have to run the adapter, each with a version or `true`
+(`{"node": "22"}`). Placement skips a host that lacks one. Host tools such as Xcode or the Android
+SDK belong here, never inside the adapter.
+
+## Prove it
+
+The conformance suite runs the same cases against every adapter: the core verbs, each group, then
+the error semantics. Start the platform's fixture app, then run the suite:
+
+```bash
+node test/ui_adapters/fixtures/web/server.mjs &          # the web fixture, on 127.0.0.1:4173
+(cd adapters/<name> && npm ci)
+mix ui_adapters.conformance <name>
+```
+
+The template passes `hello` and fails on the core verbs: the suite catches an empty adapter. The
+adapter is done when the whole suite passes.
+
+Besides the groups, each tool an old QA driver's tool retired into (`priv/ui_driver/tool_mapping.json`)
+has its own case (`tool ui_install`, `tool ui_update_feed`, `tool ui_requests`, `tool ui_catalog_list`,
+`tool ui_catalog_draw`, `tool ui_open.catalog`, `tool ui_look.crop`, `tool ui_scroll.edge`,
+`tool ui_scroll.lines`, `tool ui_drag`, `tool ui_put_file`, `tool ui_upload`, `tool ui_dialog`,
+`tool ui_select`, `tool ui_tabs`, `tool ui_open.back`, `tool ui_appearance.reduced_motion`) that checks what the tool does, not only its answer's shape;
+`tool_cases` in `priv/ui_driver/window_test_mapping.json` names the old tools each one proves.
+`tool ui_update_feed` runs the whole update flow: install N with the feed of N+1, an up-to-date check
+(`none`), a refused one (`forbidden`, 403), then an update the app installs itself and the relaunch it
+asks for, followed to N+1. The old QA
+driver's window tests (`macos/UITests/SymphonyWindowTests/Qa{Scroll,Key,Drag,Appearance}Tests.swift`)
+are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
+`window_pads`; `priv/ui_driver/window_test_mapping.json` maps each window test to its case.
+
+`macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
+`qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>
+--variation <state>` and `--shot`; its element report and API requests under the QA root its
+target's `qa_root` names; its own updater,
+`FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
+build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac
+provisioned by `scripts/qa-vm/provision.sh --appium-mac2` (WebDriverAgentMac at
+`/opt/symphony/wda-mac/<version>` signed with the host's own certificate, Automation Mode without a
+password, the Accessibility and Screen Recording grants), on
+the desktop it holds for the suite (`ui-adapters-ci.yml` shows the steps). The adapter keeps its
+logs under `$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `stage.log` (where `start` got to),
+`xcodebuild.log` and WebDriverAgentMac's result bundle (the runner's own output), `appium.log`, and
+the test run it gave WebDriverAgentMac, with the port it listens on. A `start` that times out in
+the suite prints their last lines; CI uploads them when the job fails. They are kept on every run,
+since a fault's diagnosis reads them, and Appium's log never holds what was typed: its log filters
+(`appium-log-filters.json`, as `android-appium`'s, plus `macos: keys`' keys) write `**SECURE**` in
+its place.
+
+`android-appium`'s fixture is a small app built without Gradle
+(`test/ui_adapters/fixtures/android/build.sh`, package `com.tonypine.symphony.qafixture`,
+`qa-fixture://home` and `qa-fixture://other`), installed on an emulator booted first with
+`node adapters/android-appium/bin/emulator.mjs boot` and `install <apk>`, and copied to
+`/tmp/symphony-qa-fixture/qa-fixture.apk`, the build `ui_install` installs and the target's `app_path`
+each case starts from. A session uninstalls at close only the packages it installed that the emulator
+did not hold when it started, so the fixture installed first outlives every case. The suite needs KVM, so it
+runs only in CI (`ui adapters (android: appium)`), never on a laptop or a host. The adapter keeps
+its own logs only when asked to: when `$UI_EVIDENCE_DIR/adapter-logs` is there as it starts, which
+the conformance suite makes and a QA run on a product never does. It then keeps them under
+`$UI_EVIDENCE_DIR/adapter-logs/<started at>-*/`: `appium.log`, and at close `logcat.log`, the
+device's last warnings and errors (the app's and UiAutomator2's crashes and ANRs), or why adb could
+not read them. Asked or not, Appium's log never holds what was typed: its log filters
+(`appium-log-filters.json`, Appium's `--log-filters`) write `**SECURE**` in place of the
+text sent to an element and the keys pressed.
+
+## A desktop adapter on a host
+
+An adapter that drives a desktop (`requires.desktop`) runs on a macOS host as that desktop's user,
+`symphony-desktop`, in a long-lived desktop session (`host_agent/internal/desktop`): refused while
+anyone else is at the console, holding the desktop lock for the QA pass (`pass_id`, shared by the
+pass's sessions) until its last session closes, crashes or the run stops. When the pass takes the
+desktop and again before it gives it back, every `symphony-desktop` process outside its login session
+(an executable outside the system's folders, by the path the kernel ran it from, never its argv[0],
+which a process sets itself; the agent's own process is never one) is ended, TERM then KILL: an app the adapter opened
+through Launch Services is not in the adapter's process group, and must not live on into the next
+ticket's home. While the pass holds the
+desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter
+reads the builds the run made there (`ui_install`); the home is closed again when the pass's last
+session ends. What it writes under
+`UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
+(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as given in
+`/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
+run only where its adapter's grants are. A grant provisioning could not read (the TCC database
+behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
+recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`, and a later
+provisioning run that can't read the database keeps it.
+
+## An emulator adapter on a host
+
+`android-appium` (`requires: {"android-emulator": true}`) needs no desktop: it runs in the run's
+sandbox as the sandbox's user, and boots the sandbox's own emulator there, kept warm for the
+sandbox's life (`$HOME/.symphony-android`; on a Mac, for its session's life), on its own ports and
+its own adb server. It finds the
+Android SDK from `adb` on `PATH` and uses the one system image installed under it; nothing is
+downloaded.
+
+Two tickets' emulators never meet. An adb server attaches every emulator it finds on the loopback's
+ports 5555 to 5585, so isolation comes from the loopback, not the ports. On Linux each sandbox is a
+container with a loopback of its own. On a Mac every sandbox user shares one loopback, so a Mac
+runs one Android session at a time. A session marks its sandbox once its adapter has started (a
+failed launch leaves no mark); while it lives, another ticket's session is refused and the host
+offers no `android-emulator`. When the session ends (closed, its adapter exited, or its relay
+ended), the agent stops that sandbox user's emulator and clears the mark, so `hvf` is offered again
+and the same ticket's next Android run qualifies. At start, before its first report, the agent
+clears every mark no live session holds or whose sandbox user is gone, so a restart or a removal
+that failed halfway never leaves the Mac blocked (`host_agent/internal/sandbox/macuser/emulator.go`).
+
+A Linux host offers `android-emulator: kvm` only when its sandboxes can use it: the run image of its
+architecture carries the emulator (amd64; arm64's is skipped while sdkmanager's linux-aarch64
+emulator is unverified) and `/dev/kvm` is read-write for its group or for everyone (the Docker
+driver gives each sandbox the device and its group). Why it offers none is logged. A Mac offers
+`hvf` when the Hypervisor framework is there and the SDK is provisioned at
+`/opt/symphony/android-sdk`. A run of an Android product tries, in order: a Windows host's Linux VM
+(Hyper-V), an OrbStack Linux VM, then a Mac (`RepoManifest.placement/2`,
+`RemoteRuns.Placement.pick_in_order/3`). With hosts but no emulator it is held as "No host with
+android-emulator"; with no host taking runs at all, as `no_host`. Frames are in the screen's
+pixels, the picture's own.
+
+## Ship it
+
+- CI: add a job `ui adapters (<platform>: <tool>)` to `.github/workflows/ui-adapters-ci.yml`, filtered
+  on the adapter's folder, the protocol and the conformance suite. The `ui-adapters-ci` gate counts it.
+- Build: `scripts/build-adapter.sh <name> <platform>` packs the folder, its packages installed, per
+  tree hash. The release workflow publishes it as `ghcr.io/tonypine/symphony-ui-adapter-<name>:<tree>`.

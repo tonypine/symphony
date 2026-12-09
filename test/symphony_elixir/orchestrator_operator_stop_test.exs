@@ -2,6 +2,7 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DirectorMoves, Pauses, RunStore, TicketState, Tracker}
+  alias SymphonyElixir.Infrastructure.CommandStream
 
   @active_states ["Todo", "In Progress", "Rework"]
 
@@ -21,7 +22,6 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
     File.chmod!(fake_claude, 0o755)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled", "Duplicate"],
       workspace_root: Path.join(test_root, "workspaces"),
       agent_kind: "claude",
@@ -60,6 +60,33 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
 
     assert state.running == %{}
     assert [%{identifier: "MT-STOP", reason: ^text}] = snapshot_of(state).dispatch_skipped
+  end
+
+  test "a stop reaches the ticket's run on a host, which keeps its sandbox there" do
+    issue = issue("stopped", "MT-STOP", "Todo")
+    tracked([issue])
+    host_id = "hst_stop_#{System.unique_integer([:positive])}"
+    {:ok, _pending} = CommandStream.connect(host_id, nil)
+    :ok = RunStore.put_run_spec("run-on-host", %{run_id: "run-on-host", host_id: host_id, ticket: %{repo_key: "default", issue_id: "stopped"}})
+
+    _state = stop(running(orchestrator_state(), issue), issue)
+
+    assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-on-host"}}
+    refute_receive {CommandStream, :command, %{type: "run.remove"}}
+  end
+
+  test "a run store that cannot read the runs on hosts is logged, and the stop still completes" do
+    issue = issue("stopped", "MT-STOP", "Todo")
+    tracked([issue])
+
+    log =
+      capture_log(fn ->
+        state = run_specs_unreadable(fn -> stop(running(orchestrator_state(), issue), issue) end)
+        assert state.running == %{}
+      end)
+
+    assert log =~ "Remote run stop failed issue_id=stopped issue_identifier=MT-STOP"
+    assert stopped?("stopped")
   end
 
   test "a poll that finds the ticket still active keeps it skipped, and lifting the stop (Unblock) dispatches it" do

@@ -14,6 +14,8 @@ import SymphonyBarCore
 /// `drawnAs` draws the field still in a state, for the Component Gallery (`drawnPart` the part with the keyboard); it
 /// is live otherwise.
 public struct TimeField: View {
+    public var componentName = "time-field"
+
     public typealias Part = DesignTokens.TimeField.Part
 
     let label: String?
@@ -66,7 +68,9 @@ public struct TimeField: View {
     private var keyboardPart: Part? { still ? drawnPart : focus }
     private var name: String { label ?? rowLabel ?? "" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Field.gap) {
             if let label, !label.isEmpty {
                 Text(label)
@@ -174,3 +178,5 @@ public struct TimeField: View {
         if typed.done, let next = DesignTokens.TimeField.neighbour(of: part, forward: true) { focus = next }
     }
 }
+
+extension TimeField: NamedComponent {}

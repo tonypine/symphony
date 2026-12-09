@@ -164,11 +164,6 @@ public struct UpdateNotice: Equatable {
         )
     }
 
-    /// What scripted QA mode records for the start notification: its body, then its action.
-    public var messageWithCancelUpdate: String {
-        "\(body) · \(Self.cancelUpdateTitle)"
-    }
-
     /// After an automatic update passed its health check. A manual update you just confirmed gets none.
     public static func updated(_ update: LastUpdate) -> UpdateNotice {
         let changes = update.details.changes.map { "\(UpdateMenu.changeCount($0)). " } ?? ""

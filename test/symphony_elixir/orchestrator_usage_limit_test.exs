@@ -2,6 +2,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Notifications, Pauses, Questions, Situation, UsageLimit}
+  alias SymphonyElixir.RemoteRuns.HostRun
 
   @anthropic {"anthropic", :all}
   @openai {"openai", :all}
@@ -42,8 +43,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
           workspace_root: Path.join(ctx.test_root, "workspaces"),
           agent_kind: "claude",
           agent_command: ctx.fake_claude,
-          max_turns: 1,
-          tracker_active_states: ["Todo", "In Progress", "Rework", "Merging"]
+          max_turns: 1
         ],
         overrides
       )
@@ -638,6 +638,9 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     log =
       capture_log(fn ->
         send(pid, {:usage_limit_resume, @anthropic})
+        # The canary goes to a host (the test's stand-in dispatcher), which ends it cleanly.
+        assert_receive {:host_dispatched, canary_run_id, %{issue_id: "issue-usage-resume"}, _kind, _opts}, 5_000
+        :ok = HostRun.notify_end(canary_run_id, :decided)
         wait_until(fn -> Enum.find(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status != "usage_limited")) end)
         wait_until(fn -> :sys.get_state(pid).usage_limits == %{} end)
       end)
@@ -754,11 +757,10 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     File.chmod!(fake_claude, 0o755)
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{resume_margin_seconds: 0},
-      tracker_active_states: ["Todo", "In Progress"]
+      agent_usage_limit: %{resume_margin_seconds: 0}
     )
 
-    issue = issue("issue-usage-walk", "MT-WALK", %{state: "Todo"})
+    issue = issue("issue-usage-walk", "MT-WALK", %{state: "Merging"})
     tracked!([issue])
     :ok = Notifications.subscribe()
 
@@ -825,11 +827,10 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
     # `auto_pause` is about usage limits: an unreachable API is held either way.
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{auto_pause: false},
-      tracker_active_states: ["Todo", "In Progress"]
+      agent_usage_limit: %{auto_pause: false}
     )
 
-    issue = issue("issue-outage", "MT-OUTAGE", %{state: "Todo"})
+    issue = issue("issue-outage", "MT-OUTAGE", %{state: "Merging"})
     tracked!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_recipient) end)
@@ -917,11 +918,10 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     File.chmod!(fake_claude, 0o755)
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-      agent_usage_limit: %{auto_pause: false, sign_in_ask_after_seconds: 60},
-      tracker_active_states: ["Todo", "In Progress"]
+      agent_usage_limit: %{auto_pause: false, sign_in_ask_after_seconds: 60}
     )
 
-    issue = issue("issue-sign-in", "MT-SIGN-IN", %{state: "Todo"})
+    issue = issue("issue-sign-in", "MT-SIGN-IN", %{state: "Merging"})
     tracked!([issue])
     name = Module.concat(__MODULE__, :SignInOrchestrator)
     held_runs = fn -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status == "model_api_unreachable")) end
@@ -952,7 +952,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
         assert %{provider: "anthropic", cause: :sign_in, error: ^message, sign_in_since: ^since} = sign_in
 
         assert %{kind: "waiting_for_provider", word: "Waiting: the agent can't sign in to " <> _, cause: cause} =
-                 Situation.read(%{repo_key: Config.repo_key!(), issue_id: issue.id, issue_identifier: issue.identifier, phase: "Todo"}, Situation.live_facts(snapshot, ctx.now), [])
+                 Situation.read(%{repo_key: Config.repo_key!(), issue_id: issue.id, issue_identifier: issue.identifier, phase: "Merging"}, Situation.live_facts(snapshot, ctx.now), [])
 
         assert cause =~ message
         assert cause =~ "since"
@@ -1545,7 +1545,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     run_issue = issue("issue-limited", "MT-LIMITED")
 
     assert {:usage_limited, %{provider: "anthropic", scope: :all, resets_at: resets_at, source: :result_text}} =
-             catch_exit(AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace))
+             catch_exit(AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace))
 
     assert resets_at == DateTime.from_unix!(1_790_000_000)
   end
@@ -1563,6 +1563,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     assert {:usage_limited, %{provider: "anthropic", window: "five_hour"}} =
              catch_exit(
                AgentRunner.run(on_ticket_record(run_issue), nil,
+                 run_profile: local_run_profile(),
                  workspace_path: workspace,
                  epic_review: LimitedWalkthrough
                )
@@ -1582,6 +1583,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     assert {:model_api_unreachable, %{source: :api_unreachable, error: "ENOTFOUND"}} =
              catch_exit(
                AgentRunner.run(on_ticket_record(run_issue), nil,
+                 run_profile: local_run_profile(),
                  workspace_path: workspace,
                  epic_review: UnreachableWalkthrough
                )
@@ -1602,6 +1604,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       assert {:ci_pending, %{sha: "c0ffee", runs: [%{workflow_name: "macos"}]}} =
                catch_exit(
                  AgentRunner.run(on_ticket_record(run_issue), nil,
+                   run_profile: local_run_profile(),
                    workspace_path: workspace,
                    epic_review: CiPendingWalkthrough
                  )
@@ -1639,7 +1642,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     run_issue = issue("issue-codex-limited", "MT-CODEX-LIMITED")
 
     assert {:usage_limited, %{provider: "openai", scope: :all, window: "primary", resets_at: resets_at, source: :codex_error}} =
-             catch_exit(AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace))
+             catch_exit(AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace))
 
     assert resets_at == DateTime.from_unix!(1_790_000_000)
   end
@@ -1676,8 +1679,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       File.chmod!(fake_claude, 0o755)
 
       write_usage_workflow!(%{ctx | fake_claude: fake_claude},
-        agent_usage_limit: %{resume_margin_seconds: 0},
-        tracker_active_states: ["Todo", "In Progress"]
+        agent_usage_limit: %{resume_margin_seconds: 0}
       )
     end
 
@@ -1693,7 +1695,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     test "on a paused hold sends the held run as the canary at once; the provider allows it, so the hold clears", ctx do
       reset = DateTime.add(ctx.now, 5 * 3600)
       refusing_claude!(ctx, [reset])
-      issue = issue("issue-try-allowed", "MT-TRY-OK", %{state: "Todo"})
+      issue = issue("issue-try-allowed", "MT-TRY-OK", %{state: "Merging"})
 
       log =
         capture_log(fn ->
@@ -1718,7 +1720,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       first_reset = DateTime.add(ctx.now, 5 * 3600)
       next_reset = DateTime.add(ctx.now, 2 * 3600)
       refusing_claude!(ctx, [first_reset, next_reset])
-      issue = issue("issue-try-refused", "MT-TRY-NO", %{state: "Todo"})
+      issue = issue("issue-try-refused", "MT-TRY-NO", %{state: "Merging"})
 
       log =
         capture_log(fn ->
@@ -1752,7 +1754,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     test "a reserve change in the settings checks a paused hold at once: the canary goes out and the hold lifts when allowed", ctx do
       reset = DateTime.add(ctx.now, 5 * 3600)
       refusing_claude!(ctx, [reset])
-      issue = issue("issue-reserve-paused", "MT-RESERVE-PAUSED", %{state: "Todo"})
+      issue = issue("issue-reserve-paused", "MT-RESERVE-PAUSED", %{state: "Merging"})
 
       log =
         capture_log(fn ->
@@ -1761,7 +1763,6 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
           write_usage_workflow!(%{ctx | fake_claude: Path.join(ctx.test_root, "fake-claude-refusing")},
             agent_usage_limit: %{resume_margin_seconds: 0},
-            tracker_active_states: ["Todo", "In Progress"],
             execution_providers: %{anthropic: %{reserve: 0.95}}
           )
 

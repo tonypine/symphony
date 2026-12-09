@@ -15,8 +15,6 @@ import Foundation
 public struct QAMode: Equatable {
     /// The directory QA mode keeps everything under. QA mode is on while it is set and not blank.
     public static let environmentKey = "SYMPHONY_BAR_QA_ROOT"
-    /// `1` makes the app scriptable: see `QAScript`.
-    public static let scriptedKey = "SYMPHONY_BAR_QA_SCRIPTED"
     /// The releases/latest URL update checks read instead of GitHub's, for a local update feed.
     public static let updateURLKey = "SYMPHONY_BAR_UPDATE_URL"
     /// Seconds between background update checks in every mode, in place of the mode's and the setting's, so a test
@@ -84,8 +82,6 @@ public struct QAMode: Equatable {
     }
 
     public let root: URL
-    /// True when `SYMPHONY_BAR_QA_SCRIPTED` is `1`.
-    public let scripted: Bool
     /// The update feed from `SYMPHONY_BAR_UPDATE_URL`, nil for GitHub's.
     public let updateURL: URL?
     /// Seconds between update checks from `SYMPHONY_BAR_UPDATE_CHECK_INTERVAL`, nil to follow the settings.
@@ -109,7 +105,6 @@ public struct QAMode: Equatable {
 
     public init(
         root: URL,
-        scripted: Bool = false,
         updateURL: URL? = nil,
         updateCheckInterval: TimeInterval? = nil,
         openRouterURL: URL? = nil,
@@ -122,7 +117,6 @@ public struct QAMode: Equatable {
         openView: SymphonyView? = nil
     ) {
         self.root = root.standardizedFileURL
-        self.scripted = scripted
         self.updateURL = updateURL
         self.updateCheckInterval = updateCheckInterval
         self.openRouterURL = openRouterURL
@@ -141,7 +135,6 @@ public struct QAMode: Equatable {
         let updateURL = environment[updateURLKey].flatMap { URL(string: $0.trimmingWhitespace()) }
         return QAMode(
             root: URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true),
-            scripted: environment[scriptedKey]?.trimmingWhitespace() == "1",
             updateURL: updateURL.flatMap { ["http", "https"].contains($0.scheme ?? "") ? $0 : nil },
             updateCheckInterval: environment[updateCheckIntervalKey].flatMap(positiveSeconds),
             openRouterURL: environment[openRouterURLKey].flatMap(loopbackURL),

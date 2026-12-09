@@ -96,7 +96,7 @@ defmodule SymphonyElixirWeb.Presenter do
           phases: StateMachine.phases(Config.settings!()),
           counts: %{
             running: length(snapshot.running),
-            between_turns: Enum.count(snapshot.running, &between_turns?/1),
+            between_turns: Enum.count(snapshot.running, &stops_with_symphony?/1),
             watching: length(Map.get(snapshot, :watching, [])),
             conflicts: length(Map.get(snapshot, :conflicts, [])),
             retrying: length(snapshot.retrying),
@@ -2193,6 +2193,16 @@ defmodule SymphonyElixirWeb.Presenter do
   @spec between_turns?(map()) :: boolean()
   def between_turns?(%{step: %{waiting: waiting}}) when waiting in ["slot", "pause", "answer"], do: true
   def between_turns?(_entry), do: false
+
+  @doc """
+  Whether Symphony can stop with a running entry where it is, which the counts' `between_turns`
+  and the drain count (`GET /api/v1/drain`), so an update or a restart never waits on it: a run
+  between turns (`between_turns?/1`), or a run on a host (`host_run`), of which nothing runs on
+  this Mac and which goes on through the restart, its reports applied once Symphony is back.
+  """
+  @spec stops_with_symphony?(map()) :: boolean()
+  def stops_with_symphony?(%{host_run: %{}}), do: true
+  def stops_with_symphony?(entry), do: between_turns?(entry)
 
   # A run waiting out a Linear rate limit or outage has no new agent message to show.
   defp running_message(%{linear_wait_until: %DateTime{}}), do: "waiting for Linear"

@@ -1,0 +1,689 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// RunnerStartGrace is how long a started runner may take to answer on its control socket before
+// its sandbox's health says it is gone: a driver starts the runner and returns before the runner
+// binds its socket.
+const RunnerStartGrace = 2 * time.Minute
+
+// The command types of the host's command stream.
+const (
+	commandRunStart  = "run.start"
+	commandRunStop   = "run.stop"
+	commandRunRemove = "run.remove"
+	commandAnswer    = "answer"
+	commandRunSteer  = "run.steer"
+)
+
+// runTokenVariable is the variable the runner reads its run token from.
+const runTokenVariable = "SYMPHONY_RUN_TOKEN"
+
+// RunSecretSource answers the value of the secret name for run runID.
+type RunSecretSource func(ctx context.Context, runID, name string) (string, error)
+
+// Runs carries out the commands of the host's command stream on the host's sandboxes: run.start
+// makes the run's sandbox (its ticket's, or one of its own for a pull request's run:
+// sandbox.Spec.SandboxKey) and starts the run's runner in it, the release of the spec's runner tree
+// fetched from Symphony into the host's runner cache first (Runners), run.stop stops the runner and
+// keeps the sandbox, run.remove deletes the sandbox, and an answer and a run.steer (the Conductor's
+// guidance) each go to the runner's control socket once.
+//
+// What it knows of its runs is in Dir, so it outlives the agent: runs/<run id> holds the run's
+// sandbox key, started/<run id> marks a run whose runner was started (it is never started twice),
+// tickets/<key> the sandbox's latest run, specs/<key> that run's spec (which holds no secret). The
+// folder keeps its first name, "tickets", so an agent updated in place reads what it knew. A
+// sandbox in tickets/ holds a slot. A sandbox runs one runner at a time.
+//
+// Once a runner starts, the host keeps only what its sandboxes' latest runs use: the runner cache
+// drops every other tree, and a driver that pulls images (sandbox.ImagePruner) every other run image.
+type Runs struct {
+	// Sandboxes is the driver of the host's kind; nil refuses every command.
+	Sandboxes sandbox.Driver
+	// Runners is the host's runner cache, which its driver starts runners from; DownloadRunner
+	// fetches a release from Symphony into it.
+	Runners        *runnerrelease.Cache
+	DownloadRunner runnerrelease.Download
+	// DownloadClaudeCode fetches a Claude Code version from Anthropic into the same cache
+	// (runnerrelease.ClaudeCodeDownload).
+	DownloadClaudeCode runnerrelease.Download
+	// PinnedClaudeCode, when set, is the cache folder of the Claude Code Symphony pins
+	// (ClaudeCodeKeeper.Folder), fetched ahead of the runs that will use it: the cache keeps it.
+	PinnedClaudeCode func() string
+	// PullCredential fetches from Symphony the credential of the pull a run's image needs, when
+	// the host does not hold it (a driver that pulls images: sandbox.ImagePuller).
+	PullCredential PullCredentialSource
+	// PullRefused tells Symphony the registry refused the credential set at setAt
+	// (channel.Client.RefuseImagePullCredential), so it holds the host's runs until a person
+	// replaces it rather than hand it out again.
+	PullRefused PullRefusedSink
+	Secret      RunSecretSource
+	Dir         string
+	Log         *log.Logger
+
+	mu sync.Mutex
+	// answered are the questions whose answer reached their runner.
+	answered map[string]bool
+	// steered are the steers that reached their runner. It is held in memory only: after the agent
+	// restarts, a steer Symphony sends again because its ack was lost reaches the runner again.
+	steered map[string]bool
+
+	// startingMu guards starting apart from mu, which a run.start holds while it works, so Reported
+	// reads it without waiting.
+	startingMu sync.Mutex
+	// starting are the runs whose run.start is being carried out. It is held in memory only: a
+	// run.start the agent's restart cut short was not acked, and Symphony sends it again to the
+	// agent's next start.
+	starting map[string]bool
+
+	// updating: an agent.update holds the host (HoldForUpdate); a run.start waits for the new build.
+	updating bool
+}
+
+// PullCredentialSource is the credential of the pull run runID's image needs, which Symphony
+// hands over for that run only (channel.Client.ImagePullCredential).
+type PullCredentialSource func(ctx context.Context, runID string) (sandbox.RegistryCredential, error)
+
+// PullRefusedSink tells Symphony the registry refused the pull credential set at setAt, for run
+// runID's pull.
+type PullRefusedSink func(ctx context.Context, runID, setAt string) error
+
+// startCommand is what run.start carries beside its type: the run spec as Symphony built it, the
+// run's token, the runner (its tree, the platform the host reported, and the SHA-256 of that
+// platform's tarball) and Claude Code (its version, the platform, and the SHA-256 of that
+// platform's binary).
+type startCommand struct {
+	Spec     json.RawMessage `json:"spec"`
+	RunToken string          `json:"run_token"`
+	Runner   struct {
+		Tree     string `json:"tree"`
+		Platform string `json:"platform"`
+		SHA256   string `json:"sha256"`
+	} `json:"runner"`
+	ClaudeCode struct {
+		Version  string `json:"version"`
+		Platform string `json:"platform"`
+		SHA256   string `json:"sha256"`
+	} `json:"claude_code"`
+}
+
+// answerCommand is what an answer carries.
+type answerCommand struct {
+	QuestionID string          `json:"question_id"`
+	Answer     json.RawMessage `json:"answer"`
+}
+
+// steerCommand is what a run.steer carries: the steer's id and the Conductor's text.
+type steerCommand struct {
+	SteerID string `json:"steer_id"`
+	Text    string `json:"text"`
+}
+
+// Handle carries out command; a nil error accepts it.
+func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Sandboxes == nil {
+		return errors.New("this host has no sandbox driver")
+	}
+	if r.updating && command.Type == commandRunStart {
+		// Refused, not declined: tried again, it reaches the new build once this agent exits.
+		return errors.New("the agent is updating itself: the run starts on its new build")
+	}
+	switch command.Type {
+	case commandRunStart:
+		return r.declineFailedStart(ctx, command.RunID, r.start(ctx, command))
+	case commandRunStop:
+		return r.onLatestRun(ctx, command, r.Sandboxes.Stop)
+	case commandRunRemove:
+		return r.onLatestRun(ctx, command, r.remove)
+	case commandAnswer:
+		return r.answer(ctx, command)
+	case commandRunSteer:
+		return r.steer(ctx, command)
+	default:
+		return fmt.Errorf("unknown command type %q", command.Type)
+	}
+}
+
+// declineFailedStart declines a run.start the agent could not carry out, saying why (a spec it
+// cannot read, a runner it could not fetch or verify, a secret it could not fetch, an image it could
+// not pull, another runner still up in
+// the ticket's sandbox): Symphony ends the run with the reason rather than wait on it. A start that
+// cannot succeed on this host until a person acts (permanentStart) is declined permanently, so
+// Symphony sends this host no run until its agent restarts or Symphony runs another build; any
+// other decline may succeed when the run is sent again. One the agent's own stop cut short (ctx
+// ended) is refused, and comes again at its next start.
+func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	var permanent permanentStart
+	if errors.As(err, &permanent) {
+		r.Log.Printf("run.start for run %s declined permanently: %v", runID, err)
+		return commands.DeclinePermanently(err.Error())
+	}
+	r.Log.Printf("run.start for run %s declined: %v", runID, err)
+	return commands.Decline(err.Error())
+}
+
+// permanentStart is a start failure of the host itself, which no run sent to it can mend until a
+// person acts: a host with no runner cache, or one whose sandboxes run another platform than the
+// one it reported, so the runner and Claude Code Symphony sends are for the wrong one (the agent's
+// setup, until it restarts with another). A fault in one run's spec is not one (a spec it cannot
+// read, an unsafe repository name, a spec that contradicts its run.start): it fails that run only.
+// Nor is a pull that failed: an image not yet published may be by the next try, and of one the
+// registry refused the credential Symphony was told (PullRefused), and holds the runs that need a
+// pull until a person replaces the credential.
+type permanentStart struct{ err error }
+
+func (p permanentStart) Error() string { return p.err.Error() }
+func (p permanentStart) Unwrap() error { return p.err }
+
+func permanent(err error) error { return permanentStart{err: err} }
+
+func (r *Runs) start(ctx context.Context, command commands.Command) error {
+	var fields startCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil {
+		return fmt.Errorf("unreadable run.start: %w", err)
+	}
+	if len(fields.Spec) == 0 || fields.RunToken == "" {
+		return errors.New("run.start carries no spec or no run token")
+	}
+	spec, err := sandbox.ParseSpec(fields.Spec)
+	if err != nil {
+		return err
+	}
+	if spec.RunID != command.RunID {
+		return fmt.Errorf("run.start for run %s carries the spec of run %s", command.RunID, spec.RunID)
+	}
+	key := spec.SandboxKey()
+	if r.started(spec.RunID) {
+		r.Log.Printf("run.start for run %s: started before", spec.RunID)
+		return nil
+	}
+	r.markStarting(spec.RunID, true)
+	defer r.markStarting(spec.RunID, false)
+	if latest := r.latestRun(key); latest != "" {
+		if latest != spec.RunID {
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key})
+			if err != nil {
+				return err
+			}
+			// Declined: Symphony ends the run, and the ticket's next run comes once this runner ended.
+			if state == sandbox.StateRunning {
+				return fmt.Errorf("run %s is still running in sandbox %s", latest, key)
+			}
+		}
+	}
+	if fields.Runner.Tree != spec.RunnerTree {
+		return fmt.Errorf("run.start for run %s names runner %q, its spec %q", spec.RunID, fields.Runner.Tree, spec.RunnerTree)
+	}
+	if r.Runners == nil {
+		return permanent(errors.New("this host has no runner cache"))
+	}
+	platform, err := HostPlatform(ctx, r.Sandboxes)
+	if err != nil {
+		return err
+	}
+	if fields.Runner.Platform != platform {
+		return permanent(fmt.Errorf("run.start for run %s carries the runner for %q, this host runs %s", spec.RunID, fields.Runner.Platform, platform))
+	}
+	if _, err := r.Runners.Fetch(ctx, spec.RunnerTree, platform, fields.Runner.SHA256, r.DownloadRunner); err != nil {
+		return err
+	}
+	if err := r.fetchClaudeCode(ctx, spec, fields, platform); err != nil {
+		return err
+	}
+	if err := r.pullImage(ctx, spec); err != nil {
+		return err
+	}
+	env := map[string]string{runTokenVariable: fields.RunToken}
+	for _, name := range spec.SecretNames() {
+		value, err := r.Secret(ctx, spec.RunID, name)
+		if err != nil {
+			return fmt.Errorf("secret %s: %w", name, err)
+		}
+		env[name] = value
+	}
+	box, err := r.Sandboxes.Create(ctx, spec)
+	var runtimeErr *sandbox.RuntimeError
+	if errors.As(err, &runtimeErr) {
+		return runtimeErr
+	}
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", spec.SandboxKey(), err)
+	}
+	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
+		return err
+	}
+	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion}); err != nil {
+		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
+	}
+	if err := r.markStarted(spec.RunID); err != nil {
+		return err
+	}
+	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
+	r.prune(ctx)
+	return nil
+}
+
+// fetchClaudeCode fetches into the cache the Claude Code version the spec names, for the host's
+// platform: the keeper (ClaudeCodeKeeper) fetched the pinned one ahead, and Symphony sends a run
+// only once the host reports it ready, so this is a check of what the cache holds.
+func (r *Runs) fetchClaudeCode(ctx context.Context, spec sandbox.Spec, fields startCommand, platform string) error {
+	claudeCode := fields.ClaudeCode
+	if claudeCode.Version != spec.ClaudeCodeVersion {
+		return fmt.Errorf("run.start for run %s names Claude Code %q, its spec %q", spec.RunID, claudeCode.Version, spec.ClaudeCodeVersion)
+	}
+	if claudeCode.Platform != platform {
+		return permanent(fmt.Errorf("run.start for run %s carries Claude Code for %q, this host runs %s", spec.RunID, claudeCode.Platform, platform))
+	}
+	_, err := r.Runners.FetchClaudeCode(ctx, claudeCode.Version, platform, claudeCode.SHA256, r.DownloadClaudeCode)
+	return err
+}
+
+// HostPlatform is the platform of the host's sandboxes, as Symphony names a runner tarball: the
+// driver's own (sandbox.PlatformReporter), else the agent binary's.
+func HostPlatform(ctx context.Context, driver sandbox.Driver) (string, error) {
+	if reporter, ok := driver.(sandbox.PlatformReporter); ok {
+		return reporter.Platform(ctx)
+	}
+	return runnerrelease.Platform(), nil
+}
+
+// pullImage pulls the run's image when the host's driver pulls images and the host does not hold
+// it, with the credential Symphony hands over for this run; an image held needs none.
+func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
+	puller, ok := r.Sandboxes.(sandbox.ImagePuller)
+	if !ok {
+		return nil
+	}
+	held, err := puller.HasImage(ctx, spec.Image)
+	if err != nil || held {
+		return err
+	}
+	if r.PullCredential == nil {
+		return errors.New("no way to fetch the image pull credential")
+	}
+	credential, err := r.PullCredential(ctx, spec.RunID)
+	if err != nil {
+		return fmt.Errorf("the image pull credential: %w", err)
+	}
+	err = puller.PullImage(ctx, spec.Image, credential)
+	if errors.Is(err, sandbox.ErrPullRefused) && r.PullRefused != nil {
+		if told := r.PullRefused(ctx, spec.RunID, credential.SetAt); told != nil {
+			r.Log.Printf("telling Symphony the image pull credential was refused: %v", told)
+		}
+	}
+	return err
+}
+
+// prune drops the runner trees, the Claude Code versions and the run images no sandbox's latest run
+// names, keeping the pinned Claude Code too: the one just started is the latest of its sandbox, so it stays. What it could not remove
+// is logged and tried again at the next start.
+func (r *Runs) prune(ctx context.Context) {
+	var trees, images []string
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", key.Name()))
+		if err != nil {
+			continue
+		}
+		spec, err := sandbox.ParseSpec(data)
+		if err != nil {
+			continue
+		}
+		trees = append(trees, spec.RunnerTree, runnerrelease.ClaudeCodeFolder(spec.ClaudeCodeVersion))
+		if spec.Image != "" {
+			images = append(images, spec.Image)
+		}
+	}
+	keep := func() []string {
+		if r.PinnedClaudeCode == nil {
+			return trees
+		}
+		return append(trees, r.PinnedClaudeCode())
+	}
+	if err := r.Runners.Prune(keep); err != nil {
+		r.Log.Printf("pruning the runner cache: %v", err)
+	}
+	if pruner, ok := r.Sandboxes.(sandbox.ImagePruner); ok {
+		if err := pruner.PruneImages(ctx, images); err != nil {
+			r.Log.Printf("pruning the run images: %v", err)
+		}
+	}
+}
+
+// onLatestRun does action on the sandbox of command's run when it is its sandbox's latest run. A run
+// the agent does not know has no sandbox to act on; one its sandbox moved on from (a command sent
+// again late) must not touch the run after it: both are done, and a remove forgets the old run.
+func (r *Runs) onLatestRun(ctx context.Context, command commands.Command, action func(context.Context, sandbox.Sandbox) error) error {
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok {
+		r.Log.Printf("%s for run %s: no sandbox on this host", command.Type, command.RunID)
+		return nil
+	}
+	if latest := r.latestRun(key); latest != command.RunID {
+		r.Log.Printf("%s for run %s: the sandbox's run is now %s", command.Type, command.RunID, latest)
+		if command.Type == commandRunRemove {
+			return r.forgetRun(command.RunID)
+		}
+		return nil
+	}
+	if err := action(ctx, sandbox.Sandbox{Key: key}); err != nil {
+		return fmt.Errorf("%s of sandbox %s: %w", command.Type, key, err)
+	}
+	r.Log.Printf("%s for run %s done in sandbox %s", command.Type, command.RunID, key)
+	return nil
+}
+
+func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
+	if err := r.Sandboxes.Remove(ctx, box); err != nil {
+		return err
+	}
+	return r.forget(box.Key)
+}
+
+// answer delivers an answer to its run's runner once. An answer no runner will take (a run the
+// agent does not know, one its ticket moved on from, a sandbox with no runner) is dropped and
+// accepted, so Symphony does not send it again.
+func (r *Runs) answer(ctx context.Context, command commands.Command) error {
+	var fields answerCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.QuestionID == "" {
+		return errors.New("an answer without a question_id")
+	}
+	if r.answered[fields.QuestionID] {
+		return nil
+	}
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok || r.latestRun(key) != command.RunID {
+		return r.drop(fields.QuestionID, command.RunID, "no runner of the run on this host")
+	}
+	box := sandbox.Sandbox{Key: key}
+	state, err := r.Sandboxes.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateRunning {
+		return r.drop(fields.QuestionID, command.RunID, "the sandbox is "+string(state))
+	}
+	message := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: fields.QuestionID, Answer: fields.Answer}
+	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
+		return fmt.Errorf("answer %s: %w", fields.QuestionID, err)
+	}
+	r.markAnswered(fields.QuestionID)
+	r.Log.Printf("answer %s delivered to run %s", fields.QuestionID, command.RunID)
+	return nil
+}
+
+// steer delivers the Conductor's guidance to its run's runner once, which gives it to the agent at
+// its next turn. A steer no runner will take (a run the agent does not know, one its ticket moved on
+// from, a sandbox with no runner) is declined, saying why: Symphony records it as undelivered and
+// does not send it again. One that failed to reach a running runner is refused, and tried again.
+func (r *Runs) steer(ctx context.Context, command commands.Command) error {
+	var fields steerCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.SteerID == "" || fields.Text == "" {
+		return errors.New("a run.steer without a steer_id or a text")
+	}
+	if r.steered[fields.SteerID] {
+		return nil
+	}
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok || r.latestRun(key) != command.RunID {
+		return r.declineSteer(fields.SteerID, command.RunID, "no runner of the run on this host")
+	}
+	box := sandbox.Sandbox{Key: key}
+	state, err := r.Sandboxes.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateRunning {
+		return r.declineSteer(fields.SteerID, command.RunID, "the run's sandbox is "+string(state))
+	}
+	if err := r.Sandboxes.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlSteer, Text: fields.Text}); err != nil {
+		return fmt.Errorf("steer %s: %w", fields.SteerID, err)
+	}
+	r.markSteered(fields.SteerID)
+	r.Log.Printf("steer %s delivered to run %s", fields.SteerID, command.RunID)
+	return nil
+}
+
+func (r *Runs) declineSteer(steerID, runID, why string) error {
+	r.Log.Printf("steer %s for run %s declined: %s", steerID, runID, why)
+	return commands.Decline(why)
+}
+
+func (r *Runs) markSteered(steerID string) {
+	if r.steered == nil {
+		r.steered = map[string]bool{}
+	}
+	r.steered[steerID] = true
+}
+
+func (r *Runs) drop(questionID, runID, why string) error {
+	r.Log.Printf("answer %s for run %s dropped: %s", questionID, runID, why)
+	r.markAnswered(questionID)
+	return nil
+}
+
+func (r *Runs) markAnswered(questionID string) {
+	if r.answered == nil {
+		r.answered = map[string]bool{}
+	}
+	r.answered[questionID] = true
+}
+
+// HoldForUpdate holds the host for an agent.update: declined while a run is starting or a
+// sandbox's runner is running (or its state cannot be read); held, every run.start is refused until
+// ReleaseUpdateHold, and comes again to the new build. A sandbox kept without a runner does not
+// hold the update: the new agent sets it up again (Restore).
+func (r *Runs) HoldForUpdate(ctx context.Context) error {
+	if starting := r.startingRuns(); len(starting) > 0 {
+		return commands.Decline("run " + starting[0] + " is starting")
+	}
+	// A run's command being carried out (a start pulling its image) holds mu: declined, not waited.
+	if !r.mu.TryLock() {
+		return commands.Decline("the host is carrying out a run's command")
+	}
+	defer r.mu.Unlock()
+	if r.Sandboxes != nil {
+		keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+		for _, key := range keys {
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
+			if err != nil {
+				return commands.Decline(fmt.Sprintf("sandbox %s: its runner's state is unknown: %v", key.Name(), err))
+			}
+			if state == sandbox.StateRunning {
+				return commands.Decline("a runner is running in sandbox " + key.Name())
+			}
+		}
+	}
+	r.updating = true
+	return nil
+}
+
+// ReleaseUpdateHold ends the hold of an agent.update that failed: runs start again.
+func (r *Runs) ReleaseUpdateHold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updating = false
+}
+
+// SlotsUsed is the number of sandboxes on this host. It reads Dir without waiting for
+// a command being carried out (a sandbox's image may take minutes to pull).
+func (r *Runs) SlotsUsed() int {
+	entries, err := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	if err != nil {
+		return 0
+	}
+	return len(entries)
+}
+
+// Reported is what the host reports of its runs at now: the runs whose run.start is being carried
+// out (starting), then each sandbox's latest run that was started, and whether its runner is gone:
+// the sandbox's health is not running, past the start's grace (RunnerStartGrace). A health the
+// driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
+// command being carried out, as SlotsUsed does.
+func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
+	reported := []manifest.Run{}
+	if r.Sandboxes == nil {
+		return reported
+	}
+	listed := map[string]bool{}
+	for _, runID := range r.startingRuns() {
+		listed[runID] = true
+		reported = append(reported, manifest.Run{RunID: runID, Starting: true})
+	}
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		runID := r.latestRun(key.Name())
+		started, err := os.Stat(filepath.Join(r.Dir, "started", runID))
+		if runID == "" || err != nil || listed[runID] {
+			continue
+		}
+		gone := false
+		if now.Sub(started.ModTime()) >= RunnerStartGrace {
+			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
+			gone = err == nil && state != sandbox.StateRunning
+		}
+		reported = append(reported, manifest.Run{RunID: runID, RunnerGone: gone})
+	}
+	return reported
+}
+
+// Restore sets up again the sandboxes the agent holds, from their latest specs, as
+// the agent starts: their egress lives in the agent's process, and a host's restart stops them.
+func (r *Runs) Restore(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Sandboxes == nil {
+		return
+	}
+	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, key := range keys {
+		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", key.Name()))
+		if err == nil {
+			var spec sandbox.Spec
+			if spec, err = sandbox.ParseSpec(data); err == nil {
+				_, err = r.Sandboxes.Create(ctx, spec)
+			}
+		}
+		if err != nil {
+			r.Log.Printf("sandbox %s not restored: %v", key.Name(), err)
+		}
+	}
+}
+
+func (r *Runs) record(runID, key string, spec []byte) error {
+	for _, dir := range []string{"runs", "tickets", "specs", "started"} {
+		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "runs", runID), []byte(key), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "specs", key), spec, 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(r.Dir, "tickets", key), []byte(runID), 0o600)
+}
+
+// forget deletes what the agent knew of the sandbox and its runs.
+func (r *Runs) forget(key string) error {
+	runs, _ := os.ReadDir(filepath.Join(r.Dir, "runs"))
+	for _, run := range runs {
+		if known, _ := r.sandboxOf(run.Name()); known == key {
+			if err := r.forgetRun(run.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	for _, dir := range []string{"specs", "tickets"} {
+		if err := os.Remove(filepath.Join(r.Dir, dir, key)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// forgetRun deletes what the agent knew of one run.
+func (r *Runs) forgetRun(runID string) error {
+	for _, dir := range []string{"runs", "started"} {
+		if err := os.Remove(filepath.Join(r.Dir, dir, runID)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runs) markStarting(runID string, starting bool) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	if r.starting == nil {
+		r.starting = map[string]bool{}
+	}
+	if starting {
+		r.starting[runID] = true
+	} else {
+		delete(r.starting, runID)
+	}
+}
+
+func (r *Runs) startingRuns() []string {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	runIDs := make([]string, 0, len(r.starting))
+	for runID := range r.starting {
+		runIDs = append(runIDs, runID)
+	}
+	return runIDs
+}
+
+// markStarted records that the run's runner was started: the run is never started twice.
+func (r *Runs) markStarted(runID string) error {
+	return os.WriteFile(filepath.Join(r.Dir, "started", runID), nil, 0o600)
+}
+
+func (r *Runs) started(runID string) bool {
+	_, err := os.Stat(filepath.Join(r.Dir, "started", runID))
+	return err == nil
+}
+
+func (r *Runs) sandboxOf(runID string) (string, bool) {
+	if sandbox.CheckName(runID) != nil {
+		return "", false
+	}
+	return readName(filepath.Join(r.Dir, "runs", runID))
+}
+
+func (r *Runs) latestRun(key string) string {
+	runID, _ := readName(filepath.Join(r.Dir, "tickets", key))
+	return runID
+}
+
+func readName(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	name := strings.TrimSpace(string(data))
+	return name, sandbox.CheckName(name) == nil
+}

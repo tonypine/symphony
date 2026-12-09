@@ -9,7 +9,6 @@ defmodule SymphonyElixir.Verification do
   @env_var "SYMPHONY_VERIFICATION_PORT"
   @dev_server_supervisor SymphonyElixir.Verification.DevServerSupervisor
 
-  @type qa_dev_server :: %{context: context(), pid: pid(), port: pos_integer(), url: String.t()}
   @type context :: %{
           run_id: String.t(),
           repo_key: String.t(),
@@ -41,25 +40,16 @@ defmodule SymphonyElixir.Verification do
   def enabled?(_settings), do: false
 
   @doc """
-  Whether verification is on, `verification.dev_server.start_cmd` is set and its `runs` rule is
-  `symphony_host`: what a dev server on this host needs, for an agent run or a `web` pass.
+  Whether verification is on and `verification.dev_server.start_cmd` is set: what a dev server on
+  this host needs, for an agent run or a `web` pass. A QA pass's server is a product of the
+  repository's manifest (`app.needs`), which the runner starts.
   """
   @spec dev_server_configured?(Schema.t()) :: boolean()
-  def dev_server_configured?(%Schema{} = settings),
-    do: enabled?(settings) and dev_server_command_configured?(settings) and runs(settings) == "symphony_host"
+  def dev_server_configured?(%Schema{} = settings), do: enabled?(settings) and dev_server_command_configured?(settings)
 
   @doc """
-  When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host` (this
-  host, for agent runs and `web` passes, while verification is on), `every_qa_pass` (the QA host,
-  beside every `macos_app` pass) or `live_qa_pass` (the QA host, beside a `macos_app` pass the
-  ticket's plan marks live).
-  """
-  @spec runs(Schema.t()) :: String.t()
-  def runs(%Schema{verification: %{dev_server: %{runs: runs}}}), do: runs
-
-  @doc """
-  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says: what a
-  `macos_app` pass's dev server on the QA host needs, as it uses no port pool and no sandbox here.
+  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says
+  (`selection_opts/1`).
   """
   @spec dev_server_command_configured?(Schema.t()) :: boolean()
   def dev_server_command_configured?(%Schema{verification: %{dev_server: %{start_cmd: command}}}),
@@ -68,47 +58,7 @@ defmodule SymphonyElixir.Verification do
   @doc "The dev-server flags `SymphonyElixir.QaAgent.Selection` reads to turn playbooks on."
   @spec selection_opts(Schema.t()) :: keyword()
   def selection_opts(%Schema{} = settings),
-    do: [
-      dev_server?: dev_server_configured?(settings),
-      verification_enabled?: enabled?(settings),
-      dev_server_command?: dev_server_command_configured?(settings),
-      dev_server_runs: runs(settings)
-    ]
-
-  @doc """
-  Allocates a port and starts `verification.dev_server` in `workspace` for a QA pass, after its
-  `build_cmd`, waiting for its health check. The port is released again when the server does not
-  start. Stop it with `stop_qa_dev_server/1`.
-  """
-  @spec start_qa_dev_server(Issue.t(), String.t(), Path.t(), keyword()) :: {:ok, qa_dev_server()} | {:error, term()}
-  def start_qa_dev_server(%Issue{} = issue, run_id, workspace, opts) when is_binary(run_id) and is_binary(workspace) do
-    settings = Keyword.fetch!(opts, :settings)
-
-    case allocate_for_dispatch(issue, run_id, nil, opts) do
-      {:ok, %{port: port} = context} ->
-        case start_dev_server(context, workspace, settings: settings) do
-          {:ok, pid} when is_pid(pid) ->
-            {:ok, %{context: context, pid: pid, port: port, url: dev_server_url(port, settings)}}
-
-          other ->
-            release(context, "qa dev server did not start")
-            {:error, dev_server_error(other)}
-        end
-
-      {:ok, nil} ->
-        {:error, :dev_server_not_configured}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  @doc "Stops a dev server from `start_qa_dev_server/4` and releases its port."
-  @spec stop_qa_dev_server(qa_dev_server()) :: :ok
-  def stop_qa_dev_server(%{context: context, pid: pid}) do
-    stop_dev_server(pid)
-    release(context, "qa pass ended")
-  end
+    do: [dev_server?: dev_server_configured?(settings), dev_server_command?: dev_server_command_configured?(settings)]
 
   @doc "The dev server's base URL: the health check URL's scheme, host and port."
   @spec dev_server_url(pos_integer(), Schema.t()) :: String.t()
@@ -126,9 +76,6 @@ defmodule SymphonyElixir.Verification do
     |> String.replace("${#{@env_var}}", port)
     |> String.replace("$#{@env_var}", port)
   end
-
-  defp dev_server_error({:ok, nil}), do: :dev_server_not_configured
-  defp dev_server_error({:error, reason}), do: reason
 
   @doc false
   @spec allocate_for_dispatch(Issue.t(), String.t(), String.t() | nil, keyword()) ::
@@ -189,8 +136,7 @@ defmodule SymphonyElixir.Verification do
     settings = Keyword.get(opts, :settings, Config.settings!())
     dev_server = settings.verification.dev_server
 
-    # A server whose `runs` rule puts it on the QA host never starts on this one.
-    case runs(settings) == "symphony_host" and dev_server.start_cmd do
+    case dev_server.start_cmd do
       command when is_binary(command) and command != "" ->
         child_opts = [
           run_id: run_id,

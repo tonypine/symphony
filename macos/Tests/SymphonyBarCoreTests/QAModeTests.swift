@@ -186,25 +186,20 @@ final class QAModeTests: XCTestCase {
         XCTAssertNil(fixtures.liveRequestLog)
     }
 
-    func testQAModeReadsScriptedAndTheUpdateURL() {
+    func testQAModeReadsTheUpdateURL() {
         let plain = QAMode.detect(environment: [QAMode.environmentKey: "/tmp/qa"])
-        XCTAssertEqual(plain?.scripted, false)
         XCTAssertNil(plain?.updateURL)
 
-        let scripted = QAMode.detect(environment: [
+        let local = QAMode.detect(environment: [
             QAMode.environmentKey: "/tmp/qa",
-            QAMode.scriptedKey: " 1 ",
             QAMode.updateURLKey: " http://127.0.0.1:8123/releases/latest\n",
         ])
-        XCTAssertEqual(scripted?.scripted, true)
-        XCTAssertEqual(scripted?.updateURL?.absoluteString, "http://127.0.0.1:8123/releases/latest")
+        XCTAssertEqual(local?.updateURL?.absoluteString, "http://127.0.0.1:8123/releases/latest")
 
         let ignored = QAMode.detect(environment: [
             QAMode.environmentKey: "/tmp/qa",
-            QAMode.scriptedKey: "yes",
             QAMode.updateURLKey: "file:///tmp/latest.json",
         ])
-        XCTAssertEqual(ignored?.scripted, false)
         XCTAssertNil(ignored?.updateURL)
     }
 
@@ -293,8 +288,7 @@ final class QAModeTests: XCTestCase {
         XCTAssertEqual(qa.symphonyLogsRoot.path, "/tmp/qa/symphony-logs")
         XCTAssertEqual(qa.updateCacheDirectory.path, "/tmp/qa/updates")
         XCTAssertEqual(qa.stateRoot.path, "/tmp/qa/state")
-        XCTAssertEqual(qa.commandsFolder.path, "/tmp/qa/commands")
-        XCTAssertEqual(qa.statusFile.path, "/tmp/qa/status.json")
+        XCTAssertEqual(qa.notificationReport(pid: 4321).path, "/tmp/qa/notifications/4321.json")
     }
 
     // MARK: - Store selection

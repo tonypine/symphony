@@ -397,6 +397,7 @@ final class TicketPageTests: XCTestCase {
         XCTAssertEqual(TicketPage.result(nil, error: "boom").1, "failed")
         XCTAssertEqual(TicketPage.result("success", error: "ignored").0, .done)
         XCTAssertEqual(TicketPage.result("cancelled", error: nil).0, .stopped)
+        XCTAssertTrue(TicketPage.result("held", error: "host linux-vm refuses its runs: no runner cache") == (.stopped, "held"))
         XCTAssertEqual(TicketPage.result("error", error: nil).1, "failed")
         XCTAssertEqual(TicketPage.result("turn_timeout", error: nil).1, "turn timeout")
     }

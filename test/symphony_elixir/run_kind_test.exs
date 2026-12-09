@@ -28,11 +28,13 @@ defmodule SymphonyElixir.RunKindTest do
     assert RunKind.names() == Enum.map(RunKind.kinds(), &Atom.to_string/1)
   end
 
-  test "the phase kinds are every kind but the Conductor's, which takes no step list" do
-    assert RunKind.phase_kinds() == RunKind.kinds() -- [:conductor]
+  test "the phase kinds are every kind but the Conductor's, which takes no step list, and the coding kinds, which follow the central one" do
+    assert RunKind.coding_kinds() == [:implementation, :rework, :ci_fix, :review_feedback]
+    assert RunKind.host_kinds() == RunKind.coding_kinds() ++ [:qa]
+    assert RunKind.phase_kinds() == RunKind.kinds() -- [:conductor | RunKind.coding_kinds()]
   end
 
-  test "classify/2 can return every phase kind, and never the Conductor's" do
+  test "classify/2 can return every phase kind and coding kind, and never the Conductor's" do
     samples = [
       {:implementation, issue(), []},
       {:rework, issue(state: "Rework"), []},
@@ -49,7 +51,7 @@ defmodule SymphonyElixir.RunKindTest do
     end
 
     assert Enum.map(samples, &elem(&1, 0)) |> Enum.sort() ==
-             Enum.sort(RunKind.phase_kinds())
+             Enum.sort(RunKind.phase_kinds() ++ RunKind.coding_kinds())
   end
 
   describe "classify/2" do

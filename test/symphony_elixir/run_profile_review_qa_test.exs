@@ -2,9 +2,7 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.SystemSchema
-  alias SymphonyElixir.{QaAgent, ReviewAgent, RunKind}
-
-  @sha "0123456789abcdef0123456789abcdef01234567"
+  alias SymphonyElixir.{ReviewAgent, RunKind}
 
   defp symphony(sections) do
     Map.merge(
@@ -25,26 +23,8 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
     message
   end
 
-  describe "validation errors name the key" do
-    test "the auto_review android block names every wrong setting" do
-      assert {:ok, _settings} =
-               SystemSchema.parse(symphony(%{"auto_review" => %{"android" => %{"avd" => "Pixel_3a_API_34", "sdk_root" => "/sdk"}}}))
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "bad name!", "sdk_root" => "/sdk"}}}) =~
-               "auto_review.android.avd must be an AVD name such as Pixel_3a_API_34"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "sdk_root" => " "}}}) =~
-               "auto_review.android.sdk_root must not be blank"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "boot_timeout_ms" => 0}}}) =~
-               "auto_review.android.boot_timeout_ms must be a positive integer"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel", "boot_timeout_ms" => "soon"}}}) =~
-               "auto_review.android.boot_timeout_ms must be a positive integer"
-
-      assert error!(%{"auto_review" => %{"android" => %{"avd" => 5}}}) =~
-               "auto_review.android.avd must be a string"
-    end
+  test "the retired auto_review android block is refused until the migration removes it" do
+    assert error!(%{"auto_review" => %{"android" => %{"avd" => "Pixel_3a_API_34"}}}) =~ "auto_review.android"
   end
 
   test "RunKind.label/1 reads profiles and run records" do
@@ -136,39 +116,7 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
       argv!(ctx)
     end
 
-    defp qa!(ctx) do
-      git = fn
-        ["worktree", "add", "--detach", path, _sha], _cwd ->
-          File.mkdir_p!(path)
-          {"", 0}
-
-        _args, _cwd ->
-          {"", 0}
-      end
-
-      job = %{
-        issue: %Issue{
-          id: "issue-qa",
-          identifier: "MT-QA",
-          title: "QA",
-          description: "Test it",
-          state: "Auto Review",
-          labels: []
-        },
-        sha: @sha,
-        workspace_path: ctx.workspace_root,
-        worker_host: nil,
-        repo_key: "default",
-        run_id: "qa-run",
-        playbooks: [],
-        token_limit: nil
-      }
-
-      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(job, Config.settings!(), git: git)
-      argv!(ctx)
-    end
-
-    test "the reviewer and QA argv carry their own model and effort", ctx do
+    test "the reviewer argv carries its own model and effort", ctx do
       write_fake_claude!(ctx, ~s({"verdict":"approve","findings":[]}))
 
       write_workflow!(ctx,
@@ -180,21 +128,13 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
       )
 
       assert review!(ctx) =~ ~r/--print --model claude-opus-5-5 --effort xhigh$/
-
-      write_fake_claude!(ctx, ~s({"verdict":"pass","summary":"ok","steps":[]}))
-      assert qa!(ctx) =~ ~r/--print --model claude-haiku-4-5 --effort low$/
     end
 
-    test "with no entry of their own the reviewer and QA argv carry default's model and no effort", ctx do
+    test "with no entry of its own the reviewer argv carries default's model and no effort", ctx do
       write_fake_claude!(ctx, ~s({"verdict":"approve","findings":[]}))
       write_workflow!(ctx, [])
 
       argv = review!(ctx)
-      assert argv =~ ~r/--print --model claude-test$/
-      refute argv =~ "--effort"
-
-      write_fake_claude!(ctx, ~s({"verdict":"pass","summary":"ok","steps":[]}))
-      argv = qa!(ctx)
       assert argv =~ ~r/--print --model claude-test$/
       refute argv =~ "--effort"
     end

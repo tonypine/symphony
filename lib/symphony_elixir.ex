@@ -74,10 +74,10 @@ defmodule SymphonyElixir.Application do
           # Before the task supervisor, so it stops after the agent runners and
           # can stop the agent processes they leave behind.
           SymphonyElixir.AgentProcesses,
-          # Before the task supervisor too: the QA passes it runs wait on its leases.
-          SymphonyElixir.QaDriver.DevServerLease,
           # Before the task supervisor too: the Conductor turns its tasks run enter and leave it.
           SymphonyElixir.ConductorGate,
+          # Before the task supervisor too: the agent tasks waiting on a run on a host register in it.
+          SymphonyElixir.RemoteRuns.HostRun,
           {Task.Supervisor, name: SymphonyElixir.TaskSupervisor},
           # After the task supervisor, where it runs each read.
           SymphonyElixir.ProviderUsage,
@@ -87,6 +87,16 @@ defmodule SymphonyElixir.Application do
           # Reads the secret store's key once, at boot, and holds it in memory
           # (`SymphonyElixir.Infrastructure`).
           SymphonyElixir.Infrastructure.Secrets.Store,
+          # What Symphony sends each host's agent, kept until the agent acks it.
+          SymphonyElixir.Infrastructure.CommandStream,
+          # The remote runs whose reports Symphony could not store, and since when, in memory.
+          SymphonyElixir.RemoteRuns.RefusedReports,
+          # Why the last attempt to make each repository's clone failed, in memory.
+          SymphonyElixir.RemoteRuns.CloneFailures,
+          # The pairing codes not yet used and the addresses that sent wrong ones, in memory.
+          SymphonyElixir.Infrastructure.Pairing,
+          # Connect Claude's login, at most one, in memory: a restart ends it.
+          SymphonyElixir.Infrastructure.ClaudeLogin,
           SymphonyElixir.DirectorMoves,
           SymphonyElixir.Linear.Usage,
           SymphonyElixir.Linear.Webhook.Deliveries,
@@ -112,7 +122,9 @@ defmodule SymphonyElixir.Application do
              qa_seed_child_spec(),
              # After the run store, where it keeps its records, and before the orchestrator, which
              # asks it for builds.
-             qa_build_child_spec()
+             # Before the orchestrator, whose dispatch gate asks it for a missing runner; its build's
+             # end asks the orchestrator for a cycle.
+             runner_build_child_spec()
            ] ++
            verification_child_specs(system_config) ++
            [
@@ -122,13 +134,14 @@ defmodule SymphonyElixir.Application do
              situation_recorder_child_spec(),
              pr_review_child_spec(system_config),
              pr_watch_child_spec(system_config),
-             SymphonyElixir.QaAndroid.Emulator,
              SymphonyElixir.StrayProcesses,
              ci_child_spec(system_config),
              human_actions_child_spec(system_config),
              report_scheduler_child_spec(),
              SymphonyElixir.Setup,
              SymphonyElixir.HttpServer,
+             # After the HTTP server: the Mac's machine agent reaches the port it listens on.
+             this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.
              SymphonyElixir.GitHub.RelaySupervisor,
              # After the relays: the GitHub updates section reads the port and each relay's status.
@@ -248,9 +261,17 @@ defmodule SymphonyElixir.Application do
     end
   end
 
-  # Off in tests (`config/config.exs`): a test that moves a ticket would start a build.
-  defp qa_build_child_spec do
-    if Application.get_env(:symphony_elixir, :qa_build, true), do: SymphonyElixir.QaBuild
+  # Off in tests (`config/config.exs`): no test runs the real `scripts/build-runner.sh`; its own
+  # tests start it on a fake checkout.
+  defp runner_build_child_spec do
+    if Application.get_env(:symphony_elixir, :runner_build, true), do: SymphonyElixir.Infrastructure.RunnerBuild
+  end
+
+  # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its
+  # agent's launchd job. Off too where `SYMPHONY_THIS_MAC=off`, without a build.
+  defp this_mac_child_spec do
+    if Application.get_env(:symphony_elixir, :this_mac, true) and SymphonyElixir.Config.this_mac_enabled?(),
+      do: SymphonyElixir.Infrastructure.ThisMac
   end
 
   # Off in tests (`config/config.exs`): its events would join the ones each test asserts.

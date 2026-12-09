@@ -93,16 +93,4 @@ defmodule SymphonyElixir.Setup.Checks.StatusUseTest do
     assert auto_review.title == "TP-4 is still in the retired Auto Review state"
     assert auto_review.fix == %{kind: "open", target: "drain_report", url: nil}
   end
-
-  test "a phase state listed as active is a warning whose fix removes it" do
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_active_states: ["Todo", "In Progress", "code review"])
-
-    assert %{problems: [problem]} = check()
-    assert problem.id == "status_use:active_phase:Code Review"
-    assert problem.severity == "warning"
-    assert problem.title == ~s(issues.states.active lists the "Code Review" phase)
-    assert problem.consequence =~ "tickets there would be worked as ordinary work"
-    assert %{label: "Value", value: "code review"} in problem.details
-    assert problem.fix == %{kind: "config_edit", path: "issues.states.active", action: "remove", value: "code review"}
-  end
 end

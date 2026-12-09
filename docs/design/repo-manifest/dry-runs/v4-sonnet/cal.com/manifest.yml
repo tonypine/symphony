@@ -1,0 +1,402 @@
+version: 4
+status: mapped
+facts_hash: 9a97d7520a614195
+
+environments:
+  workspace:
+    runtimes:
+      node: "22"
+      yarn: "4.12.0"
+    install:
+      - run: yarn install --inline-builds
+        env:
+          HUSKY: "0"
+          YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+        source: .github/actions/yarn-install/action.yml runs.steps Install dependencies
+      - run: yarn prisma generate
+        source: .github/workflows/unit-tests.yml jobs.test.steps
+    secrets:
+      - DATABASE_URL
+      - DATABASE_DIRECT_URL
+      - CALENDSO_ENCRYPTION_KEY
+      - NEXTAUTH_SECRET
+  app:
+    host: linux
+    requires:
+      - docker
+    prepare:
+      - run: test -f .env || cp .env.example .env
+        source: turbo.json tasks.//#env-check:common
+      - run: yarn workspace @calcom/prisma db-setup
+        source: packages/prisma/package.json scripts.db-setup
+    start:
+      run: yarn dev
+      source: package.json scripts.dev
+    foreground: true
+    ready: http://localhost:3000
+
+projects:
+  - name: calcom-monorepo
+    path: "."
+    format:
+      - name: biome format
+        check: yarn biome format {files}
+        fix: yarn biome format --write {files}
+        cost: fast
+        tool: biome
+        source: package.json scripts.format
+    lint:
+      - name: biome lint
+        check: yarn biome lint {files}
+        fix: yarn biome lint --write {files}
+        cost: fast
+        tool: biome
+        source: apps/web/package.json scripts.lint
+    types:
+      - name: type-check (turbo)
+        check: yarn type-check:ci
+        dir: root
+        cost: slow
+        tool: tsc
+        source: package.json scripts.type-check:ci
+    tests:
+      - name: unit
+        test_files:
+          - "packages/**/*.{test,spec}.{ts,tsx,js}"
+          - "apps/**/*.{test,spec}.{ts,tsx,js}"
+        run: yarn vitest run --no-isolate {files}
+        env:
+          TZ: UTC
+        tool: vitest
+        source: .github/workflows/unit-tests.yml jobs.test.steps
+      - name: unit timezone suite
+        test_files:
+          - "packages/**/*.timezone.test.ts"
+          - "apps/**/*.timezone.test.ts"
+        run: yarn vitest run --no-isolate {files}
+        env:
+          TZ: America/Los_Angeles
+          VITEST_MODE: timezone
+        tool: vitest
+        source: .github/workflows/unit-tests.yml jobs.test.steps
+      - name: integration
+        test_files:
+          - "packages/**/*.integration-test.ts"
+          - "apps/**/*.integration-test.ts"
+        run: yarn vitest run {files}
+        env:
+          TZ: UTC
+          VITEST_MODE: integration
+          INTEGRATION_TESTS: "true"
+        before:
+          - run: yarn db-seed
+            source: .github/actions/cache-db/action.yml runs.steps
+        secrets:
+          - DATABASE_URL
+          - DATABASE_DIRECT_URL
+          - CALENDSO_ENCRYPTION_KEY
+          - NEXTAUTH_SECRET
+        tool: vitest
+        source: .github/workflows/integration-tests.yml jobs.integration.steps
+
+  - name: "@calcom/web"
+    path: apps/web
+    produces:
+      - kind: frontend
+        platform: web
+        name: "@calcom/web"
+        build: yarn build
+        port: 3000
+        source: apps/web/package.json scripts.build
+
+  - name: "@calcom/docs"
+    path: apps/docs
+    produces:
+      - kind: frontend
+        platform: web
+        name: "@calcom/docs"
+        build: next build
+        source: apps/docs/package.json scripts.build
+
+  - name: "@calcom/api-v2"
+    path: apps/api/v2
+    produces:
+      - kind: backend
+        roles: [api]
+        name: "@calcom/api-v2"
+        build: nest build
+        source: apps/api/v2/package.json scripts.build
+    tests:
+      - name: api-v2 unit
+        test_files:
+          - "**/*.spec.ts"
+        run: yarn jest {files}
+        env:
+          NODE_OPTIONS: --max_old_space_size=8192
+        before:
+          - run: yarn workspace @calcom/platform-libraries build
+            source: .github/workflows/api-v2-unit-tests.yml jobs.test.steps
+        tool: jest
+        source: apps/api/v2/package.json scripts.test
+
+  - name: "@calcom/example-app-credential-sync"
+    path: example-apps/credential-sync
+    produces:
+      - kind: frontend
+        platform: web
+        name: "@calcom/example-app-credential-sync"
+        build: next build
+        port: 5100
+        source: example-apps/credential-sync/package.json scripts.dev
+
+  - name: "@calcom/app-store"
+    path: packages/app-store
+    generated:
+      - run: yarn app-store:build
+        dir: root
+        paths:
+          - "*.generated.ts"
+          - "*.generated.tsx"
+        when:
+          - "packages/app-store/**/package.json"
+          - "packages/app-store/**/config.json"
+          - "packages/app-store/**/api/**"
+          - "packages/app-store/**/components/**"
+          - "packages/app-store/**/lib/**"
+          - "packages/app-store/**/pages/**"
+          - "packages/app-store-cli/src/**"
+        source: .husky/pre-commit yarn app-store:build
+
+  - name: "@calcom/app-store-cli"
+    path: packages/app-store-cli
+    produces:
+      - kind: cli
+        name: app-store-cli
+        source: packages/app-store-cli/package.json bin
+
+  - name: "@calcom/platform-constants"
+    path: packages/platform/constants
+    tests: []
+
+  - name: "@calcom/platform-enums"
+    path: packages/platform/enums
+    tests: []
+
+  - name: "@calcom/platform-types"
+    path: packages/platform/types
+    tests: []
+
+  - name: "@calcom/platform-utils"
+    path: packages/platform/utils
+    tests: []
+
+  - name: "@calcom/platform-libraries"
+    path: packages/platform/libraries
+    tests: []
+
+  - name: "@calcom/atoms"
+    path: packages/platform/atoms
+    tests: []
+
+  - name: "@calcom/base"
+    path: packages/platform/examples/base
+    tests: []
+
+actions:
+  - name: regenerate app-store files
+    run: yarn app-store:build
+    when_to_use: After adding or changing an app under packages/app-store; never edit *.generated.* by hand.
+    source: .husky/pre-commit yarn app-store:build
+  - name: regenerate prisma client
+    run: yarn prisma generate
+    when_to_use: After any change to packages/prisma/schema.prisma.
+    source: AGENTS.md Commands
+  - name: create prisma migration
+    run: yarn workspace @calcom/prisma db-migrate
+    when_to_use: When schema.prisma changes and a migration must be created (needs the local database up).
+    source: packages/prisma/package.json scripts.db-migrate
+  - name: update embed screenshots
+    run: yarn workspace @calcom/embed-core embed-tests-update-snapshots:ci
+    when_to_use: When embed UI changes and the Playwright embed snapshots must be re-recorded.
+    source: packages/embeds/embed-core/package.json scripts.embed-tests-update-snapshots:ci
+
+ci:
+  - name: Type Checks
+    projects: [calcom-monorepo]
+    boxes: [types]
+    trigger: "paths: ** except docs, markdown, .vscode, CODEOWNERS, common.json locales, i18n.lock"
+    source: .github/workflows/check-types.yml
+  - name: Linters
+    projects: [calcom-monorepo]
+    boxes: [lint]
+    trigger: "paths: ** except docs, markdown, .vscode, CODEOWNERS, common.json locales, i18n.lock"
+    source: .github/workflows/lint.yml
+  - name: Tests (unit)
+    projects: [calcom-monorepo]
+    boxes: [tests]
+    trigger: "paths: ** except docs, markdown, .vscode, CODEOWNERS, common.json locales, i18n.lock"
+    source: .github/workflows/unit-tests.yml
+  - name: Tests (API v2 unit)
+    projects: ["@calcom/api-v2"]
+    boxes: [tests]
+    trigger: "paths: ** except docs, markdown, .vscode, CODEOWNERS, common.json locales, i18n.lock"
+    source: .github/workflows/api-v2-unit-tests.yml
+  - name: Tests (integration)
+    projects: [calcom-monorepo]
+    boxes: [tests]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/integration-tests.yml
+  - name: Security Audit
+    boxes: [unmapped]
+    trigger: always
+    source: .github/workflows/security-audit.yml
+  - name: Check Prisma Migrations
+    boxes: [unmapped]
+    trigger: "paths: packages/prisma/schema.prisma, packages/prisma/migrations/**"
+    source: .github/workflows/check-prisma-migrations.yml
+  - name: Production builds
+    boxes: [unmapped]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/production-build-without-database.yml
+  - name: Tests (E2E web)
+    projects: ["@calcom/web"]
+    boxes: [app]
+    trigger: "label: ready-for-e2e"
+    shards: 8
+    source: .github/workflows/e2e.yml
+  - name: Tests (E2E API v2)
+    projects: ["@calcom/api-v2"]
+    boxes: [unmapped]
+    trigger: "label: ready-for-e2e"
+    shards: 4
+    source: .github/workflows/e2e-api-v2.yml
+  - name: Tests (E2E app store)
+    projects: ["@calcom/app-store"]
+    boxes: [app]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/e2e-app-store.yml
+  - name: Tests (E2E embed core)
+    boxes: [app]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/e2e-embed.yml
+  - name: Tests (E2E embed react)
+    boxes: [app, unmapped]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/e2e-embed-react.yml
+  - name: Analyze Build
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/nextjs-bundle-analysis.yml
+  - name: Validate PR title
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/semantic-pull-requests.yml
+  - name: required
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/pr.yml
+  - name: cleanup
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/cache-clean.yml
+  - name: cleanup-report
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/cleanup-report.yml
+  - name: labeler
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/labeler.yml
+  - name: apply-labels-from-issue
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/labeler.yml
+  - name: Welcome new contributors
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/pr-welcome-bot.yml
+  - name: Trust Check
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/pr.yml
+  - name: Prepare
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/pr.yml
+  - name: Setup Database
+    boxes: [none]
+    trigger: "label: ready-for-e2e"
+    source: .github/workflows/setup-db.yml
+  - name: Trigger CI
+    boxes: [none]
+    trigger: "label: run-ci"
+    source: .github/workflows/run-ci.yml
+
+unmapped:
+  - what: Playwright E2E for apps/web, app-store and embed-core (yarn e2e, e2e:app-store, e2e:embed)
+    source: package.json scripts.e2e
+    reason: "needs the app running: belongs to QA"
+  - what: Playwright E2E for embed-react (yarn e2e:embed-react)
+    source: .github/workflows/e2e-embed-react.yml
+    reason: "needs the app running: belongs to QA"
+  - what: embed-react packaged tests (yarn workspace @calcom/embed-react packaged:tests)
+    source: packages/embeds/embed-react/package.json scripts.packaged:tests
+    reason: needs the embed packages built first (prepack builds them); no standalone fast command
+  - what: API v2 E2E (yarn test:e2e:ci, jest --config ./jest-e2e.ts)
+    source: apps/api/v2/package.json scripts.test:e2e:ci
+    reason: needs postgres, redis, secrets and a built platform package set; CI runs it in shards; belongs to QA
+  - what: Production builds of web, api-v2 and atoms (yarn turbo run build, yarn workspace @calcom/atoms run build-npm)
+    source: .github/workflows/api-v2-production-build.yml
+    reason: a build, not a format, lint, types or test check
+  - what: Security audit (yarn npm audit --all --recursive --severity critical)
+    source: .github/workflows/security-audit.yml
+    reason: dependency audit against the registry, not a code check
+  - what: Prisma migrations match schema (npx prisma migrate diff --exit-code)
+    source: .github/workflows/check-prisma-migrations.yml
+    reason: needs a postgres shadow database; no box for schema checks
+  - what: jest tests of platform-enums, platform-utils and atoms (jest ./tests, jest)
+    source: packages/platform/enums/package.json scripts.test
+    reason: no CI job runs them and their jest configs were not verified
+  - what: k6 performance tests (tests/performance)
+    source: .github/workflows/performance-tests.yml
+    reason: run on release against a deployed URL, not a pull request check
+  - what: "compose service studio (prisma studio image calcom.docker.scarf.sh/calcom/cal.diy)"
+    source: docker-compose.yml services.studio
+    reason: a database browser for self-hosting, not needed by any check
+  - what: "unclassified deploy (shell script)"
+    source: deploy/README.md
+    reason: shell helper for deployment, no check
+  - what: "unclassified deploy/codespaces (shell script)"
+    source: deploy/README.md
+    reason: Codespaces setup script, no check
+  - what: "unclassified scripts (6 shell scripts)"
+    source: package.json scripts
+    reason: helper shell scripts with no shell linter configured in the repository
+  - what: "unclassified packages/testing (1 shell file)"
+    source: packages/testing/package.json scripts.lint
+    reason: the directory is already the project @calcom/testing; a shell file inside it is not checked
+
+services:
+  - name: postgres
+    version: "18"
+    port: 5432
+    required_by:
+      - stage: tests
+        projects: [calcom-monorepo]
+      - stage: qa
+    source: .github/workflows/integration-tests.yml jobs.integration.services.postgres
+  - name: mailhog
+    version: v1.0.1
+    port: 1025
+    required_by:
+      - stage: tests
+        projects: [calcom-monorepo]
+      - stage: qa
+    source: .github/workflows/integration-tests.yml jobs.integration.services.mailhog
+  - name: redis
+    version: latest
+    port: 6379
+    required_by:
+      - stage: qa
+        projects: ["@calcom/api-v2"]
+    source: apps/api/v2/docker-compose.yaml services.redis

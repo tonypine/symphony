@@ -36,6 +36,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
+  alias SymphonyElixir.RemoteRuns.FinishedRun
 
   @registry SymphonyElixir.Repo.Registry
   @failure_conclusions ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]
@@ -53,6 +54,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     release_build(delivery, opts)
     main_workflow(delivery, opts)
     ci_finished(delivery)
+    head_reported(delivery)
     opened? = opened(delivery) == :ok
 
     case watchers(opts) do
@@ -136,6 +138,15 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     do: CiWait.finished(sha)
 
   defp ci_finished(_delivery), do: []
+
+  # A check run that completed on a head, or a head pushed to a PR, is what a remote run's end may
+  # wait on (`SymphonyElixir.RemoteRuns.FinishedRun`): runs waiting on that head or that PR are
+  # decided again.
+  defp head_reported({:ci, %{event: event, action: action} = ci})
+       when (event in ["workflow_run", "check_suite"] and action == "completed") or (event == "pull_request" and action == "synchronize"),
+       do: FinishedRun.start_redecide_reported(%{head: ci.head_sha, pr_urls: ci.pr_urls})
+
+  defp head_reported(_delivery), do: :ok
 
   @doc "Counts a delivery that failed its signature check against the repository its payload names."
   @spec reject(atom(), String.t() | nil, keyword()) :: :ok | :unavailable

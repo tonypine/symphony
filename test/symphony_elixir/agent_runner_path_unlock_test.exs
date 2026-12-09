@@ -24,7 +24,6 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
     File.mkdir_p!(test_root)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       workspace_root: test_root,
       agent_kind: "claude",
       max_turns: 1
@@ -96,6 +95,7 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
     issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Remove the label", state: "Rework", description: description}
 
     AgentRunner.run(on_ticket_record(issue), nil,
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: UnlockAgent,
       run_id: "run-#{System.unique_integer([:positive])}",

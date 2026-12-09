@@ -1,0 +1,209 @@
+# Repo manifest: design (v6)
+
+Status: draft, 2026-12-04; v6 2026-12-08. The schema lives at `priv/manifest.schema.json` (repository root), not in this folder; the v5 schema stays beside it as `priv/manifest.v5.schema.json`, to check a v5 manifest before Symphony upgrades it. Dry runs in `dry-runs/`, grading in `dry-runs/grading-v*.md`.
+
+## What it is
+
+`.symphony/manifest.yml` is the map Symphony runs a repository by. It serves four needs:
+
+| Need | Manifest section | Written by |
+|---|---|---|
+| 1. What ships, for infrastructure | `products`: kind, platform or roles, the module it is built from, build, artifact | agent |
+| 1b. Running and testing what ships | `products[]`: `app` (the app running), `ui` (how QA drives it), `catalog` (its component catalog), `e2e` (its one end-to-end suite) | agent |
+| 2. What production is made of | `services`: postgres, redis…, with version and the stages that need them | agent |
+| 3. Running a change: structure, dependencies and tooling, mapped to Symphony's tool adapters | `toolchain`: runtimes, install, and the checks of each box (format, lint, types, generated, tests), scoped by globs | agent; structure and dependencies from the facts pack |
+| 4. A UI drawing the repository's outline | nothing: drawn from products, services and the facts pack's modules and dependencies | derived |
+
+The repository's internal structure (packages, Gradle modules, Mix apps, and their
+dependencies) is the facts pack's. The manifest never restates it: products name the module
+they are built from, and checks reach modules through `{module}`, `{module_dir}` and
+`dependents`. Also: `actions`, `ci` and `unmapped`.
+
+### Products: app, ui, catalog, e2e (v6)
+
+v5 had one top-level `qa`, the whole app running. v6 keeps how a product runs and is tested on
+the product itself:
+
+- `app`: how the product's app environment is prepared, started and known to be up (`prepare`,
+  `start`, `foreground`, `ready`, `stop`), with its `env` (stand-ins and fixtures, never a
+  secret's value), `secrets` (names), `services`, `host`, `requires`, the other products whose app
+  it `needs` started first (Symphony starts them in that order and refuses a cycle), and other
+  `builds` a QA pass may ask for by name (a signed release pair, an update feed).
+- `ui`: the UI adapter QA's tools drive it with (`web-playwright`, `macos-appium`,
+  `android-appium`; left out, the platform's default), its pinned `version`, and what it opens
+  (`target`: `base_url`, `bundle_id`, `app_package`). A web product's `target.test_id_attribute`
+  names the attribute its markup gives test ids with (left out: `data-testid`); macOS reads
+  `accessibilityIdentifier` and Android `resource-id`, so the key is invalid there.
+  `target.build` names one of the product's `app.builds`: Symphony builds it once per tree and the
+  session starts that artifact, not the app the system knows by its id. `target.update` says how QA
+  drives the app's own updater: the variable the app reads its update feed's URL from
+  (`feed_url_env`) and the one its update helper runs in place of `open` (`relaunch_env`).
+  `target.qa_root` names the folder a QA-mode launch of the app writes its own reports in: the
+  variable the app reads its path from (`env`, set by QA at each start), its element report in it
+  (`element_report`, `{pid}` its process id) and its request logs (`request_logs`, one JSON line a
+  request). Left out, the app gets no such variable and `ui_look`'s `app_report` and `ui_requests`
+  are not available for it: an adapter never assumes a product's names.
+  `launch_settings` is the allow-list of settings a QA pass may start the app in (`ui_start_app`'s
+  `settings`), by name: each has a `description` and either closed `values` (each with what it
+  sets) or an open value, one matching its `pattern` or naming a folder under its `directory`, with
+  one `effect` whose `{value}` is the value picked (a directory's: the folder's path from the
+  repository root). What a value sets is what the platform takes at launch: `env` (macOS: variables
+  over `app.env`), `arguments` (macOS and Android, which passes them on the start intent) and
+  `route` (web: the path the first page opens). A pass picks nothing outside the list.
+- `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
+  `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
+  draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an
+  argument with no value left out with the flag before it), for `ui_catalog_draw`.
+- `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
+  `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
+  product's `path`, and what it needs (`desktop`: a desktop job on a macOS host; `emulator`). One
+  map, never a list. The End-to-end tests step of a coding run runs the whole suite of every
+  product a change touches (every product with one when the manifest changes); which tests run is
+  the tool's business (`-only-testing`, `--grep`), never the manifest's.
+
+**Upgrade from v5.** Symphony reads a v5 manifest as it is (checked against the v5 schema), then
+upgrades it in memory, writing nothing to the repository: `qa` becomes the `app` of the first
+`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the window
+tests the same commit declares in `macos/Tests/window-tests.json` become one `xcuitest` suite
+(`needs: [desktop]`) on the first `macos` frontend product, its `run` the first test's
+`xcodebuild test` line with every test's `-only-testing` target, the tests marked `off` left out
+and their `covers` dropped.
+
+A setup turn writes it; a person reviews it as a pull request; later the repo's settings show
+it.
+
+The setup turn is one agent session plus Symphony around it:
+
+```
+facts pack ──► agent writes manifest ──► validators ──► findings ──┐
+ (Symphony)                              (Symphony)                │
+                    ▲                                              │
+                    └──────────── same session, next round ◄───────┘
+```
+
+Symphony does everything that can be done without judgment. The agent interprets, fills gaps
+and fixes what the validators find.
+
+## 1. Facts pack
+
+Before the agent starts, Symphony parses the files the repository declares and hands the
+result to the agent as `facts.json`. Facts are read from declarations only. A parser that
+cannot read a file reports it under `unreadable`; it never returns an empty list in its place.
+
+| Fact | Read from |
+|---|---|
+| Modules (every workspace unit) | JS workspaces (`package.json` `workspaces`, `pnpm-workspace.yaml`; npm, yarn, pnpm, bun), `[tool.uv.workspace]`, Poetry, Cargo `[workspace]`, `go.work`, `settings.gradle(.kts)` includes, umbrella `mix.exs`, `Package.swift` (`swift package dump-package`), `*.xcodeproj` |
+| Per module | path, own name, scripts (`package.json` scripts, `[project.scripts]`, Mix aliases), tool configs present (`biome.json`, `eslint.config.*`, `ruff.toml`/`[tool.ruff]`, `tsconfig*.json`, `.credo.exs`, `vitest.config.*`, …), workspace dependencies |
+| Standalone manifests | every `package.json`, `pyproject.toml`, `mix.exs`, `build.gradle(.kts)`, `Cargo.toml`, `go.mod`, `Package.swift` that no workspace claims |
+| Runtimes | `.tool-versions`, `mise.toml`, `.nvmrc`, `.node-version`, `packageManager`, `engines`, `requires-python`, `.xcode-version`, Gradle toolchains |
+| Lockfiles | which exist, and the package manager each implies |
+| Services | compose files (image, tag, ports), CI `services:` |
+| CI | each workflow job: name, trigger (events, paths, labels), steps' `run`, services, secrets and vars named |
+| Git hooks | `.githooks`, husky, lint-staged, `.pre-commit-config.yaml`, prek |
+| Docs | paths of README, CONTRIBUTING, AGENTS.md, CLAUDE.md |
+| `unclassified` | top-level directories with code that no module claims (`scripts/`, a lone `Dockerfile`, `hooks/`) |
+| `unreadable` | declarations a parser could not read, with the error |
+
+The agent must resolve every `unclassified` entry: cover it with an `ignore` glob or a
+check's globs, or put it in `unmapped` with the reason.
+
+The pack's hash is written to the manifest (`facts_hash`). When a later pack hashes
+differently (a package added, a workflow changed), Symphony offers a rescan.
+
+### Modules and scope (v5)
+
+v4 listed projects (one per module) with boxes inherited down the tree. That made the
+manifest restate the repository's internal structure, and invited agents to promote script
+folders to projects. v5 has one toolchain for the whole repository:
+
+- Each check, generated step and test runner is one entry, scoped by `files` / `test_files`
+  globs from the root and run in `dir` (default the root).
+- `{module}` is the facts pack's name of the module holding the changed files (`:core:data`,
+  `@calcom/api-v2`); `{module_dir}` its path. An entry using either runs once per module
+  touched. So `./gradlew {module}:lint` covers every Gradle module in one line, and Biome
+  configured per package runs with `dir: "{module_dir}"`.
+- `dependents: true` on a runner also runs it for the modules that depend on a changed one,
+  from the facts pack's dependency graph.
+- `toolchain.wider`: a larger run the repository asks for when certain paths change.
+
+## 2. Validators
+
+Run after every round, cheapest first. A layer runs only when the one before passed. Each
+failure is a finding with the manifest path, what is wrong and the evidence.
+
+1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it, with ExJsonSchema, in `lib/symphony_elixir/repo_manifest/schema.ex`).
+2. **Cross-check against the facts.** Mechanical:
+   - every product's `path` is a facts module; every glob in `files` and `test_files` matches a file; product names in `services` and `ci` exist;
+   - every `unclassified` entry is resolved;
+   - every `source` names a file that exists, and for a command, the file contains the
+     command's program and its main arguments (a script named in `package.json` exists, a Mix
+     alias exists, a Make target exists);
+   - every CI job in the facts is in `ci`, and every `ci` entry is a job;
+   - every service in compose or CI services is in `services` or `unmapped`;
+   - `requires` capabilities are backed by a fact (an Android SDK version in Gradle, an Xcode
+     version in `.xcode-version` or CI).
+3. **Probe.** In a disposable workspace on the right host class, after `install` and
+   `prepare`, Symphony runs each command once:
+   - each check and fix on one real file its globs match, with `{module}` filled from the facts (fix on a copy);
+   - each test `run` on one test file, and `related` on one source file;
+   - each `generated` command, which must leave the tree unchanged on a clean checkout.
+   A finding is a non-zero exit that is not the tool reporting a problem in the file, a
+   command that ignores `{files}` (runs the whole suite when given one file), or a tool whose
+   output Symphony's reader for the named `tool` cannot parse. Services named by the tests
+   are started for the test probes.
+4. **Budget.** At most three rounds of findings. What still fails after the third goes to
+   `unmapped` with the last finding as its reason, and the run is marked partial. A partial
+   run, or a schema failure in round one twice running, escalates to a larger model.
+
+Findings go back to the same agent session as a message, so it keeps what it read.
+
+## Tools (dry-run versions)
+
+In `tools/`, run with `uv run`:
+
+| Script | Does |
+|---|---|
+| `facts.py <repo> <out.json>` | Writes the facts pack |
+| `crosscheck.py <repo> <manifest> <facts>` | Layer 2 |
+| `probe.py <repo> <manifest> <facts> <workdir> [--reuse] [--only PATH] [--full]` | Layer 3, in a clone of HEAD. Provides `workspace.runtimes` through `mise exec`, starts `tests` services with Docker when it runs, skips what needs a missing secret, host or Docker |
+| `check.py <repo> <manifest> <facts> [--probe <workdir>]` | Layers 1 to 3 in order, stopping at the first that fails; then warnings that never fail it: a declared `ui.target.test_id_attribute` that appears nowhere in its product's source |
+
+A probe failure means "fails on main", which is not always a manifest mistake: Symphony's own
+probe found a real Hex advisory (`mix hex.audit`) and a gallery that draws differently twice.
+Before a failure goes to the agent as a finding, the real Symphony compares it with CI's latest
+result for that check on main; a check that is also red there goes to the person, not the agent.
+
+Not yet in the probe: detecting a command that ignores `{files}`, `wider` runs, and a product's
+`app` and `e2e` (QA's and the End-to-end tests step's layer). The cross-check covers their commands
+(`products[].app` prepare, start, stop and builds; `products[].e2e` from the product's path) and
+`products[].app.requires`.
+
+## 3. Model
+
+Dry runs v3 (all valid, tokens per scan alike): Sonnet matched Opus on four repos out of
+five; Haiku missed products, services and half the commands. Default Sonnet; Opus on
+escalation. The facts pack is expected to remove most of Haiku's misses (they were inventory,
+not judgment): worth one more Haiku round once the pack exists.
+
+## 4. Measuring
+
+- **Gold set.** One reviewed manifest per test repo in `dry-runs/gold/<repo>/manifest.yml`:
+  Opus output, corrected by hand, reviewed by Tony.
+- **Score per field**, against the gold manifest:
+  - products: found / missed / extra, with kind, platform or roles, and path;
+  - services: name and stages;
+  - commands: each (box, command, scope) in gold: found / missed / extra; test_files globs;
+  - CI jobs: box assignment.
+- **Rounds** to pass all validators, and tokens.
+- 3 runs per model per repo; report the mean and the worst run, since a scan is run once per
+  repo and the worst run is the one a person gets.
+
+## 5. Not in v6
+
+From the v3 reports, left for later: test tags and `--only` subsets, a suite-wide coverage
+threshold, compound CI triggers (label and paths and fork trust), checks that need services
+(`prisma migrate diff`), a build box, runner labels and repo-wide hook
+runners (prek `--all-files`). The dependents map comes from the facts pack (workspace
+dependencies), not the manifest. The desktop lock is not the manifest's either: a macOS host's
+agent holds it for every desktop job and QA session (`host_agent/internal/desktop`), and a
+product asks for it only through `e2e.needs: [desktop]`.

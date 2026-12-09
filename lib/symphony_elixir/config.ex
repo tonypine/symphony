@@ -156,6 +156,19 @@ defmodule SymphonyElixir.Config do
     end
   end
 
+  @doc """
+  What the sandboxes of `repo_key`'s remote runs reach through the host agent's egress proxy, its
+  `repositories[].internet_access`: `"strict"` (only the run's egress allow list), the default, or
+  `"open"` (any host). A repository Symphony cannot read is `"strict"`.
+  """
+  @spec internet_access(String.t() | nil) :: String.t()
+  def internet_access(repo_key) do
+    case repo(repo_key) do
+      {:ok, %SystemSchema.Repo{internet_access: "open"}} -> "open"
+      _strict_or_unreadable -> "strict"
+    end
+  end
+
   @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
   def system do
     with {:ok, config} <- unwrap_cache_result(Cache.get()) do
@@ -333,27 +346,13 @@ defmodule SymphonyElixir.Config do
   def repository_runs(%Schema{}), do: nil
 
   @doc """
-  The host's `auto_review.android` settings for Android QA. `sdk_root` falls back to
-  `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`, and is expanded.
-  `avd` is nil when unset. `env` defaults to Symphony's own environment.
+  Whether Symphony keeps the Mac it runs on as a machine (`SymphonyElixir.Infrastructure.ThisMac`):
+  yes unless `SYMPHONY_THIS_MAC` in `env` (Symphony's own environment by default) is `off`, `false`
+  or `0`, any case. Off, Symphony touches neither launchd nor tart.
   """
-  @spec auto_review_android(Schema.t(), %{optional(String.t()) => String.t()}) :: %{
-          avd: String.t() | nil,
-          sdk_root: Path.t(),
-          boot_timeout_ms: pos_integer(),
-          idle_timeout_ms: pos_integer()
-        }
-  def auto_review_android(%Schema{auto_review: %{android: android}}, env \\ System.get_env()) do
-    sdk_root =
-      [android.sdk_root, Map.get(env, "ANDROID_HOME"), Map.get(env, "ANDROID_SDK_ROOT")]
-      |> Enum.find("~/Library/Android/sdk", &(is_binary(&1) and String.trim(&1) != ""))
-
-    %{
-      avd: android.avd,
-      sdk_root: Path.expand(sdk_root),
-      boot_timeout_ms: android.boot_timeout_ms,
-      idle_timeout_ms: android.idle_timeout_ms
-    }
+  @spec this_mac_enabled?(%{optional(String.t()) => String.t()}) :: boolean()
+  def this_mac_enabled?(env \\ System.get_env()) do
+    String.downcase(String.trim(Map.get(env, "SYMPHONY_THIS_MAC", ""))) not in ["off", "false", "0"]
   end
 
   @doc """

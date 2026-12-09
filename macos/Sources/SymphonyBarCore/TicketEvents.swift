@@ -480,7 +480,7 @@ public struct TicketEventsPayload: Equatable {
     }
 
     /// The outcomes a `steps` block lists.
-    static let blockOutcomes: Set<String> = ["passed", "failed", "skipped"]
+    static let blockOutcomes: Set<String> = ["passed", "failed", "skipped", "empty"]
 
     /// Gives each message no run had read yet the `message.read` the history now holds for it: the feed adds `read`
     /// to a `message.sent` only on the page that serves it, so a read that comes on a later page is applied here.

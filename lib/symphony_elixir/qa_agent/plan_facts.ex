@@ -6,9 +6,9 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   - `fixtures/1`: the committed fixture directories under `macos/Tests/Fixtures` in the pass's
     worktree and the files each holds, read from the directories themselves: a directory that holds
     only directories (`director-app`) is a set of fixtures, one per child; any other is one fixture;
-  - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaDriver.Pages`;
+  - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries and widths, as the built app's gallery lists them
-    (`qa_gallery` with no entry, `SymphonyElixir.QaDriver.Gallery.listing/2`).
+    (`qa_gallery` with no entry).
 
   The element names are the `macos_app` playbook's "QA names" section, which the plan reads with its
   screen rules (`SymphonyElixir.QaAgent.StepPrompts.screen_rules/1`) and which a Swift test holds to
@@ -17,7 +17,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   Each fact is cut to a bounded size.
   """
 
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
 
   @fixtures_root "macos/Tests/Fixtures"
   @fixtures_bytes 24_000
@@ -48,7 +48,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   @spec pages() :: String.t()
   def pages do
     "- Pages the app opens on at launch (a brief's `page`): " <>
-      Pages.listing() <>
+      QaPages.listing() <>
       "; and a ticket's page, by its identifier (`TP-12's page`), for a ticket the fixture holds."
   end
 

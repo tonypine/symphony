@@ -60,6 +60,8 @@ public struct EpicSlotCardModel: Equatable {
 }
 
 public struct EpicSlotCard: View {
+    public var componentName: String
+
     let slot: Int
     let epic: EpicSlotCardModel
     let ticket: SlotCardModel
@@ -94,6 +96,7 @@ public struct EpicSlotCard: View {
         onMove: @escaping (Int, Int) -> Void = { _, _ in }, onOpen: ((String) -> Void)? = nil
     ) {
         self.slot = slot
+        self.componentName = Self.identifier(slot)
         self.epic = epic
         self.ticket = ticket
         self.showsUpcoming = showsUpcoming
@@ -185,7 +188,7 @@ public struct EpicSlotCard: View {
         .overlay(shape.strokeBorder(DesignTokens.Surface.separator.color, lineWidth: queue.epicFrameStroke).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.accessibilityLabel(slot, epic: epic, ticket: ticket.identifier))
-        .qaName(Self.identifier(slot))
+        .qaName(componentName)
     }
 
     // MARK: - The band
@@ -371,3 +374,5 @@ public struct EpicSlotCard: View {
             }
     }
 }
+
+extension EpicSlotCard: NamedComponent {}

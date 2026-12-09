@@ -1,0 +1,4 @@
+# Empty: the repository holds only AGENTS.md, README.md and WORKFLOW.md (git ls-files).
+# AGENTS.md "## Stack": "Not chosen yet." AGENTS.md "## Validation": "None yet: there is nothing to build."
+version: 3
+status: empty

@@ -48,7 +48,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       cut to 400), the `size` it is walked at (`normal`, `wide`) and a Gallery `story`. A `qa` check also says, in fixed shapes read as data, where it is
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
       fixture directory, only with "fixture">, "page": <where the walk starts: `{"view": <a page of
-      the window, by the name or title `SymphonyElixir.QaDriver.Pages.named/1` reads, stored as
+      the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
       its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
       page over a page; free text is refused>, "window":
       {"width": .., "height": ..} (whole points within `SymphonyElixir.PlaybookSettings`' window
@@ -144,7 +144,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.PlaybookSettings
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
   alias SymphonyElixir.TicketPlan
 
@@ -653,7 +653,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   # Where the walk starts, as data: a page of the window (`view`), a ticket's page (`ticket`), or
   # a ticket's page over a page (both). Free text is not read here: a stored plan's is
-  # (`SymphonyElixir.QaDriver.Pages.start/1`).
+  # (`SymphonyElixir.QaPages.start/1`).
   defp start(%{} = page, where) when map_size(page) > 0 do
     with [] <- Map.keys(page) -- ["view", "ticket"],
          {:ok, view} <- start_view(Map.get(page, "view")),
@@ -667,14 +667,14 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp start(_page, where) do
     {:error,
-     ~s[`#{where}` must name where the walk starts, as data: {"view": <a page of the window: #{Pages.listing()}>}, ] <>
+     ~s[`#{where}` must name where the walk starts, as data: {"view": <a page of the window: #{QaPages.listing()}>}, ] <>
        ~s[{"ticket": <the identifier of the ticket whose page the check is about, such as "SHOP-410">}, or both for a ticket's page over a page]}
   end
 
   defp start_view(nil), do: {:ok, nil}
 
   defp start_view(view) when is_binary(view) do
-    case Pages.named(view) do
+    case QaPages.named(view) do
       {:ok, %{name: name}} -> {:ok, name}
       :error -> :error
     end
@@ -685,7 +685,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp start_ticket(nil), do: {:ok, nil}
 
   defp start_ticket(ticket) when is_binary(ticket) do
-    if Pages.ticket?(String.trim(ticket)), do: {:ok, ticket |> String.trim() |> String.upcase()}, else: :error
+    if QaPages.ticket?(String.trim(ticket)), do: {:ok, ticket |> String.trim() |> String.upcase()}, else: :error
   end
 
   defp start_ticket(_ticket), do: :error

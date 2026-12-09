@@ -27,7 +27,6 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     File.mkdir_p!(hd(bases))
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       workspace_root: test_root,
       agent_kind: "claude",
       max_turns: 1
@@ -88,7 +87,6 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
 
   test "a codex run gets the folder as TMPDIR", ctx do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       workspace_root: ctx.test_root,
       agent_kind: "codex",
       max_turns: 1
@@ -132,6 +130,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Use a private temp folder", state: "In Progress"}
 
     defaults = [
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: TmpDirAgent,
       agent_tmp_bases: ctx.bases,

@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.Dispatch.Settings do
   @moduledoc """
   The settings a dispatch cycle reads, as one comparable value: the configured
-  repositories and, for each, what makes a ticket a candidate (the tracker's active and terminal
-  states, its labels and assignee, `tickets.priorities`) and how many may run (the agent slot limits
+  repositories and, for each, what makes a ticket a candidate (the tracker's terminal states and
+  waiting state, its labels and assignee, `tickets.priorities`) and how many may run (the agent slot limits
   and token budgets).
 
   The orchestrator keeps the value it last read and compares it after each config reload
@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Dispatch.Settings do
     :max_tokens_per_day
   ]
 
-  @tracker_fields [:active_states, :terminal_states, :labels, :assignee, :team, :project_slug]
+  @tracker_fields [:terminal_states, :waiting_on_sub_issues_state, :labels, :assignee, :team, :project_slug]
 
   @type t :: term()
 

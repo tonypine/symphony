@@ -130,7 +130,6 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
 
   defp workflow!(test_root, ledger) do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       workspace_root: test_root,
       agent_kind: "claude",
       max_turns: 1
@@ -146,6 +145,7 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     File.mkdir_p!(workspace)
 
     AgentRunner.run(on_ticket_record(ctx.issue), nil,
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: SummaryAgent,
       run_id: "run-#{System.unique_integer([:positive])}",

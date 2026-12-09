@@ -21,13 +21,16 @@ defmodule SymphonyElixir.PrRunTest do
              "body" => "Build is red",
              "url" => "https://github.com/example/repo/pull/123",
              "headRefName" => "feature/fix-ci",
+             "headRefOid" => String.duplicate("a", 40),
              "baseRefName" => "main",
              "headRepository" => %{"nameWithOwner" => "example/repo"}
            }), 0}
       end
 
-      assert {:ok, %{issue: issue, repo_key: "default"}} =
+      assert {:ok, %{issue: issue, repo_key: "default", repository: "example/repo"}} =
                PrRun.resolve("123", intent: "fix failing checks", gh_runner: gh_runner)
+
+      assert issue.pr_context.head_sha == String.duplicate("a", 40)
 
       assert issue.id == "pr:default:123"
       assert issue.identifier == "PR-123"
@@ -61,7 +64,7 @@ defmodule SymphonyElixir.PrRunTest do
            ), 0}
       end
 
-      assert {:ok, %{issue: issue, repo_key: "default"}} =
+      assert {:ok, %{issue: issue, repo_key: "default", repository: "github.a8c.com/Automattic/symphony"}} =
                PrRun.resolve("123", intent: "fix failing checks", gh_runner: gh_runner)
 
       assert SymphonyElixir.TicketPullRequest.current_url(issue) == "https://github.a8c.com/Automattic/symphony/pull/123"

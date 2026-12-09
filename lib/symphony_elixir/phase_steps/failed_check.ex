@@ -22,28 +22,22 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   - the modules a red coverage report names below 100% (its `Coverage` failure annotations):
     `mix cover.changed --file <lib file>` for each;
   - else each failed step the step knows how to run outside GitHub (`@step_commands`, the shell
-    line from the workspace's root), or, for a test that drives an app's window, the test of the
-    window tests manifest (`SymphonyElixir.PhaseSteps.WindowTests`) it is, run in the QA VM
-    (`WindowTests.run_entries/4`), never on Symphony's host;
-  - anything else is a check the step has no way to run.
+    line from the workspace's root);
+  - anything else is a check the step has no way to run, a test that drives an app's window
+    included: those run in the End-to-end tests step (`SymphonyElixir.PhaseSteps.EndToEndTests`),
+    as their product's whole suite.
 
-  It runs the shell lines first, in the workspace through the step's runner, then the window
-  tests. A command that fails ends the step failed, back to the fix step, with the output. A step
-  with nothing failing and a check it has no way to run, or a window test it could not run, asks
-  (`{:ask, output, question}`): it pauses on a Question in the Director's Inbox, so the run stops
-  before Hand off and nothing is pushed. Only the declared checks are left to CI without one.
+  It runs the shell lines in the workspace through the step's runner. A command that fails ends the
+  step failed, back to the fix step, with the output. A failed check the step has no way to run, or
+  a run that does not know which check failed (a host run carries no `ci_failure`), is left to CI:
+  the step passes, its output says why, and CI runs the check again on the push.
 
   A CI Fix run sent for a merge conflict (its `pr_conflict`) and no failed check: the step is
-  skipped (`skip_reason/1`). Any other run with no failed check it knows of stops on the question
-  before the push: the step never passes without running what failed.
+  skipped (`skip_reason/1`).
   """
 
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.GitHub.CiLog
-  alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.WindowTests
-
-  @why_chars 600
 
   # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
   # the rename, on a pull request still open, reports a check under its old name, which is read as
@@ -79,13 +73,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     {"macos checks", "Build the gallery"} => "cd macos && make build-gallery && build/SymphonyGallery --check"
   }
 
-  # The failed steps that drive an app's window: the script of the window tests manifest each runs.
-  @window_steps %{
-    {"macos checks", "Test the QA appearance library"} => "macos/Tests/qa-appearance-test.sh",
-    {"macos checks", "Test the QA driver's scrolling"} => "macos/Tests/qa-scroll-test.py",
-    {"macos checks", "Test the QA driver's key shortcuts"} => "macos/Tests/qa-key-test.py"
-  }
-
   @typedoc "One thing the step does for a failed check."
   @type item ::
           {:ci_only, String.t(), String.t()}
@@ -93,14 +80,13 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
           | {:tests, [String.t()]}
           | {:coverage, [String.t()]}
           | {:shell, String.t()}
-          | {:window, String.t()}
           | {:unknown, String.t()}
 
   @typedoc "A failed check: its `name` and any other fields, such as its `job_id`."
   @type check :: %{required(:name) => String.t(), optional(atom()) => term()}
 
   @typedoc "What the step answers the step runner, as a command's result or a Question to pause on."
-  @type result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:ask, String.t(), map()}
+  @type result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()}
 
   @typedoc "Runs a shell line in the workspace within a time, as the step runner's runner does."
   @type shell ::
@@ -112,8 +98,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   @doc """
   Why the step is skipped for `context`: the run was sent for a merge conflict (its `pr_conflict`)
-  and for no failed check. Else nil: a CI Fix run with no failed check it knows of and no conflict
-  runs the step, which stops it on a question before the push (`run/3`).
+  and for no failed check. Else nil.
   """
   @spec skip_reason(map()) :: String.t() | nil
   def skip_reason(context) do
@@ -235,7 +220,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     cond do
       named != [] -> plan_tests(name, named, changes)
       coverage != [] -> [{:coverage, coverage}]
-      true -> plan_steps(name, List.wrap(job[:failed_steps]), changes)
+      true -> plan_steps(name, List.wrap(job[:failed_steps]))
     end
   end
 
@@ -250,40 +235,74 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   defp test_files(text), do: @test_file |> Regex.scan(text) |> List.flatten() |> Enum.uniq()
 
-  defp plan_steps(name, [], _changes), do: [{:unknown, "GitHub names no failed step of #{name}"}]
+  defp plan_steps(name, []), do: [{:unknown, "GitHub names no failed step of #{name}"}]
 
-  defp plan_steps(name, steps, changes) do
+  defp plan_steps(name, steps) do
     key = current(normalize(name))
-    declared = manifest_scripts(changes)
 
     Enum.map(steps, fn step ->
-      script = Map.get(@window_steps, {key, step})
-
       cond do
         entry = ci_only(name, step) -> {:ci_only, "#{name} › #{step}", entry.why}
         command = Map.get(@step_commands, {key, step}) -> {:shell, command}
-        script && script in declared -> {:window, script}
-        script -> {:unknown, "the window tests manifest declares no #{script}, which the step #{step} of #{name} runs"}
         true -> {:unknown, "Symphony has no way to run the step #{step} of #{name} outside GitHub"}
       end
     end)
   end
 
-  # A plain list: Dialyzer reads a MapSet built in one clause and empty in the other as a
-  # mismatch of its opaque type.
-  defp manifest_scripts(%{window_tests: {:ok, entries}}), do: Enum.map(entries, & &1.script)
-  defp manifest_scripts(_changes), do: []
+  @doc """
+  What a host run's failed-check step needs of GitHub, read by Symphony before the dispatch, since
+  the host has no GitHub access: `ci_failure`'s head and its failed checks, each with its job as
+  `CiLog.read/3` read it (`job`, `failed_steps`, `annotations` and `log` only) or why it could not
+  be (`error`), and the pull request's `pr_url`. Nil when no check failed. `read` stands in for
+  `CiLog.read/3`.
+  """
+  @spec read_for_host(map() | nil, String.t() | nil, (String.t(), CiLog.target(), keyword() -> {:ok, CiLog.read()} | {:error, term()})) ::
+          map() | nil
+  def read_for_host(ci_failure, pr_url, read \\ &CiLog.read/3) do
+    case failed_checks(%{ci_failure: ci_failure}) do
+      [] ->
+        nil
+
+      checks ->
+        context = %{pr_url: pr_url, changes: %{}, workspace: nil, failed_check_opts: [read: read]}
+        %{commit_sha: field(ci_failure, :commit_sha), pr_url: pr_url, failed_checks: Enum.map(checks, &Map.merge(&1, job_read(read(context, &1))))}
+    end
+  end
+
+  defp job_read({:ok, job}), do: %{job: Map.take(job, [:failed_steps, :annotations, :log])}
+  defp job_read({:error, reason}), do: %{error: inspect(reason)}
+
+  @doc """
+  The step's context options on a host run from `read_for_host/2`'s result as the spec carries it
+  (string keys): its `ci_failure`, `pr_url` and a `read` that answers each job from it.
+  """
+  @spec host_context(map() | nil) :: map()
+  def host_context(%{"failed_checks" => checks} = failure) do
+    jobs = Map.new(checks, &{id(&1["job_id"]), &1})
+
+    %{
+      ci_failure: failure,
+      pr_url: failure["pr_url"],
+      failed_check_opts: [read: fn _repo, {:job, job_id}, _opts -> host_job(Map.fetch!(jobs, job_id)) end]
+    }
+  end
+
+  def host_context(_none), do: %{}
+
+  defp host_job(%{"job" => %{} = job}),
+    do: {:ok, %{jobs: [%{failed_steps: job["failed_steps"] || [], annotations: job["annotations"] || [], log: job["log"] || ""}]}}
+
+  defp host_job(%{"error" => error}), do: {:error, error}
 
   @doc """
   Runs the step for `context` (a step runner context with `changes`, `ci_failure` and `pr_url`)
   within `timeout_ms`, running shell lines through `shell` (see the moduledoc).
-  `context.failed_check_opts` overrides `:read` (`repo, target, opts -> CiLog.read/3`'s result)
-  and `:window_tests` (`WindowTests.run_entries/4`).
+  `context.failed_check_opts` overrides `:read` (`repo, target, opts -> CiLog.read/3`'s result).
   """
   @spec run(map(), pos_integer(), shell()) :: result()
   def run(context, timeout_ms, shell) do
     case failed_checks(context) do
-      [] -> could_not_run(context, [], "", "Symphony does not know which check failed on GitHub for this run")
+      [] -> left_to_ci("", "Symphony does not know which check failed on GitHub for this run")
       checks -> run_checks(context, checks, timeout_ms, shell)
     end
   end
@@ -294,24 +313,22 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     items = Enum.flat_map(planned, &elem(&1, 1))
     header = header(context, planned)
 
-    with {:done, output} <- run_shells(commands(items), shell, deadline, header),
-         {:done, output} <- run_windows(context, items, deadline, output) do
-      finish(context, checks, items, output)
-    else
+    case run_shells(commands(items), shell, deadline, header) do
+      {:done, output} -> finish(items, output)
       {:failed, output} -> {:ok, {output, 1}}
       {:timeout, output} -> {:timeout, output}
-      {:ask, output, question} -> {:ask, output, question}
     end
   end
 
-  defp finish(context, checks, items, output) do
+  defp finish(items, output) do
     case for({:unknown, why} <- items, do: why) do
       [] -> {:ok, {output <> passed_line(items), 0}}
-      unknown -> could_not_run(context, checks, output, Enum.join(unknown, "; "))
+      unknown -> left_to_ci(output, Enum.join(unknown, "; "))
     end
   end
 
-  defp could_not_run(context, checks, output, why), do: {:ask, output <> "\n(could not run: #{why})\n", question(context, Enum.map(checks, & &1.name), why)}
+  # A check with no local command is CI's to prove: CI runs it again on the push.
+  defp left_to_ci(output, why), do: {:ok, {output <> "\n(left to CI, which runs it again on the push: #{why})\n", 0}}
 
   defp read(context, %{name: name, job_id: job_id}) do
     read = Keyword.get(Map.get(context, :failed_check_opts, []), :read, &CiLog.read/3)
@@ -340,7 +357,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   defp item_text({:tests, files}), do: "its failed test files, #{Enum.join(files, ", ")}"
   defp item_text({:coverage, files}), do: "the modules below 100% coverage, in #{Enum.join(files, ", ")}"
   defp item_text({:shell, command}), do: "its failed step, `#{command}`"
-  defp item_text({:window, script}), do: "its failed window test, #{script}, in the QA VM"
   defp item_text({:unknown, why}), do: "no way to run it: #{why}"
 
   # One `mix test` of every failed test file, one `mix cover.changed` of every module below 100%,
@@ -374,28 +390,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     end
   end
 
-  # The window tests the failed steps are, as the workspace's manifest declares them, in the QA VM:
-  # those off there end it could not run, naming them.
-  defp run_windows(context, items, deadline, output) do
-    case for({:window, script} <- items, uniq: true, do: script) do
-      [] ->
-        {:done, output}
-
-      scripts ->
-        {:ok, entries} = context.changes.window_tests
-        {off, on} = entries |> Enum.filter(&(&1.script in scripts)) |> Enum.split_with(&is_binary(&1.off))
-
-        run_entries = Keyword.get(Map.get(context, :failed_check_opts, []), :window_tests, &WindowTests.run_entries/4)
-
-        case run_entries.(context, on, off, remaining(deadline)) do
-          {:ok, {text, 0}} -> {:done, output <> line_ended(text)}
-          {:ok, {text, _status}} -> {:failed, output <> line_ended(text)}
-          {:timeout, text} -> {:timeout, output <> line_ended(text)}
-          {:ask, text, question} -> {:ask, output <> text, question}
-        end
-    end
-  end
-
   defp passed_line(items) do
     summaries =
       for({:summary, name, jobs} <- items, do: {name, jobs})
@@ -405,49 +399,6 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
       [] -> "(every failed check passed on this run's commit#{summaries})\n"
       names -> "(every failed check Symphony can run passed#{summaries}; #{Enum.join(names, ", ")} can only be proved by CI, so the push goes ahead and CI proves it)\n"
     end
-  end
-
-  @doc """
-  The Question the step pauses on when nothing it ran failed but a failed check had no way to run
-  here (`why`). Going on pushes the fix and leaves the check to CI; that is the person's call, never
-  the run's.
-  """
-  @spec question(map(), [String.t()], String.t()) :: map()
-  def question(context, checks, why) do
-    name = Map.get(context, :identifier) || "this ticket"
-    checks = checks |> Enum.join(", ") |> PlainWords.scrub()
-    problem = why |> PlainWords.scrub() |> String.slice(0, @why_chars)
-
-    %{
-      title: String.slice("#{name}: a failed check cannot be run again before the push", 0, 120),
-      question:
-        "The CI Fix run of #{name} fixed what failed on GitHub#{if checks != "", do: " (#{checks})"}, but Symphony has no way to run one of those checks again outside GitHub, so the run stopped before it pushed the fix. Should Symphony push the fix and let CI prove it?",
-      why:
-        "Symphony runs again what failed on GitHub before it pushes a CI fix, so the fix is seen passing first. It could not here: #{problem}. " <>
-          "Only the checks Settings › Phases lists as proved by CI alone are pushed without that.",
-      if_unanswered: "#{name} stays paused before its push, and nothing is pushed.",
-      recommendation_reason: "Everything else the run checked passed, and CI runs the check again on the push.",
-      options: [
-        %{
-          label: SymphonyElixir.PhaseSteps.go_on_past(),
-          effect: "Symphony pushes the fix of #{name} and leaves the check to CI, which runs it again on the push.",
-          recommended: true,
-          tradeoffs: [%{kind: "risk", text: "If the fix is not enough, CI fails again and the ticket comes back to CI Fix."}]
-        },
-        %{
-          label: SymphonyElixir.PhaseSteps.run_again(),
-          effect: "Symphony runs the failed check of #{name} again.",
-          recommended: false,
-          tradeoffs: [%{kind: "risk", text: "It stops here again while Symphony still has no way to run the check."}]
-        },
-        %{
-          label: SymphonyElixir.PhaseSteps.back_to_code(),
-          effect: "Symphony sends your answer to the run's fix step, which works on #{name} again before the checks run.",
-          recommended: false,
-          tradeoffs: [%{kind: "cost", text: "The run goes back to fixing, and the checks run again after it."}]
-        }
-      ]
-    }
   end
 
   defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 1)

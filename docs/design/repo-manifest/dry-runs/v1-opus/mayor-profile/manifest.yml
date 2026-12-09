@@ -1,0 +1,15 @@
+# Manifest for /Users/tonypine/repos/mayor-profile (dry run, 2026-12-04).
+# The repository is empty: branch master has no commits, no remote, no stash,
+# and the working tree holds no files besides .git. Nothing to map.
+version: 1
+environments:
+  workspace:
+    host: linux        # no project needs Apple's toolchain (there are no projects)
+    runtimes: {}       # no version file exists
+    # The schema requires at least one install step, but the repository has no
+    # lockfile or install command to cite. Left empty rather than invented, so
+    # this file fails schema validation on this one key (see report.md).
+    install: []
+projects: []
+ci: []
+unmapped: []

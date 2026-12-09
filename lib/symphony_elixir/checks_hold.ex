@@ -19,7 +19,7 @@ defmodule SymphonyElixir.ChecksHold do
   alias SymphonyElixir.TicketEvents.Event
 
   @key "checks_unproved:"
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @changes ["plan.written", "check.waived"]
   @waived_by_person "The person waived it: two runs in a row could not prove it."
   @waived_on_merge "The person waived it: the pull request merged before it was proved."
@@ -59,6 +59,22 @@ defmodule SymphonyElixir.ChecksHold do
     else
       _not_twice -> false
     end
+  end
+
+  @doc """
+  What `refused/4` would answer if run `run_id`, of `run_kind`, were refused now, read from the
+  ticket's `events` (oldest first) without recording anything: what a remote run is told at
+  dispatch, since its runner has no ledger to read (`SymphonyElixir.RemoteRuns.TicketContext`).
+  The run's `run.started` is counted whether or not it is recorded yet.
+  """
+  @spec refusal_answer([Event.t()], String.t(), String.t()) :: :retry | :ask
+  def refusal_answer(events, run_id, run_kind) when is_list(events) and is_binary(run_id) do
+    last_seq = events |> Enum.map(&(&1.seq || 0)) |> Enum.max(fn -> 0 end)
+    started? = Enum.any?(events, &(&1.type == "run.started" and &1.run_id == run_id))
+    start = %Event{type: "run.started", run_id: run_id, seq: last_seq + 1, payload: %{run_kind: run_kind}}
+    refusal = %Event{type: "note", run_id: run_id, seq: last_seq + 2, idempotency: @key <> run_id}
+    events = if started?, do: events ++ [refusal], else: events ++ [start, refusal]
+    if looping?(events), do: :ask, else: :retry
   end
 
   defp refusal?(%Event{type: "note", idempotency: @key <> _rest}), do: true

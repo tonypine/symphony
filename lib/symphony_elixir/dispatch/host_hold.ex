@@ -1,0 +1,145 @@
+defmodule SymphonyElixir.Dispatch.HostHold do
+  @moduledoc """
+  The dispatch gate of a run that goes to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`):
+  a ticket whose next run is of a kind Symphony sends to a host (`SymphonyElixir.RunKind.host_kinds/0`)
+  is held while its repository's settings name no clone for Symphony to serve it from (`:no_clone`,
+  `SymphonyElixir.RemoteRuns.RepoClone`) or the clone they name is not on this Mac
+  (`:clone_missing`), while it has no manifest (`:no_manifest`), while no enrolled host takes the
+  manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
+  needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
+  full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
+  declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
+  build), while the host reports no platform (`:no_platform`), while Symphony does not hold the
+  runner tarball of its build for the host's platform, which the host would fetch: Symphony is
+  building it (`:runner_building`, from a source checkout,
+  `SymphonyElixir.Infrastructure.RunnerBuild`), its build failed and is tried again later
+  (`:runner_build_failed`), or this Symphony build carries none and builds none (`:no_runner`, a
+  release: a defect of the install), while the
+  host does not hold the pinned Claude Code yet (`:no_claude_code`: it is fetching it, or retrying
+  a failed fetch, at the time it says) or what Anthropic serves is not the pinned checksum
+  (`:claude_code_mismatch`, until another version is pinned), and while
+  the host does not hold the private run image and no image pull credential is set
+  (`:no_pull_credential`) or ghcr refused the one set (`:pull_credential_refused`, until a person
+  replaces it), and while Symphony's configured address for hosts is not `https://` (`:symphony_not_https`:
+  a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
+  no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
+  (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
+  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No host platform", "Building the runner", "Runner build
+  failed", "No runner in this build", "No Claude
+  Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
+  credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
+  """
+
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.{Config, RunKind, Situation}
+  alias SymphonyElixir.Infrastructure.RunnerTarball
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
+
+  @type gate ::
+          :no_clone
+          | :clone_missing
+          | :no_manifest
+          | :no_linux_host
+          | :no_macos_host
+          | :no_capable_host
+          | :no_free_slot
+          | :start_refused
+          | :no_platform
+          | :runner_building
+          | :runner_build_failed
+          | :no_runner
+          | :no_claude_code
+          | :claude_code_mismatch
+          | :no_pull_credential
+          | :pull_credential_refused
+          | :symphony_not_https
+          | :claude_not_connected
+          | :claude_connection_expired
+
+  @doc """
+  Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
+  can, or when its next run does not go to one. Options: `host_kinds` (default
+  `RunKind.host_kinds/0`), `settings` (default the workflow's) and `terminal_states` (default
+  theirs), which classify the next run (`RunKind.classify/2`), and `base_commit`, the repository's
+  base commit the orchestrator read for this poll, and `symphony_url`, the address it read for this
+  poll (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`).
+  """
+  @spec reason(Issue.t(), String.t() | nil, keyword()) :: {String.t(), gate()} | nil
+  def reason(%Issue{} = issue, repo_key, opts \\ []) do
+    host_kinds = Keyword.get(opts, :host_kinds, RunKind.host_kinds())
+
+    with [_ | _] <- host_kinds,
+         true <- is_binary(repo_key),
+         settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0),
+         kind = RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings),
+         true <- kind in host_kinds,
+         hold when not is_nil(hold) <-
+           HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, [kind: kind] ++ Keyword.take(opts, [:base_commit, :symphony_url])) do
+      line(hold)
+    else
+      _goes -> nil
+    end
+  end
+
+  @doc "What `hold` (a `SymphonyElixir.RemoteRuns.Dispatcher.hold/2` answer) holds a ticket's run for, as the reason line says it."
+  @spec describe(Dispatcher.hold() | Dispatcher.held()) :: String.t()
+  def describe(:no_host), do: "no enrolled host takes its runs"
+  def describe(hold), do: hold |> line() |> elem(0)
+
+  defp line(:no_clone),
+    do: {"its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", :no_clone}
+
+  defp line({:clone_missing, folder, why}), do: {"its repository's clone #{folder} is not on this Mac: #{why}", :clone_missing}
+
+  defp line(:no_manifest), do: {"its repository has no .symphony/manifest.yml", :no_manifest}
+  defp line({:no_host, :linux}), do: {"no enrolled host takes linux runs", :no_linux_host}
+  defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
+  defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
+  defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
+  defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
+  defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}
+
+  defp line({:no_runner, platform, {:building, nil}}), do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version", :runner_building}
+
+  defp line({:no_runner, platform, {:building, since}}),
+    do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version · since #{Situation.clock(since)}", :runner_building}
+
+  defp line({:no_runner, platform, {:failed, why, nil}}),
+    do: {"Symphony couldn't build the #{RunnerTarball.platform_name(platform)} runner: #{why}. It tries again once they're committed", :runner_build_failed}
+
+  defp line({:no_runner, platform, {:failed, why, retry_at}}),
+    do: {"Symphony couldn't build the #{RunnerTarball.platform_name(platform)} runner: #{why}. It tries again at #{Situation.clock(retry_at)}", :runner_build_failed}
+
+  defp line({:no_runner, platform, :not_buildable}), do: {"This Symphony build has no runner for #{RunnerTarball.platform_name(platform)}. Update Symphony", :no_runner}
+  defp line({:no_claude_code, status}), do: claude_code_line(status)
+  defp line(:no_pull_credential), do: {"Symphony can't pull the run image", :no_pull_credential}
+
+  defp line(:pull_credential_refused),
+    do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
+
+  defp line({:symphony_not_https, url}),
+    do: {"Symphony's configured address for hosts, #{url}, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}
+
+  defp line(:claude_not_connected), do: {"Claude is not connected, so Symphony has no token to hand to runs on hosts", :claude_not_connected}
+  defp line(:claude_connection_expired), do: {"Symphony's Claude connection has expired, so runs on hosts get no token", :claude_connection_expired}
+
+  # What the host said of the pinned Claude Code, as the reason line and the gate.
+  defp claude_code_line(%{"state" => "mismatch", "version" => version}),
+    do: {"Claude Code #{version} from Anthropic does not match the checksum Symphony pins", :claude_code_mismatch}
+
+  defp claude_code_line(%{"state" => "retrying", "version" => version} = status) do
+    because = if is_binary(status["error"]), do: " (#{status["error"]})", else: ""
+
+    again =
+      case DateTime.from_iso8601(status["next_attempt_at"] || "") do
+        {:ok, at, _offset} -> " and tries again at #{Situation.clock(at)}"
+        _unreadable -> " and tries again"
+      end
+
+    {"its host could not fetch Claude Code #{version}#{because}#{again}", :no_claude_code}
+  end
+
+  defp claude_code_line(%{"state" => "fetching", "version" => version}), do: {"its host is fetching Claude Code #{version}", :no_claude_code}
+  defp claude_code_line(_nothing), do: {"its host has not fetched Claude Code #{Release.version()} yet", :no_claude_code}
+end

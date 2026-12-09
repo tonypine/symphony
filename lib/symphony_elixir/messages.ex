@@ -171,21 +171,31 @@ defmodule SymphonyElixir.Messages do
   """
   @spec prepend_unread(String.t(), String.t() | nil, String.t() | nil, String.t() | nil) :: String.t()
   def prepend_unread(prompt, repo_key, issue_id, run_id) when is_binary(repo_key) and is_binary(issue_id) do
-    if ConductorMessage.due?(issue_id), do: prompt, else: prepend_for_run(prompt, repo_key, issue_id, run_id)
-  end
-
-  def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
-
-  defp prepend_for_run(prompt, repo_key, issue_id, run_id) do
-    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
-
-    case for_run(events, run_id) do
+    case unread_for_run(issue_id, run_id) do
       [] ->
         prompt
 
       messages ->
         if is_binary(run_id), do: record_read(repo_key, issue_id, messages, run_id)
         prepend(prompt, messages)
+    end
+  end
+
+  def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
+
+  @doc """
+  The messages of the ticket `issue_id` the run `run_id` is given as new (`for_run/2`), read from
+  the store. Reading them records nothing: the caller records them as read (`record_read/4`) once
+  the run has them. None on a ticket whose messages the Conductor answers, or when the store can't
+  be read.
+  """
+  @spec unread_for_run(String.t(), String.t() | nil) :: [Event.t()]
+  def unread_for_run(issue_id, run_id) when is_binary(issue_id) do
+    if ConductorMessage.due?(issue_id) do
+      []
+    else
+      events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
+      for_run(events, run_id)
     end
   end
 

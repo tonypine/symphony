@@ -93,6 +93,33 @@ final class ProvidersPageViewTests: XCTestCase {
         XCTAssertGreaterThan(fittingSize(ProviderSituationLine(state: ProvidersPage(providers: [anthropic]).state(anthropic)).frame(width: 600)).height, 0)
     }
 
+    // MARK: Anthropic's Claude block
+
+    func testAnthropicsPageDrawsTheClaudeBlockInEachStateOnOneLine() throws {
+        let notInUse = StateSnapshot.Provider(id: "anthropic", name: "Anthropic", harnesses: ["claude"])
+        let plain = fittingSize(ProviderDetailView(detail: try XCTUnwrap(ProvidersPage(providers: [notInUse]).detail(nil)), actions: .none).frame(width: 800))
+        func height(_ row: ClaudeAccountRow) throws -> CGFloat {
+            let detail = try XCTUnwrap(ProvidersPage(providers: [notInUse], claude: row).detail(nil))
+            return fittingSize(ProviderDetailView(detail: detail, actions: .none).frame(width: 800)).height
+        }
+        var login = ClaudeLogin(loginID: "cll_1", url: URL(string: "https://claude.ai/oauth/authorize?fake")!)
+        login.code = "fake-code"
+        let notConnected = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false)))
+        XCTAssertGreaterThan(notConnected, plain.height + DesignTokens.ProvidersPage.control.height, "the Claude block is drawn")
+        // Connected, expired and signing in are each one line: the block keeps its height.
+        let connected = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: true, expiresAt: Date(timeIntervalSince1970: 1_828_000_000))))
+        let expired = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: true, expired: true, expiresAt: Date())))
+        let signingIn = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false), login: login))
+        XCTAssertEqual(connected, notConnected, accuracy: 1)
+        XCTAssertEqual(expired, notConnected, accuracy: 1)
+        XCTAssertEqual(signingIn, notConnected, accuracy: 1)
+        // A refusal reads whole under the row: a long sentence wraps rather than being cut.
+        let refused = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false), refusal: "Claude Code's sign-in failed."))
+        let longRefusal = try height(ClaudeAccountRow(connection: ClaudeConnection(connected: false), refusal: String(repeating: "refused ", count: 40)))
+        XCTAssertGreaterThan(refused, notConnected)
+        XCTAssertGreaterThan(longRefusal, refused + 1, "a long refusal wraps onto more lines")
+    }
+
     // MARK: The Key block (TP-1540)
 
     func testAProviderSetUpWithAKeyDrawsItsKeyBlock() throws {

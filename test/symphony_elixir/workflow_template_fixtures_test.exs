@@ -25,8 +25,8 @@ defmodule SymphonyElixir.WorkflowTemplateFixturesTest do
   test "the Android draft turns on the android_app QA playbook" do
     {:ok, %{config: config}} = Workflow.parse_repo_workflow(File.read!(Path.join(@fixtures, "android.md")))
 
-    assert %{"build" => build, "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.acme.notes"]} =
-             config["auto_review"]["playbooks"]["android_app"]
+    assert %{"build" => build} = android_app = config["auto_review"]["playbooks"]["android_app"]
+    assert Map.keys(android_app) == ["build"]
 
     assert build =~ "./gradlew :app:assembleDebug"
   end

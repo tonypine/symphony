@@ -60,6 +60,8 @@ public struct SwitchFace: View {
 /// with its label and "on" or "off". It is off while the view is disabled (as a `SettingsRow` with a reason turns it
 /// off). `drawnAs` draws it still in a state, for the Component Gallery.
 public struct DirectorSwitch: View {
+    public var componentName = "director-switch"
+
     let label: String?
     @Binding var isOn: Bool
     var drawnAs: DesignTokens.Interaction?
@@ -84,7 +86,9 @@ public struct DirectorSwitch: View {
         return state
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         SwitchFace(on: isOn, state: state, reduceMotion: reduceMotion)
             .contentShape(Capsule())
             .onHover { hovered = $0 }
@@ -116,6 +120,8 @@ public struct DirectorSwitch: View {
         isOn.toggle()
     }
 }
+
+extension DirectorSwitch: NamedComponent {}
 
 /// The catalog's Toggle: a `SettingsRow` of the label, the line that says what being on does, and the switch. With
 /// `disabledReason` the setting is off and the reason replaces the effect line. VoiceOver reads "Notify me about new

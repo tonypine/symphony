@@ -31,17 +31,8 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
   \e[31m1 doctest, 10 tests, 2 failures, 1 excluded, 1 skipped, 1 invalid\e[0m
   """
 
-  test "it runs exactly the files with mix test, and knows its project and test files" do
-    assert ExUnitAdapter.name() == "ExUnit"
-    assert ExUnitAdapter.command(["test/a_test.exs"], %{}) == ["mix", "test", "test/a_test.exs"]
-    assert ExUnitAdapter.test_file?("test/cycle/shift_test.exs")
-    refute ExUnitAdapter.test_file?("lib/cycle/shift.ex")
-
-    dir = Path.join(System.tmp_dir!(), "ex-unit-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
-    refute ExUnitAdapter.project?(dir)
-    File.write!(Path.join(dir, "mix.exs"), "")
-    assert ExUnitAdapter.project?(dir)
+  test "it is the manifest's exunit tool" do
+    assert ExUnitAdapter.name() == "exunit"
   end
 
   test "it reads the counts, the failures and the time from ExUnit's text" do

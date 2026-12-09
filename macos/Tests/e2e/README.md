@@ -1,7 +1,20 @@
 # End-to-end test: Update, Restart and rollback
 
 `update_restart_e2e.py` runs the real app bundles, built from the current checkout, in an isolated instance,
-and checks the three things only a real install can prove:
+and checks the three things only a real install can prove. It is in two halves:
+
+- the **harness**, `update_restart_e2e.py`: it builds releases N and N+1, serves the signed local update feed,
+  launches the app, holds and releases the stub agent's runs, and checks what only the machine shows: the
+  processes and their pids, the app folder, `symphony.yml`, the logs and the notifications;
+- the **XCUITests**, `UpdateRestartTests` in [`macos/UITests`](../../UITests/SymphonyWindowTests/UpdateRestartTests.swift)
+  (scheme `SymphonyWindowTests`): they click the app's real status-bar menu items and read and answer its real
+  alerts, as a person would. Each is one phase of a scenario: the harness prepares the state, then runs that one
+  test (`xcodebuild test-without-building -only-testing:SymphonyWindowTests/UpdateRestartTests/<test>`) with a
+  phase file that names the app's bundle, its pid and the menu lines and texts to expect
+  (`SYMPHONY_E2E_PHASE`), then checks the machine again. [`ui_phases.py`](ui_phases.py) runs a phase. Without a
+  phase file the tests skip, so the scheme's other runs never touch an app.
+
+The three scenarios:
 
 1. **Update** from release N to N+1 while an agent run is active. The stub run is held until the test has seen
    the update wait for it ("Waiting for …" in the menu, the run still going under N's Symphony), then released.
@@ -28,8 +41,13 @@ and checks the three things only a real install can prove:
 
 For each scenario the test checks the menu lines, the Symphony pid, the stub agent's log (a run that is
 stopped instead of finishing fails the drain check) and a `before_run` hook's log, which records the release
-root and version each run came from and the stored secret Symphony was given. Scripted QA mode records the
-notifications and the release notes window in `status.json` with the alerts, so the test reads them there.
+root and version each run came from and the stored secret Symphony was given. The XCUITests read the menu and
+the release notes window; QA mode records the notifications in `<QA root>/notifications/<pid>.json` instead of
+posting them, so the harness reads them there.
+
+The stub ticket is in `Merging`, so each of its runs is a landing run, which runs in the app with the stub agent;
+a coding run would go to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`), and a host run across a
+Symphony restart is the remote runs' own tests' to prove. `symphony.yml` lists `Merging` among the active states.
 
 The stub agent's runs end when the test says so, never after a fixed time: while `<work>/config/hold-runs` exists
 each run waits (at most 5 minutes, so a stuck test can't hang CI), and without it a run ends at once. The stub
@@ -56,8 +74,9 @@ The rest of Update, Restart and rollback is decided in `SymphonyBarCore` and cov
 
 ## Run it
 
-From `macos/`, on an Apple silicon Mac with Xcode or the Command Line Tools, the repository's `mise`
-toolchain and `minisign` (`brew install minisign`):
+From `macos/`, on an Apple silicon Mac with Xcode, the repository's `mise` toolchain, `minisign` and `xcodegen`
+(`brew install minisign xcodegen`), in a logged-in desktop session whose terminal may control the computer
+(the XCUITests click the app):
 
 ```bash
 make e2e
@@ -66,8 +85,11 @@ make e2e
 It takes a while: it builds the release pair, two Symphony releases (`make release` with build numbers 90001 and
 90002), the app and both bundles, with the shared helpers in [`test/support/`](../../../test/support/README.md)
 (`release_pair.py`, as `make release-pair` does, into `<work>/release-pair`), and serves N+1 with their update
-feed stand-in (`test/support/stubs/update_feed.py`, its requests logged to `<work>/logs/feed.log`). It prints each step, then `all 3 scenarios passed`, and exits 1 on the first failure with
-the app's status, the update helper's, app's and stub agent's logs, and the processes still running. The
+feed stand-in (`test/support/stubs/update_feed.py`, its requests logged to `<work>/logs/feed.log`). It also builds the XCUITests for testing (`xcodegen` then `xcodebuild build-for-testing`, into
+`<work>/ui-tests`). It prints each step, then `all 3 scenarios passed`, and exits 1 on the first failure with
+the apps and Symphony BEAMs running, the notification reports, the update helper's, app's, stub agent's and
+XCUITest phases' logs (each phase's `xcodebuild` output in `logs/ui-NN-<test>.log` and its result bundle
+beside it), and the processes still running. The
 work folder is removed on success and kept on failure (or with `--keep`).
 
 Both bundles must be signed with the same certificate, as real updates are. Without one given, the test makes
@@ -86,7 +108,8 @@ Other options:
 | Variable | Effect |
 | --- | --- |
 | `SYMPHONY_E2E_SYMPHONY_RELEASE_N`, `SYMPHONY_E2E_SYMPHONY_RELEASE_N1` | use these release directories (`_build/prod/rel/symphony`) instead of building them (they must be built with the matching `SYMPHONY_BUILD_NUMBER`) |
-| `SYMPHONY_E2E_APP_EXECUTABLE` | use this `SymphonyBar` executable instead of `swift build -c release` |
+| `SYMPHONY_E2E_APP_EXECUTABLE` | use this `SymphonyBar` executable instead of `swift build -c release`; the XCUITests' build copies it too |
+| `SYMPHONY_E2E_UI_TESTS_BUILD` | use this `xcodebuild build-for-testing` derived data folder of the `SymphonyWindowTests` scheme instead of building it (CI builds it outside the desktop lock) |
 | `SYMPHONY_E2E_BUILD_N` | build number of release N (default 90001); N+1 is the next number |
 | `SYMPHONY_E2E_WORK_ROOT` | where the work folder is made (default the temporary folder) |
 
@@ -97,7 +120,7 @@ The test can run while the installed app runs Symphony. The instance gets its ow
 - app folder (`<work>/Applications`), not `~/Applications/Symphony.app`;
 - [QA mode](../../README.md#qa-mode) root for settings, secrets, logs, update downloads, Symphony's state and
   its logs, and a fresh `HOME`;
-- scripted QA mode, so it presses menu items by title through files instead of Accessibility access;
+- notifications, recorded by QA mode in its root rather than posted to Notification Center;
 - `ERL_EPMD_PORT`, since a Symphony release always takes the node name `symphony@127.0.0.1`;
 - dashboard port (`dashboard.port: 0`), and a local update feed (`SYMPHONY_BAR_UPDATE_URL`) serving N+1;
 - fake Linear: the memory tracker reading one issue from a file (`issues.memory.issues_file`), and a stub
@@ -111,5 +134,9 @@ on port 4000 and the metadata of the live state files (`control_url`, `control_t
 
 The Mac checks (`.github/workflows/macos-checks.yml`, on the self-hosted runner) run it on pull requests that change
 the update's paths (`scripts/ci/mac-check-groups.sh`, the `update` group) and on every merge to `main`, in the release
-gate, before anything is published. On failure they upload the work folder's
-logs and the release pair's `manifest.json`, without the apps, the feed or the keys.
+gate, before anything is published. They build the XCUITests outside the desktop lock and run the test under it.
+On failure they upload the work folder's logs, the XCUITest result bundles included, and the release pair's
+`manifest.json`, without the apps, the feed or the keys.
+
+The harness's parts that need no app, build or desktop have their own tests, `test_*.py` here
+(`make e2e-harness-test`), which CI runs in the same job.

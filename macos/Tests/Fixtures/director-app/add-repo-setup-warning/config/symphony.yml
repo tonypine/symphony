@@ -4,7 +4,6 @@ issues:
   memory:
     issues_file: issues.json
   states:
-    active: [Todo, In Progress]
     terminal: [Done]
 repositories:
   - key: web-shop

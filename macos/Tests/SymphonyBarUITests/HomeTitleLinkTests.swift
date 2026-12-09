@@ -6,8 +6,8 @@ import XCTest
 
 /// TP-1647: on Home a ticket's title is the way into its page, on the slot cards, the epic slot card's band and every
 /// row. Under the pointer the title shows the pointing hand and is underlined in its own colour; at rest it is drawn as
-/// before. The clicks themselves, with the mouse on the window, are the window test's (`macos/Tests/home-drag-test.py`,
-/// its `title-` scenarios); here the pointer, the underline and which ticket each title opens.
+/// before. The clicks themselves, with the mouse on the window, are the window test's (`HomeDragTests` in
+/// macos/UITests, its `testTitle` tests); here the pointer, the underline and which ticket each title opens.
 @MainActor
 final class HomeTitleLinkTests: XCTestCase {
     private static let root = URL(fileURLWithPath: #filePath)

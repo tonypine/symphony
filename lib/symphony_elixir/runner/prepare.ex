@@ -1,0 +1,189 @@
+defmodule SymphonyElixir.Runner.Prepare do
+  @moduledoc """
+  Sets up a remote run's workspace in its sandbox before the walk (`SymphonyElixir.Runner.Walk`):
+
+    1. `clone`: `git clone` of the spec's `repo.git_url`, Symphony's smart-HTTP endpoint
+       (`SymphonyElixir.RemoteRuns.GitEndpoint`), or `git fetch` when the sandbox already holds
+       the clone (a run of the ticket that was stopped);
+    2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
+       kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
+       to the head its pass verifies (`qa.head`), whatever the sandbox held;
+    3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then made the agent's
+       (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
+       environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
+       tokens;
+    4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
+       (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
+
+  Then it reports `run.prepared`. Every git command carries the run token as
+  `-c http.extraHeader=Authorization: Bearer <token>`: never in the URL, never in `.git/config`,
+  and never in what a failure answers.
+  """
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.{Git, ReportBuffer, Runtimes}
+  alias SymphonyElixir.Workspace
+
+  @command_timeout_ms 1_800_000
+
+  @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `runtimes`, `install`, `prepare`) and its output."
+  @type failure :: {:error, String.t(), String.t()}
+
+  @doc """
+  Prepares the workspace for `spec` (the run spec as the runner reads it, string keys). Options:
+  `workspace` (the clone's path, `default_workspace/0` by default), `run_token` (reads the token,
+  `SymphonyElixir.Runner.Git.run_token_from_environment/0` by default), `report_buffer` and
+  `command_runner` (runs a command of the run: command, workspace, timeout; for tests).
+  """
+  @spec run(map(), keyword()) :: :ok | failure()
+  def run(spec, options) do
+    workspace = Keyword.get(options, :workspace) || default_workspace()
+    git = git_runner(Keyword.get(options, :run_token, &Git.run_token_from_environment/0))
+    toolchain = toolchain(spec["manifest"])
+
+    with :ok <- clone_or_fetch(git, spec["repo"], workspace),
+         :ok <- check_out(git, spec["repo"], get_in(spec, ["qa", "head"]), workspace),
+         :ok <- install_runtimes(toolchain, workspace, options),
+         :ok <- run_commands("install", toolchain, workspace, options),
+         :ok <- run_commands("prepare", toolchain, workspace, options) do
+      _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: Keyword.get(options, :report_buffer, ReportBuffer))
+      :ok
+    end
+  end
+
+  @doc "Where the clone goes when the caller names no workspace: `workspace` in the sandbox user's home folder."
+  @spec default_workspace() :: Path.t()
+  def default_workspace, do: Path.join(System.user_home!(), "workspace")
+
+  defp clone_or_fetch(git, repo, workspace) do
+    if File.dir?(Path.join(workspace, ".git")) do
+      # `origin` is the first run's URL, which is per run: this run's token is refused there.
+      with :ok <- git.(["remote", "set-url", "origin", repo["git_url"]], workspace, "clone"),
+           :ok <- git.(["fetch", "--prune", "origin"], workspace, "clone") do
+        fetch_base(git, repo, workspace)
+      end
+    else
+      :ok = File.mkdir_p(Path.dirname(workspace))
+
+      with :ok <- git.(["clone", repo["git_url"], workspace], Path.dirname(workspace), "clone"),
+           do: fetch_base(git, repo, workspace)
+    end
+  end
+
+  # `origin/<base>` is the base as Symphony last fetched it from GitHub (its clone's remote-tracking
+  # ref), not the clone's local branch, which no fetch moves. A clone that has none keeps the local one.
+  defp fetch_base(git, %{"base_branch" => base_branch}, workspace) when is_binary(base_branch) do
+    ref = "refs/remotes/origin/#{base_branch}"
+    _fetched_or_absent = git.(["fetch", "--quiet", "origin", "+#{ref}:#{ref}"], workspace, "clone")
+    :ok
+  end
+
+  defp fetch_base(_git, _repo, _workspace), do: :ok
+
+  defp check_out(git, %{"branch" => branch}, qa_head, workspace) when is_binary(qa_head),
+    do: git.(["checkout", "--force", "-B", branch, qa_head], workspace, "checkout")
+
+  defp check_out(git, %{"branch" => branch} = repo, nil, workspace) do
+    cond do
+      git.(["rev-parse", "--verify", "--quiet", "refs/heads/#{branch}"], workspace, "checkout") == :ok ->
+        git.(["checkout", branch], workspace, "checkout")
+
+      git.(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/#{branch}"], workspace, "checkout") == :ok ->
+        git.(["checkout", "-B", branch, "origin/#{branch}"], workspace, "checkout")
+
+      true ->
+        git.(["checkout", "-B", branch, repo["base_commit"]], workspace, "checkout")
+    end
+  end
+
+  # `mise install` runs in the clone, which holds the repository's own mise config: it runs as
+  # every command of the run does, with the agent's environment (`SymphonyElixir.AgentEnv`), so
+  # neither the run token nor the model credential reaches what the repository makes it run.
+  defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace, options) when map_size(runtimes) > 0 do
+    runner = Keyword.get(options, :command_runner, &run_command/3)
+    command = install_command(tools(runtimes))
+    activate = Keyword.get(options, :activate_runtimes, &Runtimes.activate(&1, System.user_home!()))
+
+    with {:ok, {_output, 0}} <- runner.(command, workspace, @command_timeout_ms),
+         # The agent's own shell has them too (`SymphonyElixir.Runner.Runtimes`), as every check's command does.
+         :ok <- activate.(runtimes) do
+      :ok
+    else
+      {:error, detail} when is_binary(detail) -> {:error, "runtimes", detail}
+      failed -> {:error, "runtimes", failure_output(failed)}
+    end
+  end
+
+  defp install_runtimes(_toolchain, _workspace, _options), do: :ok
+
+  @doc """
+  The shell command that installs `tools` (`node@24`, ...) only when mise does not already have
+  every one of them: a Linux host's runtime cache holds them as mise's system installs, and a
+  `mise install` that finds a tool there rebuilds mise's system shims, root's, which the sandbox
+  user cannot.
+  """
+  @spec install_command([String.t()]) :: String.t()
+  def install_command(tools) do
+    found = Enum.map_join(tools, " && ", &"mise where #{&1} >/dev/null 2>&1")
+    "#{found} || mise install #{Enum.join(tools, " ")}"
+  end
+
+  defp run_commands(box, toolchain, workspace, options) do
+    runner = Keyword.get(options, :command_runner, &run_command/3)
+
+    toolchain
+    |> commands(box)
+    |> Enum.reduce_while(:ok, fn command, :ok ->
+      case runner.(in_runtimes(command, toolchain), workspace, @command_timeout_ms) do
+        {:ok, {_output, 0}} -> {:cont, :ok}
+        failed -> {:halt, {:error, box, failure_output(failed)}}
+      end
+    end)
+  end
+
+  defp failure_output({:ok, {output, _status}}), do: output
+  defp failure_output({:timeout, output}), do: output
+  defp failure_output({:error, reason}), do: inspect(reason)
+
+  defp run_command(command, workspace, timeout_ms), do: Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms)
+
+  defp commands(nil, _box), do: []
+  defp commands(%Toolchain{install: install}, "install"), do: Enum.map(install, & &1["run"])
+  defp commands(%Toolchain{prepare: prepare}, "prepare"), do: Enum.map(prepare, & &1["run"])
+
+  @doc """
+  `command` run with the runtimes of the manifest `toolchain` (`mise exec <tool>@<version> … -- sh -c
+  <command>`), as every command of the run runs; `command` itself when it names none.
+  """
+  @spec in_runtimes(String.t(), Toolchain.t() | nil) :: String.t()
+  def in_runtimes(command, %Toolchain{runtimes: runtimes}) when map_size(runtimes) > 0,
+    do: Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
+
+  def in_runtimes(command, _toolchain), do: command
+
+  @doc "The first toolchain of the manifest `document` a spec carries, nil when it has none or is not one."
+  @spec toolchain(map() | nil) :: Toolchain.t() | nil
+  def toolchain(document) when is_map(document) do
+    case RepoManifest.from_document(document) do
+      {:ok, %RepoManifest{toolchains: [toolchain | _rest]}} -> toolchain
+      _none -> nil
+    end
+  end
+
+  def toolchain(_none), do: nil
+
+  defp tools(runtimes), do: runtimes |> Enum.sort() |> Enum.map(fn {tool, version} -> "#{tool}@#{version}" end)
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  # Git with the run token (`SymphonyElixir.Runner.Git`); a failure names the step it failed in.
+  defp git_runner(run_token) do
+    fn args, directory, step ->
+      case Git.run(args, directory, run_token) do
+        {:ok, _output} -> :ok
+        {:error, output} -> {:error, step, output}
+      end
+    end
+  end
+end

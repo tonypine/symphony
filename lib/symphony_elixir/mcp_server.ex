@@ -21,6 +21,21 @@ defmodule SymphonyElixir.McpServer do
   @shim_prefix "symphony-mcp-shim-"
   @orphaned_socket_dir_grace_seconds 5
 
+  # A remote run's tools (`SymphonyElixir.RemoteRuns`). The runner in the sandbox answers the tools
+  # that only touch its workspace; it forwards to Symphony's Run API the ones that need Symphony's
+  # state or credentials (`SymphonyElixir.RemoteRuns.ForwardedTools`), of these families: the
+  # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
+  # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
+  # coding run's session does not have.
+  @local_tool_names ["run_checks", "run_tests"]
+  @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
+  # Of those families, the tools that read or write the run's workspace, which Symphony does not
+  # hold: a run fetches and pushes through Symphony's git endpoint
+  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), and attaching a file reads one from the workspace. Its
+  # pull request is opened from the branch it pushed there, past the dependency audit
+  # (`SymphonyElixir.RemoteRuns.PullRequestGate`).
+  @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file)
+
   @type session :: %{
           id: String.t(),
           transport: :unix | :tcp,
@@ -69,6 +84,20 @@ defmodule SymphonyElixir.McpServer do
   @doc false
   @spec tool_specs() :: [map()]
   def tool_specs, do: DynamicTool.tool_specs()
+
+  @doc "The tools a remote run's runner answers in its sandbox: they only touch its workspace."
+  @spec local_tool_names() :: [String.t()]
+  def local_tool_names, do: @local_tool_names
+
+  @doc "The tools a remote run's runner forwards to Symphony's Run API: they need Symphony's state or credentials."
+  @spec forwarded_tool_names() :: [String.t()]
+  def forwarded_tool_names do
+    DynamicTool.tool_specs()
+    |> Enum.map(& &1["name"])
+    |> Enum.filter(&String.starts_with?(&1, @forwarded_families))
+    |> Kernel.--(@workspace_tool_names)
+    |> Enum.uniq()
+  end
 
   @impl true
   def init(opts) do
@@ -972,8 +1001,8 @@ defmodule SymphonyElixir.McpServer do
   # How long one of Symphony's own tools (`linear_*`, `github_*`) may run before the call returns
   # an error: `Config.mcp_tool_timeout_ms/0`. A connection serves one request at a time, so a call
   # that never ends would hold every later call on it, the ones its client gave up on included.
-  # QA tools keep the timeouts their drivers set: a `qa_build` runs as long as its playbook allows.
-  defp tool_timeout_ms("qa_" <> _rest, _context), do: :infinity
+  # The runner bounds each `ui_*` call itself (`SymphonyElixir.Runner.UiTools`).
+  defp tool_timeout_ms("ui_" <> _rest, _context), do: :infinity
 
   # `run_tests` stops its own commands at `TestRunner.timeout_ms/0`, so it outlives them by a minute
   # and returns what they printed rather than being stopped first.
@@ -1176,26 +1205,40 @@ defmodule SymphonyElixir.McpServer do
     )
   end
 
+  # A remote QA run's session (`runner_tools` in its context) also lists the runner's own tools, the
+  # `ui_*` QA tools (`SymphonyElixir.Runner.UiTools`), which the runner answers itself.
+  defp tool_specs_for_context(%{runner_tools: %{specs: specs}} = context) do
+    (context |> Map.delete(:runner_tools) |> tool_specs_for_context()) ++ specs
+  end
+
+  # A remote run's session (`forward_tool` in its context) lists the tools its runner answers and
+  # the ones it forwards, and no other.
+  defp tool_specs_for_context(%{forward_tool: _forward} = context) do
+    remote = @local_tool_names ++ forwarded_tool_names()
+    context |> Map.delete(:forward_tool) |> tool_specs_for_context() |> Enum.filter(&(&1["name"] in remote))
+  end
+
   defp tool_specs_for_context(%{tool_scope: scope}), do: DynamicTool.tool_specs(scope)
   defp tool_specs_for_context(_context), do: tool_specs()
 
+  defp execute_tool(tool, arguments, %{runner_tools: %{specs: specs, call: call}} = context) do
+    if Enum.any?(specs, &(&1["name"] == tool)),
+      do: call.(tool, arguments),
+      else: execute_tool(tool, arguments, Map.delete(context, :runner_tools))
+  end
+
+  defp execute_tool(tool, arguments, %{forward_tool: forward} = context) do
+    cond do
+      tool in @local_tool_names -> execute_tool(tool, arguments, Map.delete(context, :forward_tool))
+      tool in forwarded_tool_names() -> forward.(tool, arguments)
+      true -> %{"success" => false, "output" => Jason.encode!(%{"error" => %{"code" => "tool_not_found", "message" => "#{tool} is not a tool of this run."}})}
+    end
+  end
+
   defp execute_tool(tool, arguments, context) do
-    case DependencyGate.evaluate_pr_create_tool(tool, Map.get(context, :dependency_gate)) do
-      :allow ->
-        DynamicTool.execute(tool, arguments, tool_opts(context))
-
-      {:hold, items, failure} ->
-        DependencyGate.react_to_hold(Map.fetch!(context, :dependency_gate), items)
-        failure
-
-      {:refused, _reason, failure} ->
-        failure
-
-      {:audit_error, reason, failure} ->
-        Logger.error("Dependency audit failed during MCP github_create_pull_request: #{inspect(reason)}")
-
-        DependencyGate.react_to_audit_error(Map.fetch!(context, :dependency_gate), reason)
-        failure
+    case DependencyGate.enforce_pr_create(tool, Map.get(context, :dependency_gate), "MCP") do
+      :allow -> DynamicTool.execute(tool, arguments, tool_opts(context))
+      {:blocked, failure} -> failure
     end
   end
 

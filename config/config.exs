@@ -49,6 +49,9 @@ if config_env() == :test do
     # goes to the plug a test stubs under this name, answering from the driver's recorded fixture:
     # no test reaches a real provider or uses a real key.
     infrastructure_drivers: [req_options: [plug: {Req.Test, SymphonyElixir.Infrastructure.Drivers.Driver}]],
+    # The agent channel's address an enrolment's cloud-init carries: fixed in tests, so no test asks
+    # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`).
+    host_agent: [url: "https://symphony.test/agent"],
     # A git fetch that fails on `cannot lock ref` is retried at once in tests.
     repo_fetch_retry_delay_ms: 0,
     # The app starts no config file watcher in tests: a watcher per folder bloats the host's file
@@ -81,10 +84,14 @@ if config_env() == :test do
     # The report scheduler (`SymphonyElixir.Reports.Scheduler`) would start report runs over the
     # events each suite writes; its own test starts it.
     report_scheduler: false,
-    # The QA pre-build (`SymphonyElixir.QaBuild`) would build on a QA host for the tickets a test
-    # moves into Code Review or QA; off here, nothing asks it and no ticket is held for it. Its own
-    # tests start it with fakes.
-    qa_build: false,
+    # Symphony's build of a runner it does not hold (`SymphonyElixir.Infrastructure.RunnerBuild`)
+    # would run the real `scripts/build-runner.sh` from the checkout the tests run in; off here, the
+    # dispatch gate reads the runner as one this build carries none of. Its own tests start it with
+    # a fake checkout.
+    runner_build: false,
+    # This Mac's own machine (`SymphonyElixir.Infrastructure.ThisMac`) would enrol the Mac the tests
+    # run on and load its agent's launchd job; off here. Its own tests call it with fakes.
+    this_mac: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in
     # tests it reads none, so no epic waits, unless a test gives it its own options.

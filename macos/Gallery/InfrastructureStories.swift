@@ -22,17 +22,35 @@ func galleryInfrastructurePage(_ name: String = "infrastructure") -> Infrastruct
     return InfrastructurePage(providers: providers, hosts: hosts, now: infrastructureNow)
 }
 
-/// The fixture's minted enrolment token, as Add a machine… shows it.
+/// The fixture's minted enrolment token and pairing code, as Add a machine… shows them.
 @MainActor
 func galleryEnrolment() -> InfrastructureEnrolment {
-    let file = here.appendingPathComponent(
-        "../Tests/Fixtures/director-app/infrastructure/api/v1/control/infrastructure/hosts/enrolment_tokens.json"
-    ).standardizedFileURL
-    let payload = try! JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+    let control = here.appendingPathComponent("../Tests/Fixtures/director-app/infrastructure/api/v1/control/infrastructure").standardizedFileURL
+    let read = { (file: String) in try! JSONSerialization.jsonObject(with: Data(contentsOf: control.appendingPathComponent(file))) as! [String: Any] }
+    let payload = read("hosts/enrolment_tokens.json")
+    let code = read("pairing_codes.json")
     return InfrastructureEnrolment(
         token: payload["token"] as! String, expiresAt: ISO8601DateFormatter().date(from: payload["expires_at"] as! String),
-        userData: payload["user_data"] as! String
+        userData: payload["user_data"] as! String,
+        pairing: InfrastructurePairing(
+            code: code["code"] as! String, expiresAt: ISO8601DateFormatter().date(from: code["expires_at"] as! String),
+            joinURL: code["join_url"] as? String
+        )
     )
+}
+
+/// VM settings… on the fixture's machine (tony-pc), its cores raised, or refused while a change is applied.
+@MainActor
+func infrastructureVMSettingsSheet(refused: String? = nil) -> some View {
+    let machine = galleryInfrastructurePage().hosts.hosts.first { $0.name == "tony-pc" }!
+    var draft = InfrastructureVMSettingsDraft(
+        hostID: machine.id, machineName: machine.name, current: machine.vmSettings, limits: machine.vmSettingsLimits!,
+        chosen: machine.vmSettings!
+    )
+    draft.chosen.cpuCores = 10
+    if let refused { draft.phase = .refused(refused) }
+    return InfrastructureVMSettingsSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .background(DesignTokens.Surface.window.color)
 }
 
 /// The page in a window `window` pt wide, beside the sidebar and the Settings section list, drawn unscrolled at its

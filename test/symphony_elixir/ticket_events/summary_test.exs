@@ -88,6 +88,17 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Waiting for CI", detail: "Checks are running on PR #741."}},
     {"note", %{text: "History before 2026-10-20 was backfilled"}, [], %{title: "Note added", detail: "History before 2026-10-20 was backfilled"}},
     {"note.read", %{note_id: "evt-1", run_id: "run-4"}, [], %{title: "Note read by a run", detail: nil}},
+    {"run.dispatched", %{run_id: "run-4", host_id: "hst_1", kind: "implementation"}, [], %{title: "Run sent to a host", detail: "implementation"}},
+    {"run.removed", %{run_id: "run-4", host_id: "hst_1"}, [], %{title: "Sandbox removed from its host", detail: nil}},
+    {"run.prepared", %{run_id: "run-4", image: "ghcr.io/symphony/sandbox:abc"}, [], %{title: "Run prepared", detail: "ghcr.io/symphony/sandbox:abc"}},
+    {"runtime.added", %{run_id: "run-4", runtime: "python@3.12"}, [], %{title: "Runtime added", detail: "python@3.12"}},
+    {"agent.event", %{run_id: "run-4", kind: "message", text: "Reading the failing test."}, [], %{title: "Agent event", detail: "message · Reading the failing test."}},
+    {"run.finished", %{run_id: "run-4", outcome: "failed", error: "The build step failed."}, [], %{title: "Run finished: failed", detail: "The build step failed."}},
+    {"run.awaiting", %{run_id: "run-4", handed_off: true, head: "e051234abcdef", reason: "CI runs on the run's head"}, [],
+     %{title: "Waiting on GitHub after the run", detail: "CI runs on the run's head · e051234"}},
+    {"run.decided", %{run_id: "run-4", result: "decided"}, [], %{title: "Symphony decided after the run", detail: nil}},
+    {"git.pushed", %{run_id: "run-4", branch: "sy-1", head: "abc"}, [], %{title: "Branch pushed to GitHub", detail: "sy-1"}},
+    {"git.push_failed", %{run_id: "run-4", branch: "sy-1", head: "abc", error: "denied"}, [], %{title: "Branch push to GitHub failed", detail: "sy-1"}},
     {"message.sent", %{text: "Keep the export button where it is."}, [], %{title: "You wrote", detail: "Keep the export button where it is."}},
     {"message.read", %{message_id: "evt-1", run_id: "run-4"}, [], %{title: "Message read by a run", detail: nil}},
     {"brief.written", %{text: "Each ticket says what it delivers.", walkthrough: "Read a ticket."}, [], %{title: "Brief written", detail: "Each ticket says what it delivers."}},
@@ -112,8 +123,40 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}, [], %{title: "Host enrolled", detail: "windows-vm"}},
     {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor-profile", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}, [],
      %{title: "Environment saved", detail: "production · revision 3"}},
+    {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: ["enr_1", "enr_2"]}, [],
+     %{title: "Host manifest rendered", detail: "2 environments"}},
+    {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "live", host_manifest_id: "hmf_1", environment_ids: ["env_1"]}, [],
+     %{title: "Host reported", detail: "live"}},
     {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "application_secret", name: "mayor-profile/DATABASE_URL"}, [],
      %{title: "Application secret stored", detail: "mayor-profile/DATABASE_URL"}},
+    {"infrastructure.secret_refused", %{secret_id: "sec_1", name: "@symphony/image-pull:ghcr.io", host_id: "hst_1", run_id: "run-1"}, [],
+     %{title: "Secret refused", detail: "@symphony/image-pull:ghcr.io"}},
+    {"infrastructure.secret_removed", %{secret_id: "sec_1", name: "@symphony/CLAUDE_CODE_OAUTH_TOKEN"}, [], %{title: "Secret removed", detail: "@symphony/CLAUDE_CODE_OAUTH_TOKEN"}},
+    {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}, [], %{title: "Host VM added", detail: "symphony-host"}},
+    {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", by: "symphony", reason: "The host has not reported for 3 minutes while its machine does."}, [],
+     %{title: "Host restart asked by Symphony", detail: "The host has not reported for 3 minutes while its machine does."}},
+    {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
+     %{title: "Host recreate failed", detail: "the cloud image: offline"}},
+    {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
+    {"infrastructure.agent_update",
+     %{
+       host_id: "hst_2",
+       from: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       to: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       outcome: "failed",
+       error: "The agent started again on its old build."
+     }, [], %{title: "Agent update failed", detail: "The agent started again on its old build."}},
+    {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}, [], %{title: "Pairing code minted", detail: "Expires at 2026-12-08T12:10:00Z"}},
+    {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}, [], %{title: "Machine paired", detail: "tony-pc"}},
+    {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}, [], %{title: "Machine credential reissued", detail: "tony-mac"}},
+    {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
+     %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
+    {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
+     %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
+    {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
+    {"infrastructure.host_silent", %{host_id: "hst_1", last_reported_at: "2026-12-09T10:00:00Z"}, [], %{title: "Host silent", detail: "Last reported at 2026-12-09T10:00:00Z"}},
+    {"infrastructure.host_heard_again", %{host_id: "hst_1", silent_at: "2026-12-09T10:04:00Z"}, [], %{title: "Host heard again", detail: "Silent since 2026-12-09T10:04:00Z"}},
+    {"infrastructure.host_vm_state_changed", %{machine_id: "hst_1", state: "off", previous_state: "running"}, [], %{title: "Host VM off", detail: "Was running"}},
     {"rule.action", %{rule: "PR watcher R22", action: "rerun", text: "A check failed on PR #741: Symphony reran it once"}, [],
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
@@ -363,6 +406,17 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "move", to: "Rework", from: "QA"}) == %{title: "The Director moved the ticket to Rework", detail: "from QA"}
       assert render("person.action", %{action: "move", move: "backlog"}).title == "The Director moved the ticket to backlog"
       assert render("person.action", %{action: "move"}).title == "The Director moved the ticket"
+      assert render("person.action", %{action: "restart_host", host_id: "hst_2"}) == %{title: "The Director asked to restart the host", detail: nil}
+      assert render("person.action", %{action: "recreate_host", host_id: "hst_2"}).title == "The Director asked to recreate the host"
+      assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
+
+      assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
+               %{title: "Host restart failed", detail: "Start-VM failed"}
+
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "sent"}) == %{title: "Agent update sent", detail: nil}
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "updated"}).title == "Agent updated"
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "refused", error: "a run is going"}) == %{title: "Agent update refused", detail: "a run is going"}
+
       # A force recorded before forcing was removed (TP-1611) still reads as it did.
       assert render("person.action", %{action: "force"}).title == "The Director forced a dispatch"
       assert render("person.action", %{action: "unblock"}).title == "The Director unblocked the ticket"
@@ -390,7 +444,17 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("evidence", %{caption: "After"}) == %{title: "Evidence recorded", detail: "After"}
       assert render("evidence", %{caption: "Step 2", artifacts: ["a"], environment: "live"}).title == "Evidence recorded with 1 file, on the live server"
       assert render("evidence", %{caption: "Step 1", environment: "fixture"}).title == "Evidence recorded, on the fixtures"
+      assert render("evidence", %{caption: "Step 1", environment: "host"}).title == "Evidence recorded, on the host's sandbox"
       assert render("evidence", %{caption: "Step 1", environment: "elsewhere"}).title == "Evidence recorded"
+    end
+
+    test "a host VM recovery names who asked for its step" do
+      title = fn step, by -> render("infrastructure.host_vm_recovery", %{host_id: "h", machine_id: "m", step: step, by: by, reason: "r"}).title end
+
+      assert title.("recreate", "director") == "Host recreate asked by you"
+      assert title.("recreate", "symphony") == "Host recreate asked by Symphony"
+      assert title.("restart", "director") == "Host restart asked by you"
+      assert title.("restart", "symphony") == "Host restart asked by Symphony"
     end
   end
 
@@ -404,6 +468,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert completed.(%{outcome: "passed"}) == %{title: "Build passed", detail: nil}
       assert completed.(%{outcome: "paused", question_id: "q-1"}) == %{title: "Paused on your answer", detail: "Build"}
       assert completed.(%{title: "Checks", outcome: "skipped", reason: "no Elixir changed"}) == %{title: "Checks skipped: no Elixir changed", detail: nil}
+
+      assert completed.(%{outcome: "empty", reason: "the repository's manifest has no generated check"}) ==
+               %{title: "Build had nothing to run: the repository's manifest has no generated check", detail: nil}
+
       assert completed.(%{outcome: "failed", returns_to: "code", duration_ms: 45_000}) == %{title: "Build failed after 45 s: back to step code", detail: nil}
       assert completed.(%{outcome: "failed"}) == %{title: "Build failed", detail: nil}
     end
@@ -654,8 +722,43 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}},
       {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}},
       {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}},
+      {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
+      {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},
       {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "opentofu_state", owner_id: "hst_1"}},
+      {"infrastructure.secret_refused", %{secret_id: "sec_1", name: "@symphony/image-pull:ghcr.io", host_id: "hst_1"}},
+      {"infrastructure.secret_removed", %{secret_id: "sec_1", name: "@symphony/CLAUDE_CODE_OAUTH_TOKEN"}},
+      {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}},
+      {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
+      {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
+      {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
+      {"infrastructure.agent_update",
+       %{
+         host_id: "hst_2",
+         from: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         to: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         outcome: "failed",
+         error: "timed out"
+       }},
+      {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}},
+      {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}},
+      {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}},
+      {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
+      {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
+      {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
+      {"infrastructure.host_silent", %{host_id: "hst_1", last_reported_at: "2026-12-09T10:00:00Z"}},
+      {"infrastructure.host_heard_again", %{host_id: "hst_1", silent_at: "2026-12-09T10:04:00Z"}},
+      {"infrastructure.host_vm_state_changed", %{machine_id: "hst_1", state: "running"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
+      {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
+      {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},
+      {"run.prepared", %{run_id: "run_4", image: "ghcr.io/symphony/sandbox:abc"}},
+      {"runtime.added", %{run_id: "run_4", runtime: "python@3.12"}},
+      {"agent.event", %{run_id: "run_4", kind: "message", text: "Reading the failing test."}},
+      {"run.finished", %{run_id: "run_4", outcome: "failed", error: "The build step failed."}},
+      {"run.awaiting", %{run_id: "run_4", handed_off: true, head: @sha, reason: "CI runs on the run's head"}},
+      {"run.decided", %{run_id: "run_4", result: "failed", error: "{:raised, \"boom\"}"}},
+      {"git.pushed", %{run_id: "run_4", branch: "sy-1", head: "abc"}},
+      {"git.push_failed", %{run_id: "run_4", branch: "sy-1", head: "abc", error: "denied"}},
       {"message.sent", %{text: "Keep the button."}},
       {"message.read", %{message_id: "evt_1", run_id: "run_4"}},
       {"note", %{text: @old_note}},

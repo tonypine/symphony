@@ -41,7 +41,6 @@ test/symphony_elixir_web/controllers/ticket_facts_test.exs	0.0
 test/symphony_elixir_web/controllers/ticket_labels_test.exs	0.0
 test/symphony_elixir_web/controllers/ticket_priority_test.exs	0.0
 test/symphony_elixir_web/dispatch_order_read_test.exs	0.1
-test/symphony_elixir_web/dispatch_shadow_state_test.exs	0.0
 test/symphony_elixir_web/error_json_test.exs	0.0
 test/symphony_elixir_web/home_read_test.exs	0.2
 test/symphony_elixir_web/journal_read_test.exs	0.0
@@ -77,9 +76,6 @@ test/symphony_elixir/agent_processes_test.exs	1.5
 test/symphony_elixir/agent_providers_test.exs	0.0
 test/symphony_elixir/agent_runner_leftover_processes_test.exs	0.4
 test/symphony_elixir/agent_runner_path_unlock_test.exs	0.6
-test/symphony_elixir/agent_runner_progress_handoff_test.exs	7.8
-test/symphony_elixir/agent_runner_progress_park_test.exs	7.7
-test/symphony_elixir/agent_runner_progress_pr_test.exs	11.4
 test/symphony_elixir/agent_runner_test.exs	4.1
 test/symphony_elixir/agent_runner_ticket_summary_test.exs	0.3
 test/symphony_elixir/agent_runner_tmp_dir_test.exs	0.3
@@ -105,7 +101,6 @@ test/symphony_elixir/audit_log_test.exs	0.4
 test/symphony_elixir/audit_log/writer_test.exs	0.1
 test/symphony_elixir/auto_merge_test.exs	0.0
 test/symphony_elixir/blocked_by_gate_test.exs	0.5
-test/symphony_elixir/breakdown_review_test.exs	0.6
 test/symphony_elixir/build_info_test.exs	0.0
 test/symphony_elixir/changed_coverage_test.exs	0.0
 test/symphony_elixir/checks_hold_test.exs	0.0
@@ -183,7 +178,6 @@ test/symphony_elixir/dispatch/depends_on/backfill_test.exs	0.1
 test/symphony_elixir/dispatch/order_test.exs	0.4
 test/symphony_elixir/dispatch/queue_test.exs	0.1
 test/symphony_elixir/dispatch/settle_test.exs	0.0
-test/symphony_elixir/dispatch/shadow_test.exs	0.1
 test/symphony_elixir/dispatch/slots_test.exs	0.0
 test/symphony_elixir/dispatch/sort_key_test.exs	0.0
 test/symphony_elixir/dynamic_tool_test.exs	1.4
@@ -225,7 +219,6 @@ test/symphony_elixir/human_actions/collector_test.exs	0.0
 test/symphony_elixir/human_actions/plain_words_test.exs	0.0
 test/symphony_elixir/human_actions/request_test.exs	0.0
 test/symphony_elixir/human_actions/update_test.exs	0.0
-test/symphony_elixir/human_actions/waiting_test.exs	0.0
 test/symphony_elixir/idle_park_said_test.exs	0.1
 test/symphony_elixir/idle_park_test.exs	0.0
 test/symphony_elixir/idle_park/backfill_test.exs	0.1
@@ -234,7 +227,6 @@ test/symphony_elixir/inbox_test.exs	0.1
 test/symphony_elixir/inbox/from_record_test.exs	0.2
 test/symphony_elixir/inbox/mentions_test.exs	0.0
 test/symphony_elixir/inbox/references_test.exs	0.0
-test/symphony_elixir/inbox/review_brief_test.exs	0.0
 test/symphony_elixir/init_test.exs	0.0
 test/symphony_elixir/initiatives_test.exs	0.0
 test/symphony_elixir/instructions_hold_test.exs	0.5
@@ -283,7 +275,6 @@ test/symphony_elixir/orchestrator_claims_test.exs	0.5
 test/symphony_elixir/orchestrator_config_reload_test.exs	0.3
 test/symphony_elixir/orchestrator_dispatch_loop_test.exs	1.5
 test/symphony_elixir/orchestrator_dispatch_settle_test.exs	0.2
-test/symphony_elixir/orchestrator_dispatch_shadow_test.exs	0.3
 test/symphony_elixir/orchestrator_dispatch_skipped_test.exs	1.7
 test/symphony_elixir/orchestrator_dispatch_source_test.exs	0.8
 test/symphony_elixir/orchestrator_finishing_test.exs	0.8
@@ -313,10 +304,7 @@ test/symphony_elixir/phase_steps_test.exs	1.8
 test/symphony_elixir/phase_steps/failed_check_test.exs	0.2
 test/symphony_elixir/phase_steps/step_answer_test.exs	0.0
 test/symphony_elixir/phase_steps/transcript_test.exs	0.1
-test/symphony_elixir/phase_steps/window_tests_test.exs	3.5
-test/symphony_elixir/plan_brief_test.exs	0.2
-test/symphony_elixir/plan_comments_test.exs	0.1
-test/symphony_elixir/plan_review_test.exs	0.1
+test/symphony_elixir/phase_steps/end_to_end_tests_test.exs	3.5
 test/symphony_elixir/playbook_catalog_test.exs	0.0
 test/symphony_elixir/playbook_settings_test.exs	0.0
 test/symphony_elixir/playbook_test.exs	0.1
@@ -363,20 +351,7 @@ test/symphony_elixir/qa_agent/selection_test.exs	0.0
 test/symphony_elixir/qa_agent/step_payload_test.exs	0.0
 test/symphony_elixir/qa_agent/steps_test.exs	2.0
 test/symphony_elixir/qa_agent/verdict_test.exs	0.0
-test/symphony_elixir/qa_android/driver_test.exs	1.5
-test/symphony_elixir/qa_android/emulator_test.exs	0.3
-test/symphony_elixir/qa_android/ui_tree_test.exs	0.0
-test/symphony_elixir/qa_build_hold_test.exs	0.3
-test/symphony_elixir/qa_build_test.exs	2.4
-test/symphony_elixir/qa_build/store_test.exs	2.3
 test/symphony_elixir/qa_dispatch_test.exs	2.0
-test/symphony_elixir/qa_driver_remote_test.exs	5.7
-test/symphony_elixir/qa_driver_test.exs	6.4
-test/symphony_elixir/qa_driver/dev_server_lease_test.exs	0.1
-test/symphony_elixir/qa_driver/dev_server_test.exs	7.3
-test/symphony_elixir/qa_driver/gallery_test.exs	0.1
-test/symphony_elixir/qa_driver/machine_test.exs	0.0
-test/symphony_elixir/qa_driver/safe_host_test.exs	0.0
 test/symphony_elixir/qa_mode_contract_test.exs	0.1
 test/symphony_elixir/qa_policy_test.exs	0.2
 test/symphony_elixir/qa_pre_check_test.exs	2.4
@@ -436,7 +411,6 @@ test/symphony_elixir/setup_block_test.exs	0.0
 test/symphony_elixir/setup_test.exs	0.6
 test/symphony_elixir/setup/checks/deprecated_labels_test.exs	0.1
 test/symphony_elixir/setup/checks/labels_test.exs	0.2
-test/symphony_elixir/setup/checks/qa_host_test.exs	0.2
 test/symphony_elixir/setup/checks/routing_test.exs	0.3
 test/symphony_elixir/setup/checks/secrets_test.exs	0.4
 test/symphony_elixir/setup/checks/status_use_test.exs	0.1

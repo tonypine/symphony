@@ -28,7 +28,7 @@ defmodule SymphonyElixir.TicketJourney do
 
   alias SymphonyElixir.{PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
   alias SymphonyElixir.QaAgent.PlanCheck
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
 
   @screen_layers ["screen", "gallery"]
@@ -39,7 +39,7 @@ defmodule SymphonyElixir.TicketJourney do
   # What of a check the code step owes a rewrite changes: who proves it, and what it asks.
   @code_check_fields [:id, :kind, :statement, :proof, :expect]
   # The runs that write the code a pull request carries.
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   # What can leave the code on a pull request behind its plan: a run that writes it, a plan version,
   # and the Conductor's hold (its instructions routed `hold`).
   @outdating_types ["run.started", "plan.written", "conductor.instructions", "conductor.steer"]
@@ -595,7 +595,7 @@ defmodule SymphonyElixir.TicketJourney do
   defp setting(_none), do: nil
 
   defp start_page(page) do
-    case Pages.start(page) do
+    case QaPages.start(page) do
       nil when is_binary(page) -> page
       start -> start
     end

@@ -125,7 +125,7 @@ struct SettingsView: View {
             (model.dispatchLoopError, .dispatchLoops), (model.gitHubUpdatesError, .gitHubUpdates),
             (model.linearWebhooksError, .linearWebhooks), (model.ticketPatternsBuiltInError, .codeReview),
             (model.riskRulesError, .riskRules), (model.phasesError, .phases), (model.macAppQAError, .macAppQA),
-            (model.qaHostToolsError, .macAppQA), (model.ledgerError, .ledger), (model.reportsError, .reports),
+            (model.ledgerError, .ledger), (model.reportsError, .reports),
         ]
         for (error, block) in errors where error != nil { failing.insert(block) }
         return failing
@@ -150,7 +150,7 @@ struct SettingsView: View {
         lines += [model.secretsError, model.configFileError, model.tokenLimitsError].compactMap { $0 }
         lines += pointers.compactMap { error, line in error == nil ? nil : line }
         lines += [
-            model.qaHostToolsError, model.workflowStatesError, model.ticketPatternsBuiltInError, model.riskRulesError,
+            model.workflowStatesError, model.ticketPatternsBuiltInError, model.riskRulesError,
             model.phasesError, model.loginItemError,
         ].compactMap { $0 }
         return lines
@@ -648,39 +648,21 @@ private struct RiskRulesSection: View {
     }
 }
 
-/// The `macos_app` QA playbook: the tools the QA host needs and the variables the app under test gets
-/// (`auto_review.playbooks.macos_app.requires` and `launch_env`), the QA target it judges the app at: the window size
-/// and appearance (`window_width`, `window_height` and `appearance`), and the project's own server
-/// (`verification.dev_server`, with `dev_server_port` for its port on the QA host). The tools are a group of their
-/// own, since they wait on their own read of symphony.yml; the project's server is one group too.
+/// The `macos_app` QA playbook: the QA target it judges the app at, the window size and appearance
+/// (`auto_review.playbooks.macos_app.window_width`, `window_height` and `appearance`), and the project's own server
+/// (`verification.dev_server`), a group of its own.
 private struct MacAppQASection: View {
     @ObservedObject var model: SettingsViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            SettingsGroup("macOS app QA (saved in symphony.yml)") {
-                SettingsRow(
-                    "QA host tools",
-                    help: "The programs a macOS app QA pass needs on the QA host, comma-separated. Symphony looks for "
-                        + "each when the pass starts; a missing one blocks the pass, and self-heal files the fix "
-                        + "for the QA host.",
-                    disabledReason: model.canEditQAHostTools ? nil : SettingsView.waits
-                ) {
-                    DirectorTextField(nil, text: $model.qaHostToolsText, placeholder: "e.g. go, pg_ctl", mono: true)
-                        .frame(width: DesignTokens.SettingsRow.fieldWidth)
-                }
-                if model.qaHostToolsError != nil {
-                    CheckErrorPointer(subject: "these QA host tools")
-                }
-            }
             SettingsGroup(
-                footer: "auto_review.playbooks.macos_app.requires (default none), window_width and window_height (default "
-                    + "2560 × 1440), appearance (default dark) and launch_env (default none). A repository's WORKFLOW.md "
-                    + "can set them too, and wins. scripts/qa-vm/provision.sh installs Go, Postgres and jq on a QA VM. Save checks "
-                    + "symphony.yml with symphony check first; the next QA pass uses them."
+                "macOS app QA (saved in symphony.yml)",
+                footer: "auto_review.playbooks.macos_app.window_width and window_height (default 2560 × 1440), appearance "
+                    + "(default dark). A repository's WORKFLOW.md can set them too, and wins. "
+                    + "Save checks symphony.yml with symphony check first; the next QA pass uses them."
             ) {
                 qaTargetControls
-                appEnvironmentControls
             }
             .disabledReason(model.canEditMacAppQA ? nil : SettingsView.waits)
             SettingsGroup("Project server") {
@@ -715,16 +697,9 @@ private struct MacAppQASection: View {
         }
     }
 
-    /// The project's own server, `verification.dev_server`: one row for each of its settings, the rule for when it
-    /// runs among them, the port it listens on when it runs on the QA host, and the block's save error.
+    /// The project's own server, `verification.dev_server`: one row for each of its settings, and the block's save
+    /// error.
     @ViewBuilder private var projectServerControls: some View {
-        SettingsRow("When it runs") {
-            PopUp(
-                nil, selection: $model.macAppQA.projectServer.runs,
-                choices: ProjectServerRuns.allCases.map { PopUpChoice($0, $0.title) },
-                help: "verification.dev_server.runs", accessibilityLabel: "When the project server runs"
-            )
-        }
         SettingsRow("Build command") {
             DirectorTextField(
                 nil,
@@ -768,35 +743,9 @@ private struct MacAppQASection: View {
             )
             .help("verification.dev_server.stop_timeout_ms")
         }
-        SettingsRow("Port on the QA host") {
-            NumberField(value: $model.macAppQA.devServerPort, in: 1...65_535, accepts: SettingsView.anyWholeNumber)
-                .help("auto_review.playbooks.macos_app.dev_server_port")
-        }
         if let error = model.macAppQAError {
             SettingsLine(error, error: true)
         }
-    }
-
-    /// The variables the app under test gets.
-    @ViewBuilder private var appEnvironmentControls: some View {
-        SettingsLine {
-            Text("App environment")
-                .textStyle(.rowTitle)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-        }
-        ForEach($model.macAppQA.launchEnv) { $variable in
-            VariableLine(name: $variable.name, value: $variable.value, secure: false) {
-                model.removeLaunchVariable(id: variable.id)
-            }
-        }
-        SettingsLine {
-            Button("Add Variable") { model.addLaunchVariable() }
-                .directorButton(.quiet, size: .small, glyph: "plus")
-        }
-        SettingsLine(
-            "QA sets these on the app after its own variables; $SYMPHONY_VERIFICATION_PORT becomes the port. "
-                + "They are saved in plain text, so never put a secret here."
-        )
     }
 }
 

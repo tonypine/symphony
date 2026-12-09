@@ -5,16 +5,12 @@ final class MacAppQAPlaybookTests: XCTestCase {
     private let config = """
         # Symphony operator config.
         auto_review:
-          worker_host: qa@qa-vm.local
           playbooks:
             macos_app:
               build: make -C macos app
               app: macos/build/App.app
-              dev_server_port: 8_091  # the hub
-              launch_env:
-                HUB_OWNER_TOKEN: abc
-                "HUB_URL": "http://127.0.0.1:$SYMPHONY_VERIFICATION_PORT/"  # quoted
-                HUB_NOTE: 'it''s fine'
+              window_width: 1_440  # the laptop
+              appearance: 'light'
             web:
               enabled: false
 
@@ -23,14 +19,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
         """
 
-    private let configPlaybook = MacAppQAPlaybook(
-        devServerPort: 8091,
-        launchEnv: [
-            LaunchVariable(name: "HUB_OWNER_TOKEN", value: "abc"),
-            LaunchVariable(name: "HUB_URL", value: "http://127.0.0.1:$SYMPHONY_VERIFICATION_PORT/"),
-            LaunchVariable(name: "HUB_NOTE", value: "it's fine"),
-        ]
-    )
+    private let configPlaybook = MacAppQAPlaybook(windowWidth: 1440, appearance: "light")
 
     // MARK: Reading
 
@@ -39,15 +28,14 @@ final class MacAppQAPlaybookTests: XCTestCase {
     }
 
     func testMissingEmptyAndNullKeysReadAsSymphonysDefaults() throws {
-        let defaults = MacAppQAPlaybook(projectServer: ProjectServerSettings(), devServerPort: 8090, launchEnv: [])
+        let defaults = MacAppQAPlaybook(projectServer: ProjectServerSettings(), windowWidth: 2560, windowHeight: 1440, appearance: "dark")
         XCTAssertEqual(MacAppQAPlaybook(), defaults)
         for yaml in [
             "",
             "auto_review:\n  playbooks: {}\n",
             "auto_review:\n  playbooks:\n    macos_app:\n      build: make\n",
             "auto_review:\n  playbooks:\n    macos_app: ~\n",
-            "auto_review:\n  playbooks:\n    macos_app:\n      dev_server_port: ~\n      launch_env: {}\n",
-            "auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        # none yet\n",
+            "auto_review:\n  playbooks:\n    macos_app:\n      window_width: ~\n      appearance: null\n",
         ] {
             XCTAssertEqual(try MacAppQAPlaybook.values(in: yaml), defaults, yaml)
         }
@@ -56,12 +44,9 @@ final class MacAppQAPlaybookTests: XCTestCase {
     func testRefusesValuesItCannotRead() {
         for (yaml, expected) in [
             ("auto_review:\n  playbooks: {macos_app: {}}\n", MacAppQAPlaybookError.notABlock("playbooks")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      launch_env: {A: b}\n", .notABlock("launch_env")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      dev_server_port: soon\n", .unreadable(key: "dev_server_port", value: "soon")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        - A\n", .unreadable(key: "launch_env", value: "- A")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        A: |\n          long\n", .unreadable(key: "launch_env", value: "long")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        A: \"open\n", .unreadable(key: "launch_env.A", value: "\"open")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        A: \"\\q\"\n", .unreadable(key: "launch_env.A", value: "\"\\q\"")),
+            ("auto_review:\n  playbooks:\n    macos_app:\n      window_height: soon\n", .unreadable(key: "window_height", value: "soon")),
+            ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: \"open\n", .unreadable(key: "appearance", value: "\"open")),
+            ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: \"\\q\"\n", .unreadable(key: "appearance", value: "\"\\q\"")),
         ] {
             XCTAssertThrowsError(try MacAppQAPlaybook.values(in: yaml), yaml) { error in
                 XCTAssertEqual(error as? MacAppQAPlaybookError, expected, yaml)
@@ -72,36 +57,33 @@ final class MacAppQAPlaybookTests: XCTestCase {
             "`playbooks:` in symphony.yml is not an indented block. Change the macOS app QA settings by hand."
         )
         XCTAssertEqual(
-            MacAppQAPlaybookError.unreadable(key: "dev_server_port", value: "soon").errorDescription,
-            "`dev_server_port: soon` in symphony.yml can't be read here. Change it by hand."
+            MacAppQAPlaybookError.unreadable(key: "window_height", value: "soon").errorDescription,
+            "`window_height: soon` in symphony.yml can't be read here. Change it by hand."
         )
     }
 
     func testReadsEscapedDoubleQuotedValues() throws {
-        let yaml = "auto_review:\n  playbooks:\n    macos_app:\n      launch_env:\n        A: \"say \\\"hi\\\"\\\\ \\/ \\n\\t\"\n"
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: yaml).launchEnv, [LaunchVariable(name: "A", value: "say \"hi\"\\ / \n\t")])
+        XCTAssertEqual(try MacAppQAPlaybook.scalar("\"say \\\"hi\\\"\\\\ \\/ \\n\\t\"", key: "a"), "say \"hi\"\\ / \n\t")
     }
 
     // MARK: Writing
 
     func testChangesOnlyTheSettingsThatDiffer() throws {
         var new = configPlaybook
-        new.devServerPort = 9000
-        new.launchEnv = [LaunchVariable(name: "HUB_OWNER_TOKEN", value: "xyz"), LaunchVariable(name: "MODE", value: "8090")]
+        new.windowWidth = 1280
+        new.windowHeight = 800
         let updated = try MacAppQAPlaybook.updating(config, from: configPlaybook, to: new)
 
         XCTAssertEqual(updated, """
             # Symphony operator config.
             auto_review:
-              worker_host: qa@qa-vm.local
               playbooks:
                 macos_app:
+                  window_height: 800
                   build: make -C macos app
                   app: macos/build/App.app
-                  dev_server_port: 9000  # the hub
-                  launch_env:
-                    HUB_OWNER_TOKEN: "xyz"
-                    MODE: "8090"
+                  window_width: 1280  # the laptop
+                  appearance: 'light'
                 web:
                   enabled: false
 
@@ -149,76 +131,25 @@ final class MacAppQAPlaybookTests: XCTestCase {
         }
     }
 
-    func testRemovingEveryVariableLeavesAnEmptyMap() throws {
-        var new = configPlaybook
-        new.launchEnv = []
-        let updated = try MacAppQAPlaybook.updating(config, from: configPlaybook, to: new)
-        XCTAssertTrue(updated.contains("      launch_env: {}\n    web:\n"))
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
-    }
-
     func testInsertsTheSettingsAndTheSectionsAboveThem() throws {
-        let new = MacAppQAPlaybook(devServerPort: 8091, launchEnv: [LaunchVariable(name: "HUB_OWNER_TOKEN", value: "a \"b\"")])
+        let new = MacAppQAPlaybook(windowWidth: 1280, appearance: "light")
         for yaml in ["workspaces:\n  root: ~/work\n", "auto_review:\n  playbooks: {}\n", "auto_review:\n  playbooks:\n    macos_app: ~\n"] {
             let updated = try MacAppQAPlaybook.updating(yaml, from: MacAppQAPlaybook(), to: new)
             XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new, updated)
-            XCTAssertTrue(updated.contains("HUB_OWNER_TOKEN: \"a \\\"b\\\"\""), updated)
         }
-        XCTAssertEqual(
-            try MacAppQAPlaybook.updating("", from: MacAppQAPlaybook(), to: new),
-            """
-            auto_review:
-              playbooks:
-                macos_app:
-                  dev_server_port: 8091
-                  launch_env:
-                    HUB_OWNER_TOKEN: "a \\"b\\""
-
-            """
-        )
-        let emptied = MacAppQAPlaybook(launchEnv: [])
-        let withVariable = MacAppQAPlaybook(launchEnv: [LaunchVariable(name: "A", value: "b")])
-        XCTAssertEqual(
-            try MacAppQAPlaybook.updating("", from: withVariable, to: emptied),
-            "auto_review:\n  playbooks:\n    macos_app:\n      launch_env: {}\n"
-        )
     }
 
     func testRefusesToWriteUnderAnInlineSection() {
-        let new = MacAppQAPlaybook(devServerPort: 8091)
+        let new = MacAppQAPlaybook(windowWidth: 1280)
         XCTAssertThrowsError(try MacAppQAPlaybook.updating("auto_review: {playbooks: {}}\n", from: MacAppQAPlaybook(), to: new)) { error in
             XCTAssertEqual(error as? MacAppQAPlaybookError, .notABlock("auto_review"))
         }
-        let variables = MacAppQAPlaybook(launchEnv: [LaunchVariable(name: "A", value: "b")])
-        let inline = "auto_review:\n  playbooks:\n    macos_app:\n      launch_env: {A: c}\n"
-        XCTAssertThrowsError(try MacAppQAPlaybook.updating(inline, from: MacAppQAPlaybook(), to: variables)) { error in
-            XCTAssertEqual(error as? MacAppQAPlaybookError, .notABlock("launch_env"))
-        }
     }
 
-    func testKeepsTheQAHostToolsInTheSamePlaybook() throws {
-        let tools = QAHostTools(tools: ["go", "pg_ctl"])
-        let withTools = try QAHostTools.updating(config, from: QAHostTools(), to: tools)
-        var new = configPlaybook
-        new.devServerPort = 8092
-        new.launchEnv.append(LaunchVariable(name: "HUB_DEBUG", value: "1"))
-        let updated = try MacAppQAPlaybook.updating(withTools, from: configPlaybook, to: new)
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
-        XCTAssertEqual(try QAHostTools.values(in: updated), tools)
-
-        let retooled = try QAHostTools.updating(updated, from: tools, to: QAHostTools(tools: ["go"]))
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: retooled), new)
-        XCTAssertEqual(try QAHostTools.values(in: retooled), QAHostTools(tools: ["go"]))
-    }
-
-    func testTrimmedDropsBlankRowsAndTrimsNames() {
-        let id = UUID()
-        let playbook = MacAppQAPlaybook(launchEnv: [
-            LaunchVariable(id: id, name: " HUB_OWNER_TOKEN ", value: "abc"),
-            LaunchVariable(name: "  ", value: ""),
-        ])
-        XCTAssertEqual(playbook.trimmed().launchEnv, [LaunchVariable(name: "HUB_OWNER_TOKEN", value: "abc")])
-        XCTAssertEqual(playbook.trimmed().launchEnv.first?.id, id)
+    func testTrimmedTrimsTheProjectServer() {
+        var playbook = MacAppQAPlaybook()
+        playbook.projectServer.startCmd = "  bin/server  "
+        XCTAssertEqual(playbook.trimmed().projectServer, playbook.projectServer.trimmed())
     }
 
     // MARK: File
@@ -233,8 +164,8 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
         XCTAssertEqual(try file.readMacAppQAPlaybook(), configPlaybook)
         var new = configPlaybook
-        new.devServerPort = 9000
-        new.projectServer.runs = .everyQAPass
+        new.windowHeight = 900
+        new.projectServer.startCmd = "bin/server"
 
         let failed = try await file.writeMacAppQAPlaybook(new, from: configPlaybook) { _ in .failed("nope") }
         XCTAssertEqual(failed, .failed("nope"))

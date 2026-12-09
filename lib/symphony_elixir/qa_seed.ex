@@ -64,7 +64,7 @@ defmodule SymphonyElixir.QaSeed do
     (`SymphonyElixir.Artifacts.ingest/3`); `gone: true` removes its bytes from the store afterwards,
     so the Director reads it as unavailable. A `picture` names a PNG or JPEG the same way (`file`,
     `label`), kept as the event's `screenshot` artifact, as a picture a QA tool took is kept on its
-    `evidence` (`SymphonyElixir.AgentTools.QaPictures`). A `transcript` names a step's lines the same
+    `evidence`. A `transcript` names a step's lines the same
     way (`file`, `label`), one JSON object a line (`SymphonyElixir.PhaseSteps.Transcript`), kept as
     the `transcript` artifact a step's `step.completed` carries, so the Director unfolds the step
     into what the agent said and did. On a `run.ended` it names the run's whole session instead, a

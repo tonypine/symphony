@@ -289,7 +289,7 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(web.map(\.title), ["Linear routing"])
         XCTAssertEqual(web[0].edit, .routing)
         XCTAssertEqual(web[0].rows.map(\.label), ["Team", "Project", "Label", "States"])
-        XCTAssertEqual(web[0].rows.map(\.value), ["SHOP", "Web Shop", "symphony", "Todo, In Progress → Done"])
+        XCTAssertEqual(web[0].rows.map(\.value), ["SHOP", "Web Shop", "symphony", "Todo, In Progress, Rework, Merging → Done"])
         XCTAssertEqual(
             web[0].footer,
             "Issues in Web Shop of team SHOP with label symphony go to web-shop. It also takes the issues no other repo's route matches."
@@ -297,13 +297,13 @@ final class ReposPageTests: XCTestCase {
         // All five: team, project, labels, assignee and the states every repo shares.
         let billing = page.groups(try repo(page, "billing-api"), section: .linear)[0]
         XCTAssertEqual(billing.rows.map(\.label), ["Team", "Project", "Label", "Assignee", "States"])
-        XCTAssertEqual(billing.rows.map(\.value), ["BIL", "Billing", "backend", "me", "Todo, In Progress → Done"])
+        XCTAssertEqual(billing.rows.map(\.value), ["BIL", "Billing", "backend", "me", "Todo, In Progress, Rework, Merging → Done"])
         let states = try XCTUnwrap(billing.rows.last)
         XCTAssertEqual(states.detail, "Picked up → done. The same for every repo, set in symphony.yml.")
         XCTAssertTrue(states.actions.isEmpty, "the states are read only")
         // The same states on every repo's page.
         let docs = page.groups(try repo(page, "docs-site"), section: .linear)[0]
-        XCTAssertEqual(docs.rows.last?.value, "Todo, In Progress → Done")
+        XCTAssertEqual(docs.rows.last?.value, "Todo, In Progress, Rework, Merging → Done")
     }
 
     func testWithoutAReadableSymphonyYMLLinearHasNoStatesRow() throws {
@@ -332,22 +332,22 @@ final class ReposPageTests: XCTestCase {
                 scope:
                   team: ENG
               states:
-                active:
-                  - Todo
-                  - "In Progress"
+                terminal:
+                  - Done
+                  - "Won't Do"
                 code_review: Code Review
             repositories: []
             """),
-            IssueStates(active: ["Todo", "In Progress"], terminal: IssueStates.defaults.terminal),
-            "a block list, and the default for the missing terminal:"
+            IssueStates(terminal: ["Done", "Won't Do"]),
+            "a block list"
         )
         XCTAssertEqual(
             try IssueStates.read(in: "issues:\n  states:\n    terminal: [Done, Canceled]\n"),
-            IssueStates(active: IssueStates.defaults.active, terminal: ["Done", "Canceled"])
+            IssueStates(terminal: ["Done", "Canceled"])
         )
-        XCTAssertEqual(IssueStates.defaults.line, "Todo, In Progress → Closed, Cancelled, Canceled, Duplicate, Done")
+        XCTAssertEqual(IssueStates.defaults.line, "Todo, In Progress, Rework, Merging → Closed, Cancelled, Canceled, Duplicate, Done")
         XCTAssertThrowsError(try IssueStates.read(in: "issues: {states: {}}\n"), "a flow mapping")
-        XCTAssertThrowsError(try IssueStates.read(in: "issues:\n  states: {active: [Todo]}\n"), "an inline states:")
+        XCTAssertThrowsError(try IssueStates.read(in: "issues:\n  states: {terminal: [Done]}\n"), "an inline states:")
     }
 
     func testWorkflowHasTheFileWithPreviewItsLastReadAndTheRunningAgentsWithStop() throws {
@@ -397,6 +397,27 @@ final class ReposPageTests: XCTestCase {
         XCTAssertTrue(worker[0].rows[0].actions.isEmpty, "Symphony didn't say where WORKFLOW.md is")
         XCTAssertEqual(worker[1].rows.first?.label, "TP-7 · on worker-1")
         XCTAssertEqual(worker[1].rows.first?.actions.map(\.kind), [.stop(issueIdentifier: "TP-7")])
+    }
+
+    func testSourceShowsInternetAccessOnlyWhileItIsOpen() throws {
+        let fixture = try String(contentsOf: Self.fixture.appendingPathComponent("config/symphony.yml"), encoding: .utf8)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("symphony.yml")
+        try fixture.replacingOccurrences(of: "  - key: docs-site\n", with: "  - key: docs-site\n    internet_access: open\n")
+            .write(to: path, atomically: true, encoding: .utf8)
+        let window = ReposList.window(
+            status: .stopped, poll: nil, config: ReposConfig.read(path: path.path), now: now, isDirectory: { _ in false }
+        ) { _ in .blocked("") }
+        let page = ReposPage(window: window)
+
+        let open = try repo(page, "docs-site")
+        XCTAssertEqual(open.internetAccess, .open)
+        let row = try XCTUnwrap(ReposPage.sourceGroups(open)[0].rows.last)
+        XCTAssertEqual(row.label, "Internet access")
+        XCTAssertEqual(row.value, "Open")
+        XCTAssertFalse(ReposPage.sourceGroups(try repo(page, "web-shop"))[0].rows.map(\.label).contains("Internet access"))
     }
 
     func testWhileSymphonyIsStoppedWorkflowFoldsIntoOneLineWithStartSymphony() throws {

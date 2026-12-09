@@ -10,17 +10,18 @@ defmodule SymphonyElixir.IdleParkSaidTest do
 
   test "the hold's why quotes the run's last note and the reason of its last skipped step, in plain words" do
     said = %{note: "Run started in the symphony workspace, but MOT-104 targets the Cycle Android repo", step: "wrong repository"}
-    request = IdlePark.hold_question_attrs("MOT-104", "In Progress", 2, said)
+    request = IdlePark.hold_question_attrs("MOT-104", "In Progress", :changed_nothing, said)
 
-    assert request.why =~ "The last 2 turns on MOT-104 made no new commit"
+    assert request.why =~ "The run on MOT-104 made no new commit"
     assert request.why =~ ~s(The run's last note said: "Run started in the symphony workspace, but MOT-104 targets the Cycle Android repo")
     assert request.why =~ ~s(It ended its step saying: "wrong repository".)
     assert DecisionRequest.check(request) == :ok
 
     # Nothing said: the fixed text alone, as before.
-    assert IdlePark.hold_question_attrs("MOT-104", "In Progress", 2).why == IdlePark.hold_question_attrs("MOT-104", "In Progress", 2, %{}).why
-    refute IdlePark.hold_question_attrs("MOT-104", "In Progress", 2).why =~ "last note"
-    assert IdlePark.hold_question_attrs("MOT-104", "In Progress", 2, %{step: "no code"}).why =~ ~s(\n\nIt ended its step saying: "no code".)
+    without_said = IdlePark.hold_question_attrs("MOT-104", "In Progress", :changed_nothing)
+    assert without_said.why == IdlePark.hold_question_attrs("MOT-104", "In Progress", :changed_nothing, %{}).why
+    refute IdlePark.hold_question_attrs("MOT-104", "In Progress", :changed_nothing).why =~ "last note"
+    assert IdlePark.hold_question_attrs("MOT-104", "In Progress", :changed_nothing, %{step: "no code"}).why =~ ~s(\n\nIt ended its step saying: "no code".)
   end
 
   test "said/2 reads the run's newest agent note and its newest skipped or failed step reason" do
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.IdleParkSaidTest do
     {:ok, _event} = TicketEvents.record(@repo, @issue_id, "note", %{text: "The ticket targets another repository"}, agent)
     ticket = {:ticket, @repo, @issue_id}
 
-    capture_log(fn -> :ok = IdlePark.hold(ticket, "MOT-104", "In Progress", 2, nil, nil, @run_id) end)
+    capture_log(fn -> :ok = IdlePark.hold(ticket, "MOT-104", "In Progress", :changed_nothing, nil, nil, @run_id) end)
 
     assert [%{why: why}] = Questions.open(ticket)
     assert why =~ ~s(The run's last note said: "The ticket targets another repository".)

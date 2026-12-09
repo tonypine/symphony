@@ -3,7 +3,7 @@ defmodule SymphonyElixir.LinearClientStateMachineTest do
 
   alias SymphonyElixir.Linear.Client
 
-  # Every repo polls the machine-owned phase states on top of the tracker's active states.
+  # Every repo polls the machine-owned phase states on top of the flow's active states.
   describe "per-repo dispatch states" do
     test "every repo polls the active states and the phase states" do
       write_workflow_file!(
@@ -19,7 +19,7 @@ defmodule SymphonyElixir.LinearClientStateMachineTest do
       assert {:ok, []} = Client.fetch_candidate_issues_for_test(graphql_fun())
 
       states = poll_states_by_team()
-      phase_states = ["Todo", "In Progress", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]
+      phase_states = ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]
       assert states == %{"FIRST" => phase_states, "SECOND" => phase_states}
       refute "Plan Review" in states["FIRST"]
     end

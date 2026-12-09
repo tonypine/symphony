@@ -2308,7 +2308,10 @@ window.CATALOG = (function () {
     const usage = !windows.length ? "" : '<h3 class="zone-title">Usage</h3><section class="panel prov-usage">' + windows.map((w) => meterLine({ label: w.label, pct: w.pct, stop: reserve, resets: w.resets })).join("") +
       '<div class="use-set"><span>Stop new runs at</span><button type="button" class="popup sz-sm" aria-haspopup="listbox"><span class="popup-label"><span>' + reserve + " %</span></span>" + icon("updown", "chev") + "</button></div></section>";
     const facts = '<h3 class="zone-title">Access</h3><section class="panel">' + kv([["Key", v.key + (v.key.indexOf("_") > 0 ? " · set" : "")], ["Harnesses", v.harnesses], ["Runs set to it", v.runs.length ? v.runs.filter((r) => !r.fallbackOf).map((r) => r.kind).join(", ") : ""], ["Fallback for", v.runs.filter((r) => r.fallbackOf).map((r) => r.kind).join(", ")], ["Working now", v.working ? v.working + (v.working === 1 ? " run" : " runs") : ""], ["Tokens today", v.tokens || ""]]) + "</section>";
-    return '<div class="ini prov"><aside class="ini-side">' + list + '</aside><div class="ini-main">' + head + usage + facts + "</div></div>";
+    /* Anthropic's Claude block: Symphony's Claude connection on one line, Reconnect and Disconnect (Connect while not connected) */
+    const claude = v.id !== "anthropic" ? "" : '<h3 class="zone-title">Claude</h3><section class="panel"><div class="idline"><span>Connected · expires Dec 8, 2027</span><span class="grow"></span>' +
+      button({ label: "Reconnect", variant: "secondary", size: "medium", key: "prov-claude-reconnect" }) + button({ label: "Disconnect", variant: "destructive", size: "medium", key: "prov-claude-disconnect" }) + "</div></section>";
+    return '<div class="ini prov"><aside class="ini-side">' + list + '</aside><div class="ini-main">' + head + claude + usage + facts + "</div></div>";
   }
 
   /* The menu bar icon's menu, with a line per provider in use: one click pauses or resumes it */

@@ -10,6 +10,8 @@ import SymphonyBarCore
 /// all of it, and the control inside it. While Symphony is late (TP-1562) the counts are its last answer's, in the
 /// tertiary colour, and the line offers Open Logs and Restart Symphony after the connection.
 public struct StatusLine<Dispatch: View>: View {
+    public var componentName = "status-line"
+
     let line: HealthLine
     let dispatch: Dispatch
     let onAction: (WindowState.Action) -> Void
@@ -22,7 +24,9 @@ public struct StatusLine<Dispatch: View>: View {
         self.dispatch = dispatch()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.StatusLine.self
         HStack(spacing: tokens.gap) {
             dispatch
@@ -87,11 +91,15 @@ public struct StatusLine<Dispatch: View>: View {
     }
 }
 
+extension StatusLine: NamedComponent {}
+
 /// The status line's dispatch control (`.dispatch`): a status dot, pulsing while dispatch is on and orange while it is
 /// paused, "Dispatch on" or "Dispatch paused" (or why it holds, or Symphony's state), and a chevron for its menu;
 /// "Start Symphony" in place of the chevron while Symphony is stopped. Quiet at rest, the hover surface under the
 /// pointer, pressed while held or while its menu is `open`. `drawnAs` draws one state still, for the gallery.
 public struct DispatchStatusControl: View {
+    public var componentName = "dispatch-status-control"
+
     let control: DispatchControl
     let open: Bool
     let drawnAs: DesignTokens.Interaction?
@@ -106,7 +114,9 @@ public struct DispatchStatusControl: View {
         self.action = action
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Button(action: action) {
             Text(control.lineWord)
         }
@@ -118,6 +128,8 @@ public struct DispatchStatusControl: View {
         .accessibilityLabel(control.accessibilityLabel)
     }
 }
+
+extension DispatchStatusControl: NamedComponent {}
 
 /// The dispatch control's face in each of its states.
 private struct DispatchStatusStyle: ButtonStyle {

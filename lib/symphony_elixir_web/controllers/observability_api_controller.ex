@@ -47,7 +47,7 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
 
         json(conn, %{
           running: length(running),
-          between_turns: Enum.count(running, &Presenter.between_turns?/1),
+          between_turns: Enum.count(running, &Presenter.stops_with_symphony?/1),
           # The Conductor turns running, which the stop waits for (`SymphonyElixir.ConductorGate`).
           conductor_runs: ConductorGate.status().running,
           paused: match?(%{paused: true}, Map.get(snapshot, :pause))

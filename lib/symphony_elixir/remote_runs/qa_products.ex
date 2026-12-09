@@ -1,0 +1,106 @@
+defmodule SymphonyElixir.RemoteRuns.QaProducts do
+  @moduledoc """
+  The products a QA run on a host drives, as its prompt names them: each product of the repository's
+  manifest with an app environment (`products[].app`), the UI adapter that drives it (the one its
+  manifest names, `ui.adapter`, else its platform's default, `SymphonyElixir.UiDriver.Registry`), the
+  tools that adapter declares `limited` or `unsupported` in its `capabilities.json`
+  (`SymphonyElixir.UiDriver.Capabilities.gaps/1`) less those the product's own QA root lifts, and
+  its catalog (`products[].catalog`), where `ui_catalog_list` lists the components and
+  `ui_open {component, state}` opens one.
+
+  An adapter declares `ui_look.app_report` and `ui_requests` `limited` when they read what the app
+  writes in its QA root: that is the case of a product that declares none. A product whose
+  `ui.target.qa_root` names its `element_report` has `ui_look.app_report`, and one that names its
+  `request_logs` has `ui_requests`, so neither is a gap of that product's. A tool the adapter
+  declares `unsupported` stays a gap whatever the product declares.
+
+  The adapters' `capabilities.json` are embedded when Symphony is built, as the registry is: the
+  gaps a prompt names are the ones of the adapters this build runs.
+  """
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
+
+  # The tool each part of a product's QA root serves (priv/ui_driver/protocol.schema.json, app_target.qa_root).
+  @qa_root_tools %{"element_report" => "ui_look.app_report", "request_logs" => "ui_requests"}
+
+  @adapters_root Path.expand("../../../adapters", __DIR__)
+  @capability_documents (for name <- Map.keys(Registry.parse!(File.read!(Path.join(@adapters_root, "registry.yml")))), into: %{} do
+                           path = Adapter.capabilities_path(Path.join(@adapters_root, name))
+                           @external_resource path
+                           {name, path |> File.read!() |> Jason.decode!()}
+                         end)
+
+  @doc "The UI adapter that drives `product`: its manifest's `ui.adapter`, else its platform's default; nil for none."
+  @spec adapter_name(Product.t()) :: String.t() | nil
+  def adapter_name(%Product{ui: %Product.Ui{adapter: adapter}}) when is_binary(adapter), do: adapter
+
+  def adapter_name(%Product{platform: platform}) when is_atom(platform) and not is_nil(platform) do
+    case Registry.default_for(Atom.to_string(platform)) do
+      {:ok, %{name: adapter}} -> adapter
+      _none -> nil
+    end
+  end
+
+  def adapter_name(_product), do: nil
+
+  @doc "The gaps of the adapter `name` as this build embeds it; none for an adapter it does not know."
+  @spec gaps(String.t()) :: [Capabilities.gap()]
+  def gaps(name) do
+    with %{} = document <- Map.get(@capability_documents, name),
+         {:ok, capabilities} <- Capabilities.parse(document) do
+      Capabilities.gaps(capabilities)
+    else
+      _unknown -> []
+    end
+  end
+
+  @doc """
+  The prompt's section on the products of `manifest` a QA run drives: one entry per product with an
+  app environment, naming its adapter, the adapter's gaps and its catalog. Empty when the manifest has
+  no such product.
+  """
+  @spec prompt_section(RepoManifest.t()) :: String.t()
+  def prompt_section(%RepoManifest{products: products}) do
+    case Enum.filter(products, &match?(%Product{app: %Product.App{}}, &1)) do
+      [] ->
+        ""
+
+      app_products ->
+        """
+        ## The products this pass drives
+
+        A gap listed here is a tool the product's adapter does not offer, or offers only within the
+        limit named: plan around it, and report it as a gap, never a finding.
+
+        #{Enum.map_join(app_products, "\n", &product_entry/1)}
+        """
+    end
+  end
+
+  defp product_entry(%Product{name: name} = product) do
+    case adapter_name(product) do
+      nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_line(product.catalog)
+    end
+  end
+
+  defp gap_lines([]), do: "  - Gaps: none.\n"
+  defp gap_lines(gaps), do: Enum.map_join(gaps, "", &"  - Gap: `#{&1.tool}` #{&1.status}: #{&1.reason}\n")
+
+  # The adapter's gaps less the limited ones the product's QA root lifts.
+  defp product_gaps(gaps, %Product{ui: %Product.Ui{target: %{qa_root: %{} = qa_root}}}) do
+    lifted = for {part, tool} <- @qa_root_tools, Map.has_key?(qa_root, part), do: tool
+    Enum.reject(gaps, &(&1.status == :limited and &1.tool in lifted))
+  end
+
+  defp product_gaps(gaps, _product), do: gaps
+
+  defp catalog_line(nil), do: "  - Catalog: none.\n"
+
+  defp catalog_line(%Product.Catalog{kind: kind, product: product}) do
+    drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
+    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state}`.\n"
+  end
+end

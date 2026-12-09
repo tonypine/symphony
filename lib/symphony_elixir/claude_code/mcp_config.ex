@@ -4,8 +4,15 @@ defmodule SymphonyElixir.ClaudeCode.McpConfig do
   alias SymphonyElixir.AgentMcp
   alias SymphonyElixir.Config.Schema
 
-  @spec inherited_servers(Schema.t(), Path.t()) :: {:ok, %{String.t() => map()}} | {:error, term()}
-  def inherited_servers(%Schema{} = settings, host_claude_json_path) when is_binary(host_claude_json_path) do
+  # A session in a sandbox its host provides (a remote run's) inherits no server from a host's
+  # Claude config: the sandbox holds none, and none of the Mac's may reach in.
+  @spec inherited_servers(Schema.t(), Path.t(), :host_provided | nil) ::
+          {:ok, %{String.t() => map()}} | {:error, term()}
+  def inherited_servers(settings, host_claude_json_path, sandbox \\ nil) do
+    if sandbox == :host_provided, do: {:ok, %{}}, else: inherited_from_host(settings, host_claude_json_path)
+  end
+
+  defp inherited_from_host(%Schema{} = settings, host_claude_json_path) when is_binary(host_claude_json_path) do
     case agent_mcp(settings) do
       %Schema.Execution.Mcp{inherit: "allowlist"} = mcp ->
         do_inherited_servers(mcp, host_claude_json_path)
@@ -15,7 +22,7 @@ defmodule SymphonyElixir.ClaudeCode.McpConfig do
     end
   end
 
-  def inherited_servers(_settings, _host_claude_json_path), do: {:ok, %{}}
+  defp inherited_from_host(_settings, _host_claude_json_path), do: {:ok, %{}}
 
   defp do_inherited_servers(mcp, host_claude_json_path) do
     with {:ok, contents} <- read_host_config(host_claude_json_path),

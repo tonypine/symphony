@@ -59,11 +59,11 @@ IN_USE_MINUTES=${SYMPHONY_CI_IN_USE_MINUTES:-180}
 # Below it, prune drops idle pieces and branch states beyond KEEP_PIECES and KEEP_REFS.
 MIN_FREE_GB=${SYMPHONY_CI_MIN_FREE_GB:-20}
 
-# What feeds the SymphonyBar executable. Tests, snapshots, Info.plist, Resources and the QA driver
+# What feeds the SymphonyBar executable. Tests, snapshots, Info.plist and Resources
 # are not in it: `make app` assembles those around it on every build.
 APP_INPUTS="macos/Sources macos/Package.swift macos/Makefile .xcode-version"
 # What feeds `make release`.
-SERVER_INPUTS="lib config priv rel mix.exs mix.lock mise.toml Makefile"
+SERVER_INPUTS="lib config priv rel host_agent mix.exs mix.lock mise.toml Makefile"
 
 die() { echo "build-store: $*" >&2; exit 2; }
 note() { echo "build-store: $*" >&2; }
@@ -179,7 +179,7 @@ cmd_work() {
 # all look new, and a switch between branches recompiled nearly everything (measured: 115 s against
 # 7 s). `stamp` gives every tracked source file a time made from its content, so the same content
 # has the same time whichever job wrote it. Run it after the checkout, before the first build.
-STAMP_PATHS="macos priv/qa_driver"
+STAMP_PATHS="macos"
 cmd_stamp() {
   enabled || return 0
   local mode hash stage path

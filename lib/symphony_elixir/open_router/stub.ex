@@ -25,7 +25,6 @@ defmodule SymphonyElixir.OpenRouter.Stub do
     reach OpenRouter.
 
   Each request is logged (method, path, model, whether the key was accepted), never the key.
-  The QA driver starts one for each macOS app pass (`SymphonyElixir.QaDriver`), and
   `symphony openrouter-stub` runs one for the `cli` playbook. Symphony and the macOS app use it
   only in QA mode (see `SymphonyElixir.OpenRouter.base_url/1`).
   """

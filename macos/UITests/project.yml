@@ -1,0 +1,105 @@
+# Symphony.app's end-to-end suite (the manifest's `products[].e2e`, HomeDragTests) and the UI half
+# of the update test (UpdateRestartTests): run with `xcodebuild test` as a desktop job on the macOS host, as the
+# desktop user symphony-desktop. XcodeGen makes the project from this
+# file (`xcodegen generate --spec macos/UITests/project.yml`, the manifest's prepare step); the
+# .xcodeproj is generated, never committed.
+#
+# - QaFixture: the UI test host, an app whose launch argument picks a pad (scroll, key and click,
+#   drag, the appearance probe), and the UI adapters' conformance app (macos-appium, its window pads
+#   and qa-fixture:// views).
+# - WindowDriver: the window driver HomeDragTests reads and drives Symphony.app's window with
+#   (WindowDriver/symphony-qa-driver.swift), into the build products folder.
+# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeDragTests.
+# - SymphonyWindowTests: one UI testing bundle: HomeDragTests, the end-to-end suite;
+#   UpdateRestartTests, the UI half of the update, restart and rollback test, which only its harness
+#   runs (macos/Tests/e2e/README.md). The old QA driver's classes are retired: their checks run as
+#   Mac2 conformance cases in ui-adapters-ci (priv/ui_driver/window_test_mapping.json).
+name: SymphonyWindowTests
+options:
+  bundleIdPrefix: com.tonypine.symphony
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    # Signed ad hoc: no certificate, and no keychain on the desktop user.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ENABLE_APP_SANDBOX: NO
+targets:
+  QaFixture:
+    type: application
+    platform: macOS
+    sources:
+      - path: QaFixture
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.qa-fixture
+        PRODUCT_NAME: QaFixture
+        # Xcode's generated keys merged with QaFixture/Info.plist's URL scheme (qa-fixture://).
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: QaFixture/Info.plist
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+  SymphonyWindowTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: SymphonyWindowTests
+        excludes: [Info.plist]
+    dependencies:
+      - target: QaFixture
+      - target: WindowDriver
+      - target: SymphonyApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.SymphonyWindowTests
+        TEST_TARGET_NAME: QaFixture
+        INFOPLIST_FILE: SymphonyWindowTests/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+aggregateTargets:
+  WindowDriver:
+    buildScripts:
+      - name: Build the window driver
+        inputFiles:
+          - $(SRCROOT)/WindowDriver/symphony-qa-driver.swift
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/symphony-qa-driver
+        script: |
+          set -eu
+          xcrun swiftc -module-cache-path "$DERIVED_FILE_DIR/module-cache" \
+            -o "$BUILT_PRODUCTS_DIR/symphony-qa-driver" "$SRCROOT/WindowDriver/symphony-qa-driver.swift"
+  SymphonyApp:
+    buildScripts:
+      - name: Build Symphony.app
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          # `make app` in macos/, as the QA build makes the app, with Xcode's settings out of the
+          # environment. SwiftPM's own sandbox is off: a desktop job already runs in one, and
+          # sandbox-exec does not nest. Its caches are this build's own.
+          cache="$DERIVED_FILE_DIR/swiftpm"
+          set -- HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8
+          if [ -n "${DEVELOPER_DIR:-}" ]; then set -- "$@" DEVELOPER_DIR="$DEVELOPER_DIR"; fi
+          if [ -n "${CFFIXED_USER_HOME:-}" ]; then set -- "$@" CFFIXED_USER_HOME="$CFFIXED_USER_HOME"; fi
+          # PREBUILT_EXECUTABLE, when the build's environment has it, is a SymphonyBar built already
+          # (the update test's in CI, from the build store): copied instead of built again.
+          prebuilt=""
+          if [ -n "${PREBUILT_EXECUTABLE:-}" ]; then prebuilt="PREBUILT_EXECUTABLE=$PREBUILT_EXECUTABLE"; fi
+          exec env -i "$@" make -C "$SRCROOT/.." app ${prebuilt:+"$prebuilt"} \
+            SWIFT_FLAGS="--disable-sandbox --cache-path $cache/cache --config-path $cache/config --security-path $cache/security"
+schemes:
+  SymphonyWindowTests:
+    build:
+      targets:
+        QaFixture: all
+        WindowDriver: all
+        SymphonyApp: all
+        SymphonyWindowTests: [test]
+    test:
+      targets: [SymphonyWindowTests]

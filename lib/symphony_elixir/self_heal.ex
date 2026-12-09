@@ -81,6 +81,8 @@ defmodule SymphonyElixir.SelfHeal do
 
   @default_component "qa_environment"
   @ci_prefix "ci:"
+  @grant_prefix "qa_grant:"
+  @secrets_prefix "qa_secrets:"
   @dev_server "dev_server"
   @worker_host "worker_host"
   @playbook "qa_playbook"
@@ -119,12 +121,11 @@ defmodule SymphonyElixir.SelfHeal do
   `verification.dev_server`) would then run against a decision the repo already made. A repo that
   configures `verification.dev_server` but keeps `verification.enabled` off made it: its server
   exists, and it must not start on this host, where every agent run would start it inside its
-  sandbox. So does one whose server's `runs` rule puts it on the QA host (`every_qa_pass`,
-  `live_qa_pass`). A selected playbook that runs the server itself (`web`, or a `macos_app` pass
-  the rule runs it beside on the QA host) has it, so that pass is never told
-  otherwise and its `needs_dev_server` block takes the repair as before. When such a `macos_app`
-  playbook is enabled but not selected, the reason names it. A repo without
-  `verification.dev_server`, or with verification on, gets the repair as before.
+  sandbox. A selected playbook counted as having the server (`web`, or a `macos_app` playbook
+  `SymphonyElixir.QaAgent.Selection` flags `live_server: true`, from the manifest's `app.needs`, on
+  a pass marked live) is never told otherwise, and its `needs_dev_server` block takes the repair as
+  before. A repo without `verification.dev_server`, or with verification on, gets the repair as
+  before.
   """
   @spec dev_server_ruled_out(Schema.t(), [Selection.playbook()]) :: String.t() | nil
   def dev_server_ruled_out(%Schema{} = settings, selected) do
@@ -135,25 +136,15 @@ defmodule SymphonyElixir.SelfHeal do
       Enum.any?(selected, &runs_server?/1) ->
         nil
 
-      own_server_playbook?(settings) ->
-        "this repo runs its own server only beside the app on the QA host, in the Mac app's QA pass, " <>
-          "and keeps its dev server switched off on the Symphony host, so no other pass has the server"
-
       true ->
         "this repo sets up a dev server but keeps it switched off on the Symphony host, so no QA pass here has the server"
     end
   end
 
-  # The playbooks whose pass starts the project's server (`SymphonyElixir.QaAgent`'s dev server).
+  # The playbooks counted as having the project's server: `web`, whose host starts it from the
+  # repo manifest's product, and a live `macos_app` pass whose app the manifest gives one.
   defp runs_server?(playbook) do
-    Map.get(playbook, :kind) == "web" or Map.get(playbook, :dev_server) == true or
-      (Map.get(playbook, :live_server) == true and Map.get(playbook, :live) == true)
-  end
-
-  defp own_server_playbook?(settings) do
-    settings.auto_review
-    |> Selection.playbooks(Verification.selection_opts(settings))
-    |> Enum.any?(&(&1.kind == "macos_app" and (Map.get(&1, :dev_server) == true or Map.get(&1, :live_server) == true)))
+    Map.get(playbook, :kind) == "web" or (Map.get(playbook, :live_server) == true and Map.get(playbook, :live) == true)
   end
 
   @doc """
@@ -277,6 +268,8 @@ defmodule SymphonyElixir.SelfHeal do
   defp environment_text(@dev_server), do: "The QA machine cannot start the project's dev server"
   defp environment_text(@playbook), do: "The QA environment has no playbook for this change"
   defp environment_text(@ci_prefix <> check), do: "The QA environment cannot run the #{String.slice(check, 0, 120)} check"
+  defp environment_text(@grant_prefix <> grant), do: "The QA machine lacks the #{String.slice(grant, 0, 120)} grant"
+  defp environment_text(@secrets_prefix <> secrets), do: "The QA run holds no value for the secrets #{secrets}"
   defp environment_text(_component), do: "The QA environment is not ready"
 
   defp reconcile(issue, repo_key, attempts, outcome, opts) do
@@ -668,7 +661,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp fix_description(issue, @dev_server, signature, %{needs_dev_server: true} = outcome) do
     """
     #{evidence(issue, signature, outcome)}
-    QA had no running copy of this project's own server: the steps above need it, Symphony started no dev server for the pass, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here. In this repo's `WORKFLOW.md`, set `verification.enabled: true` and `verification.dev_server` (`build_cmd`, `start_cmd`, `health_check_url`), start any database the server needs from `start_cmd` on a unix socket in the dev server's temp folder, seed the data those steps look at, and set `verification.dev_server.runs` to when it runs (`symphony_host` for a pass on the Symphony host, `every_qa_pass` beside the Mac app on the QA host). Symphony then starts that server outside the QA agent's sandbox for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
+    QA had no running copy of this project's own server: the steps above need it, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here: declare the server as a product in `.symphony/manifest.yml` and add it to the app product's `app.needs`, with its start command, health check and seed. The runner then starts it beside the app for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
     """
   end
 
@@ -769,31 +762,24 @@ defmodule SymphonyElixir.SelfHeal do
 
   defp component_for({:ci_check_failed, check}) when is_binary(check), do: @ci_prefix <> check
   defp component_for({:ci_check_failed, check, _error}) when is_binary(check), do: @ci_prefix <> check
-  defp component_for({:qa_dev_server_failed, cause}), do: component_for(cause)
-  defp component_for({:qa_dev_server_failed, cause, _log}), do: component_for(cause)
   defp component_for({:verification_failed, cause}), do: component_for(cause)
   defp component_for({:dev_server_exit, _status}), do: @dev_server
   defp component_for({:dev_server_build_failed, _status}), do: @dev_server
-  defp component_for({:dev_server_port_busy, _port, _pid, _ticket}), do: @dev_server
   defp component_for({:dev_server_not_on_socket, _socket}), do: @dev_server
   defp component_for({:dev_server_not_configured}), do: @dev_server
   defp component_for(:health_timeout), do: @dev_server
   defp component_for({:remote_worker_unsupported, _host}), do: @worker_host
-  # Symphony refused the QA host or could not reach it (`qa_worker_unsafe`, `qa_worker_unreachable`).
-  defp component_for({:qa_worker, _code}), do: @worker_host
-  # The QA host lacks a tool the playbook needs: Symphony's provisioning script installs it.
-  defp component_for({:qa_host_missing_tool, _names}), do: @worker_host
-  defp component_for({:qa_host_tool_check_failed, _reason}), do: @worker_host
+  # What a QA run's host could not give the pass (`SymphonyElixir.RemoteRuns.HostFaults`): the
+  # project's app is its own to fix; the adapter, the services and the host are Symphony's.
+  defp component_for({:qa_host_app_failed, _product, _detail}), do: @dev_server
+  defp component_for({:qa_host_fault, _kind, _product, _detail}), do: @default_component
+  # Only a person gives a grant or a secret: the pause line names what it waits for.
+  defp component_for({:qa_host_grant, grant, _product, _detail}), do: @grant_prefix <> grant
+  defp component_for({:qa_host_secrets, secrets, _product}), do: @secrets_prefix <> (secrets |> Enum.join(", ") |> String.slice(0, 200))
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 
-  defp binary_component(reason) do
-    cond do
-      String.contains?(reason, "no QA playbook") -> @playbook
-      String.contains?(reason, "remote worker") -> @worker_host
-      true -> @default_component
-    end
-  end
+  defp binary_component(reason), do: if(String.contains?(reason, "no QA playbook"), do: @playbook, else: @default_component)
 
   # The steps the run could not take and the ticket it named as covering the gap: the parts of a
   # blocked verdict that stay the same when the run words its reason differently. `nil` when the
@@ -819,12 +805,11 @@ defmodule SymphonyElixir.SelfHeal do
   defp signature_for(cause) when is_binary(cause), do: normalize(cause)
   # A failed CI check is its name and the first line of its error, as the PR watcher's streak reads it.
   defp signature_for({:ci_check_failed, check, error}) when is_binary(check) and is_binary(error), do: normalize("#{check}: #{error}")
-  # A QA-host dev server's log changes from run to run; the failure is its cause. A busy port is the
-  # port: the pid holding it changes too.
-  defp signature_for({:qa_dev_server_failed, {:dev_server_port_busy, port, _pid, _ticket}, _log}),
-    do: signature_for({:qa_dev_server_failed, {:dev_server_port_busy, port}})
+  # A host app's failure is its words up to the log they end with (`Api: build `make` exited with
+  # status 2: <log>`), which changes from run to run.
+  defp signature_for({:qa_host_app_failed, _product, detail}) when is_binary(detail),
+    do: detail |> String.split(": ", parts: 3) |> Enum.take(2) |> Enum.join(": ") |> normalize()
 
-  defp signature_for({:qa_dev_server_failed, cause, _log}), do: signature_for({:qa_dev_server_failed, cause})
   defp signature_for(nil), do: ""
   defp signature_for(cause), do: cause |> inspect() |> normalize()
 

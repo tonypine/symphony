@@ -2,7 +2,8 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Keychain do
   @moduledoc """
   The secret store's key in the macOS Keychain, as a generic password (service
   `Symphony infrastructure secrets`, account `symphony`) holding the key in hex. The first
-  read finds none (`security` exits 44) and adds a new random key.
+  read finds none (`security` exits 44) and adds a new random key, unless told not to make one
+  (`create: false`), when it answers `:key_missing`.
 
   The new key never goes on a command line, where any process of the Mac could read it: the
   `add-generic-password` command is written to `security -i` on its standard input, through a pipe
@@ -31,7 +32,7 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Keychain do
 
     case runner.("security", ["find-generic-password", "-s", service, "-a", @account, "-w"], nil) do
       {output, 0} -> decode(output)
-      {_output, @item_not_found} -> add(runner, service)
+      {_output, @item_not_found} -> if Keyword.get(opts, :create, true), do: add(runner, service), else: {:error, :key_missing}
       {_output, status} -> {:error, {:keychain_read_failed, status}}
     end
   end

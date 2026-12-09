@@ -1,0 +1,1212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symphony.local/repo-manifest/v6",
+  "title": "Symphony repo manifest",
+  "description": "What one repository ships, what production needs, and how Symphony checks a change to it. Lives at .symphony/manifest.yml. Written by the setup turn, reviewed as a pull request. The repository's internal structure (packages, modules, their dependencies) is not written here: Symphony reads it from the facts pack.",
+  "type": "object",
+  "required": [
+    "version",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 6
+    },
+    "status": {
+      "enum": [
+        "mapped",
+        "empty"
+      ],
+      "description": "empty: the repository has no code to map yet. Symphony scans it again when code lands; the other keys may be left out."
+    },
+    "facts_hash": {
+      "type": "string",
+      "minLength": 8,
+      "description": "The hash of the facts pack this manifest was written from, copied from facts.json. A different hash later means the repository's declarations changed: Symphony offers a rescan."
+    },
+    "products": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/product"
+      },
+      "description": "What the repository ships: apps, servers, command-line tools, published packages. Internal packages and modules are not products."
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/service"
+      },
+      "description": "Programs the products need but the repository does not write: databases, caches, queues, mail catchers, object stores."
+    },
+    "toolchain": {
+      "$ref": "#/$defs/toolchain"
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      },
+      "description": "Commands an agent may ask for by name when its change calls for them: re-record screenshots, regenerate a client, create a migration."
+    },
+    "ci": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ci_check"
+      }
+    },
+    "unmapped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "what",
+          "source",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Checks found but not placed, each with the reason. Nothing is left out silently."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "mapped"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "facts_hash",
+          "products",
+          "toolchain"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "source": {
+      "type": "string",
+      "description": "Where this was found: a file path relative to the root, then the key, job or line in it, as \"frontend/package.json scripts.lint\". The file must exist, and for a command it must contain the command's program and main arguments.",
+      "minLength": 3
+    },
+    "globs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "run",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative to the repository root; default the root."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "cost",
+        "tool",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One command of the format, lint or types box. Placeholders: {files} the changed files, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite), {module} the facts pack's name of the module holding the changed files (a Gradle path such as :core:data, a package name such as @calcom/api-v2), {module_dir} that module's path. A command with {module} or {module_dir} runs once per module touched, with that module's files. Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs once, on the whole repository or dir.",
+      "anyOf": [
+        {
+          "required": [
+            "check"
+          ]
+        },
+        {
+          "required": [
+            "fix"
+          ]
+        }
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string",
+          "description": "Exits non-zero when something is wrong; changes nothing. Leave out for a fixer with no check mode: Symphony then runs fix and keeps what it changes."
+        },
+        "fix": {
+          "type": "string",
+          "description": "Changes the files to fix what it can, with the check's scope. Never an unsafe-fix flag."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Where the command runs, relative to the repository root: a path, or {module_dir}. Default the root."
+        },
+        "files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Which changed files it applies to, relative to the repository root. Default every file not ignored."
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the repository root. Also runs when a changed file matches: the script a test covers, a module whose dependents must be checked again."
+        },
+        "cost": {
+          "enum": [
+            "fast",
+            "slow"
+          ],
+          "description": "fast: after each edit in the code loop. slow: once in the end gate."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "linux",
+              "macos"
+            ]
+          },
+          "description": "Only on these hosts; default every host."
+        },
+        "tool": {
+          "type": "string",
+          "description": "The tool's name as Symphony knows it, so it can read the output: biome, eslint, prettier, ruff, mypy, ty, tsc, credo, mix-format, mix-compile, swift, swiftlint, ktlint, android-lint, gradle, golangci-lint, clippy, rustfmt. Write the command as the repository runs it; Symphony adds the flags its reader needs. Any other tool: other."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
+        }
+      }
+    },
+    "generated": {
+      "type": "object",
+      "required": [
+        "run",
+        "paths",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "Code generated from other code. Symphony runs it and fails when paths change.",
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Where the command runs, relative to the repository root: a path, or {module_dir}. Default the root."
+        },
+        "paths": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "What it writes, relative to the root."
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the root: the inputs it is generated from."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "required": [
+        "test_files",
+        "run",
+        "tool",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One test runner. Placeholders: {files} the changed files, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite), {module} the facts pack's name of the module holding the changed files (a Gradle path such as :core:data, a package name such as @calcom/api-v2), {module_dir} that module's path. A command with {module} or {module_dir} runs once per module touched, with that module's files. Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs once, on the whole repository or dir. Services a runner needs are listed under services, with stage tests.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "test_files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Which files are tests of this runner, relative to the root. Only test files: not helpers or fixtures beside them."
+        },
+        "run": {
+          "type": "string",
+          "description": "Runs the given tests, with {files} or {test_names}; without a placeholder it runs them all."
+        },
+        "related": {
+          "type": "string",
+          "description": "Runs the tests related to changed source files, with {sources}. Only when the runner finds them itself."
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the repository root. Also runs when a changed file matches: the script a test covers, a module whose dependents must be checked again."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Where the command runs, relative to the repository root: a path, or {module_dir}. Default the root."
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Each time before the run: migrate and seed the test database."
+        },
+        "coverage": {
+          "type": "boolean",
+          "description": "true when run also fails on a coverage gap of what changed."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "linux",
+              "macos"
+            ]
+          }
+        },
+        "tool": {
+          "type": "string",
+          "description": "vitest, jest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other. Symphony adds the report flags it needs."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
+        },
+        "dependents": {
+          "type": "boolean",
+          "description": "true: when a module changes, also run this runner for the modules that depend on it (from the facts pack's dependency graph), such as the screenshot tests of the apps that use a design system."
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "name",
+        "run",
+        "when_to_use",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative to the repository root; default the root."
+        },
+        "when_to_use": {
+          "type": "string",
+          "description": "One line the agent reads to decide."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "ci_check": {
+      "type": "object",
+      "required": [
+        "name",
+        "boxes",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One check a pull request shows, and what in the manifest runs the same thing.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The check's name as a pull request shows it."
+        },
+        "trigger": {
+          "type": "string",
+          "description": "always, label: NAME, or paths: GLOBS, as CI starts it."
+        },
+        "pushes_commits": {
+          "type": "boolean",
+          "description": "true when the job pushes fixes to the branch itself."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "format",
+              "lint",
+              "types",
+              "generated",
+              "tests",
+              "app",
+              "e2e",
+              "unmapped",
+              "none"
+            ]
+          },
+          "description": "Every box the check covers. app: needs the app running. e2e: a product's end-to-end suite runs the same tests. unmapped: listed under unmapped. none: not a code check."
+        },
+        "shards": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "When the check runs split in parts, how many."
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Product names the check is about, when not all."
+        }
+      }
+    },
+    "product": {
+      "type": "object",
+      "required": [
+        "kind",
+        "name",
+        "path",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The product's own name: the app, binary, image or release name the repository gives it."
+        },
+        "kind": {
+          "enum": [
+            "frontend",
+            "backend",
+            "cli",
+            "library"
+          ],
+          "description": "frontend: an interface a person uses (a web app, a mobile or desktop app). backend: a server written in this repository. cli: a command-line tool people install or run. library: a package the repository publishes for others to install (npm, PyPI, Hex, Maven); an internal package is not one. Scripts, build logic, git hooks and CI helpers are not products. Programs only configured and run (databases, caches) are services."
+        },
+        "platform": {
+          "enum": [
+            "web",
+            "android",
+            "ios",
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "description": "frontend only."
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "api",
+              "worker",
+              "scheduled"
+            ]
+          },
+          "minItems": 1,
+          "description": "backend only. api: answers requests from outside. worker: background jobs. scheduled: runs on a timer."
+        },
+        "path": {
+          "type": "string",
+          "description": "The module it is built from, as the facts pack gives its path; \".\" for the root."
+        },
+        "build": {
+          "type": "string",
+          "description": "How it is built for running or release: a Dockerfile path, or the repository's build command."
+        },
+        "artifact": {
+          "type": "string",
+          "description": "What the build leaves: an APK path, an app bundle, an image name."
+        },
+        "app_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "android and ios: the application or bundle IDs."
+        },
+        "port": {
+          "type": "integer",
+          "description": "backend with role api, and web frontends served by their own server: the port it listens on."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "app": {
+          "$ref": "#/$defs/app"
+        },
+        "ui": {
+          "$ref": "#/$defs/ui"
+        },
+        "catalog": {
+          "$ref": "#/$defs/catalog"
+        },
+        "e2e": {
+          "$ref": "#/$defs/e2e"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "frontend"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "platform"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "backend"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "roles"
+            ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "platform"
+              ],
+              "properties": {
+                "platform": {
+                  "const": "web"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ui": {
+                "properties": {
+                  "target": {
+                    "properties": {
+                      "test_id_attribute": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "required": [
+        "name",
+        "required_by",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "From: postgres, mysql, mariadb, sqlite, redis, valkey, memcached, clickhouse, mongodb, elasticsearch, opensearch, rabbitmq, kafka, nats, minio, mailpit, mailhog, mailcatcher, localstack. Anything else: its image name."
+        },
+        "version": {
+          "type": "string",
+          "description": "As the repository pins it: an image tag, a version in CI."
+        },
+        "port": {
+          "type": "integer",
+          "description": "The port the service listens on inside its own container, not a host port mapping. Symphony knows it for the services it names (postgres 5432, ...); give it for any other image, or a probe waits on nothing."
+        },
+        "required_by": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "stage"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "stage": {
+                "enum": [
+                  "tests",
+                  "qa",
+                  "live"
+                ],
+                "description": "tests: the test runners in a workspace. qa: the app running for QA and end-to-end checks. live: the deployed app."
+              },
+              "products": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Product names, when only some need it."
+              }
+            }
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How a workspace for this repository is set up and how a change is checked. One toolchain for the whole repository: each check says which files it applies to and where it runs.",
+      "properties": {
+        "host": {
+          "enum": [
+            "linux",
+            "macos"
+          ],
+          "description": "The host class most checks need; default linux. macos only when Apple's toolchain is needed. A check can narrow it with hosts."
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
+        },
+        "runtimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Language or tool and its version: node: \"24\", python: \"3.14\", bun: \"1.3\"."
+        },
+        "install": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Toolchain and dependency installs, in order, from the root: mise install, the lockfile's frozen install, code generation the checks need first."
+        },
+        "prepare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Setup that is not an install: copy .env.example to .env, point git at the repo's hooks, write local.properties."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of values the checks need that the repository does not hold, such as DATABASE_URL. Symphony provides the values."
+        },
+        "network": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Hosts install and the boxes download from, beyond the language's default registry, each found in a config or lockfile."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ignore": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Files no check looks at, relative to the root: generated or vendored code."
+        },
+        "format": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "lint": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "generated": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/generated"
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tests"
+          }
+        },
+        "wider": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/wider"
+          }
+        }
+      }
+    },
+    "wider": {
+      "type": "object",
+      "required": [
+        "run",
+        "when",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "A larger run the repository itself asks for when certain paths change, such as the full suite when shared build logic changes. Only from the repository's own words, never a judgment.",
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The product's app environment running, for QA and its end-to-end suite: how it is prepared, started and known to be up, in the run's sandbox (or, for a desktop app, its host's desktop session).",
+      "properties": {
+        "host": {
+          "enum": [
+            "linux",
+            "macos"
+          ],
+          "description": "The host class the environment starts on, when not the toolchain's."
+        },
+        "prepare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Before start: env files, migrations, seed."
+        },
+        "start": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/step"
+            }
+          ],
+          "description": "Brings the environment up. A desktop app with none is launched by its UI adapter (ui.target)."
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "true when start keeps running instead of returning; Symphony runs it in the background."
+        },
+        "ready": {
+          "type": "string",
+          "description": "A URL that answers 2xx, or a command that exits 0, once the environment is up."
+        },
+        "stop": {
+          "$ref": "#/$defs/step"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables the app gets: stand-ins and fixtures, never a secret's value."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names the app gets from the secret store."
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of services (services[].name) started first, in the same environment."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Other products (products[].name) whose app environment starts first, in the same environment."
+        },
+        "builds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "run"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              },
+              "artifact": {
+                "type": "string",
+                "description": "What the build leaves, relative to the repository root."
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              }
+            }
+          },
+          "description": "Other builds of the app a QA pass may ask for by name, such as a signed release pair and its update feed."
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities the host needs for this, from: docker, android-sdk <version>, android-emulator, xcode <version>, chromium. Only when a file in the repository shows it."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "start"
+            ]
+          },
+          "then": {
+            "required": [
+              "ready"
+            ]
+          }
+        }
+      ]
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How Symphony's QA tools drive the product: the UI adapter, what it opens, and the settings a QA pass may start the app in.",
+      "properties": {
+        "adapter": {
+          "enum": [
+            "web-playwright",
+            "macos-appium",
+            "android-appium"
+          ],
+          "description": "Left out: the platform's default (web: web-playwright, macos: macos-appium, android: android-appium)."
+        },
+        "version": {
+          "type": "string",
+          "description": "The adapter's pinned version, when not the one Symphony ships."
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "base_url": {
+              "type": "string",
+              "description": "web: the URL the app answers on."
+            },
+            "bundle_id": {
+              "type": "string",
+              "description": "macos and ios: the app's bundle identifier."
+            },
+            "app_package": {
+              "type": "string",
+              "description": "android: the application ID."
+            },
+            "test_id_attribute": {
+              "type": "string",
+              "minLength": 1,
+              "description": "web only: the attribute the markup names its test ids with, as the project uses it (a Playwright config's testIdAttribute, else the most used of data-testid, data-cy, data-test, data-qa). Left out: data-testid. macOS reads accessibilityIdentifier and Android resource-id, so the key is invalid there."
+            },
+            "build": {
+              "type": "string",
+              "minLength": 1,
+              "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
+            },
+            "update": {
+              "type": "object",
+              "required": [
+                "feed_url_env",
+                "relaunch_env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: how QA drives the app's own updater. feed_url_env: the variable the app reads its update feed's URL from; relaunch_env: the variable its update helper runs in place of `open` to start the app again.",
+              "properties": {
+                "feed_url_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "relaunch_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              }
+            },
+            "qa_root": {
+              "type": "object",
+              "required": [
+                "env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). Left out: the app gets no such variable, and ui_look's app_report and ui_requests are not available.",
+              "properties": {
+                "env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "element_report": {
+                  "type": "string",
+                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                },
+                "request_logs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "launch_settings": {
+          "type": "object",
+          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/launch_setting"
+          }
+        }
+      }
+    },
+    "catalog": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "Where QA opens one component in one state: a Storybook, a gallery app, or a URL.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "storybook",
+            "gallery",
+            "url"
+          ]
+        },
+        "product": {
+          "type": "string",
+          "description": "The product (products[].name) that draws the catalog, when not this one."
+        },
+        "url_template": {
+          "type": "string",
+          "description": "storybook and url: the URL of one component in one state, with {component} and {state}."
+        },
+        "launch_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "gallery: the launch arguments that open one component in one state, with {component} and {state}."
+        },
+        "draw_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). An argument whose value is not given is left out with the flag before it."
+        }
+      }
+    },
+    "e2e": {
+      "type": "object",
+      "required": [
+        "tool",
+        "run"
+      ],
+      "additionalProperties": false,
+      "description": "The product's end-to-end suite: one suite, run whole when a change touches the product. Which tests it runs is the tool's own business (-only-testing, --grep), never the manifest's.",
+      "properties": {
+        "tool": {
+          "enum": [
+            "xcuitest",
+            "playwright",
+            "cypress",
+            "espresso",
+            "maestro",
+            "other"
+          ]
+        },
+        "run": {
+          "type": "string",
+          "description": "The line that runs the suite, from the product's path."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "desktop",
+              "emulator"
+            ]
+          },
+          "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "launch_setting": {
+      "type": "object",
+      "required": [
+        "description"
+      ],
+      "additionalProperties": false,
+      "description": "One launch setting: a closed list of values, each with its effect, or an open value (pattern or directory) with one effect.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the setting chooses, as the QA agent reads it."
+        },
+        "values": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/launch_effect"
+          },
+          "description": "Each value the setting takes, and what it sets."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open setting: the regular expression a value must match whole."
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open setting: the repository folder whose subfolders are its values (by name)."
+        },
+        "effect": {
+          "$ref": "#/$defs/launch_effect",
+          "description": "An open setting's effect, with {value}."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "values"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "pattern"
+                ]
+              },
+              {
+                "required": [
+                  "directory"
+                ]
+              },
+              {
+                "required": [
+                  "effect"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "pattern",
+            "effect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "values"
+                ]
+              },
+              {
+                "required": [
+                  "directory"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "directory",
+            "effect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "values"
+                ]
+              },
+              {
+                "required": [
+                  "pattern"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "launch_effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What a launch setting's value sets when the app starts.",
+      "properties": {
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "macos: variables the app starts with, over app.env."
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "macos and android: launch arguments, after the target's own."
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "web: the path under base_url the first page opens."
+        }
+      }
+    }
+  }
+}

@@ -9,7 +9,8 @@ import SymphonyBarUI
 // that works (Enable offered) and one that fails, enabled (Disable and Remove Key), and off with its key set. Anthropic
 // stops new runs at 90 % (TP-1535): "Stop new runs at" under its meters, each with its mark, and a story at that reserve.
 // OpenCode Go's usage is read too (TP-1642): its 5 hours, Week and Month with "Stop new runs at" 90 %, and at that
-// reserve, its week at 92 %.
+// reserve, its week at 92 %. Anthropic's Claude block: not connected (Connect), during the login (the code field and
+// Finish), connected until a date (Reconnect, Disconnect), expired, and a refused Connect.
 
 /// Symphony's clock for the stories: Tuesday 17 November 2026, 14:00 UTC.
 private let providersNow = Date(timeIntervalSince1970: 1_794_924_000)
@@ -77,11 +78,12 @@ private func galleryOpenCodeGo(_ usage: GalleryOpenCodeGoUsage) -> StateSnapshot
 @MainActor
 func providersScreen(
     _ providers: [StateSnapshot.Provider], selection: String? = nil, keys: GalleryProviderKeys = galleryProviderKeys(),
-    window: CGFloat
+    claude: ClaudeAccountRow? = nil, window: CGFloat
 ) -> some View {
     ProvidersPageView(
         page: ProvidersPage(
-            providers: providers, now: providersNow, timeZone: TimeZone(identifier: "UTC")!, keys: keys.keys, keyEditor: keys.editor
+            providers: providers, now: providersNow, timeZone: TimeZone(identifier: "UTC")!, keys: keys.keys, keyEditor: keys.editor,
+            claude: claude
         ),
         selection: selection, actions: .none, scrolls: false
     )
@@ -151,6 +153,29 @@ let providersStates: [(name: String, providers: [StateSnapshot.Provider], select
     ("providers-page-key-enabled", galleryProviders(openCodeGoInUse: false), "opencode-go", galleryProviderKeys()),
     ("providers-page-key-off", galleryProviders(openCodeGoInUse: false), "opencode-go", galleryProviderKeys(enabled: false)),
 ]
+
+/// Anthropic's Claude block, by name: not connected, during the login with a code typed, connected until 8 Dec 2027,
+/// expired on 1 Dec 2026, and a Connect Symphony refused.
+@MainActor
+let providersClaudeStates: [(name: String, claude: ClaudeAccountRow)] = {
+    let signIn = URL(string: "https://claude.ai/oauth/authorize?gallery")!
+    var login = ClaudeLogin(loginID: "cll_gallery", url: signIn)
+    login.code = "gallery-code#state"
+    let expires = Date(timeIntervalSince1970: 1_828_000_000)
+    return [
+        ("providers-page-claude-not-connected", ClaudeAccountRow(connection: ClaudeConnection(connected: false))),
+        ("providers-page-claude-signing-in", ClaudeAccountRow(connection: ClaudeConnection(connected: false), login: login)),
+        ("providers-page-claude-connected", ClaudeAccountRow(connection: ClaudeConnection(connected: true, expiresAt: expires))),
+        (
+            "providers-page-claude-expired",
+            ClaudeAccountRow(connection: ClaudeConnection(connected: true, expired: true, expiresAt: providersNow.addingTimeInterval(-16 * 86_400)))
+        ),
+        (
+            "providers-page-claude-refused",
+            ClaudeAccountRow(connection: ClaudeConnection(connected: false), refusal: "Claude Code (claude) is not installed on Symphony's machine.")
+        ),
+    ]
+}()
 
 /// Factory › Runs while Anthropic is paused: each line on Anthropic says so.
 @MainActor

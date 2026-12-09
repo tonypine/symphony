@@ -7,9 +7,10 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   @run_profiles %{"landing" => %{"effort" => "high"}}
 
   defmodule FakeQaVerification do
-    def run(issue, workspace, opts) do
+    # A QA pass goes to a host: its guards run on Symphony's clone, with no workspace.
+    def run_on_host(issue, opts) do
       recipient = Application.fetch_env!(:symphony_elixir, :qa_verification_recipient)
-      send(recipient, {:qa_verification, issue, workspace, opts})
+      send(recipient, {:qa_verification_on_host, issue, opts})
       Application.fetch_env!(:symphony_elixir, :qa_verification_result)
     end
   end
@@ -196,9 +197,10 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   end
 
   describe "dispatch" do
+    # A coding run starts on a host, so the runs here are landing runs, which start on this Mac.
     test "starts each run with its kind's flags, records them, and reads the workflow on each dispatch", ctx do
-      write_profile_workflow!(ctx, agent_run_profiles: %{"implementation" => %{"effort" => "high"}})
-      breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"]})
+      write_profile_workflow!(ctx, agent_run_profiles: %{"landing" => %{"effort" => "high"}})
+      breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"], state: "Merging"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [breakdown])
       file_tickets!([breakdown])
 
@@ -215,22 +217,22 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           wait_for_run("issue-profile-breakdown")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=implementation model=claude-opus-5-5 effort=high/
-      assert %{run_kind: "implementation", model: "claude-opus-5-5", effort: "high"} = first_run
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=landing model=claude-opus-5-5 effort=high/
+      assert %{run_kind: "landing", model: "claude-opus-5-5", effort: "high"} = first_run
 
       refute Map.has_key?(first_run, :reviewer_profile)
 
       # Edit the workflow while Symphony runs: the next dispatch uses the new profile.
       write_profile_workflow!(ctx,
         agent_model: nil,
-        agent_run_profiles: %{"implementation" => %{"effort" => "low"}},
+        agent_run_profiles: %{"landing" => %{"effort" => "low"}},
         review_agent: %{enabled: true, kind: "claude", command: ctx.fake_claude, model: "claude-sonnet-5-5"}
       )
 
       # The first run handed its ticket on: Symphony's record leaves the active states, so no
       # continuation of it takes the next run.
       put_ticket_phase(Config.repo_key!(), breakdown.id, "Done")
-      sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2")
+      sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2", %{state: "Merging"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [sub_ticket])
       file_tickets!([sub_ticket])
 
@@ -246,11 +248,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           wait_for_run("issue-profile-sub")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-sub .* run_kind=implementation model=claude-test effort=low\n/
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-sub .* run_kind=landing model=claude-test effort=low\n/
 
-      assert %{run_kind: "implementation", model: "claude-test", effort: "low"} = sub_run
+      assert %{run_kind: "landing", model: "claude-test", effort: "low"} = sub_run
 
-      # Code Review's reviewer runs only in a Code Review run: an implementation run has none.
+      # Code Review's reviewer runs only in a Code Review run: a landing run has none.
       refute Map.has_key?(sub_run, :reviewer_profile)
     end
 
@@ -286,7 +288,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
              } = review_run
     end
 
-    test "dispatches a `plan` ticket like any other: an implementation run with its profile", ctx do
+    test "dispatches a `plan` ticket like any other: an implementation run with its profile, sent to a host", ctx do
+      SymphonyElixir.HostDispatchDouble.install()
       write_profile_workflow!(ctx)
       plan = issue("issue-profile-plan", "MT-PROFILE-3", %{labels: ["Plan"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [plan])
@@ -300,8 +303,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       {plan_run, log} =
         with_log(fn ->
           send(pid, :run_poll_cycle)
-          assert [first] = wait_for_argv_lines(ctx.argv_trace, 1)
-          assert String.ends_with?(first, "--print --model claude-opus-5-5 --effort medium")
+          assert_receive {:host_dispatched, _run_id, %{issue_id: "issue-profile-plan"}, :implementation, _opts}, 10_000
           wait_for_run("issue-profile-plan")
         end)
 
@@ -309,7 +311,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert %{run_kind: "implementation", effort: "medium"} = plan_run
     end
 
-    test "names the PR comment a review_feedback run answers", ctx do
+    test "names the PR comment a review_feedback run answers, and sends the run to a host", ctx do
+      SymphonyElixir.HostDispatchDouble.install()
       write_profile_workflow!(ctx)
       issue = issue("issue-profile-review", "MT-PROFILE-3", %{state: "In Progress"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
@@ -335,7 +338,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       log =
         capture_log(fn ->
           send(pid, :run_poll_cycle)
-          assert [_first | _rest] = wait_for_argv_lines(ctx.argv_trace, 1)
+          assert_receive {:host_dispatched, _run_id, %{issue_id: "issue-profile-review"}, :review_feedback, _opts}, 10_000
           wait_for_run("issue-profile-review")
         end)
 
@@ -345,8 +348,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   end
 
   describe "AgentRunner.run/3" do
-    test "a plain sub-ticket gets the agent effort, and a continuation turn keeps the run's profile", ctx do
-      write_profile_workflow!(ctx, max_turns: 2)
+    test "a run with no profile of its kind gets the agent effort, and a continuation turn keeps the run's profile", ctx do
+      write_profile_workflow!(ctx, max_turns: 2, agent_run_profiles: %{})
       workspace = Path.join([ctx.test_root, "workspaces", "MT-CONT"])
       File.mkdir_p!(workspace)
       run_issue = issue("issue-continuation", "MT-CONT", %{state: "In Progress"})
@@ -356,11 +359,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       File.write!(gate, "")
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-continuation") end)
 
-      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace) end)
+      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace) end)
 
       # A config edit mid-run does not change the profile of the running run.
       assert [_first] = wait_for_argv_lines(ctx.argv_trace, 1)
-      write_profile_workflow!(ctx, max_turns: 2, agent_effort: "low")
+      write_profile_workflow!(ctx, max_turns: 2, agent_run_profiles: %{}, agent_effort: "low")
       File.rm!(gate)
 
       assert :ok = Task.await(run, 30_000)
@@ -395,7 +398,6 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
                  qa_verification: FakeQaVerification
                )
 
-      refute_received {:qa_verification, _issue, _workspace, _opts}
       assert_received {:memory_tracker_comment, "issue-qa-closed", request}
       assert request =~ "PR #512 closed"
       assert SymphonyElixir.Questions.deciding({:ticket, repo_key, "issue-qa-closed"})
@@ -420,11 +422,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert argv_lines(ctx.argv_trace) == []
     end
 
-    test "a QA ticket the QA verification handles starts no agent", ctx do
+    test "a QA ticket whose pass goes to a host builds no workspace here, and a usage limit or a host's hold on its run is held as on the Mac",
+         ctx do
       write_profile_workflow!(ctx)
-      workspace = Path.join([ctx.test_root, "workspaces", "MT-QA"])
-      File.mkdir_p!(workspace)
-      run_issue = issue("issue-qa", "MT-QA", %{state: "QA"})
+      workspace = Path.join([ctx.test_root, "workspaces", "MT-QA-HOST"])
+      run_issue = issue("issue-qa-host", "MT-QA-HOST", %{state: "QA"})
       Application.put_env(:symphony_elixir, :qa_verification_recipient, self())
       Application.put_env(:symphony_elixir, :qa_verification_result, :ok)
 
@@ -433,19 +435,26 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         Application.delete_env(:symphony_elixir, :qa_verification_result)
       end)
 
-      assert :ok =
-               AgentRunner.run(on_ticket_record(run_issue), self(),
-                 workspace_path: workspace,
-                 qa_verification: FakeQaVerification
-               )
+      run = fn -> AgentRunner.run(on_ticket_record(run_issue), self(), workspace_path: workspace, qa_verification: FakeQaVerification) end
+      assert :ok = run.()
 
-      assert_received {:qa_verification, %Issue{identifier: "MT-QA"}, ^workspace, opts}
-      assert opts[:worker_host] == nil
+      assert_received {:qa_verification_on_host, %Issue{identifier: "MT-QA-HOST"}, opts}
       assert %Config.Schema{} = opts[:settings]
-      on_message = Keyword.fetch!(opts, :on_message)
-      on_message.(%{event: :notification})
-      assert_received {:codex_worker_update, "issue-qa", %{event: :notification}}
+      assert opts[:host_run_recipient] == self()
+      refute opts[:linear_comment_registry]
+      opts[:on_message].(%{event: :notification})
+      assert_received {:codex_worker_update, "issue-qa-host", %{event: :notification}}
+      refute File.exists?(workspace)
       assert argv_lines(ctx.argv_trace) == []
+
+      info = %{provider: "anthropic", scope: :all, source: :rate_limit_event, window: "seven_day", resets_at: nil}
+      Application.put_env(:symphony_elixir, :qa_verification_result, {:error, {:usage_limited, info}})
+      assert catch_exit(capture_log(run)) == {:usage_limited, info}
+
+      # A pass whose host refuses runs is held, as a coding run's is: the orchestrator holds its ticket.
+      held = {:host_held, {:start_refused, "mac-vm", "this host has no runner cache"}}
+      Application.put_env(:symphony_elixir, :qa_verification_result, {:error, held})
+      assert catch_exit(capture_log(run)) == {:shutdown, held}
     end
 
     test "a designed epic parent the epic review handles starts no agent", ctx do
@@ -494,7 +503,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       run_issue = issue("issue-plain", "MT-PLAIN", %{state: "In Progress"})
 
       assert :ok =
-               AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace)
+               AgentRunner.run(on_ticket_record(run_issue), nil, run_profile: local_run_profile(), workspace_path: workspace)
 
       assert [argv] = argv_lines(ctx.argv_trace)
       assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --exclude-dynamic-system-prompt-sections --verbose --output-format stream-json --print --model claude-test")

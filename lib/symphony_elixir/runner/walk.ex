@@ -1,0 +1,650 @@
+defmodule SymphonyElixir.Runner.Walk do
+  @moduledoc """
+  Runs a remote run in the sandbox: sets up the workspace (`SymphonyElixir.Runner.Prepare`, the
+  list's `prepare` step), then walks the spec's step list (Symphony's central list,
+  `SymphonyElixir.StepList`) with the same walker as on the Mac (`SymphonyElixir.PhaseSteps`),
+  recording and reading through `SymphonyElixir.PhaseSteps.RemoteSink`.
+
+    * It starts at the step the spec resumes (`spec.resume`: a question a run that is gone asked
+      there, answered since, `SymphonyElixir.RemoteRuns.RunSpec.resume/3`), with the answer and
+      that run's session, and asks nothing again; else where the ticket's last run stopped
+      (`PhaseSteps.restart_point/2`), else at the first step after `prepare`.
+    * Machine steps run in the workspace, each command with the manifest's runtimes
+      (`SymphonyElixir.Runner.Prepare.in_runtimes/2`).
+    * An agent step is a turn of the harness (Claude Code, `SymphonyElixir.ClaudeCode.AppServer`) in
+      a session whose tools the runner serves (`SymphonyElixir.Runner.Mcp`). The session id is
+      reported as an `agent.event` of kind `session`, so a later run of the ticket resumes it
+      (`spec.session.resume_id`); each turn resumes the run's last session.
+    * A question (a machine step's, or the agent's through the question tool) blocks the walk until
+      its answer comes down the control socket (`SymphonyElixir.Runner.Answers`). The step then
+      resumes as the answer says.
+    * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
+      each agent turn's prompt opens with the steers that came since the last one, as a turn on the
+      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
+    * Before the `handoff` step the walk waits until Symphony applied every report, the check steps'
+      passes at the head among them, then pushes the branch through Symphony's git endpoint: the push
+      is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
+      then opens the pull request.
+
+  A QA run's agent drives the products through the runner's `ui_*` tools and ends the pass with
+  `qa_verdict` (`SymphonyElixir.Runner.UiSessions`): an agent step it ends without recording how
+  passes once a verdict is held. The `app.services` its products name are started by the host
+  agent beside the sandbox before the walk, and removed once it ends, stopped or not
+  (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves the products that
+  need them an environment fault. Its `run.finished` carries the pass (`qa`: the verdict, the gaps,
+  the evidence ids, whether an app started), and its clone is left as it is: a QA run commits and
+  pushes nothing.
+
+  A turn the provider's usage limit ended, or one whose agent could not reach the model API, ends
+  the walk failed, and its `run.finished` carries the limit as the harness read it (`usage_limit`,
+  `SymphonyElixir.UsageLimit.to_report/1`).
+
+  The walk ends `{:done, :handed_off}` once the last step passed, `{:failed, step_id, reason}` when a
+  step fails with nowhere to go, and reports `run.finished` either way. `stop/1` ends it
+  `{:stopped, step_id}` at the step under way, with the workspace as it is: the next run of the
+  ticket goes on from there. A stopped walk reports `run.finished` too, with outcome `stopped`, so
+  Symphony ends the run's stay on its host (its token, its spec and the slot it held).
+  """
+
+  require Logger
+
+  alias SymphonyElixir.AgentProcesses
+  alias SymphonyElixir.ClaudeCode.AppServer
+  alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.PhaseSteps
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink}
+  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{QaSteps, Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.StepList.Step
+  alias SymphonyElixir.{UsageLimit, Workspace}
+
+  @session_event_kind "session"
+  @usage_keys ~w(input_tokens uncached_input_tokens cached_input_tokens cache_creation_input_tokens output_tokens total_tokens usage_series)a
+  @prepare_step "prepare"
+  @handoff_step "handoff"
+  @push_refusals_max 2
+  # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
+  @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
+  @error_max 2_000
+
+  @typedoc "How a walk ends."
+  @type result :: {:done, :handed_off} | {:stopped, String.t()} | {:failed, String.t(), String.t()}
+
+  @doc """
+  Prepares and walks `spec` (the run spec as the runner reads it, string keys) and answers how it
+  ended. Options: `workspace` (`Prepare.default_workspace/0` by default), `prepare` (sets up the
+  workspace: spec, options; `Prepare.run/2` by default), `harness` (a module with
+  `start_session/2`, `run_turn/4` and `stop_session/1`, `SymphonyElixir.ClaudeCode.AppServer` by
+  default), `agent_processes` (the server tracking the harness's OS processes, which a stop waits
+  on, `SymphonyElixir.AgentProcesses` by default, for up to `harness_exit_ms`, 10 seconds by
+  default), `session_options` (more options for its sessions), `run_token` (reads the token,
+  `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
+  (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
+  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs),
+  `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
+  which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
+  `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
+  default), and the runner's processes:
+  `report_buffer`, `run_api`, `answers` and `steers`.
+  """
+  @spec run(map(), keyword()) :: result()
+  def run(spec, options) do
+    context = context(spec, options)
+    walker = self()
+    prepare = Keyword.get(options, :prepare, &Prepare.run/2)
+
+    task =
+      Task.async(fn ->
+        with {:ok, steps} <- decode_steps(spec["steps"]),
+             {:ok, manifest} <- decode_manifest(spec["manifest"]),
+             :ok <- harness_named(spec),
+             :ok <- prepared(prepare.(spec, options)) do
+          send(walker, {__MODULE__, :start_head, head(context)})
+          context = context |> Map.merge(%{manifest: manifest, walker: walker}) |> start_ui_sessions()
+          context |> walk_run(steps) |> tell_qa_pass(context)
+        end
+      end)
+
+    supervise(task, @prepare_step, context)
+  end
+
+  @doc "Stops the walk running in `walker` (the process that called `run/2`) at the step under way."
+  @spec stop(pid()) :: :ok
+  def stop(walker) when is_pid(walker) do
+    send(walker, {__MODULE__, :stop})
+    :ok
+  end
+
+  # The walk runs in a task, so a stop ends it wherever it is: in a turn, a command or a wait.
+  defp supervise(%Task{ref: ref} = task, step_id, context) do
+    receive do
+      {__MODULE__, :at_step, id} ->
+        supervise(task, id, context)
+
+      {__MODULE__, :start_head, start_head} ->
+        supervise(task, step_id, Map.put(context, :start_head, start_head))
+
+      {__MODULE__, :qa_pass, qa_pass} ->
+        supervise(task, step_id, Map.put(context, :qa_pass, qa_pass))
+
+      {__MODULE__, :stepped_qa, stepped} ->
+        supervise(task, step_id, Map.put(context, :stepped_qa, stepped))
+
+      {__MODULE__, :usage_limit, usage_limit} ->
+        supervise(task, step_id, Map.put(context, :usage_limit, usage_limit))
+
+      {__MODULE__, :app_services_asked} ->
+        supervise(task, step_id, Map.put(context, :app_services_asked, true))
+
+      {__MODULE__, :stop} ->
+        Task.shutdown(task, :brutal_kill)
+        await_harness_exit(context)
+        stop_app_services(context)
+        Logger.info("Runner walk of run #{context.run_id} stopped at step #{step_id}")
+        report_finished(context, "stopped", nil)
+        {:stopped, step_id}
+
+      {^ref, result} ->
+        # The reply is in: its monitor and the exit after it go (`Task.ignore/1`).
+        _exited = Task.ignore(task)
+        stop_app_services(context)
+        finish(result, context)
+    end
+  end
+
+  # Killing the walk closes the harness's pipes; its process group is stopped after
+  # (`SymphonyElixir.AgentProcesses`). The stopped run's work is committed once it is gone, so the
+  # agent writes nothing after the commit.
+  defp await_harness_exit(context) do
+    workspace = Path.basename(context.workspace)
+    exited = AgentProcesses.await_exit(workspace, server: context.agent_processes, timeout_ms: context.harness_exit_ms)
+
+    with {:error, {:still_running, groups}} <- exited do
+      Logger.warning("Runner walk of run #{context.run_id} stopped while its agent process groups still ran pgids=#{inspect(groups)}")
+    end
+  end
+
+  defp finish(result, context) do
+    {outcome, error} =
+      case result do
+        {:done, :handed_off} -> {"passed", nil}
+        {:failed, _step_id, reason} -> {"failed", reason}
+      end
+
+    report_finished(context, outcome, error)
+    result
+  end
+
+  # A run ends once: its clone is left as the outcome asks (`WorkspaceFacts`), and `run.finished`
+  # carries the facts Symphony decides from. A run whose end is already reported reports nothing more.
+  defp report_finished(context, outcome, error) do
+    if ReportBuffer.reported?("run.finished", context.report_buffer) do
+      :ok
+    else
+      payload =
+        %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        |> Map.merge(end_facts(context, outcome))
+
+      _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
+      :ok
+    end
+  end
+
+  # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
+  # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
+  defp end_facts(%{kind: "qa"} = context, _outcome), do: %{head: head(context), qa: qa_facts(context)}
+
+  defp end_facts(context, outcome) do
+    clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
+    workspace = WorkspaceFacts.leave(clone, outcome, Map.get(context, :start_head))
+    %{head: Map.get(workspace, :head), workspace: workspace}
+  end
+
+  # A stepped pass's end rides with the pass (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`).
+  defp qa_facts(%{qa_pass: %{} = pass, stepped_qa: stepped}), do: Map.put(pass, :stepped, stepped)
+  defp qa_facts(context), do: Map.get(context, :qa_pass)
+
+  # A QA run whose spec carries a stepped pass walks Symphony's QA steps (`QaSteps`); any other run
+  # walks the spec's step list.
+  defp walk_run(%{kind: "qa", spec: %{"qa" => %{"stepped" => _stepped}}} = context, _steps), do: QaSteps.walk(context)
+  defp walk_run(context, steps), do: walk_from(steps, entry(steps, context), context)
+
+  # The pass a QA run came to is read before the walk's task ends, which ends the pass's sessions.
+  defp tell_qa_pass(result, %{ui_sessions: ui_sessions, walker: walker}) do
+    send(walker, {__MODULE__, :qa_pass, UiSessions.pass_result(ui_sessions)})
+    result
+  end
+
+  defp tell_qa_pass(result, _context), do: result
+
+  defp decode_steps(encoded) when is_list(encoded) do
+    Enum.reduce_while(encoded, {:ok, []}, fn step, {:ok, steps} ->
+      case Step.decode(step) do
+        {:ok, decoded} -> {:cont, {:ok, steps ++ [decoded]}}
+        {:error, reason} -> {:halt, {:failed, @prepare_step, "The spec's step list could not be read: #{inspect(reason)}"}}
+      end
+    end)
+  end
+
+  defp decode_steps(_none), do: {:failed, @prepare_step, "The spec carries no step list."}
+
+  defp decode_manifest(document) do
+    case RepoManifest.from_document(document || %{}) do
+      {:ok, manifest} -> {:ok, manifest}
+      {:error, {:invalid, problems}} -> {:failed, @prepare_step, "The spec's manifest could not be read: #{Enum.join(problems, "; ")}"}
+    end
+  end
+
+  # The runner starts Claude Code: a spec whose `agent` names another harness cannot run here.
+  defp harness_named(spec) do
+    case get_in(spec, ["agent", "harness"]) do
+      harness when harness in [nil, "claude"] -> :ok
+      harness -> {:failed, @prepare_step, "The runner runs Claude Code only, and the run's agent is #{harness}: set runs.#{spec["kind"]}.harness to claude."}
+    end
+  end
+
+  defp prepared(:ok), do: :ok
+  defp prepared({:error, step, output}), do: {:failed, step, output}
+
+  defp context(spec, options) do
+    workspace = Keyword.get(options, :workspace) || Prepare.default_workspace()
+    report_buffer = Keyword.get(options, :report_buffer, ReportBuffer)
+    toolchain = Prepare.toolchain(spec["manifest"])
+    ticket = spec["ticket"] || %{}
+
+    %{
+      repo_key: ticket["repo_key"],
+      issue_id: ticket["issue_id"],
+      identifier: ticket["identifier"],
+      run_id: spec["run_id"],
+      kind: spec["kind"],
+      workspace: workspace,
+      base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
+      branch: get_in(spec, ["repo", "branch"]),
+      manifest: nil,
+      host: host(),
+      sink: RemoteSink,
+      ticket_context: TicketContext.decode(spec["context"]),
+      command_runner: &Workspace.run_step_command(Prepare.in_runtimes(&1, toolchain), workspace, nil, &2, &3),
+      answer_dir: ReportBuffer.directory(report_buffer),
+      report_buffer: report_buffer,
+      run_api: Keyword.get(options, :run_api, RunApiClient),
+      answers: Keyword.get(options, :answers, Answers),
+      steers: Keyword.get(options, :steers, Steers),
+      harness: Keyword.get(options, :harness, AppServer),
+      agent_processes: Keyword.get(options, :agent_processes, AgentProcesses),
+      harness_exit_ms: Keyword.get(options, :harness_exit_ms, 10_000),
+      session_options: Keyword.get(options, :session_options, []),
+      run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
+      prompt: spec["prompt"] || "",
+      session_id: get_in(spec, ["session", "resume_id"]),
+      e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
+      agent_socket: Keyword.get(options, :agent_socket),
+      app_services: Keyword.get(options, :app_services, AppServices),
+      spec: spec
+    }
+    |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
+  end
+
+  # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
+  # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. It ends with
+  # the walk's task, and every app it started stops then.
+  defp start_ui_sessions(%{kind: "qa"} = context) do
+    services_fault = start_app_services(context)
+
+    {:ok, ui_sessions} =
+      UiSessions.start_link(
+        manifest: context.manifest,
+        workspace: context.workspace,
+        evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}"),
+        adapters: List.wrap(context.spec["adapters"]),
+        secrets: Mcp.secret_reader(context.spec),
+        toolchain: Prepare.toolchain(context.spec["manifest"]),
+        agent_socket: context.agent_socket,
+        pass_id: context.run_id,
+        services_fault: services_fault,
+        keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
+      )
+
+    Map.put(context, :ui_sessions, ui_sessions)
+  end
+
+  defp start_ui_sessions(context), do: context
+
+  # The walker is told before the host is asked, so a stop during the start removes what started.
+  defp start_app_services(context) do
+    case AppServices.needed(context.manifest) do
+      [] ->
+        nil
+
+      services ->
+        send(context.walker, {__MODULE__, :app_services_asked})
+
+        case context.app_services.start(context.agent_socket, services, context.run_id) do
+          :ok ->
+            nil
+
+          {:error, detail} ->
+            Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
+            detail
+        end
+    end
+  end
+
+  defp stop_app_services(%{app_services_asked: true} = context) do
+    with {:error, detail} <- context.app_services.stop(context.agent_socket, context.run_id) do
+      Logger.warning("Runner walk of run #{context.run_id} could not remove its app services: #{detail}")
+    end
+  end
+
+  defp stop_app_services(_context), do: :ok
+
+  # On a macOS host the agent serves the desktop socket, and the end-to-end suites that need the
+  # desktop run as its desktop jobs.
+  defp e2e_tests_opts(socket) when is_binary(socket) do
+    if File.exists?(socket), do: [desktop_jobs: &DesktopJobs.run(socket, &1, &2, &3)], else: []
+  end
+
+  defp e2e_tests_opts(nil), do: []
+
+  defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
+
+  # The step the spec resumes at with its question's answer (`spec.resume`, read by Symphony at
+  # dispatch), else where the ticket's last run stopped, else the first step after `prepare`.
+  defp entry(steps, %{spec: %{"resume" => %{"entry_step" => step_id} = resume}} = context) do
+    case Enum.find(steps, &(&1.id == step_id)) do
+      nil -> stopped_at(steps, context)
+      step -> {:resume, step, Map.get(resume, "answer") || %{}, Map.get(resume, "session_id")}
+    end
+  end
+
+  defp entry(steps, context), do: stopped_at(steps, context)
+
+  defp stopped_at(steps, context) do
+    case PhaseSteps.restart_point(steps, context) do
+      %{step: step, carry: carry, session_id: session_id, mid_step: mid_step?} ->
+        notes = %{restarted: if(mid_step?, do: :mid_step, else: :between_steps)}
+        {step, carry, notes, session_id}
+
+      nil ->
+        {Enum.find(steps, &(&1.id != @prepare_step)), nil, %{}, nil}
+    end
+  end
+
+  defp walk_from(_steps, {nil, _carry, _notes, _session_id}, _context), do: {:done, :handed_off}
+
+  # The question was asked by a run that is gone and is answered: the step goes on as the answer
+  # says, in the session of the run that asked it, and nothing is asked again.
+  defp walk_from(steps, {:resume, step, answer, session_id}, context) do
+    context = if is_binary(session_id), do: %{context | session_id: session_id}, else: context
+
+    if PhaseSteps.machine?(step),
+      do: resume_machine(steps, step, answer, context),
+      else: walk(steps, step, nil, %{resume: resume_note(step, answer)}, context)
+  end
+
+  defp walk_from(steps, {step, carry, notes, session_id}, context) do
+    context = if session_id, do: %{context | session_id: session_id}, else: context
+    walk(steps, step, carry, notes, context)
+  end
+
+  defp walk(steps, step, carry, notes, context) do
+    at_step(context, step.id)
+
+    if PhaseSteps.machine?(step),
+      do: walk_machine(steps, step, context),
+      else: walk_agent(steps, step, carry, notes, context)
+  end
+
+  defp walk_machine(steps, step, context) do
+    machine_context = Map.merge(context, %{changes: PhaseSteps.changes(context), on_step: &machine_notice(context, &1)})
+
+    case PhaseSteps.run_machine_steps(steps, step, machine_context) do
+      {:turn, next_step, carry} -> walk(steps, next_step, carry, %{}, context)
+      {:paused, paused, question_id} -> resume_machine(steps, paused, await_answer(question_id, context), context)
+      {:end, nil} -> {:done, :handed_off}
+      {:end, %{step: failed, output: output}} -> {:failed, failed.id, PhaseSteps.failure_reason(output)}
+    end
+  end
+
+  defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
+  defp machine_notice(_context, _notice), do: :ok
+
+  # A machine step's question: go on past it, run it again, or the person's words to the agent step
+  # it fails to.
+  defp resume_machine(steps, step, answer, context) do
+    case {PhaseSteps.machine_resume(answered_question(answer)), PhaseSteps.next(steps, step, :failed)} do
+      {:go_on, _on_fail} ->
+        case PhaseSteps.next(steps, step, :passed) do
+          {:ok, next_step} -> walk(steps, next_step, nil, %{}, context)
+          :end -> {:done, :handed_off}
+        end
+
+      {:words, {:ok, %{mode: mode} = on_fail}} when mode != "machine" ->
+        walk(steps, on_fail, nil, %{resume: resume_note(step, answer)}, context)
+
+      _again ->
+        walk(steps, step, nil, %{}, context)
+    end
+  end
+
+  defp answered_question(%{"label" => label, "option" => option}) when is_binary(label) and is_integer(option),
+    do: %{answer: %{option: 1}, options: [%{label: label}]}
+
+  defp answered_question(_words), do: %{}
+
+  defp walk_agent(steps, %{id: @handoff_step} = step, carry, notes, context) do
+    case push_branch(context) do
+      :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
+      {:refused, output} -> push_refused(steps, step, output, context)
+      {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
+    end
+  end
+
+  defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
+
+  # A push GitHub or Symphony's guards refused (a protected file, a line that looks like a secret)
+  # is the agent's to fix: the walk goes back to the step the handoff fails to, with the refusal as
+  # the handoff's output, up to twice; the next refusal fails the run.
+  defp push_refused(steps, step, output, context) do
+    refusals = Map.get(context, :push_refusals, 0)
+
+    case PhaseSteps.next(steps, step, :failed) do
+      {:ok, back} when refusals < @push_refusals_max ->
+        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.put(context, :push_refusals, refusals + 1))
+
+      _end ->
+        {:failed, step.id, "The branch could not be pushed: #{output}"}
+    end
+  end
+
+  defp refused_words(output),
+    do:
+      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted: " <>
+        "a protected file is changed back with a new commit (never rewrite the branch's history), and what only a person may change " <>
+        "is left for them, said in the step's summary. The refusal:\n#{output}"
+
+  # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
+  defp pushed_words(context),
+    do: "\n\nSymphony has already pushed the branch #{context.branch} to GitHub with your commits. Do not run git push: this run cannot push, and nothing is left to push."
+
+  defp agent_turn(steps, step, carry, notes, context) do
+    started_at = DateTime.utc_now()
+    :ok = PhaseSteps.record_turn_started(step, context)
+
+    case run_turn(step, carry, notes, context) do
+      {:ok, context} ->
+        outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
+        :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
+        after_agent(outcome, steps, step, notes, context)
+
+      {:error, reason} ->
+        tell_usage_limit(reason, context)
+        {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
+    end
+  end
+
+  @doc """
+  Tells the walk a turn ended on the provider's usage limit, or on a model API it could not reach
+  (`reason`, the harness's error): the run's end carries it (`usage_limit`), so Symphony holds the
+  run as it holds one on the Mac. Any other reason is not told. `context` is the walk's.
+  """
+  @spec tell_usage_limit(term(), map()) :: :ok
+  def tell_usage_limit({held, %{} = info}, %{walker: walker}) when held in [:usage_limited, :model_api_unreachable] do
+    send(walker, {__MODULE__, :usage_limit, UsageLimit.to_report(info)})
+    :ok
+  end
+
+  def tell_usage_limit(_reason, _context), do: :ok
+
+  # A QA pass's agent ends its step with `qa_verdict`, not the step tool.
+  defp with_qa_verdict(:none, %{ui_sessions: ui_sessions}) do
+    if UiSessions.pass_result(ui_sessions).verdict, do: {:passed, nil}, else: :none
+  end
+
+  defp with_qa_verdict(outcome, _context), do: outcome
+
+  defp after_agent({outcome, _reason}, steps, step, _notes, context) when outcome in [:passed, :skipped] do
+    case PhaseSteps.next(steps, step, :passed) do
+      {:ok, next_step} -> walk(steps, next_step, nil, %{}, context)
+      :end -> {:done, :handed_off}
+    end
+  end
+
+  defp after_agent({:failed, returns_to}, steps, step, _notes, context) do
+    case Enum.find(steps, &(&1.id == returns_to)) do
+      nil -> {:failed, step.id, "The agent failed the #{step.id} step back to #{inspect(returns_to)}, which the list does not have."}
+      back -> walk(steps, back, nil, %{}, context)
+    end
+  end
+
+  defp after_agent({:paused, question_id}, steps, step, _notes, context) do
+    answer = await_answer(question_id, context)
+    walk(steps, step, nil, %{resume: resume_note(step, answer)}, context)
+  end
+
+  defp after_agent(:none, steps, step, notes, context) when not is_map_key(notes, :reminder),
+    do: walk(steps, step, nil, %{reminder: true}, context)
+
+  defp after_agent(:none, _steps, step, _notes, _context),
+    do: {:failed, step.id, "The agent ended two turns of the #{step.title} step without recording how it ended."}
+
+  # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
+  defp run_turn(step, carry, notes, context) do
+    harness = context.harness
+
+    session_options =
+      Keyword.merge(
+        Mcp.session_options(context.spec, step.id,
+          run_api: context.run_api,
+          report_buffer: context.report_buffer,
+          ui_sessions: context[:ui_sessions],
+          agent_socket: context.agent_socket,
+          workspace: context.workspace
+        ),
+        context.session_options
+      )
+
+    prompt = steered(context) <> context.prompt <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+    owner = self()
+
+    with {:ok, session} <- harness.start_session(context.workspace, session_options) do
+      on_message = &on_message(&1, owner, context)
+      # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
+      turn_options = [
+        on_message: on_message,
+        resume_session_id: context.session_id,
+        run_id: context.run_id,
+        settings: session_options[:settings]
+      ]
+
+      issue = %{id: context.issue_id, identifier: context.identifier}
+
+      try do
+        with {:ok, _turn} <- harness.run_turn(session, prompt, issue, turn_options),
+             do: {:ok, %{context | session_id: last_session_id(context.session_id)}}
+      after
+        harness.stop_session(session)
+      end
+    end
+  end
+
+  # The steers that came since the last agent turn open this one's prompt.
+  defp steered(context) do
+    case Steers.take(context.steers) do
+      [] -> ""
+      texts -> Steer.guidance(Enum.map(texts, &%{text: &1})) <> "\n\n"
+    end
+  end
+
+  # What the harness streams, as the orchestrator reads it on the Mac (`AgentRunner.codex_message_handler/2`).
+  defp on_message(message, owner, context), do: report_update(AppServer.event_to_update(message) || message, owner, context)
+
+  @doc """
+  Reports what the harness streamed in a turn of the walk (`context`) outside its step list (a
+  stepped QA pass's, `SymphonyElixir.Runner.QaSteps`): the session it started and the tokens it spent.
+  """
+  @spec report_agent_message(term(), map()) :: :ok
+  def report_agent_message(message, context), do: report_update(AppServer.event_to_update(message) || message, nil, context)
+
+  defp report_update(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
+    if owner, do: send(owner, {__MODULE__, :session, session_id})
+    payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
+    _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
+    :ok
+  end
+
+  # The agent's token usage, as the harness counts it: Symphony records it on the run as it does
+  # the Mac's (`RemoteRuns.HostRun.notify_usage/3`), so a run on a host shows the tokens it spent.
+  defp report_update(%{event: event, usage: %{} = usage}, _owner, context) when event in [:token_count, :turn_completed] do
+    payload = %{event: Atom.to_string(event), usage: Map.take(usage, @usage_keys)}
+    _seq = ReportBuffer.append("agent.usage", payload, nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp report_update(_update, _owner, _context), do: :ok
+
+  defp last_session_id(known) do
+    receive do
+      {__MODULE__, :session, session_id} -> last_session_id(session_id)
+    after
+      0 -> known
+    end
+  end
+
+  defp await_answer(question_id, context) do
+    Logger.info("Runner walk of run #{context.run_id} waits on the answer to question #{question_id}")
+    {:ok, answer} = Answers.await(question_id, server: context.answers)
+    answer
+  end
+
+  defp resume_note(step, answer) do
+    %{question: "The question asked at the #{step.id} step", answer: %{text: Map.get(answer, "text", "")}}
+  end
+
+  # The check steps' passes at the head reach Symphony before the push it proves from them.
+  defp push_branch(context) do
+    with :ok <- delivered(RunApiClient.await_delivered(context.run_api)) do
+      case Git.run(["push", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
+        {:ok, _output} -> :ok
+        {:error, output} -> {:refused, output}
+      end
+    end
+  end
+
+  defp delivered(:ok), do: :ok
+  defp delivered({:error, reason}), do: {:error, "Symphony did not take the run's reports: #{inspect(reason)}"}
+
+  defp head(context) do
+    with true <- File.dir?(context.workspace),
+         {:ok, output} <- Git.run(["rev-parse", "HEAD"], context.workspace, nil) do
+      String.trim(output)
+    else
+      _none -> nil
+    end
+  end
+
+  defp at_step(%{walker: walker}, step_id), do: send(walker, {__MODULE__, :at_step, step_id})
+end

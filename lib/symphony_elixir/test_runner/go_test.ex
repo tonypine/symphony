@@ -1,9 +1,8 @@
 defmodule SymphonyElixir.TestRunner.GoTest do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of a Go module (`go.mod`): its test files end in
-  `_test.go`. A file runs as its package directory (`./internal/foo`) with `-run` naming the test
-  functions the file declares (`func TestX(t *testing.T)`), so only those run. One `go test -json`
-  runs every package of the group, and `parse/1` reads its event stream.
+  The `SymphonyElixir.TestRunner.Adapter` of `go test` (`tool: go`): a test file's names
+  (`{test_names}`, for `-run`) are the test functions it declares (`func TestX(t *testing.T)`).
+  `-json` is added to the command, and `parse/1` reads its event stream.
 
   A test counts once, as its top-level `pass`, `fail` or `skip` event (a subtest is part of its
   test). A failure's lines are the test's own output and its subtests', without the `=== RUN` and
@@ -19,30 +18,13 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   @location ~r/(\S+_test\.go:\d+)/
 
   @impl true
-  def name, do: "Go"
+  def name, do: "go"
 
   @impl true
-  def project?(dir), do: File.regular?(Path.join(dir, "go.mod"))
+  def report_arguments(_setup), do: ["-json"]
 
   @impl true
-  def test_file?(path), do: String.ends_with?(path, "_test.go")
-
-  @impl true
-  def command(files, %{project_dir: project_dir}) do
-    packages = files |> Enum.map(&package_dir/1) |> Enum.uniq()
-    tests = files |> Enum.flat_map(&test_functions(project_dir, &1)) |> Enum.uniq()
-
-    ["go", "test", "-json" | packages] ++ ["-run", "^(" <> Enum.join(tests, "|") <> ")$"]
-  end
-
-  @doc "The package directory `go test` names for the test file `path`: `./internal/foo`, or `.` at the module's root."
-  @spec package_dir(String.t()) :: String.t()
-  def package_dir(path) do
-    case Path.dirname(path) do
-      "." -> "."
-      dir -> "./" <> dir
-    end
-  end
+  def test_names(files, project_dir), do: files |> Enum.flat_map(&test_functions(project_dir, &1)) |> Enum.uniq()
 
   @doc "The test functions the Go test file at `path` (relative to `project_dir`) declares."
   @spec test_functions(Path.t(), String.t()) :: [String.t()]

@@ -110,8 +110,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   characters), what happened (`actual`, up to 1,500: what QA saw, or the command and its output)
   and its `measures`. It is the `result` of a stepped pass's `step.completed`, each entry of its
   `results` (with the walkthrough `step` number), and the `result` of a QA pass's step evidence,
-  which also names the step (`step`), the environment it was proved in (`environment`: `fixture`
-  or `live`) and the entries that name no kept file (`links`, a CI run's URL); the QA report
+  which also names the step (`step`), the environment it was proved in (`environment`: `fixture`,
+  `live` or `host`) and the entries that name no kept file (`links`, a CI run's URL); the QA report
   renders its steps from them (`SymphonyElixir.QaAgent.Report`). Step evidence written before
   carried `status` and `details` beside `step` instead of a `result`, and still reads.
 
@@ -123,8 +123,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `effort` and `session`, and `model_ignored` (with `model_ignored_reason`) when a run on a fallback
   provider kept its own model (`SymphonyElixir.QaAgent.Steps`). `step.completed` says how the step ended (`outcome`): `passed`; `failed`,
   with the step the run goes back to (`returns_to`, and its title in `returns_to_title`) and why (`reason`); `paused`,
-  with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); or `skipped`, with
-  why (`reason`); and how long it took (`duration_ms`). Those fields are `conditional`: each is
+  with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
+  why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
+  empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
+  the central list names the test files that failed (`failed_files`). Those fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -143,10 +145,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   a list of at most 12 `label` (up to 60 characters) and `value` (up to 1,500, as text) entries in
   the answer's key order. Symphony never writes a machine `note` to carry a step's output: what a
   step answered and why it failed live on its `step.completed`. A `paused` step may say why too
-  (`reason`). The Window tests step's (`SymphonyElixir.PhaseSteps.WindowTests.details/1`), failed
-  or paused, names in `failures` each test that failed in the QA VM, at most 10: its `script` and
-  `title` (up to 500), its `exit_status`, the last lines it `printed` (up to 1,200) and, when it ran
-  again on the base branch, the same there (`base`).
+  (`reason`). The End-to-end tests step's (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`),
+  failed or paused, names in `failures` each product whose suite failed, at most 10: its `product`
+  (up to 200), the suite's `tool` (up to 60), its `exit_status` and the last lines it `printed` (up
+  to 1,200).
   Symphony's check of the QA seed and fixtures before QA (`SymphonyElixir.QaState`, step
   `qa_state`) puts its result in `qa_state`: for each QA check (`check_id`, at most 30) its `status`
   (`held`, `missing`, or `unjudged` when the check names no state) and each path it names, with
@@ -238,7 +240,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   module (`SymphonyElixir.Infrastructure`), an account added or removed, an account's credential
   checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
   account, the zones it sees), an enrolment token minted,
-  a host enrolled, an environment saved as a new revision, a secret put. Their payloads carry ids
+  a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
+  Symphony or the Director, with the runs a recreate loses) and its end, an environment saved as a
+  new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
   `conductor.update` and `conductor.instructions` are machine-only: what the Conductor's turn at a
@@ -253,7 +257,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   Conductor's watch gave a running run (`SymphonyElixir.Conductor.Watch`), under that run's
   `run_id`: its `text` (at most 1,500 characters), when it asked for it (`when`: `next_turn`, `now`
   or `stop`), what made it look (`trigger`) and how and when it reached the run (`delivered`: `how`,
-  `next_turn`, `now` or `stopped`, and `at`).
+  `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
+  characters: a run on a host whose agent declined it, or that ended first).
 
   `brief.written` is an agent's, in an implementation, rework or review-feedback run: what the ticket
   does and why, in a person's words (`text`, at most 1,200 characters), and its walkthrough as the
@@ -328,12 +333,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host change_host_vm_settings)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
-  # fixtures; `live`: Symphony's own server on the QA host), as a QA pass's step evidence carries them.
-  @environments ~w(fixture live)
+  # fixtures; `live`: Symphony's own server on the QA host; `host`: the app running in the sandbox of a
+  # host-run pass), as a QA pass's step evidence carries them.
+  @environments ~w(fixture live host)
   # The status of a QA step's answer: a stepped pass's (`plan_mismatch` when the step found the plan
   # wrong) and a QA verdict's step (`skipped`).
   @step_statuses ~w(pass fail blocked skipped unprovable plan_mismatch)
@@ -369,7 +375,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
               status: {:enum, ~w(pass fail blocked skipped unprovable)},
               details: {:optional, :string},
               evidence: {:optional, {:list, :string}},
-              environment: {:optional, {:enum, ~w(fixture live)}},
+              environment: {:optional, {:enum, ~w(fixture live host)}},
               checklist: {:optional, :boolean},
               check: {:optional, :string},
               gap: {:optional, :string},
@@ -387,7 +393,45 @@ defmodule SymphonyElixir.TicketEvents.Types do
                  evidence: {:optional, {:list, :string}}
                ]}
   @changed_file {:map, [path: :string, status: {:enum, ~w(added modified deleted renamed)}, from: {:optional, :string}]}
+  # The sandbox's clone as a remote run left it (`SymphonyElixir.Runner.WorkspaceFacts`): the head the
+  # walk started from and ended on, the branch's head on Symphony's remote, whether the tree is clean,
+  # the commits no remote has, and whether the head moved only by taking the base in.
+  @run_workspace {:map,
+                  [
+                    start_head: {:optional, :string},
+                    head: {:optional, :string},
+                    pushed_head: {:optional, :string},
+                    clean: :boolean,
+                    unpushed_commits: :non_neg_integer,
+                    took_base: :boolean
+                  ]}
   @run_commit {:map, [sha: :string, subject: {:optional, :string}]}
+  # A QA run's pass as its runner ends it: the `qa_verdict` the agent recorded (its arguments, as
+  # `SymphonyElixir.QaAgent.Verdict.from_map/1` reads them), what the UI adapters could not do, the
+  # runner's ids of the evidence it kept, whether an app was started, and what the host could not
+  # give its products (`SymphonyElixir.Runner.UiTools.faults/1`).
+  @run_qa_fault {:map,
+   [
+     kind: {:string, 20},
+     product: {:string, 200},
+     detail: {:string, 8_000},
+     grant: {:optional, {:string, 200}},
+     secrets: {:optional, {:list, {:string, 200}, 50}},
+     # A `build` fault: the command that built the change, its exit status and output.
+     command: {:optional, {:string, 2_000}},
+     exit_status: {:optional, :non_neg_integer},
+     output: {:optional, {:string, 8_000}}
+   ]}
+  @run_qa {:map,
+   [
+     verdict: {:optional, :map},
+     gaps: {:list, {:map, [tool: {:string, 200}, adapter: {:string, 200}, reason: {:string, 2_000}]}, 200},
+     evidence: {:list, {:string, 100}, 1_000},
+     app_started: :boolean,
+     faults: {:optional, {:list, @run_qa_fault, 50}},
+     # A stepped pass's end (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`), read there by `QaAgent.Verdict.from_record/1`.
+     stepped: {:optional, :map}
+   ]}
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it
   # was recorded with.
@@ -417,7 +461,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     idempotency: :writer
   }
 
-  @step_outcomes ~w(passed failed paused skipped)
+  @step_outcomes ~w(passed failed paused skipped empty)
   @step [step_id: {:string, 200}, title: {:string, 200}, mode: {:enum, @step_modes}]
   # An agent records only a delegated step; Symphony records the machine and orchestrated ones.
   @agent_steps [mode: ["delegated"]]
@@ -436,7 +480,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @proved_by_kinds @check_proofs ++ ~w(sub_tickets)
   # Where a `qa` check is walked and the state it is walked on (`SymphonyElixir.Conductor.Answer`
   # checks the paths are repo-relative and the window within the playbook limits). Its `page` is
-  # where the walk starts, as data (`SymphonyElixir.QaDriver.Pages.start/1`); a plan written before
+  # where the walk starts, as data (`SymphonyElixir.QaPages.start/1`); a plan written before
   # that holds free text, which still reads.
   @check_start {:map, [view: {:optional, {:string, 40}}, ticket: {:optional, {:string, 40}}]}
   @check_setting {:map,
@@ -532,6 +576,105 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [by: :string],
       optional: [note: {:string, 500}, run_id: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
+    },
+    # The remote runs' own events (`SymphonyElixir.RemoteRuns.Report`): a sandbox that is ready, what
+    # its agent did, and how the runner ended. The runner's step events are the walker's.
+    # A run Symphony placed on a host and sent there (`SymphonyElixir.RemoteRuns.Dispatcher`): the
+    # host's id is where the ticket's next run goes first.
+    "run.dispatched" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, kind: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # What Symphony decided once a remote run passed (`SymphonyElixir.RemoteRuns.FinishedRun`):
+    # `run.awaiting` while the decision waits on GitHub (a pushed head the PR has not picked up, CI
+    # running on it), re-decided at GitHub's next event for it and at startup, with what ends it
+    # (`ends_on`: GitHub's report, Linear's reset, or the ticket's next run) and, for a park whose
+    # note Linear refused, the note still owed (`owed_note`); `run.decided` once the
+    # rules decided (`decided`) or could not (`failed`, with why).
+    "run.awaiting" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, handed_off: :boolean],
+      optional: [head: :string, reason: {:string, 500}, ends_on: {:enum, ~w(github linear next_run)}, owed_note: {:string, 4_000}] ++ @signal,
+      idempotency: :writer
+    },
+    "run.decided" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, result: {:enum, ~w(decided failed)}],
+      optional: [error: {:string, 2_000}] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A ticket's sandbox removed from its host (`SymphonyElixir.RemoteRuns.Dispatcher`): the ticket
+    # ended or started over, so its next run is placed afresh rather than back on that host.
+    "run.removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    "run.prepared" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string],
+      optional: [host_id: :string, image: :string, runner_tree: :string] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A runtime the run's agent added with `runtime_add` (`SymphonyElixir.Runner.Runtimes`), as `tool@version`.
+    "runtime.added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, runtime: {:string, 100}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "agent.event" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, kind: {:string, 100}],
+      optional: [text: {:string, 2_000}, data: :map] ++ @signal,
+      idempotency: :writer
+    },
+    # A remote run's end, as its runner reports it; `lost` is Symphony's own, for a run whose
+    # sandbox went with its host (`SymphonyElixir.RemoteRuns.Report.lost/3`), and `start_refused`
+    # marks a run lost because its host's agent declined its start for good. `usage_limit` is the
+    # provider's limit (or the model API out of reach) a turn ended on
+    # (`SymphonyElixir.UsageLimit.to_report/1`).
+    "run.finished" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled lost)}],
+      optional:
+        [
+          head: :string,
+          error: {:string, 2_000},
+          workspace: @run_workspace,
+          qa: @run_qa,
+          usage_limit: :map,
+          start_refused: :boolean
+        ] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A remote run's push through Symphony's git endpoint (`SymphonyElixir.RemoteRuns.GitEndpoint`):
+    # its branch pushed on to GitHub, or the GitHub push that failed and was undone in the clone.
+    # Recorded by the endpoint, never reported by the runner.
+    "git.pushed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, branch: :string, head: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "git.push_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, branch: :string, head: :string, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
     },
     "run.ended" => %{
       writers: [:machine],
@@ -672,7 +815,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
           kind: {:enum, ~w(done released)},
           label: :string,
           run_stopped: :boolean,
-          reason: :string
+          reason: :string,
+          host_id: :string,
+          by: {:enum, ~w(mac_app machine_page)},
+          cpu_cores: :non_neg_integer,
+          memory_gb: :non_neg_integer,
+          disk_gb: :non_neg_integer
         ] ++
           @signal,
       idempotency: :writer
@@ -706,6 +854,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           question_id: :string,
           reason: {:string, 300},
           duration_ms: :non_neg_integer,
+          failed_files: {:list, {:string, 500}, 100},
           result: @step_answer,
           results: {:list, {:map, [step: :non_neg_integer] ++ @step_answer_fields}, 20},
           plan:
@@ -731,14 +880,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
             {:list,
              {:map,
               [
-                script: {:string, 500},
-                title: {:string, 500},
+                product: {:string, 200},
+                tool: {:string, 60},
                 exit_status: :non_neg_integer,
-                printed: {:optional, {:string, 1_200}},
-                base: {:optional, {:map, [exit_status: :non_neg_integer, printed: {:optional, {:string, 1_200}}]}}
+                printed: {:optional, {:string, 1_200}}
               ]}, 10}
         ] ++ @signal,
-      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused"]}],
+      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused", "empty"]}],
       agent_values: @agent_steps,
       idempotency: :writer
     },
@@ -957,7 +1105,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [text: {:string, 6_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
-      optional: [delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string}, plan_version: :non_neg_integer] ++ @signal,
+      optional:
+        [
+          delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string},
+          undelivered: {:string, 500},
+          plan_version: :non_neg_integer
+        ] ++ @signal,
       idempotency: :writer
     },
     "brief.written" => %{
@@ -1072,11 +1225,148 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    "infrastructure.host_manifest_rendered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_manifest_id: :string, host_id: :string, environment_revision_ids: {:list, :string}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_reported" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_report_id: :string, host_id: :string, status: {:enum, ~w(live applying failed)}],
+      optional: [host_manifest_id: :string, environment_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_recovery" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, by: {:enum, ~w(symphony director)}, reason: :string],
+      optional: [lost_run_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_step_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.pairing_code_minted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [owner_id: :string, expires_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.machine_paired" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, provider_account_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.machine_credential_reissued" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        machine_id: :string,
+        by: {:enum, ~w(mac_app machine_page)},
+        cpu_cores: :non_neg_integer,
+        memory_gb: :non_neg_integer,
+        disk_gb: :non_neg_integer
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_applied" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        machine_id: :string,
+        cpu_cores: :non_neg_integer,
+        memory_gb: :non_neg_integer,
+        disk_gb: :non_neg_integer
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_settings_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [machine_id: :string, error: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.agent_update" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, from: :string, to: :string, outcome: {:enum, ~w(sent updated failed refused)}],
+      optional: [error: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_silent" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, last_reported_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_heard_again" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, silent_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_state_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [machine_id: :string, state: :string],
+      optional: [previous_state: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_recovered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, step: {:enum, ~w(restart recreate)}],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.secret_put" => %{
       writers: [:machine],
       run_kinds: [],
       required: [secret_id: :string, kind: {:enum, ~w(provider_credential enrolment_token application_secret opentofu_state)}],
       optional: [owner_id: :string, name: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.secret_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.secret_refused" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, name: :string, host_id: :string],
+      optional: [run_id: :string] ++ @signal,
       idempotency: :writer
     },
     "note.read" => %{

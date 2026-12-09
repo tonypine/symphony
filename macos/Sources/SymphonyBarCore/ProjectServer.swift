@@ -1,26 +1,5 @@
 import Foundation
 
-/// When Symphony runs the project's own server: `verification.dev_server.runs`, a closed set.
-public enum ProjectServerRuns: String, CaseIterable, Identifiable, Equatable, Sendable {
-    /// On Symphony's host, for agent runs and web QA passes, while `verification.enabled` is on.
-    case symphonyHost = "symphony_host"
-    /// Every macOS app QA pass, on the QA host.
-    case everyQAPass = "every_qa_pass"
-    /// Only a macOS app QA pass the ticket's plan marks live, on the QA host.
-    case liveQAPass = "live_qa_pass"
-
-    public var id: String { rawValue }
-
-    /// The rule's name in Settings.
-    public var title: String {
-        switch self {
-        case .symphonyHost: "On Symphony's host"
-        case .everyQAPass: "Every QA pass"
-        case .liveQAPass: "Live QA passes"
-        }
-    }
-}
-
 /// The signal Symphony stops the project's server with: `verification.dev_server.stop_signal`.
 public enum ProjectServerStopSignal: String, CaseIterable, Identifiable, Equatable, Sendable {
     case term = "TERM"
@@ -33,7 +12,8 @@ public enum ProjectServerStopSignal: String, CaseIterable, Identifiable, Equatab
 }
 
 /// The project's own server, described once in `verification.dev_server` of a `symphony.yml`: how it is built,
-/// started, checked and stopped, and the rule for when it runs. Only the lines that change are rewritten, or
+/// started, checked and stopped on Symphony's host, for agent runs and web QA passes. The server a QA pass starts
+/// beside an app is a product of the repo manifest (`app.needs`). Only the lines that change are rewritten, or
 /// inserted when missing, so the rest of the file stays as it is.
 public struct ProjectServerSettings: Equatable, Sendable {
     /// `build_cmd`: what builds the server before it starts, or nil for nothing.
@@ -48,14 +28,11 @@ public struct ProjectServerSettings: Equatable, Sendable {
     public var stopSignal: ProjectServerStopSignal
     /// `stop_timeout_ms`: how long the server has to stop before it is killed, 0 or more.
     public var stopTimeoutMs: Int
-    /// `runs`: the rule for when the server runs.
-    public var runs: ProjectServerRuns
 
     /// What Symphony uses when a key is missing or null.
     public static let defaultHealthTimeoutMs = 30_000
     public static let defaultStopSignal = ProjectServerStopSignal.term
     public static let defaultStopTimeoutMs = 10_000
-    public static let defaultRuns = ProjectServerRuns.symphonyHost
 
     static let path = ["verification", "dev_server"]
 
@@ -65,8 +42,7 @@ public struct ProjectServerSettings: Equatable, Sendable {
         healthCheckURL: String = "",
         healthTimeoutMs: Int = defaultHealthTimeoutMs,
         stopSignal: ProjectServerStopSignal = defaultStopSignal,
-        stopTimeoutMs: Int = defaultStopTimeoutMs,
-        runs: ProjectServerRuns = defaultRuns
+        stopTimeoutMs: Int = defaultStopTimeoutMs
     ) {
         self.buildCmd = buildCmd
         self.startCmd = startCmd
@@ -74,7 +50,6 @@ public struct ProjectServerSettings: Equatable, Sendable {
         self.healthTimeoutMs = healthTimeoutMs
         self.stopSignal = stopSignal
         self.stopTimeoutMs = stopTimeoutMs
-        self.runs = runs
     }
 
     /// These settings with the commands and the address trimmed, and a blank build command as none.
@@ -102,8 +77,7 @@ public struct ProjectServerSettings: Equatable, Sendable {
             stopSignal: try choice(document.child("stop_signal", in: range), key: "stop_signal", default: defaultStopSignal),
             stopTimeoutMs: try integer(
                 document.child("stop_timeout_ms", in: range), key: "stop_timeout_ms", default: defaultStopTimeoutMs, least: 0
-            ),
-            runs: try choice(document.child("runs", in: range), key: "runs", default: defaultRuns)
+            )
         )
     }
 
@@ -111,9 +85,6 @@ public struct ProjectServerSettings: Equatable, Sendable {
     /// goes first under `dev_server:`, so they are set last to first and read in order.
     public static func updating(_ yaml: String, from old: ProjectServerSettings, to new: ProjectServerSettings) throws -> String {
         var yaml = yaml
-        if new.runs != old.runs {
-            yaml = try setting("runs", to: new.runs.rawValue, in: yaml)
-        }
         if new.stopTimeoutMs != old.stopTimeoutMs {
             yaml = try setting("stop_timeout_ms", to: String(new.stopTimeoutMs), in: yaml)
         }

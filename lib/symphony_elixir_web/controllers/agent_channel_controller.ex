@@ -1,0 +1,248 @@
+defmodule SymphonyElixirWeb.AgentChannelController do
+  @moduledoc """
+  The agent channel: what a host's agent (`host_agent/`) calls, apart from the control API. A host
+  reaches it over the tailnet (`SymphonyElixir.Infrastructure.AgentUrl`).
+
+      POST /agent/enrol          {token, name, agent_version?, kind?} -> {"host_id", "agent_credential"}
+      POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
+                                                                 -> {"host_id", "agent_credential", "vm_settings"}
+      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
+      GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
+      GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
+      POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
+                                  agent_started_at?, host_vm?}
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
+      POST /agent/host_vm/enrolment {agent_url?, platform?} (a machine) -> {"host_id", "user_data"}
+      GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
+      GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
+      GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
+      GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token", "set_at"}
+      POST /agent/image_pull_credential/refused {run_id, set_at} (ghcr refused it) -> {"refused": true}
+
+  A host's report is answered with the Claude Code Symphony pins for the platform it reported
+  (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
+  fetches ahead of its runs and reports how it stands with (`capacity.claude_code`).
+
+  The image pull credential is answered `409` `pull_credential_refused` once a host said ghcr
+  refused it (`Infrastructure.refuse_image_pull_credential/3`): it is handed out no more until a
+  person replaces it. A report that first says the pinned Claude Code is ready, or that ends the
+  host's refusal of runs (its agent started since it declined a start permanently:
+  `Infrastructure.run_start_refusal/1`), runs a dispatch cycle at once
+  (`SymphonyElixir.Orchestrator.queue_changed/1`), so the runs it held start.
+
+  A machine (a Windows PC's agent) pairs with the code a person typed into its setup page
+  (`SymphonyElixir.Infrastructure.Pairing`: the code is in the body, never the URL, and five wrong
+  ones refuse the address for 10 minutes; behind Tailscale Serve, the caller's tailnet address), reports its host VM's state, and reads back what Symphony
+  knows of the VM (`host_vm`: its host, status, last report and slots used) and of its settings
+  (`vm_settings`: current, wanted, failed, limits, suggested); it asks for the cloud-init user-data of
+  its VM's disk when it creates or recreates it (a Mac's, `platform` `macos`, gets the provisioning
+  script of a macOS guest in its place: `SymphonyElixir.Infrastructure.macos_enrolment_script/2`),
+  and sends the settings a person chose on its page
+  (`PUT /agent/vm_settings`, the same write as the Mac app's: `SymphonyElixir.DirectorMoves.change_host_vm_settings/3`).
+
+  Enrolment trades the single-use token cloud-init carried for the agent's credential, and pairing
+  the code; both answer it once. Every other call but the binary's needs that credential (`SymphonyElixirWeb.Plugs.AgentCredential`).
+  The binary holds no secret, so it needs none: cloud-init downloads it before the agent enrols. The
+  router keeps Phoenix from logging these calls' parameters (`log: false`). A refusal is
+  `{"error": {"code", "message"}}`: `401` for a token that cannot enrol or a code that cannot pair
+  (`429` for an address refused after wrong codes), `404` for a secret, a binary, a runner or an
+  image pull credential there is none of, `422` for the rest. The image pull credential (a GitHub
+  token that reads the private run image) is handed over for one pull: only for a run placed on the
+  caller's host whose image is the run image, which the host pulls when it does not hold it.
+  """
+
+  use Phoenix.Controller, formats: [:json]
+
+  alias Plug.Conn
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
+  alias SymphonyElixir.Infrastructure.{AgentBinary, RunnerTarball}
+
+  @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
+  @code_refusals [:expired, :used, :unknown]
+  @machine_facts ~w(name agent_version cpu_cores memory_gb disk_free_gb)
+
+  @spec enrol(Conn.t(), map()) :: Conn.t()
+  def enrol(conn, %{"token" => token} = params) when is_binary(token) do
+    case Infrastructure.enrol_host(token, Map.take(params, ~w(name agent_version kind))) do
+      {:ok, %{host: host, agent_credential: credential}} -> json(conn, %{host_id: host.id, agent_credential: credential})
+      {:error, reason} when reason in @token_refusals -> refuse(conn, 401, reason)
+      {:error, reason} -> refuse(conn, 422, reason)
+    end
+  end
+
+  def enrol(conn, _params), do: refuse(conn, 422, :missing_token)
+
+  @spec pairing(Conn.t(), map()) :: Conn.t()
+  def pairing(conn, %{"code" => code} = params) when is_binary(code) do
+    case Infrastructure.pair_machine(code, Map.take(params, @machine_facts), caller_address(conn)) do
+      {:ok, %{credential: credential, machine_id: machine_id}} ->
+        vm_settings = Infrastructure.host_vm_settings(machine_id)
+        json(conn, %{host_id: machine_id, agent_credential: credential, vm_settings: vm_settings})
+
+      {:error, :too_many_attempts} ->
+        refuse(conn, 429, :too_many_attempts)
+
+      {:error, reason} when reason in @code_refusals ->
+        refuse(conn, 401, reason)
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
+    end
+  end
+
+  def pairing(conn, _params), do: refuse(conn, 422, :missing_code)
+
+  # The machine's own address. Tailscale Serve proxies every caller from this Mac's loopback and
+  # appends the caller's tailnet address to `X-Forwarded-For`: its last entry is the one Serve wrote.
+  # A caller that reaches Symphony directly is its own address, whatever header it sends.
+  defp caller_address(%{remote_ip: remote_ip} = conn) do
+    forwarded = conn |> get_req_header("x-forwarded-for") |> Enum.flat_map(&String.split(&1, ",")) |> Enum.map(&String.trim/1)
+
+    case {loopback?(remote_ip), List.last(forwarded)} do
+      {true, address} when address not in [nil, ""] -> address
+      _direct -> remote_ip |> :inet.ntoa() |> to_string()
+    end
+  end
+
+  defp loopback?({127, _b, _c, _d}), do: true
+  defp loopback?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
+  defp loopback?(_address), do: false
+
+  @spec vm_settings(Conn.t(), map()) :: Conn.t()
+  def vm_settings(%{assigns: %{host: %{kind: "machine"} = machine}} = conn, params) do
+    case DirectorMoves.change_host_vm_settings(machine.id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
+      {:ok, _machine} -> json(conn, %{vm_settings: Infrastructure.host_vm_settings(machine.id)})
+      {:error, reason} -> refuse(conn, 422, reason)
+    end
+  end
+
+  def vm_settings(conn, _params), do: refuse(conn, 422, :not_a_machine)
+
+  @spec manifest(Conn.t(), map()) :: Conn.t()
+  def manifest(conn, _params) do
+    case Infrastructure.manifest_for_host(conn.assigns.host.id) do
+      {:ok, manifest} -> json(conn, %{id: manifest.id, projects: manifest.projects})
+      {:error, reason} -> refuse(conn, 422, reason)
+    end
+  end
+
+  @spec secret(Conn.t(), map()) :: Conn.t()
+  def secret(conn, %{"name" => name, "run_id" => run_id}) when is_binary(name) and is_binary(run_id) do
+    case Infrastructure.run_secret(conn.assigns.host.id, run_id, name) do
+      {:ok, value} -> json(conn, %{name: name, value: value})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+    end
+  end
+
+  def secret(conn, %{"name" => name}) when is_binary(name) do
+    case Infrastructure.agent_secret(conn.assigns.host.id, name) do
+      {:ok, value} -> json(conn, %{name: name, value: value})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+    end
+  end
+
+  def secret(conn, _params), do: refuse(conn, 422, :missing_name)
+
+  @spec report(Conn.t(), map()) :: Conn.t()
+  def report(conn, params) do
+    was_ready = claude_code_ready?(Infrastructure.host_capacity(conn.assigns.host.id))
+
+    case Infrastructure.report_host(conn.assigns.host.id, params) do
+      {:ok, %{kind: "machine"} = host} ->
+        json(conn, %{
+          host_id: host.id,
+          reported_at: host.last_reported_at,
+          host_vm: Infrastructure.host_vm_summary(host.id),
+          vm_settings: Infrastructure.host_vm_settings(host.id)
+        })
+
+      {:ok, host} ->
+        refused = Infrastructure.run_start_refusal(conn.assigns.host)
+        now_ready = not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id))
+        if now_ready or (refused && !Infrastructure.run_start_refusal(host)), do: Orchestrator.queue_changed()
+        json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
+    end
+  end
+
+  @spec host_vm_enrolment(Conn.t(), map()) :: Conn.t()
+  def host_vm_enrolment(conn, params) do
+    opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
+    opts = if params["platform"] == "macos", do: [{:platform, "macos"} | opts], else: opts
+
+    case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
+      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data})
+      {:error, reason} -> refuse(conn, 422, reason)
+    end
+  end
+
+  @spec binary(Conn.t(), map()) :: Conn.t()
+  def binary(conn, %{"arch" => arch}) do
+    case AgentBinary.path(arch) do
+      {:ok, path} ->
+        conn
+        |> put_resp_content_type("application/octet-stream")
+        |> send_file(200, path)
+
+      {:error, reason} ->
+        refuse(conn, 404, reason)
+    end
+  end
+
+  @spec binary_sha256(Conn.t(), map()) :: Conn.t()
+  def binary_sha256(conn, %{"arch" => arch}) do
+    case AgentBinary.sha256(arch) do
+      {:ok, digest} -> text(conn, digest)
+      {:error, reason} -> refuse(conn, 404, reason)
+    end
+  end
+
+  @spec runner(Conn.t(), map()) :: Conn.t()
+  def runner(conn, %{"tree" => tree, "platform" => platform}) do
+    case RunnerTarball.path(tree, platform) do
+      {:ok, path} ->
+        conn
+        |> put_resp_content_type("application/gzip", nil)
+        |> send_file(200, path)
+
+      {:error, reason} ->
+        refuse(conn, 404, reason)
+    end
+  end
+
+  @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def image_pull_credential(conn, %{"run_id" => run_id}) when is_binary(run_id) do
+    case Infrastructure.image_pull_credential(conn.assigns.host.id, run_id) do
+      {:ok, credential} -> json(conn, credential)
+      {:error, :pull_credential_refused} -> refuse(conn, 409, :pull_credential_refused)
+      {:error, reason} -> refuse(conn, 404, reason)
+    end
+  end
+
+  def image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
+
+  @spec refuse_image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def refuse_image_pull_credential(conn, %{"run_id" => run_id, "set_at" => set_at}) when is_binary(run_id) and is_binary(set_at) do
+    case Infrastructure.refuse_image_pull_credential(conn.assigns.host.id, run_id, set_at) do
+      :ok -> json(conn, %{refused: true})
+      {:error, reason} -> refuse(conn, 404, reason)
+    end
+  end
+
+  def refuse_image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
+
+  # Whether a host's capacity says it holds the pinned Claude Code.
+  defp claude_code_ready?(%{"claude_code" => %{"version" => version, "state" => "ready"}}), do: version == Release.version()
+  defp claude_code_ready?(_capacity), do: false
+
+  defp refuse(conn, status, reason) do
+    code = if is_tuple(reason), do: elem(reason, 0), else: reason
+
+    conn
+    |> put_status(status)
+    |> json(%{error: %{code: to_string(code), message: Infrastructure.refusal_message(reason)}})
+  end
+end

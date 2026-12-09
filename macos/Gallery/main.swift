@@ -2311,6 +2311,10 @@ MainActor.assumeIsolated {
         for (name, providers, selection, keys) in providersStates {
             renderScreen(scheme, to: name) { providersScreen(providers, selection: selection, keys: keys, window: $0) }
         }
+        // Anthropic's Claude block: not connected, signing in, connected, expired and refused.
+        for (name, claude) in providersClaudeStates {
+            renderScreen(scheme, to: name) { providersScreen(galleryProviders(), claude: claude, window: $0) }
+        }
         // Settings › Infrastructure (SY-8): a healthy account with a host reporting and one with no heartbeat, an
         // account whose check was refused, Owned, a domain account, a Remove refused, the empty pool; then the add
         // sheet, its check running and its refusal, the domain provider's sheet, and Add a machine….
@@ -2334,6 +2338,11 @@ MainActor.assumeIsolated {
             InfrastructureEnrolmentSheetView(sheet: .minted(galleryEnrolment()), now: ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!, copy: {}, close: {})
                 .background(DesignTokens.Surface.window.color),
             scheme, to: "infrastructure-add-machine-\(suffix).png"
+        )
+        render(infrastructureVMSettingsSheet(), scheme, to: "infrastructure-vm-settings-\(suffix).png")
+        render(
+            infrastructureVMSettingsSheet(refused: "The host VM is applying its settings; change them once it has."), scheme,
+            to: "infrastructure-vm-settings-refused-\(suffix).png"
         )
         // Move to… (TP-1328): the move's sheet, also with a refusal.
         render(moveSheet(), scheme, to: "move-sheet-\(suffix).png")

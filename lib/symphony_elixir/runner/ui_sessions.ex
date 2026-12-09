@@ -1,0 +1,303 @@
+defmodule SymphonyElixir.Runner.UiSessions do
+  @moduledoc """
+  A QA pass's UI sessions in the runner: the process that owns them and runs the QA tools
+  (`SymphonyElixir.Runner.UiTools`) one call at a time, for the whole pass, across the agent's
+  turns. Each call's evidence (pictures, trees, reports, the gap list, environment faults) is handed
+  to `keep_evidence` as it is gathered. When the process ends, every app it started stops.
+
+  It also serves `qa_verdict` (`SymphonyElixir.QaAgent.Verdict`), the tool that ends the pass: a
+  verdict it can read is held, the last one the agent recorded winning, and one it cannot read
+  answers the agent why, so it fixes it in the same turn. `pass_result/1` reads what the pass came
+  to: the verdict held, the gaps the adapters met, the ids of the evidence `keep_evidence` kept and
+  whether an app was started; the runner reports it in the run's `run.finished`
+  (`SymphonyElixir.Runner.Walk`).
+
+  `open_session/2` opens the session of one product's adapter, the one its manifest names
+  (`ui.adapter`) or its platform's default (`SymphonyElixir.UiDriver.Registry`), at the tree the
+  run spec carries (`adapters`). Both ways give the same `SymphonyElixir.UiDriver.Session`:
+
+    * **local**: a target the sandbox drives itself, whose adapter folder is in the sandbox
+      (`<adapters_root>/<adapter>-<tree>`, the host's read-only adapter cache): the adapter is
+      started here (`SymphonyElixir.UiDriver.Adapter.connect/2`);
+    * **relayed**: a target the sandbox cannot drive (a desktop app, run by `symphony-desktop` in
+      the host's desktop session), or an adapter the sandbox does not hold: the host agent fetches
+      and starts it, `POST /run/ui-session {adapter, tree, target, evidence_dir, pass_id}` on its socket
+      (`agent_socket_path/1`), and relays its stdio over that connection once it answers `101`. The
+      adapter speaks only once asked (`hello`), so nothing of its stream comes with the `101`. An
+      adapter the host runs outside the sandbox (a desktop app's) writes its evidence on the host:
+      the session's entry carries `fetch_evidence`, which reads a picture or report back through the
+      agent (`fetch_evidence/3`) when it is not in the sandbox's evidence directory.
+
+  The host lacking what the adapter needs is an `environment_fault` naming it, never a failure:
+  the run carrying no tree of the adapter, the relay refusing to start it, or the adapter's
+  `hello` answering one (with the grant it lacks).
+  """
+
+  use GenServer
+
+  alias SymphonyElixir.QaAgent.Verdict
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.Runner.{AgentSocket, AppEnvironment, UiTools}
+  alias SymphonyElixir.UiDriver.{Adapter, Registry, Session}
+
+  @agent_socket "agent.sock"
+  @desktop_socket "desktop.sock"
+  @adapters_root "/opt/symphony/adapters"
+  @relay_path "/run/ui-session"
+  @evidence_path "/run/ui-session/evidence"
+
+  @doc """
+  Starts the pass's sessions. Options: `UiTools.new/1`'s (`manifest`, `workspace`,
+  `evidence_directory`, `secrets`, `toolchain`, ...), `keep_evidence` (called with each call's
+  evidence; the artifact ids it answers are the pass's evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root`,
+  `agent_socket` and `pass_id` (the QA pass every relayed session request names, so the host can
+  tell one pass's sessions from another's). `open_session` replaces `open_session/2` (tests).
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(options) do
+    GenServer.start_link(__MODULE__, options, Keyword.take(options, [:name]))
+  end
+
+  @doc "Runs one QA tool in the pass."
+  @spec call_tool(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
+  def call_tool(server, name, arguments), do: GenServer.call(server, {:call_tool, name, arguments}, :infinity)
+
+  @doc """
+  Runs one QA tool in the pass and keeps none of what it shows: Symphony's own use of a tool (the
+  stepped pass drawing the catalog to compare it, `SymphonyElixir.Runner.QaStepDriver`) is not
+  evidence until it chooses to keep it. Its files stay where the tool wrote them.
+  """
+  @spec call_tool_unkept(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
+  def call_tool_unkept(server, name, arguments), do: GenServer.call(server, {:call_tool_unkept, name, arguments}, :infinity)
+
+  @doc """
+  The `qa_verdict` the agent recorded since the last take, read as `SymphonyElixir.QaAgent.Verdict.from_map/1`
+  reads it, and forgets it: a stepped pass takes the review's verdict after its turn, and a verdict
+  any other turn recorded is not the pass's. Nil when none was recorded.
+  """
+  @spec take_verdict(GenServer.server()) :: map() | nil
+  def take_verdict(server), do: GenServer.call(server, :take_verdict)
+
+  @doc "The directory the pass's tools write their files to, which their answers' paths are relative to."
+  @spec evidence_directory(GenServer.server()) :: Path.t()
+  def evidence_directory(server), do: GenServer.call(server, :evidence_directory)
+
+  @typedoc """
+  What a pass came to (`pass_result/1`): the `qa_verdict` arguments it holds (nil while the agent
+  recorded none), its gaps as `%{tool, adapter, reason}`, the ids of the evidence it kept, whether
+  an app was started, and what its host could not give its products (`UiTools.faults/1`).
+  """
+  @type pass_result :: %{verdict: map() | nil, gaps: [gap()], evidence: [String.t()], app_started: boolean(), faults: [UiTools.fault()]}
+
+  @typedoc "A tool the pass's adapter does not offer: never a finding."
+  @type gap :: %{tool: String.t(), adapter: String.t(), reason: String.t()}
+
+  @doc "What the pass came to so far (`t:pass_result/0`)."
+  @spec pass_result(GenServer.server()) :: pass_result()
+  def pass_result(server), do: GenServer.call(server, :pass_result)
+
+  @doc "The pass's QA tools and `qa_verdict`, as MCP tool specs naming its evidence directory (`UiTools.tools/1`)."
+  @spec tools(GenServer.server()) :: [map()]
+  def tools(server), do: GenServer.call(server, :tools)
+
+  @doc """
+  The host agent's socket beside the runner's control socket `control_path`: `agent.sock` where the
+  host serves one (a Linux host), else the desktop socket (a macOS host, whose sandbox profile
+  reaches that one socket only, and which answers UI sessions as well as desktop jobs).
+  """
+  @spec agent_socket_path(Path.t()) :: Path.t()
+  def agent_socket_path(control_path) do
+    agent_socket = Path.join(Path.dirname(control_path), @agent_socket)
+    if File.exists?(agent_socket), do: agent_socket, else: Path.join(Path.dirname(control_path), @desktop_socket)
+  end
+
+  @impl true
+  def init(options) do
+    Process.flag(:trap_exit, true)
+    open_session = Keyword.get(options, :open_session, &open_session(&1, options))
+    tools = UiTools.new(Keyword.put(options, :open_session, open_session))
+    keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
+    {:ok, %{tools: tools, keep_evidence: keep_evidence, verdict: nil, evidence: [], app_started: false}}
+  end
+
+  @impl true
+  def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory) ++ [Verdict.tool_spec()], state}
+
+  def handle_call(:pass_result, _from, state) do
+    gaps = for gap <- UiTools.gaps(state.tools), do: %{tool: gap["gap"], adapter: gap["adapter"], reason: gap["reason"]}
+    result = %{verdict: state.verdict, gaps: gaps, evidence: state.evidence, app_started: state.app_started, faults: UiTools.faults(state.tools)}
+    {:reply, result, state}
+  end
+
+  def handle_call(:take_verdict, _from, %{verdict: nil} = state), do: {:reply, nil, state}
+
+  def handle_call(:take_verdict, _from, state) do
+    {:ok, result} = Verdict.from_map(state.verdict)
+    {:reply, result, %{state | verdict: nil}}
+  end
+
+  def handle_call(:evidence_directory, _from, state), do: {:reply, state.tools.evidence_directory, state}
+
+  def handle_call({:call_tool_unkept, name, arguments}, _from, state) do
+    {result, tools} = UiTools.call(name, arguments, state.tools)
+    {_evidence, tools} = UiTools.take_evidence(tools)
+    {:reply, result, %{state | tools: tools}}
+  end
+
+  def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
+    case Verdict.from_map(arguments || %{}) do
+      {:ok, result} ->
+        next = "Symphony holds the verdict and applies it when the run ends. Stop every app you started, then end your turn."
+        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, %{state | verdict: arguments}}
+
+      {:error, reason} ->
+        detail = "The verdict was not recorded: " <> Verdict.describe_error(reason)
+        {:reply, %{"output" => Jason.encode!(%{"error" => %{"code" => "invalid_verdict", "detail" => detail}}), "success" => false}, state}
+    end
+  end
+
+  def handle_call({:call_tool, name, arguments}, _from, state) do
+    {result, tools} = UiTools.call(name, arguments, state.tools)
+    {evidence, tools} = UiTools.take_evidence(tools)
+    kept = if evidence != [], do: List.wrap(state.keep_evidence.(evidence)), else: []
+    started = state.app_started or (name == "ui_start_app" and result["success"] == true and not refused?(result))
+    {:reply, result, %{state | tools: tools, evidence: state.evidence ++ kept, app_started: started}}
+  end
+
+  # A start answered with an environment fault or a gap started nothing.
+  defp refused?(%{"output" => output}) do
+    case Jason.decode(output) do
+      {:ok, %{"environment_fault" => _fault}} -> true
+      {:ok, %{"gap" => _gap}} -> true
+      _started -> false
+    end
+  end
+
+  @impl true
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    UiTools.close(state.tools)
+    :ok
+  end
+
+  @doc """
+  Opens a session on `product`'s adapter (see the moduledoc). Options: `adapters`, `adapters_root`
+  (`/opt/symphony/adapters` by default), `agent_socket`, `evidence_directory`, `pass_id` (the QA
+  pass a relayed session request names, so the host can tell one pass's sessions from another's)
+  and `hello_timeout_ms`.
+  """
+  @spec open_session(Product.t(), keyword()) :: UiTools.opened()
+  def open_session(product, options) do
+    with {:ok, adapter} <- adapter_name(product),
+         {:ok, tree} <- adapter_tree(adapter, Keyword.get(options, :adapters, [])),
+         {connect, evidence_source} = connect(product, adapter, tree, options),
+         {:ok, session} <- Session.open(connect, open_options(options)) do
+      hello = Session.hello(session)
+      {:ok, Map.merge(%{session: session, adapter: adapter, capabilities: hello.capabilities}, evidence_source)}
+    else
+      {:error, reason} -> {:error, open_error(reason)}
+    end
+  end
+
+  defp open_options(options), do: [owner: self()] ++ Keyword.take(options, [:hello_timeout_ms])
+
+  defp adapter_name(%Product{ui: %Product.Ui{adapter: adapter}}) when is_binary(adapter), do: {:ok, adapter}
+
+  defp adapter_name(%Product{name: name, platform: platform}) do
+    case platform && Registry.default_for(Atom.to_string(platform)) do
+      {:ok, %{name: adapter}} -> {:ok, adapter}
+      _none -> {:error, {"no_adapter", "#{name} names no ui.adapter and its platform (#{platform || "none"}) has no default adapter"}}
+    end
+  end
+
+  defp adapter_tree(adapter, adapters) do
+    case Enum.find(adapters, &(&1["name"] == adapter)) do
+      %{"tree" => tree} when is_binary(tree) -> {:ok, tree}
+      _none -> {:error, {:environment_fault, %{detail: "the run carries no #{adapter} adapter for this host"}}}
+    end
+  end
+
+  defp connect(product, adapter, tree, options) do
+    folder = Path.join(Keyword.get(options, :adapters_root, @adapters_root), "#{adapter}-#{tree}")
+    evidence_directory = Keyword.fetch!(options, :evidence_directory)
+
+    if not AppEnvironment.desktop_app?(product) and File.dir?(folder) do
+      {Adapter.connect(folder, evidence_directory), %{}}
+    else
+      socket = Keyword.get(options, :agent_socket)
+      pass_id = Keyword.get(options, :pass_id)
+
+      request = %{
+        adapter: adapter,
+        tree: tree,
+        target: relayed_target(product),
+        evidence_dir: evidence_directory,
+        pass_id: pass_id
+      }
+
+      {relay_connect(socket, request), relayed_evidence(socket, pass_id)}
+    end
+  end
+
+  defp relayed_evidence(socket, pass_id) when is_binary(socket) and is_binary(pass_id), do: %{fetch_evidence: &fetch_evidence(socket, pass_id, &1)}
+  defp relayed_evidence(_socket, _pass_id), do: %{}
+
+  @doc """
+  Reads one file of pass `pass_id`'s evidence the host keeps (an adapter run outside the sandbox
+  writes there), `name` relative to the pass's evidence folder:
+  `GET /run/ui-session/evidence?pass=<pass_id>&name=<name>` on the host agent's `socket`.
+  """
+  @spec fetch_evidence(Path.t(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
+  def fetch_evidence(socket, pass_id, name) do
+    query = URI.encode_query(%{"pass" => pass_id, "name" => name})
+
+    case AgentSocket.request(socket, "GET", "#{@evidence_path}?#{query}", nil) do
+      {:ok, 200, body} -> {:ok, body}
+      {:ok, status, body} -> {:error, {:evidence_refused, status, String.trim(body)}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp relayed_target(%Product{ui: %Product.Ui{target: target}}), do: Map.new(target, fn {key, value} -> {Atom.to_string(key), value} end)
+  defp relayed_target(_product), do: %{}
+
+  @doc """
+  The connect of a relayed session: `POST /run/ui-session` with `request` on the host agent's
+  `socket`, then the connection itself once the agent answers `101`. Any other answer is
+  `{:relay_refused, status, body}`.
+  """
+  @spec relay_connect(Path.t() | nil, map()) :: Session.connect()
+  def relay_connect(socket, request) do
+    fn ->
+      with {:ok, connection} <- AgentSocket.connect(socket), do: request_session(connection, request)
+    end
+  end
+
+  defp request_session(connection, request) do
+    body = Jason.encode!(request)
+    head = "POST #{@relay_path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(body)}\r\n\r\n"
+
+    with :ok <- :gen_tcp.send(connection, head <> body),
+         {:ok, 101, _rest} <- AgentSocket.read_answer(connection, "") do
+      {:ok, connection}
+    else
+      other ->
+        :gen_tcp.close(connection)
+        refusal(other)
+    end
+  end
+
+  defp refusal({:ok, status, body}), do: {:error, {:relay_refused, status, String.trim(body)}}
+  defp refusal({:error, reason}), do: {:error, reason}
+
+  defp open_error({:environment_fault, _fault} = fault), do: fault
+  defp open_error({:relay_refused, status, body}), do: {:environment_fault, %{detail: "the host could not start the adapter (#{status}): #{body}"}}
+  defp open_error({:agent_unreachable, detail}), do: {:environment_fault, %{detail: detail}}
+  defp open_error({:relay_unanswered, reason}), do: {:environment_fault, %{detail: "the host agent did not answer the session request: #{inspect(reason)}"}}
+  defp open_error({:hello_failed, %{code: :environment_fault} = error}), do: {:environment_fault, error}
+  defp open_error({"no_adapter", _detail} = error), do: error
+  defp open_error({:protocol_mismatch, detail}), do: {"adapter_fault", detail}
+  defp open_error(reason), do: {"adapter_fault", "the adapter's session could not open: #{inspect(reason)}"}
+end

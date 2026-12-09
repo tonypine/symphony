@@ -1,0 +1,179 @@
+// Package machine reads what the host is and how much of it is in use, from /proc, /sys and the root
+// filesystem, for the report. Windows and a Mac have no /proc: Windows answers its CPU times and
+// memory use itself (GetSystemTimes, GlobalMemoryStatusEx); a Mac's memory comes from the kernel,
+// and its CPU and memory use are not read.
+package machine
+
+import (
+	"bufio"
+	"io"
+	"math"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// CPUTimes is the cumulative idle and total CPU time, in the platform's ticks: the jiffies of
+// /proc/stat's first line, or Windows' 100 ns units.
+type CPUTimes struct {
+	Idle  uint64
+	Total uint64
+}
+
+// Sampler keeps the last CPU reading, so each report's CPU use covers the time since the last. It
+// is safe to Read from several goroutines (a pass's report and the heartbeat).
+type Sampler struct {
+	Proc string
+	Sys  string
+	Disk string
+	mu   sync.Mutex
+	last *CPUTimes
+}
+
+// New samples the host's /proc and its root filesystem.
+func New() *Sampler { return &Sampler{Proc: "/proc", Sys: "/sys", Disk: "/"} }
+
+// Figures are the host's figures now; any it cannot read are zero.
+type Figures struct {
+	VCPU       int
+	RAMGB      float64
+	DiskGB     float64
+	CPUPercent float64
+	RAMUsedMB  float64
+	DiskUsedGB float64
+	DiskFreeGB float64
+	// VMPlatform is the platform the host runs on (VMPlatformHyperV, VMPlatformOrbStack or
+	// VMPlatformNone).
+	VMPlatform string
+}
+
+// Read is the host's figures now.
+func (s *Sampler) Read() Figures {
+	figures := Figures{VCPU: runtime.NumCPU(), VMPlatform: readVMPlatform(s.Proc, s.Sys)}
+	if memory, ok := s.readMemory(); ok {
+		figures.setMemory(memory)
+	}
+	if now, ok := s.readCPUTimes(); ok {
+		s.mu.Lock()
+		if s.last != nil {
+			figures.CPUPercent = CPUPercent(*s.last, now)
+		}
+		s.last = &now
+		s.mu.Unlock()
+	}
+	if total, used, ok := disk(s.Disk); ok {
+		figures.DiskGB = round(float64(total) / (1 << 30))
+		figures.DiskUsedGB = round(float64(used) / (1 << 30))
+		figures.DiskFreeGB = round(float64(total-used) / (1 << 30))
+	}
+	return figures
+}
+
+// memoryReading is the host's memory and how much of it is available, in bytes; availableKnown is
+// false where the platform does not say (a Mac).
+type memoryReading struct {
+	total          uint64
+	available      uint64
+	availableKnown bool
+}
+
+// readMemory reads /proc/meminfo, or asks the kernel where there is none.
+func (s *Sampler) readMemory() (memoryReading, bool) {
+	file, err := os.Open(s.Proc + "/meminfo")
+	if err != nil {
+		return kernelMemory()
+	}
+	defer file.Close()
+	total, available := ParseMeminfo(file)
+	return memoryReading{total: total << 10, available: available << 10, availableKnown: true}, true
+}
+
+// setMemory sets the figures' memory and, when it is known, how much of it is used.
+func (f *Figures) setMemory(memory memoryReading) {
+	f.RAMGB = round(float64(memory.total) / (1 << 30))
+	if memory.availableKnown && memory.available <= memory.total {
+		f.RAMUsedMB = round(float64(memory.total-memory.available) / (1 << 20))
+	}
+}
+
+// readCPUTimes reads /proc/stat, or asks the kernel where there is none.
+func (s *Sampler) readCPUTimes() (CPUTimes, bool) {
+	file, err := os.Open(s.Proc + "/stat")
+	if err != nil {
+		return kernelCPUTimes()
+	}
+	defer file.Close()
+	return ParseStat(file)
+}
+
+// SystemTimesCPUTimes is the CPU times of Windows' GetSystemTimes: its kernel time counts the idle
+// time too, so the total is kernel and user time.
+func SystemTimesCPUTimes(idle, kernel, user uint64) CPUTimes {
+	return CPUTimes{Idle: idle, Total: kernel + user}
+}
+
+// FiletimeTicks is a Windows FILETIME's two halves as one count of 100 ns ticks.
+func FiletimeTicks(high, low uint32) uint64 { return uint64(high)<<32 | uint64(low) }
+
+// ParseMeminfo is MemTotal and MemAvailable in kB.
+func ParseMeminfo(r io.Reader) (total, available uint64) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		value, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			total = value
+		case "MemAvailable:":
+			available = value
+		}
+	}
+	if available > total {
+		available = total
+	}
+	return total, available
+}
+
+// ParseStat is the cumulative CPU times of /proc/stat's "cpu" line.
+func ParseStat(r io.Reader) (CPUTimes, bool) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 5 || fields[0] != "cpu" {
+			continue
+		}
+		var times CPUTimes
+		for index, field := range fields[1:] {
+			value, err := strconv.ParseUint(field, 10, 64)
+			if err != nil {
+				return CPUTimes{}, false
+			}
+			times.Total += value
+			// idle and iowait
+			if index == 3 || index == 4 {
+				times.Idle += value
+			}
+		}
+		return times, true
+	}
+	return CPUTimes{}, false
+}
+
+// CPUPercent is the share of time not idle between two readings.
+func CPUPercent(before, after CPUTimes) float64 {
+	if after.Total <= before.Total || after.Idle < before.Idle {
+		return 0
+	}
+	busy := float64((after.Total - before.Total) - (after.Idle - before.Idle))
+	return round(100 * busy / float64(after.Total-before.Total))
+}
+
+func round(value float64) float64 { return math.Round(value*10) / 10 }

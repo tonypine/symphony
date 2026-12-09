@@ -1,0 +1,246 @@
+version: 4
+status: mapped
+facts_hash: d464abdc302935b5
+
+environments:
+  workspace:
+    runtimes:
+      java: "21"
+    install:
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"'
+        source: .github/workflows/ci.yml jobs.build.steps "Install the Android SDK platform"
+      - run: ./gradlew --quiet assembleDebug writeRobolectricDeps
+        source: WORKFLOW.md hooks.after_create
+    prepare:
+      - run: git config core.hooksPath .githooks
+        source: WORKFLOW.md hooks.after_create
+    network:
+      - dl.google.com
+      - repo.maven.apache.org
+      - plugins.gradle.org
+      - api.foojay.io
+    env: {}
+
+projects:
+  - name: cycle
+    path: "."
+    requires:
+      - android-sdk 37
+    ignore:
+      - ".ai/skills/**"
+    format:
+      - name: ktlint
+        check: ./gradlew ktlintCheck
+        fix: ./gradlew ktlintFormat
+        cost: fast
+        tool: ktlint
+        source: AGENTS.md Validation (ktlintCheck, ktlintFormat)
+    lint:
+      - name: android lint
+        check: ./gradlew lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: .github/workflows/ci.yml jobs.build.steps "Lint, test, verify screenshots and build"
+    types:
+      - name: assembleDebug
+        check: ./gradlew assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: .github/workflows/ci.yml jobs.build.steps "Lint, test, verify screenshots and build"
+    tests:
+      - name: release changelog script
+        test_files:
+          - scripts/release/changelog_test.sh
+        run: scripts/release/changelog_test.sh
+        when:
+          - scripts/release/changelog.sh
+        tool: shell
+        source: .github/workflows/ci.yml jobs.build.steps "Test the release scripts"
+      - name: release linear update script
+        test_files:
+          - scripts/release/linear_update_test.sh
+        run: scripts/release/linear_update_test.sh
+        when:
+          - scripts/release/linear_update.sh
+        tool: shell
+        source: .github/workflows/ci.yml jobs.build.steps "Test the release scripts"
+      - name: pre-push git hook
+        test_files:
+          - .githooks/pre-push_test.sh
+        run: .githooks/pre-push_test.sh
+        when:
+          - .githooks/pre-push
+        tool: shell
+        source: .github/workflows/ci.yml jobs.build.steps "Test the git hooks"
+
+  - name: build-logic
+    path: build-logic
+    lint: []
+    types: []
+    tests: []
+
+  - name: ":convention"
+    path: build-logic/convention
+    lint: []
+    types: []
+    tests: []
+
+  - name: ":app"
+    path: app
+    requires:
+      - android-sdk 37
+    produces:
+      - kind: frontend
+        name: Cycle
+        platform: android
+        build: ./gradlew :app:assembleRelease
+        artifact: app/build/outputs/apk/release/app-release.apk
+        app_ids:
+          - com.tonypine.cycle
+        source: .github/workflows/release.yml jobs.release.steps "Build the signed release APKs"
+    tests:
+      - name: unit tests and screenshots
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :app:verifyRoborazziDebug
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation (verifyRoborazziDebug)
+
+  - name: ":app-catalog"
+    path: app-catalog
+    requires:
+      - android-sdk 37
+    produces:
+      - kind: frontend
+        name: Cycle catalog
+        platform: android
+        build: ./gradlew :app-catalog:assembleRelease
+        artifact: app-catalog/build/outputs/apk/release/app-catalog-release.apk
+        app_ids:
+          - com.tonypine.cycle.catalog
+        source: .github/workflows/release.yml jobs.release.steps "Build the signed release APKs"
+    tests:
+      - name: unit tests and screenshots
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :app-catalog:verifyRoborazziDebug
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation (verifyRoborazziDebug)
+
+  - name: ":core:designsystem"
+    path: core/designsystem
+    tests:
+      - name: unit tests and screenshots
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :core:designsystem:verifyRoborazziDebug
+        dir: root
+        wider:
+          run: ./gradlew :core:ui:testDebugUnitTest :app-catalog:verifyRoborazziDebug :app:verifyRoborazziDebug
+          when:
+            - core/designsystem/**
+          source: AGENTS.md Validation (a core:designsystem change, with the modules that depend on it)
+        tool: gradle
+        source: AGENTS.md Validation (verifyRoborazziDebug)
+
+  - name: ":core:ui"
+    path: core/ui
+    tests:
+      - name: unit tests
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :core:ui:testDebugUnitTest
+        dir: root
+        wider:
+          run: ./gradlew :app:verifyRoborazziDebug
+          when:
+            - core/ui/**
+          source: "AGENTS.md Validation (:core:ui: also :app)"
+        tool: gradle
+        source: "AGENTS.md Validation (core:ui has no screenshot tests yet, so its check is testDebugUnitTest)"
+
+  - name: ":core:model"
+    path: core/model
+    tests:
+      - name: unit tests
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :core:model:test
+        dir: root
+        wider:
+          run: ./gradlew :core:domain:test :core:data:testDebugUnitTest
+          when:
+            - core/model/**
+          source: "AGENTS.md Validation (:core:model: also :core:domain and :core:data)"
+        tool: gradle
+        source: AGENTS.md Validation (in the two pure Kotlin modules it runs test)
+
+  - name: ":core:domain"
+    path: core/domain
+    tests:
+      - name: unit tests
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :core:domain:test
+        dir: root
+        wider:
+          run: ./gradlew :core:data:testDebugUnitTest
+          when:
+            - core/domain/**
+          source: "AGENTS.md Validation (:core:domain: also :core:data)"
+        tool: gradle
+        source: AGENTS.md Validation (in the two pure Kotlin modules it runs test)
+
+  - name: ":core:data"
+    path: core/data
+    tests:
+      - name: unit tests
+        test_files:
+          - src/test/**/*.kt
+        run: ./gradlew :core:data:testDebugUnitTest
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation (testDebugUnitTest)
+
+actions:
+  - name: record-screenshots
+    run: ./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug
+    when_to_use: After an intended UI change, to re-record the reference screenshots of the touched modules and their dependents; commit the new images.
+    source: AGENTS.md Validation (re-record the screenshots)
+
+ci:
+  - name: build
+    projects:
+      - cycle
+    trigger: always
+    boxes:
+      - format
+      - lint
+      - types
+      - tests
+    source: .github/workflows/ci.yml jobs.build
+  - name: release
+    trigger: "workflow_run: CI completed on main"
+    boxes:
+      - none
+    source: .github/workflows/release.yml jobs.release
+  - name: linear-update
+    trigger: "workflow_run: CI completed on main"
+    boxes:
+      - none
+    source: .github/workflows/release.yml jobs.linear-update
+
+unmapped:
+  - what: actionlint on changed workflows under .github/workflows/
+    source: AGENTS.md Validation (a change to a workflow is checked with actionlint)
+    reason: No config, install step or CI job names actionlint; no command to cite beyond the prose.
+  - what: unclassified scripts/release shell scripts (changelog.sh, linear_update.sh)
+    source: AGENTS.md Validation (a change under scripts/release/ runs its tests)
+    reason: No shell formatter or linter is configured; covered by their shell test runners under the root project.
+  - what: unclassified .githooks shell script (pre-push)
+    source: AGENTS.md Validation (versioned git hook)
+    reason: No shell formatter or linter is configured; covered by the pre-push_test.sh runner under the root project.

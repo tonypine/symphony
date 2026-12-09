@@ -1,0 +1,152 @@
+defmodule SymphonyElixir.Infrastructure.CommandStream do
+  @moduledoc """
+  What Symphony sends each host's agent, by host id, kept until the agent acks it. The agent holds
+  its stream open on the agent channel (`GET /agent/commands`,
+  `SymphonyElixirWeb.AgentCommandStreamController`) and acks each command once its driver accepted
+  it (`POST /agent/commands/:id/ack`).
+
+  A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer` or `answer`), the
+  `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart` or `vm.recreate`
+  with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
+  `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
+  agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
+  (`SymphonyElixir.Infrastructure.AgentUpdate`). `send/3` gives it an id, keeps it, and hands it
+  to the host's stream at once when one is connected. `connect/3` makes the calling process the
+  host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
+  agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
+  for each command sent. A second connection of the same host replaces the first, which receives
+  `{CommandStream, :replaced}`. A command sent again while the same one waits for its ack is kept
+  once.
+
+  Ids rise per host, and start from the clock in microseconds, so a restart's ids stay above the
+  ones the agent saw before it. The commands are kept in memory: a restart loses the ones not yet
+  acked. Answers and steers survive it, as the stored answers and pending steers they are
+  (`SymphonyElixir.RemoteRuns.Control.connect/2`, `SymphonyElixir.RemoteRuns.Control.resend_pending_steers/0`).
+  """
+
+  use GenServer
+
+  import Kernel, except: [send: 2]
+
+  @run_types ~w(run.start run.stop run.remove run.steer answer)
+  @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update)
+
+  @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
+  @type command :: %{
+          required(:id) => pos_integer(),
+          required(:type) => String.t(),
+          optional(:run_id) => String.t(),
+          optional(:host_id) => String.t(),
+          optional(atom()) => term()
+        }
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(options \\ []), do: GenServer.start_link(__MODULE__, :ok, name: Keyword.get(options, :name, __MODULE__))
+
+  @doc "Keeps `command` for `host_id` until its agent acks it, and sends it now when the host's stream is connected."
+  @spec send(String.t(), map(), GenServer.server()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send(host_id, command, server \\ __MODULE__) when is_binary(host_id) do
+    if valid?(command), do: GenServer.call(server, {:send, host_id, command}), else: {:error, :invalid_command}
+  end
+
+  @doc """
+  Makes the calling process `host_id`'s stream: the commands not yet acked whose id is above
+  `last_event_id` (all of them when nil), in order.
+  """
+  @spec connect(String.t(), integer() | nil, GenServer.server()) :: {:ok, [command()]}
+  def connect(host_id, last_event_id, server \\ __MODULE__) when is_binary(host_id),
+    do: GenServer.call(server, {:connect, host_id, last_event_id || 0})
+
+  @doc "Ends the calling process's connection as `host_id`'s stream; another process's stays."
+  @spec disconnect(String.t(), GenServer.server()) :: :ok
+  def disconnect(host_id, server \\ __MODULE__) when is_binary(host_id), do: GenServer.call(server, {:disconnect, host_id})
+
+  @doc "Whether `host_id`'s stream is connected."
+  @spec connected?(String.t(), GenServer.server()) :: boolean()
+  def connected?(host_id, server \\ __MODULE__) when is_binary(host_id), do: GenServer.call(server, {:connected?, host_id})
+
+  @doc "Forgets command `command_id` of `host_id`, which its agent acked: the command, or `:not_found`."
+  @spec ack(String.t(), integer(), GenServer.server()) :: {:ok, command()} | {:error, :not_found}
+  def ack(host_id, command_id, server \\ __MODULE__) when is_binary(host_id) and is_integer(command_id),
+    do: GenServer.call(server, {:ack, host_id, command_id})
+
+  @doc "Whether a command of `type` for run `run_id` waits for `host_id`'s agent to ack it."
+  @spec pending?(String.t(), String.t(), String.t(), GenServer.server()) :: boolean()
+  def pending?(host_id, run_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id) and is_binary(type),
+    do: GenServer.call(server, {:pending?, host_id, run_id, type})
+
+  defp valid?(%{type: type, run_id: run_id}) when type in @run_types and is_binary(run_id), do: run_id != ""
+  defp valid?(%{type: type, host_id: host_id}) when type in @host_types and is_binary(host_id), do: host_id != ""
+  defp valid?(_command), do: false
+
+  @impl true
+  def init(:ok), do: {:ok, %{}}
+
+  @impl true
+  def handle_call({:send, host_id, command}, _from, hosts) do
+    host = host(hosts, host_id)
+
+    case Enum.find(host.pending, &(Map.delete(&1, :id) == command)) do
+      %{id: id} ->
+        {:reply, {:ok, id}, hosts}
+
+      nil ->
+        id = max(host.last_id + 1, System.os_time(:microsecond))
+        command = Map.put(command, :id, id)
+        notify(host.stream, {:command, command})
+        {:reply, {:ok, id}, Map.put(hosts, host_id, %{host | last_id: id, pending: host.pending ++ [command]})}
+    end
+  end
+
+  def handle_call({:connect, host_id, last_event_id}, {pid, _tag}, hosts) do
+    host = host(hosts, host_id)
+    host = %{drop_stream(host, pid) | stream: {pid, Process.monitor(pid)}}
+    {:reply, {:ok, Enum.filter(host.pending, &(&1.id > last_event_id))}, Map.put(hosts, host_id, host)}
+  end
+
+  def handle_call({:disconnect, host_id}, {pid, _tag}, hosts) do
+    case hosts do
+      %{^host_id => %{stream: {^pid, ref}} = host} ->
+        Process.demonitor(ref, [:flush])
+        {:reply, :ok, Map.put(hosts, host_id, %{host | stream: nil})}
+
+      _other ->
+        {:reply, :ok, hosts}
+    end
+  end
+
+  def handle_call({:connected?, host_id}, _from, hosts), do: {:reply, host(hosts, host_id).stream != nil, hosts}
+
+  def handle_call({:pending?, host_id, run_id, type}, _from, hosts),
+    do: {:reply, Enum.any?(host(hosts, host_id).pending, &match?(%{type: ^type, run_id: ^run_id}, &1)), hosts}
+
+  def handle_call({:ack, host_id, command_id}, _from, hosts) do
+    host = host(hosts, host_id)
+
+    case Enum.split_with(host.pending, &(&1.id == command_id)) do
+      {[command], pending} -> {:reply, {:ok, command}, Map.put(hosts, host_id, %{host | pending: pending})}
+      {[], _pending} -> {:reply, {:error, :not_found}, hosts}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, hosts) do
+    {:noreply, Map.new(hosts, fn {host_id, host} -> {host_id, forget_stream(host, ref)} end)}
+  end
+
+  defp forget_stream(%{stream: {_pid, ref}} = host, ref), do: %{host | stream: nil}
+  defp forget_stream(host, _ref), do: host
+
+  defp drop_stream(%{stream: {pid, ref}} = host, connecting) do
+    Process.demonitor(ref, [:flush])
+    if pid != connecting, do: Kernel.send(pid, {__MODULE__, :replaced})
+    %{host | stream: nil}
+  end
+
+  defp drop_stream(host, _connecting), do: host
+
+  defp notify({pid, _ref}, message), do: Kernel.send(pid, Tuple.insert_at(message, 0, __MODULE__))
+  defp notify(nil, _message), do: :ok
+
+  defp host(hosts, host_id), do: Map.get(hosts, host_id, %{last_id: 0, pending: [], stream: nil})
+end

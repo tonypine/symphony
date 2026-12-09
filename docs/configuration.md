@@ -80,7 +80,7 @@ that repository.
 Relative repository workflow paths resolve from the directory containing `symphony.yml`.
 
 Symphony reloads both files when they change. An edit that changes what dispatch reads (a slot
-limit, `tickets.priorities`, the active states) runs a dispatch cycle at once, so
+limit, `tickets.priorities`, the terminal states) runs a dispatch cycle at once, so
 a ticket it frees starts within seconds instead of at the next poll. An edit it rejects (an unknown or removed key, an
 invalid value, YAML that doesn't parse) does not stop it: it keeps running the last settings that
 loaded, logs the reason, and lists the rejected file under `problems` in `GET /api/v1/setup`
@@ -96,9 +96,7 @@ applies or reads (`Blocked`, `Needs Decision`, the CI labels, `qa:skip`, each `e
 creates a missing one; a label one typo away from one of them; the deprecated `human-action`
 label in `escalate.labels` (a fix removes it) or on open tickets; and tickets whose `Blocked` or
 `Needs Decision` label disagrees with the hold Symphony keeps, with a fix that re-syncs the label.
-It reports a repo that runs the
-`macos_app` playbook with no QA VM set, and a QA VM that is this Mac (see
-[Running QA in a QA VM](#running-qa-in-a-qa-vm)). `POST /api/v1/setup/fixes` runs a Linear fix the last check proposed, and
+`POST /api/v1/setup/fixes` runs a Linear fix the last check proposed, and
 `POST /api/v1/setup/refresh` checks again at once; with `?repo=<key>`, either one keeps the
 problems of that repo and the global ones. See [SPEC.md](../SPEC.md) for the problem shape.
 
@@ -120,7 +118,7 @@ in neither of these:
   as `runs`, covers everything under it. A Swift test runs every line-editor write
   and fails when one writes a key the manifest doesn't list, or the manifest lists a key no editor
   writes. The task also fails when the manifest lists a key that is not a setting. It may list a
-  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.requires`, when
+  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.appearance`, when
   the app edits that one entry; the setting itself still needs its own entry or exemption.
 - **The exemption file**, `config/settings_ui_exempt.yml`: entries with a `key` (a key path, or
   `prefix.*` for every key under the prefix, including later ones) or a `keys` list, a `reason`,
@@ -150,6 +148,14 @@ ticket carrying the old label is dispatched like any other; `execution.concurren
 `execution.concurrency.max_by_issue_state` and `execution.concurrency.epic_lanes` are removed once a
 slot belongs to one ticket until it is done (TP-1616); `issues.states.plan_review`, `runs.breakdown`
 and `phases.breakdown` are removed with the `Plan Review` state and the `breakdown` run kind.
+Remote runs (release 0.0.1.1223) remove `phases.implementation`, `phases.rework`, `phases.ci_fix`
+and `phases.review_feedback` (the coding runs follow Symphony's own step list, with the commands of
+the repository's manifest), `issues.states.active` (the states that get runs are Symphony's own
+flow), `auto_review.worker_host` (QA runs on Symphony's hosts, so there is no QA machine to name),
+`auto_review.android` and `auto_review.playbooks.android_app.apk_path`, `apk_paths` and
+`application_ids` (Android QA runs on a host, where the manifest's product names the app), and
+`auto_review.playbooks.macos_app.requires` and `build_timeout_ms` (QA runs on a host, whose tools the
+manifest's toolchain names and which builds the app from the manifest's product).
 
 - Symphony migrates the file once when it starts (`symphony` and `symphony run`), and logs a note.
   `symphony config migrate --config <file>` does the same by hand.
@@ -207,30 +213,52 @@ The `agent` section is moved the same way, by a rewrite of its own
 A build with this change refuses a file that still has `agent`, once loaded:
 `` unknown symphony.yml key `agent` ``. Only the rewrite at start reads it.
 
-The project's own server is moved by a rewrite of its own too
-(`SymphonyElixir.Config.Migration.DevServerMove`, TP-1663): it was described twice, in
-`verification.dev_server` and in the `macos_app` playbook's `live` block, and is now described once,
-in `verification.dev_server`, whose `runs` rule says when it runs (see
-[`verification`](#verification)):
+The server a Mac app QA pass started beside the app is removed by a rewrite of its own
+(`SymphonyElixir.Config.Migration.DevServerMove`, feat/remote-runs). A QA pass runs on a host, and
+the server it starts is a product of the repository's manifest (`app.needs`):
 
-- A `macos_app` playbook with `live` gives its `build_cmd`, `start_cmd`, `health_check_url` (default
-  `http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state`) and `health_timeout_ms` (default
-  `600000`) to `verification.dev_server`, with `runs: live_qa_pass`. They replace the commands
-  `verification.dev_server` held: a file with both recipes keeps the live one, and the comment names
-  the start command it dropped.
-- A `macos_app` playbook with `dev_server: true` gives `runs: every_qa_pass`.
-- Every playbook's `dev_server` and `live` go. `dev_server_port` stays.
+- Every playbook's `dev_server` and `live` go.
+- `verification.dev_server` goes when a `macos_app` playbook had `live` or `dev_server: true`, or
+  its `runs` rule is `every_qa_pass` or `live_qa_pass`. That server never ran on Symphony's host,
+  so it is dropped, not kept on Symphony's host, where it would start on every agent run. A
+  `verification` section left empty goes with it. This runs before the table's rows.
+- The `macos_app` playbook's `dev_server_port` and `launch_env` go.
+- `verification.dev_server.runs` goes: the server it describes runs only on Symphony's host.
 
 A `symphony.yml` is rewritten in place at `symphony start` and `symphony run` (and checked by
 `symphony check --migrate`), with a comment naming TP-1663 where each key was and the file as it
 was kept beside it. A repository's `WORKFLOW.md` is carried over the same way when it loads, in
 memory, so every repository's file and every open ticket's branch keeps working with no edit. Once
 loaded, a playbook that still sets `dev_server` or `live` is refused:
-`` auto_review.playbooks.<kind>.<key> is gone: the project's server is described once, in verification.dev_server, and its runs rule says when it runs ``.
+`` auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts is a product of the repo manifest (app.needs) ``.
 
 A ticket that renames or removes a key adds its row in the same pull request. CI's `build` job loads
 the previous release's `symphony.yml` and `WORKFLOW.md` on the new build, with their migration applied
 (`scripts/ci/previous-release-config-check.sh`).
+
+## Repository manifest
+
+A repository's `.symphony/manifest.yml` is what Symphony runs it by, on a host: the commands of
+Symphony's step list and what QA drives. It is the repository's, reviewed as a pull request, never
+`symphony.yml`'s. Symphony reads it from the base branch at each dispatch and validates it against
+`priv/manifest.schema.json` (version 6); a version 5 file is checked against
+`priv/manifest.v5.schema.json` and upgraded in memory. A repository with no manifest holds its
+coding runs and QA passes ("No manifest").
+
+- `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
+  boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
+  globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
+  hosts its runs reach (`network`).
+- `products`: what the repository ships, each with its `app` (how its app environment is prepared,
+  started and known to be up, with its `services` and the other products it `needs`), its `ui`
+  (the UI adapter QA drives it with, what it opens, and the `launch_settings` a pass may start it
+  in), its `catalog` and its one end-to-end suite (`e2e`).
+- `services`: what production needs (postgres, redis...), which a Linux run starts beside its
+  sandbox.
+
+A run goes to a `macos` host when a toolchain or a check in it targets macOS, else to a `linux` one;
+an Android emulator run goes to a host whose sandboxes offer the emulator. The design and the
+schema's fields: [design/repo-manifest/README.md](design/repo-manifest/README.md).
 
 ## Top-Level Sections
 
@@ -251,7 +279,6 @@ issues:
       team: ENG
       labels: [backend]
   states:
-    active: [Todo, In Progress]
     terminal: [Closed, Cancelled, Canceled, Duplicate, Done]
     waiting_on_sub_issues: Waiting on sub-tickets
     code_review: Code Review
@@ -282,12 +309,14 @@ issues:
   Moves made before that poll starts share it; a move made after it started, within two seconds of
   the first, is polled once more two seconds after the first.
 - `linear.scope`: default Linear scope. Repo routes can narrow or replace this per repo.
-- `states.active`: issue states eligible for dispatch.
+- The active states, where a ticket gets runs, are not a setting: they are Symphony's flow, the same
+  for every install: `Todo`, `In Progress`, `Rework`, `Merging`, the waiting state and the phase
+  states. A `states.active` a previous release's file still sets is removed from it at start, with
+  a note in the file and the file as it was kept beside it.
 - `states.terminal`: states that stop active runs and allow cleanup.
 - `states.waiting_on_sub_issues`: the state a plan ticket (label `plan`, or `breakdown`, its older
   name) waits in while its sub-tickets are
-  worked, default `Waiting on sub-tickets`; `null` turns it off. It counts as active without being
-  listed in `states.active`, but an issue in it is dispatched only for the epic review, once it is
+  worked, default `Waiting on sub-tickets`; `null` turns it off. It is an active state, but an issue in it is dispatched only for the epic review, once it is
   a plan ticket whose sub-tickets are all terminal, or that has none left (each re-parented to
   another epic or deleted): Symphony moves it to `states.epic_review` and runs the review there. Any other ticket whose PR merges with a
   sub-ticket still open outside `Backlog` moves here instead of `Done`; Symphony moves it to `Done`
@@ -433,7 +462,7 @@ repositories:
   `max_turns` and `timeout_ms` do nothing.
 - `state_machine`: retired. Every repo runs the one ticket state machine of
   [`docs/design/state-machine.md`](design/state-machine.md); a config that still sets the key loads
-  with a deprecation warning and the key is dropped. Dispatch picks up `states.active` and the
+  with a deprecation warning and the key is dropped. Dispatch picks up the active states (`Todo`, `In Progress`, `Rework`, `Merging`) and the
   phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`). Work is
   reviewed in the `Code Review` state, so the reviewer must be on: with `code_review.enabled`
   off, `Code Review` tickets are parked (a `code_review_reviewer_disabled` signal is recorded)
@@ -464,6 +493,17 @@ repositories:
   `enforce` and `decide` → `off`; `watch` was operator monitoring, not a person stopping the ticket,
   so it is `off` too. A repo's own `manual_review` wins over whichever mode applies to it, and a
   repo that sets no `manual_review` keeps the mode's answer.
+- `internet_access`: what the sandboxes of the repo's runs on a host reach, `strict` (the default)
+  or `open`, for every run kind and on both host kinds (a Linux container, a macOS sandbox user).
+  Either way a sandbox's only way out is the host agent's egress proxy, which tunnels HTTPS
+  `CONNECT` and nothing else. `strict` reaches only the run's allow list: the model's API, Symphony,
+  GitHub, the package registries of the manifest's runtimes and the hosts the repository manifest's
+  `toolchain.network` names. `open` reaches any public host on any port besides: the proxy resolves
+  a host the allow list does not name and refuses it when it resolves to an address that is not
+  public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
+  network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
+  run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
+  on the internet**.
 
 Routing validation rejects duplicate keys, workspace-sanitized key collisions, identical routes,
 ambiguous team catch-alls, multiple defaults, and multi-repo global worktree settings that do not
@@ -716,8 +756,7 @@ execution:
   each local agent run in a Gradle project (`gradlew`, `settings.gradle` or
   `settings.gradle.kts` at the workspace root) starts with
   `GRADLE_OPTS="-Dorg.gradle.daemon.registry.base=<workspace>/.gradle-daemons"`, so its Gradle
-  daemons register in its own workspace (git ignores the folder, and the QA `qa_build`
-  clean check skips it) rather than in
+  daemons register in its own workspace (git ignores the folder) rather than in
   `~/.gradle/daemon`, where a daemon started in one agent's sandbox would serve, and fail, builds
   in another workspace. A daemon's working folder is in that registry, so the run's end stops it
   (see `workspaces` above). If `.gradle-daemons` is a symlink or a file, the run gets no
@@ -1488,16 +1527,47 @@ The QA agent's settings: the agent the `QA` state runs on a green PR head (see
 The block keeps its name from the retired `Auto Review` state, which bundled the CI wait, a QA pass
 and the acceptance gate; that state and the gate are gone.
 
+Every QA pass runs on a host: Symphony runs the pass's guards on its own clone of the repository at
+the pull request's head (no workspace, `before_run` hook or dev server on the Mac), then sends it
+to a host the repository's manifest (`.symphony/manifest.yml`) places it on, and applies the verdict
+when the run ends. A repository with no manifest holds the pass ("No manifest"). The runner starts
+the app environment of each product with one (`products[].app`) and the agent drives them through
+the `ui_*` tools; with none, the agent checks the change from the host's shell. A usage limit that
+ended the run's agent holds the ticket, never as a block. These settings still shape the pass (its
+playbooks, its agent's turns). The products'
+`app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
+containers beside the run's sandbox on a Linux host, each reachable at its name and port:
+`postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
+The host starts only the images the manifest names this way, whatever the run's code asks for.
+The services share half the run's CPU and memory, evenly, and a process limit each, each at
+least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
+while they run and gets its whole slot back after, even when a service never started. A missing
+image is pulled first (up to 10 minutes) and the run waits up to 3 minutes for each to run, to be
+healthy when its image declares a healthcheck, and to answer on the port it listens on inside its
+container: its image's own for a service Symphony names (`5432`, `6379`, ...), else the service's
+`port` in the manifest, which is the container's port, not a host port mapping. A service past
+either bound, or one that exits, is reported as an environment fault naming it (and the port that
+did not answer). A macOS host starts none, so a product that needs
+them is reported as an environment fault there. A pass that ends blocked on what the host could
+not give it self-heals: an app that built but did not start files a `dev_server` fix
+ticket in the repository, an adapter, service or host fault a `qa_environment` one in Symphony,
+and a missing grant or secret (`app.secrets` the run holds no value for) asks a person once,
+naming it. A change whose own code does not build there (an `app.prepare` step or an `app.builds`
+entry that exits non-zero) is not the environment's: the pass fails to `Rework` with the command,
+its exit status and the end of its output.
+
 ```yaml
 auto_review:
   max_turns: 20
   timeout_ms: 1800000
   skip_globs: []
   playbooks: {}
-  # worker_host: qa@qa-vm.local   # required for macos_app: the QA VM it runs in
-  # android:                      # optional: the emulator for Android QA
-  #   avd: Pixel_3a_API_34
 ```
+
+`auto_review.worker_host` (the QA VM a `macos_app` pass ran in over SSH) and `auto_review.android`
+(the Mac's emulator) are removed: QA runs on Symphony's hosts, and a product's emulator is the
+manifest's. Symphony drops both from the file when it starts (see
+[Renamed keys are migrated](#renamed-keys-are-migrated)).
 
 The QA agent's harness, provider, model, effort and command are the `qa` entry of
 [`runs`](#runs): `runs.qa`, or the routed repository's `repositories[].runs.qa`.
@@ -1524,8 +1594,8 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | `qa:<kind>` label (for example `qa:cli`) | that playbook runs |
 | only docs, tests or `skip_globs` paths changed | skipped |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
-| web paths changed, `verification.enabled` on and `verification.dev_server` configured with `runs: symphony_host` | `web` playbook runs |
-| Android paths changed, `android_app` configured and `auto_review.android.avd` set | `android_app` playbook runs |
+| web paths changed, `verification.enabled` on and `verification.dev_server` configured | `web` playbook runs |
+| Android paths changed and `android_app` configured | `android_app` playbook runs |
 | a playbook's trigger paths changed | that playbook runs |
 | nothing else | skipped (internal changes rely on tests and Code Review) |
 
@@ -1540,17 +1610,10 @@ playbook: the installed Symphony runs the pass, so it cannot show a change to it
 throwaway config and state under `$TMPDIR`, and attaches a command transcript. A CLI pass
 typically costs 1–4 minutes and 50–150k tokens.
 
-The QA agent (`runs.qa`) runs in
-a fresh worktree at the PR head under `<workspaces.root>/.qa/`, removed afterwards. Each pass
-also gets a private temp folder, `/tmp/symphony-qa-<hash>` (Symphony's own temp folder when it
-can't write to `/tmp`), passed to a Claude agent as `CLAUDE_CODE_TMPDIR` and to a Codex agent as
-`TMPDIR`, and writable in its sandbox, so the agent's `$TMPDIR` is the pass's own and not the
-`/tmp/claude-<uid>` every Claude session shares or Symphony's own temp folder. Before it removes the worktree and the temp folder, Symphony stops every process still
-running in either or started from either (by working folder or a path on the command line),
-including ones detached with `nohup` or `setsid`, such as a server the agent started from a copy
-of the PR under `$TMPDIR`, and logs each one. It can read
-the issue, its parent and the PR, and attach evidence files with `linear_attach_file`; it cannot
-move the issue, comment, push or write to GitHub. The session stops at `timeout_ms`, `max_turns`,
+The QA agent (`runs.qa`) runs in the ticket's sandbox on a host, on the runner's clone at the PR
+head (the run's branch is `qa/<identifier>`). It can read the issue, its parent and the PR; the
+evidence it keeps reaches Symphony with the run's reports. It cannot move the issue, comment
+or write to GitHub. The session stops at `timeout_ms`, `max_turns`,
 or `execution.limits.tokens_per_issue`.
 
 The QA agent records its verdict with the `qa_verdict` tool, offered to QA passes (and epic
@@ -1709,9 +1772,9 @@ which listens on `127.0.0.1` only and answers with canned data:
 | `POST /api/v1/messages` | with the valid key, a canned Anthropic message (JSON, or SSE when the request streams) naming the model it was asked for |
 
 It logs each request (method, path, model, whether the key was accepted), never the key. The
-`macos_app` QA driver starts one for each pass and launches every app with its URL; the app's SSH
-session forwards a loopback port on the QA VM back to it (`ssh -R`,
-so the QA host's `sshd` must allow TCP forwarding, as it does by default). The `cli` playbook starts
+Mac app product's app environment in Symphony's own manifest starts one on port 4100 and points the
+app at it (`SYMPHONY_QA_OPENROUTER_URL`); the live QA server (`scripts/qa-server-start.sh`) runs
+another beside it. The `cli` playbook starts
 one with `symphony openrouter-stub [--port <port>]`, which prints its URL and the variables to export.
 
 Symphony and the app use the stub only in QA mode: `SYMPHONY_QA_OPENROUTER_URL` (the stub's API
@@ -1740,10 +1803,10 @@ run store, which the dashboard's run history shows. The `QA` state applies the v
 | Verdict | What it means | What happens |
 | --- | --- | --- |
 | `pass` | every step behaved as the ticket describes, at the QA target | `Merging` |
-| `pass` with `scope: none` | the change has nothing on screen to judge: neither the diff nor the ticket names a walkthrough step or a screen, by the agent's answer or by the QA policy (below) | `Merging` with the reason in the report, but only when the pass ran `qa_build`, `qa_launch_app` and a `qa_check_app` that found the app healthy, so the merge still waits on the app starting; without them it is `inconclusive` |
+| `pass` with `scope: none` | the change has nothing on screen to judge: neither the diff nor the ticket names a walkthrough step or a screen, by the agent's answer or by the QA policy (below) | `Merging` with the reason in the report, but only when the pass started the app (a `ui_start_app` that succeeded), so the merge still waits on the app starting; without it it is `inconclusive` |
 | `fail` | a step shows a defect in the change | `Rework` |
-| `inconclusive` | the QA run itself fell short: a `macos_app` pass that judged screens but never sized the window to the QA target, or a `scope: none` pass that never started the app | QA runs once more on the same change, then the ticket pauses in `QA` on a Needs Decision hold. Nothing in the environment is broken, so no fix ticket is filed. With the Conductor's `after_qa_blocked` junction on, its turn routes the pass first (below) |
-| `blocked` | the pass could not test the change | retried once on the same change, then: the self-heal lane when the QA tools raised the block themselves (`qa_worker_*`, `qa_host_missing_tool`, `qa_host_tool_check_failed`, `qa_host_tunnel_failed`, `qa_dev_server_failed`), when only a person can clear it (`needs_person`, an access hold), or when the agent named the open ticket that covers it (`covered_by`) or the project's missing dev server (`needs_dev_server`, unless the repository rules a dev server out: below); a block whose only open steps are `unprovable` (below) asks a person at once; any other block (the agent's own account, a crash, the token limit, a check that never finished) pauses the ticket in `QA` on a Needs Decision hold instead of filing a fix ticket for a problem nothing names; with the Conductor's `after_qa_blocked` junction on, such a block takes the Conductor's turn first (below) |
+| `inconclusive` | the QA run itself fell short, such as a `scope: none` pass that never started the app | QA runs once more on the same change, then the ticket pauses in `QA` on a Needs Decision hold. Nothing in the environment is broken, so no fix ticket is filed. With the Conductor's `after_qa_blocked` junction on, its turn routes the pass first (below) |
+| `blocked` | the pass could not test the change | retried once on the same change, then: the self-heal lane when the host raised the block itself (a fault of its UI adapter, a service, the host, or the project's app that built but did not start), when only a person can clear it (`needs_person`, an access hold), or when the agent named the open ticket that covers it (`covered_by`) or the project's missing dev server (`needs_dev_server`, unless the repository rules a dev server out: below); a block whose only open steps are `unprovable` (below) asks a person at once; any other block (the agent's own account, a crash, the token limit, a check that never finished) pauses the ticket in `QA` on a Needs Decision hold instead of filing a fix ticket for a problem nothing names; with the Conductor's `after_qa_blocked` junction on, such a block takes the Conductor's turn first (below) |
 
 **Steps QA cannot prove here.** A step can need what no playbook of the pass gives: the running app
 on a pass the diff did not select the app's playbook for (a server-only fix whose walkthrough
@@ -1808,52 +1871,36 @@ auto_review:
 
 Set `enabled: false` on a kind to turn it off.
 
-The project's own server is described once, in [`verification.dev_server`](#verification), and its
-`runs` rule says which QA passes start it (TP-1663). Only the built-in playbooks run it: a kind of
-your own takes no `dev_server` key, and a playbook that still sets `dev_server` or `live` is refused
-(see [Renamed keys are migrated](#renamed-keys-are-migrated)). Symphony starts it from its own
-worktree at the PR head, on a pooled port, outside the agent's sandbox, gives the agent its URL and
-lets the agent's sandbox reach `localhost`; only a `web` pass also gets the `browser` MCP server.
+A QA pass starts no server from `verification.dev_server`: it runs on a host, where the runner
+starts the app environment of the manifest's products (`products[].app`, with its `services`), so
+a project's own server QA needs is described there. A `macos_app` pass counts as having the server
+when the manifest's macOS product needs another product (`app.needs`). A playbook that still sets
+`dev_server` or `live` is refused (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
-| `verification.dev_server.runs` | The server runs for | Needs |
-| --- | --- | --- |
-| `symphony_host` (default) | agent runs and `web` passes, on the Symphony host | `verification.enabled: true` and `verification.dev_server.start_cmd` |
-| `every_qa_pass` | every `macos_app` pass, on the QA VM beside the app (see [macOS app QA](#macos-app-qa)) | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
-| `live_qa_pass` | a `macos_app` pass the ticket's plan marks live, on the QA VM beside the app (see [Two environments](#two-environments-fixtures-and-a-live-server)) | `verification.dev_server.start_cmd` only; `verification.enabled` may be `false` |
-
-With `every_qa_pass` or `live_qa_pass` the server never starts on the Symphony host, even with
-`verification.enabled: true`. With `symphony_host`, `verification.enabled` also starts it for every
-agent run (see [`verification`](#verification)). Without what it needs the `web` playbook is off,
-and the `QA selection` log line says which one is missing: `` needs `verification.dev_server` ``
-without a start command, `` needs `verification.enabled` `` with verification off, and
-`` needs `verification.dev_server.runs: symphony_host` `` with verification on and a rule that runs
-it on the QA VM.
-
-The QA agent's own sandbox cannot run a database such as Postgres: it lets a process create a
-System V shared memory segment but not look it up again or remove it, so `initdb` fails with
-`could not create shared memory segment: Operation not permitted`. The dev server's sandbox leaves
-System V IPC alone. Start the database from the dev server's `start_cmd`, listening only on a unix
-socket in the dev server's temp folder (`listen_addresses=''`, `unix_socket_directories` set to the
-folder of `$SYMPHONY_VERIFICATION_SOCKET`), since on macOS that sandbox allows no TCP listener.
+`verification.dev_server` starts the server for each agent run on Symphony's host (see
+[`verification`](#verification)) and, with `verification.enabled: true` and
+`verification.dev_server.start_cmd`, turns on the `web` playbook, whose pass runs on a host.
+Without what it needs the `web` playbook is off, and the `QA selection` log line says which one is
+missing: `` needs `verification.dev_server` `` without a start command, `` needs `verification.enabled` ``
+with verification off.
 
 The QA agent never stands in for the system under test: a stand-in it serves replaces only an
 outside service (a paid AI service, real credentials, a third-party API). When the project's own
 server cannot build or start, the steps that need it are `blocked`, never judged against a stub
 the agent wrote. When they are blocked because the pass had no dev server at all, the agent says
 so (`needs_dev_server`), and the self-heal fix ticket lands in the project's own repository, asking
-it to set `verification.dev_server` with the `runs` rule its passes need.
+it to add the server to the app product's `app.needs`.
 
-A repository that sets `verification.dev_server` but keeps `verification.enabled: false`, or whose
-`runs` rule is `every_qa_pass` or `live_qa_pass`, has ruled that repair out: its server exists and
-must not start on the Symphony host, where every agent run would start it inside its sandbox (a hub
-whose server only runs beside its Mac app on the QA VM, say). On such a repository, a pass none of whose
+A repository that sets `verification.dev_server` but keeps `verification.enabled: false` has ruled
+that repair out: its server exists and
+must not start on the Symphony host, where every agent run would start it inside its sandbox. On such a repository, a pass none of whose
 playbooks runs the server (a server-only diff that selects only `cli`) files no fix ticket for a
 `needs_dev_server` block and sets no hold: the steps it blocked become `unprovable` with the
-repository's reason ("this repo runs its own server only beside the app on the QA host…"), and the
+repository's reason, and the
 pass is decided by the rest, as above. A pass whose playbook runs the server itself (a `macos_app`
-pass the rule runs it beside, or `web`) has it: its prompt never calls the server unprovable, and its
+pass the plan marks live whose app the manifest gives a server, or `web`) has it: its prompt never calls the server unprovable, and its
 `needs_dev_server` block gets the fix ticket as before. A repository without
-`verification.dev_server`, or with verification on and `runs: symphony_host`, still gets the fix
+`verification.dev_server`, or with verification on, still gets the fix
 ticket.
 
 A repository's `WORKFLOW.md` can set `auto_review.playbooks` too, for settings that differ per
@@ -1923,375 +1970,108 @@ and `escalate.size_counts` are set in the global block only; Settings → Code R
 sets both. See
 [`docs/acceptance_gate.md`](acceptance_gate.md) for the rules' syntax.
 
-#### Android settings
-
-`auto_review.android` holds the host-side settings for Android QA. They are host settings, so they
-live only in `symphony.yml`; the build command and APK path go in a repository's playbook.
-
-```yaml
-auto_review:
-  android:
-    avd: Pixel_3a_API_34          # the emulator to boot; required for Android QA
-    sdk_root: ~/Library/Android/sdk
-    boot_timeout_ms: 180000
-    idle_timeout_ms: 600000
-```
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `avd` | none | Name of the Android Virtual Device to boot (letters, digits, `.`, `_`, `-`). |
-| `sdk_root` | `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then `~/Library/Android/sdk` | Android SDK directory; `~` is expanded. |
-| `boot_timeout_ms` | `180000` (3 minutes) | How long the emulator may take to boot. |
-| `idle_timeout_ms` | `600000` (10 minutes) | How long an idle emulator stays up. |
-
-A non-string `avd` or `sdk_root`, or a timeout that is not a positive integer, fails `symphony
-check`.
-
-See [Android app QA](#android-app-qa) for the playbook, the emulator Symphony runs and the
-one-time host setup.
-
 #### Web app QA
 
-The built-in `web` playbook tests a web app in a headless browser against the project's dev
-server. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
-and its `runs` rule is `symphony_host`, the default (see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
+The built-in `web` playbook tests a web app in a headless browser on a host. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
+(see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
 `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue` and
 `.svelte` files (override with `paths`, or force it with a `qa:web` label).
 
-For a `web` pass Symphony:
+A `web` pass runs on a host, never on the Mac. When the repository's `.symphony/manifest.yml`
+declares the product's `app` (how to build, start and check it), QA goes to a host
+(`SymphonyElixir.RemoteRuns.QaPass`): `ui_start_app` starts that app environment in the pass's
+sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses the `ui_*` tools
+(`ui_open`, `ui_look`, `ui_find`, `ui_click`, `ui_type`, `ui_wait_for`, `ui_resize`,
+`ui_appearance`, `ui_logs`, and for forms and pages that need them `ui_select`, `ui_upload`,
+`ui_dialog`, `ui_tabs` and `ui_open` with `back`). The agent follows the ticket's `## User walkthrough` (or the changed
+pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
+step. A console error from the changed page fails the step.
 
-1. takes a port from the verification port pool and, in a second worktree at the PR head (so its
-   build output stays out of the agent's worktree), runs `dev_server.build_cmd` when it is set,
-   then starts `dev_server.start_cmd` with `SYMPHONY_VERIFICATION_PORT` set (and on macOS
-   `SYMPHONY_VERIFICATION_SOCKET`, see [`verification`](#verification)) and waits for
-   `health_check_url`. A build that fails or times out, or a server that does not start or fails
-   its health check within `health_timeout_ms`, makes the pass `blocked` ("the dev server did not
-   start", "the dev server failed its health check"), not `fail`, and no agent runs;
-2. gives the QA agent the server's address and a `browser` MCP server that only this QA session
-   gets. By default that is [Playwright MCP](https://github.com/microsoft/playwright-mcp) with
-   headless Chromium and an in-memory profile, limited with `--allowed-origins` to the dev server
-   on `localhost` / `127.0.0.1`, and saving files into `qa-evidence/`. With
-   `execution.permissions.network.mode: allowlist` the QA session's sandbox also allows `localhost` and
-   `127.0.0.1`;
-3. stops the dev server, releases the port and removes its worktree when the pass ends.
-
-The agent follows the ticket's `## User walkthrough` (or the changed pages), takes a screenshot per
-step, saves the browser console to `qa-evidence/console.md`, and attaches both to the issue, so
-the QA report links each step's screenshot and the console output. A console error from the
-changed page fails the step.
-
-The default browser server runs on the Symphony host, outside the agent sandbox, so it is pinned
-to `@playwright/mcp@0.0.83` and started with `npx --no`, which never downloads a package during a
-pass. Install it and Chromium once on the host:
-
-```bash
-npx -y @playwright/mcp@0.0.83 --version
-npx playwright install chromium
-```
-
-Before the agent starts, Symphony checks that `npx` is on its `PATH` and that the pinned package is
-installed. When either is missing, the pass is `blocked` and the report says what to install. The
-version is `@playwright_mcp_package` in `lib/symphony_elixir/qa_agent.ex`; to bump it, change it
-there, check the flags above against that release, and update the install command here. The
-origin allowlist keeps the browser
-on the dev server; Playwright documents it as a guard rather than a security boundary. To use
-another browser server, such as Glance, set `browser_mcp` to its MCP server definition (the shape
-of an [`execution.mcp.servers`](#executionmcp) entry); Symphony then starts it as given:
-
-```yaml
-auto_review:
-  playbooks:
-    web:
-      browser_mcp:
-        command: glance-mcp      # stdio server; or transport: http with url: (claude harness only)
-        args: ["--headless"]
-```
-
-An invalid `browser_mcp` makes the pass `blocked` with the error.
-
-Symphony's own `WORKFLOW.md` no longer runs a `web` pass: its `verification.dev_server` is the
-server a live `macos_app` pass runs beside the Director on the QA VM (`runs: live_qa_pass`, see
-[Two environments](#two-environments-fixtures-and-a-live-server)), so it never starts on the
-Symphony host.
+A repository with no manifest holds the pass ("No manifest"). The old Playwright MCP server and the
+`auto_review.playbooks.web.browser_mcp` setting are gone; a file that still sets `browser_mcp`
+loads, and the key is ignored.
 
 #### macOS app QA
 
-The built-in `macos_app` playbook tests a macOS app by building it, launching it and using it
-through accessibility, the way a user would. It runs only in a QA VM, never on the Symphony Mac:
-set one up first ([Running QA in a QA VM](#running-qa-in-a-qa-vm)). It is off until you name the
-build command and the app bundle it produces:
+The built-in `macos_app` playbook tests a macOS app by starting it and using it the way a user
+would, on a macOS host: the manifest's product says how to build and start it (`app`, with
+`prepare`, `start` and `builds`) and how to drive it (`ui.adapter: macos-appium`, Appium's Mac2
+driver, and `ui.target.bundle_id`). On the host the agent's sandbox user cannot reach the desktop,
+so the host agent runs the adapter as `symphony-desktop` in a desktop session, holding the host's
+desktop lock for the whole pass (`host_agent/internal/desktop`); the runner talks to it through its
+sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_app` with the
+`settings` the product's `ui.launch_settings` allows, `ui_look`, `ui_find`, `ui_click`, `ui_type`,
+`ui_resize`, `ui_appearance`, `ui_menu_bar`, `ui_put_state`, `ui_install`, `ui_relaunch`,
+`ui_update_feed` and the others), and the gallery's entries through `ui_catalog_list` and
+`ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
+`gap`, reported with the pass and never a finding.
+
+The playbook is on when `symphony.yml` (or the repository's `WORKFLOW.md`) names `build` and
+`app`:
 
 ```yaml
 auto_review:
   playbooks:
     macos_app:
-      build: make -C macos qa-app         # run in the QA worktree
-      app: macos/build/Symphony.app       # relative to the repo root
-      build_timeout_ms: 900000            # optional, default 15 minutes
-      # requires: [go, pg_ctl]          # optional: tools the QA host must have (see below)
+      build: make -C macos qa-app         # turns the playbook on; the manifest's product builds the app
+      app: macos/build/Symphony.app
       # paths: ["macos/Sources/**"]       # optional, default: Swift, Info.plist, xib, storyboard, xcassets
-      # dev_server_port: 8090             # optional, default 8090: the QA-host port of verification.dev_server
-      # launch_env:                       # optional, default {}: extra variables for the app under test
-      #   HUB_OWNER_TOKEN: qa-owner-token
+      # appearance: dark                  # optional, default dark
+      # window_width: 2560                # optional, default 2560 points
+      # window_height: 1440               # optional, default 1440 points
 ```
-
-The project's own server beside the app is `verification.dev_server`, with `runs: every_qa_pass`
-(every pass) or `runs: live_qa_pass` (a live pass, below); see [`verification`](#verification).
 
 | Key | Default | Does |
 | --- | --- | --- |
-| `build` | none (required) | the command that builds the app on the QA VM, in the kept checkout, ahead of QA ([The QA pre-build](#the-qa-pre-build)); a QA pass never runs it |
-| `app` | none (required) | the `.app` bundle the build writes, relative to the repo root |
-| `build_timeout_ms` | `900000` | how long the pre-build waits for `build`; a build that runs longer is killed on the QA host |
+| `build`, `app` | none (required) | turn the playbook on. The app a pass drives is the one the manifest's product builds and starts; neither command runs |
 | `paths` | Swift, `Info.plist`, xib, storyboard, xcassets | the changed paths that select the playbook |
-| `dev_server_port` | `8090` | the port `verification.dev_server` listens on on the QA host, as `SYMPHONY_VERIFICATION_PORT`, when its `runs` rule is `every_qa_pass` or `live_qa_pass` (see [Running QA in a QA VM](#running-qa-in-a-qa-vm)): without a `worker_host` no server starts and the `qa_*` tools say to set up the QA VM |
-| `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA launches the app in it and judges every step, screenshot and design check in it, and another appearance only when the ticket is about it |
-| `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step, screenshot and design check there, and another size only when the ticket is about it. A QA screen under it limits the pass, and Setup reports the QA VM |
-| `launch_env` | `{}` | extra variables `qa_launch_app` sets on the app, after Symphony's own, with `$SYMPHONY_VERIFICATION_PORT` replaced by `dev_server_port`. Names match `^[A-Z][A-Z0-9_]*$`; the variables Symphony sets itself (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_QA_OPENROUTER_URL`, `SYMPHONY_BAR_QA_API_FIXTURES` and the stand-ins below), `PATH`, `HOME` and `DYLD_*` fail the config check, naming the key |
+| `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
+| `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
 
-`launch_env` values are written in plain text, in `symphony.yml` or a repository's `WORKFLOW.md`,
-which is often public: put only documented QA values there (a QA owner token such as the Job
-Search Hub's `HUB_OWNER_TOKEN`), never a secret. The Director's **Settings → macOS app QA** edits
-`appearance`, `window_width`, `window_height` and `launch_env` in `symphony.yml`, and shows the
-server as one **Project server** group: a control for each `verification.dev_server` key, its rule
-(**When it runs**: On Symphony's host, Every QA pass or Live QA passes) and `dev_server_port`, the
-QA-host port. There is no separate dev server switch and no live section. `wide_pass_width` and `wide_pass_height`, the sizes of the separate wide pass QA ran
-before TP-1595, are removed from a `symphony.yml` that still sets them (see
+The Director's **Settings → macOS app QA** edits `appearance`, `window_width` and `window_height` in
+`symphony.yml`, and shows the server as one **Project server** group: a control for each
+`verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
+chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
+that still sets them.
+`requires` and `build_timeout_ms`, which only the retired Mac QA host read, and
+`wide_pass_width` and `wide_pass_height`, the sizes of the separate wide pass QA ran before
+TP-1595, are removed from a `symphony.yml` that still sets them (see
 [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
 ##### The QA-mode contract in agent prompts
 
 A repository whose workflow enables the `macos_app` or `android_app` playbook gets one short
 section in the managed context of its implementation, rework and CI-fix runs, and in its QA
-prompt: "QA mode, what Symphony's driver gives the app". It names `SYMPHONY_BAR_QA_ROOT` (the QA
-root, where `qa_api_requests` reads `api-requests.jsonl` and every file the driver reads must go),
-`SYMPHONY_BAR_QA_API_FIXTURES` (the read-only copy of the committed `api_fixtures` directory),
-`SYMPHONY_BAR_QA_APPEARANCE`, and, when `verification.dev_server.runs` is `every_qa_pass`, the dev
-server's port and the `launch_env` variables that carry its URL; for `android_app`, the emulator folder
-`qa_android_put_file` writes. The names come from the drivers' own constants
-(`SymphonyElixir.QaModeContract`), so the text follows the code; `symphony workflow preview
---repo <key>` shows it.
+prompt: "QA mode, what Symphony's driver gives the app". It names the QA-mode variables the app
+reads (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_BAR_QA_API_FIXTURES`, `SYMPHONY_BAR_QA_APPEARANCE`). The names come from `SymphonyElixir.QaModeContract`; `symphony
+workflow preview --repo <key>` shows it.
 
 ##### Two environments: fixtures and a live server
 
-A `macos_app` pass has two environments for the app under test. The **fixtures** are always
-there: the app reads a state from files (`api_fixtures`, the Director's QA mode), which is the fast
-way to judge how it draws that state. A **live server** is the project's own server running on the
-QA VM beside the app, with seeded data behind it, for a step whose point is the round trip through
-the server: press Decide and the Inbox row goes, Undo brings it back; pause a repository and its
-tickets stop starting. The fixtures stay the default; Symphony runs the live server only when the
-ticket's plan asks for it.
-
-That server is `verification.dev_server` with `runs: live_qa_pass`. Symphony starts it on the QA
-VM, in the pass's own copy of the PR head, as the QA user, with `SYMPHONY_VERIFICATION_PORT` set to
-`dev_server_port` and a fresh `HOME`: `build_cmd` first, then `start_cmd`, then `health_check_url`
-polled until it answers 200 within `health_timeout_ms` before the agent starts. It never starts on
-the Symphony host, even with `verification.enabled: true`. The `live` block the `macos_app` playbook
-took before TP-1663, with its `paths` and `walkthrough_mentions`, is gone: a file that still has it
-is [migrated](#renamed-keys-are-migrated) to this.
+A Mac app can be judged in two environments. The **fixtures**: the app reads a state from
+committed files (the Director's `api_fixtures`, its QA mode), the fast way to judge how it draws
+that state. A **live server**: the project's own server, with seeded data, for a step whose point
+is the round trip through it (press Decide and the Inbox row goes; pause a repository and its
+tickets stop starting). On a host both are the manifest's: the server is a product with an `app`
+of its own, the Mac app's `app.needs` starts it first, and the Mac app's `ui.launch_settings` names
+the choice (`environment: fixture` or `live`, with the fixture set, appearance and start page),
+which the agent passes to `ui_start_app`.
 
 A pass is live when the ticket's plan has a QA check that QA still walks (not waived, and no
-recorded test proves it) whose `setting` names the live server (`source: live`), whatever words
-its text holds; the QA decision's reason names those checks. No word in a step and no changed path
-makes a pass live. A plan written before QA checks carried a setting, and a ticket with no plan
-(only a `## User walkthrough`), get a pass on fixtures only. A `qa:live` label makes it live, and a
-`qa:fixture` label never does (it wins over `qa:live`). The same rule selects the `macos_app`
-playbook when no changed path matches its own `paths`: a server-only change whose plan sets a QA
-check on the live server gets a live pass of the app. A pass that is not live starts no server. The
-QA plan step is given each walked step's setting (the fixture or the live server, the page, the
-window size and the appearance) as facts, and its briefs use them as given. It is also handed the
-app's facts, each read from its source as the prompt is built, so it never searches the code for
-them: the fixture directories under `macos/Tests/Fixtures` in the pass's worktree with the files
-each holds, the pages the app opens on at launch, the Component Gallery's entries and widths as the
-built app's gallery lists them, and the element names (the `macos_app` playbook's "QA names").
+recorded test proves it) whose `setting` names the live server (`source: live`). No word in a step
+and no changed path makes a pass live. A `qa:live` label makes it live, and a `qa:fixture` label
+never does (it wins over `qa:live`). The same rule selects the `macos_app` playbook when no changed
+path matches its own `paths`: a server-only change whose plan sets a QA check on the live server
+gets a pass of the app. The QA report's header has an **App environments** line with its reason, so
+a wrong choice can be corrected with a label. A step whose state no committed fixture has is a
+finding, so a fixture is committed for the next pass.
 
-A live pass runs the server through the same path as `runs: every_qa_pass`, with the same port lease
-and stop: a server that does not build, exits or fails its health check makes the pass
-`blocked` with its log. Each pass makes a control token of its own. The server gets it as
-`SYMPHONY_QA_CONTROL_TOKEN`, and every `qa_launch_app` while the server runs gives the app the
-server's URL and the token as `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN`, so the
-app's state polls, live channel and moves reach it instead of `api_fixtures`
-([QA mode](../macos/README.md#qa-mode)). `qa_launch_app`'s `environment` argument picks per launch: `live` (the
-default then) or `fixture`, which launches the app without them. `live` on a pass without a live
-server fails with `qa_live_server_missing`. Each step runs in the setting its plan QA check gives
-(the fixture directory or the live server, the page, the window size and the appearance). Only for
-a step whose check carries no setting does the agent pick one by what the step proves, and then on
-fixtures: a step about how a state looks runs on a committed fixture, a step about what happens
-after a move needs the live server. Each step's `details` starts with the one it
-used, `fixture: <the fixture directory's name>` (such as `fixture: update-paused`) or `live: seed`.
-A step whose state no committed fixture has is a finding, so a fixture is committed for the next
-pass, and a step that needs the round trip on a pass with no live server is `unprovable`,
-with that reason. The QA report's header has an **App environments** line: "fixtures and a live
-server" or "fixtures only", each with its reason (the `qa:live` or `qa:fixture` label, or the plan's QA
-checks set to the live server), so a wrong choice can be corrected with a label. Neither the
-ticket's author nor its implementer names an environment: the walkthrough stays prose and the
-proofs name tests. `launch_env` may not set the two control variables.
+Symphony's own repository declares both in `.symphony/manifest.yml`: the `Symphony server`
+product starts `scripts/qa-server-start.sh` on port 8090 (seeded, with a fixed loopback control
+token), and `Symphony.app` starts the OpenRouter stub and reads its fixtures from
+`macos/Tests/Fixtures/director-app`, or the server with `environment: live`.
 
-Symphony's own repository runs its server this way. Its `WORKFLOW.md` reads:
-
-```yaml
-verification:
-  dev_server:
-    build_cmd: scripts/qa-server-build.sh
-    start_cmd: scripts/qa-server-start.sh
-    health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
-    health_timeout_ms: 600000
-    runs: live_qa_pass
-auto_review:
-  playbooks:
-    macos_app:
-      requires: [mise]
-```
-
-The build command, the app bundle and the port stay in the operator's `symphony.yml`. A ticket
-whose plan sets a QA check QA walks on the live server gets a live pass, and any other a
-fixtures-only pass. `scripts/qa-server-build.sh` builds the
-escript on the QA VM (Erlang and Elixir through mise), keeping the Hex, deps and build caches under
-the QA user's home (`$SYMPHONY_QA_SERVER_CACHE`, default `~/Library/Caches/symphony-qa-server`), so
-a second pass fetches and compiles only what changed. `scripts/qa-server-start.sh` starts it on
-`127.0.0.1:$SYMPHONY_VERIFICATION_PORT` over the memory tracker, with its agents set to `false`,
-webhooks off and the control API on, and loads the seed in `priv/qa_seed/symphony/` with
-`--qa-seed` (`SymphonyElixir.QaSeed`). The seed holds tickets in each phase, a ticket on a
-Needs Decision hold with an open question, one on an access hold, a paused repository, a
-Symphony-wide pause, finished runs with transcripts, PRs whose checks are green, red and
-pending, and a step history on QA-105: a run whose tests failed back to writing the code with
-their output kept, whose build output is gone, and whose next attempt paused on a question. Two
-tickets in QA hold a Conductor question whose options act when picked: QA-112's "Accept without
-QA" records QA as skipped by decision and moves it to Merging, and QA-113's question stayed the
-ticket's only one when a QA pass after it ended blocked; "Go on as it is" lets it continue. QA-114
-is no plan and its PR's merge put it in Waiting on sub-tickets (`merged_waits`), waiting on its one
-sub-ticket QA-115 (an issue's `"parentId"` names its parent), which is also blocked by it; QA-116 is
-blocked by QA-114. Cancelling QA-115 lets the next poll move QA-114 to Done with no run. The seed is data, versioned with the fixtures. Nothing in that server reaches Linear or
-GitHub: the tracker is the seed's file, no Linear or GitHub token reaches it, and the `gh` on its
-PATH (`scripts/qa-server-gh.sh`) answers only for the seed's own pull requests. The tracker keeps
-the moves, requests and replies Symphony writes in its copy of the seed's issues, and the Inbox
-reads that copy every 3 seconds: the seeded question, the access hold and the plan in review are
-Inbox rows, Decide takes the question's row away and Undo brings it back, and Rework, Restart and
-Backlog move their tickets.
-
-To look at it by hand on the QA VM: run `scripts/qa-server-build.sh`, then
-`SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh` (it prints the control token it
-made), and open `http://127.0.0.1:8090/api/v1/state`.
-
-For Symphony's own app, build with `make -C macos qa-app`, not `make -C macos app`. The app runs
-`symphony check` on every Settings Save, and a plain `make` build has no Symphony to run it with,
-so each Save would stop at the check. `qa-app` builds the PR head's Symphony from the same copy
-(`mix deps.get`, then `mix escript.build`) and embeds it at
-`Symphony.app/Contents/Resources/symphony`, where releases embed theirs, so the QA app checks with
-the PR's code and never with an installed release. The embedded escript's first line points at
-the build host's Erlang (`<code:root_dir()>/bin/escript`), so the app runs it without `mise` or
-`PATH`. The build host needs `mix` and `erl` on the build's `PATH` (Erlang and Elixir as in
-`mise.toml`; set `MIX=` and `ERL=` on the make line to use others) and network access for
-`mix deps.get`. With `mise` shims on the QA VM, add `~/.symphony-qa` to the QA user's
-`MISE_TRUSTED_CONFIG_PATHS`, since each pass copies the repository into a new directory there.
-The QA app has no update key, so it never updates itself.
-
-`symphony check` prints the build it runs first, on stderr: `Symphony <version> (<commit>)`. In QA
-mode the app writes each check's exit status and output to its own stderr, which `qa_quit_app`
-returns, so a QA report can quote the commit the check ran and compare it with the PR head. A
-build in a checkout takes the commit from `git rev-parse HEAD`; the QA VM's copy has no `.git`, so
-`git archive` writes it into `macos/source-commit` (an `export-subst` file).
-
-The QA agent's sandbox cannot build Swift, open apps or read the screen, so Symphony runs these
-tools for it on the QA VM, outside the sandbox, and checks every argument:
-
-| Tool | Does | Refuses |
-| --- | --- | --- |
-| `qa_build` | builds nothing: it takes the app [the QA pre-build](#the-qa-pre-build) built for the worktree's `HEAD` and copies the stored bundle into a private directory (`prebuilt: true`). It waits for a build still queued or running, and asks for one when nobody did (the head moved after dispatch), telling the run it is working while it waits; a stored bundle gone from the QA host is built once more. A failed build is its result (`exit_status`, `output`) | a worktree with changes outside `qa-evidence/` and `.gradle-daemons/` (Symphony's own), gitignored files included: none may exist before the first `qa_build`, and none may appear or change after one; a build that could not run, or no build at all (`qa_build_unavailable`); a stored bundle that is not a usable `.app` |
-| `qa_launch_app` | starts the private copy of the bundle with `SYMPHONY_BAR_QA_ROOT` set to a private directory ([QA mode](../macos/README.md#qa-mode)) and `SYMPHONY_QA_OPENROUTER_URL` set to the pass's [OpenRouter stub](#qa-passes), and returns its PID. With `api_fixtures`, a directory relative to the PR checkout (such as `macos/Tests/Fixtures/director-app/running`), it copies that directory's files into a fresh `api-fixtures-<n>/` in the pass's private directory (the run directory on the QA VM) and sets `SYMPHONY_BAR_QA_API_FIXTURES` to the copy, so the app reads Symphony's local API from those JSON files. Optional stand-ins: `gh_stub_port` sets `SYMPHONY_BAR_GH` to Symphony's own fake `gh` (written into the run directory's `bin/`) and `SYMPHONY_QA_GH_URL` to `http://localhost:<port>`; the fake POSTs each call's arguments there as form fields (`argc`, then one `arg` per argument, in order) and prints the answer, a 200 on stdout with exit status 0 and anything else on stderr with exit status 1. `linear_stub_port` sets `SYMPHONY_QA_LINEAR_URL` to `http://localhost:<port>/graphql`, where the Add Repo sheet sends its Linear queries. The QA agent serves both with the shared stubs, `python3 -B test/support/stubs/gh.py` and `python3 -B test/support/stubs/linear.py`, which answer from committed answers files, give an unknown call a clear error and log every request (see [`test/support/README.md`](../test/support/README.md#the-gh-and-linear-stubs)). `open_panel_dir` sets `SYMPHONY_BAR_QA_OPEN_PANEL_DIR`, the folder the Add Repo sheet's folder picker opens in. `update_feed_port` sets `SYMPHONY_BAR_UPDATE_URL` to `http://localhost:<port>/releases/latest`, the release feed the app's update checks read instead of GitHub's; the QA agent serves it there with the shared feed server, `python3 -B test/support/stubs/update_feed.py` (a made-up newer release, a release pair's feed, nothing newer or a 403, every request logged; see [`test/support/README.md`](../test/support/README.md#the-update-feed)). `update_check_interval_seconds` sets `SYMPHONY_BAR_UPDATE_CHECK_INTERVAL`, the seconds between the app's background update checks. `appearance`, `light` or `dark`, makes the app draw in that appearance whatever the QA host's: it sets `SYMPHONY_BAR_QA_APPEARANCE`, which Symphony's own app reads, and injects Symphony's appearance library (`priv/qa_driver/symphony-qa-appearance.m`, built with `clang` on the machine the app runs on, once per source under the state root or once per pass in the QA host's run directory) with `DYLD_INSERT_LIBRARIES`, which reads the same variable and sets any AppKit app's appearance as it finishes launching, printing `symphony-qa-appearance: <light|dark>` to the app's output. AppKit reads the system appearance from the global defaults only, so a launch argument such as `-AppleInterfaceStyle Dark` cannot do it; a light launch also passes `-NSRequiresAquaSystemAppearance YES`. An app built with the hardened runtime ignores the library. Without `appearance` the app follows the host. The host's own appearance is never switched: a pass that died would leave it switched for the next pass, and switching it needs Apple Events, which the QA host blocks. With `release_pair: true` it starts a fresh copy of the [signed release pair](#the-signed-release-pair)'s N instead of the `qa_build` bundle, with the pair's update feed beside it. Every launch of the pass shares one QA root, root 1 (`app-root/` in the run directory on the QA VM), so its settings carry from one launch to the next. `fresh_root: true` (default `false`) starts the app in a new, empty QA root instead, `qa-root-<n>/` beside the first and numbered from 2, with the same `api_fixtures`, stand-ins and `launch_env`, for a first-launch step, a step that resets the app, or a scenario that must not see earlier settings; `root: <n>` starts it in a root the pass already has (`root: 1` is the first). The result names the app's `root`; a release pair's app is relaunched in its root, and `qa_open_status_menu` writes into it. `page` opens Symphony.app's window on that page at launch, named by its name or title (`Home`, `Tickets`, `Audit`…; `SYMPHONY_BAR_QA_OPEN_VIEW`), and `ticket` on that ticket's page (`SYMPHONY_BAR_QA_OPEN_TICKET`), over the page when both are given; the result names them as `page` and `ticket` | a `page` the window lacks (`qa_unknown_page`, naming the pages it has), a `ticket` that is not an identifier; `fresh_root` that is not a boolean, or with `root`; a `root` the pass does not have (`qa_unknown_root`, naming the pass's roots); a fresh root that cannot be made; an executable that changed since the last `qa_build`, or a worktree `qa_build` would refuse; an `api_fixtures` path that is absolute or resolves (symlinks followed) outside the checkout or into its `.git`, or not a directory, a directory holding a symlink, a special file or a file with other hard links, over 5 MB or over 1000 files, and a file replaced while it is read; a stub port that is not one of `QA_HOST_PORTS`; an `open_panel_dir` that `qa_put_checkout` did not return in the pass; an `update_check_interval_seconds` that is not a positive integer; an `appearance` other than `light` or `dark`, or an appearance library that cannot be built (`qa_appearance_unavailable`); `release_pair` before a successful `qa_build_release_pair`, or with `update_feed_port` |
-| `qa_quit_app` | quits a launched app and returns its recent output | a PID it did not launch |
-| `qa_screenshot` | saves the app's on-screen windows to new files `qa-evidence/<name>.png` | a PID it did not launch, a window of another app, a name that already exists (file or symlink) |
-| `qa_ax_tree` | reads the accessibility tree (role, title, value, frame; never a secure field's value), filtered by `role` or `text`, capped in depth, nodes and size | a PID it did not launch |
-| `qa_ax_press`, `qa_ax_set_value` | press an element (or `AXRaise` a window) and set a field's value: a text field gets it typed in with key events sent to the app alone (brought to the front, focused, text selected, then Tab), so the app sees the edit; other controls get `AXValue` set | a PID it did not launch, a tab or line break for a single-line field |
-| `qa_ax_select` | selects a table or outline row (an `AXRow`, or a cell inside one), which answers no `AXPress`: sets the table's `AXSelectedRows` to that row, or the row's `AXSelected`, checks the row reports itself selected, then brings the app forward and focuses the table so `qa_key` acts on the selection | a PID it did not launch, a `path` that is not a row or inside one |
-| `qa_click` | clicks the centre of an element's frame (`path`) or a point on screen (`x`, `y`), `clicks: 2` for a double click, after bringing the app and the element's window forward and moving the pointer there; the click goes as a mouse sends it (button down, button up, through the HID tap, `via: "hid"`) once the app is the active app, since a click posted to the app's process never activates it and an inactive window takes it as the click that activates it. Returns the element under the pointer and whether the tree or windows changed, and when a single click on an element changed nothing and the element answers `AXPress`, presses it that way (`fallback: "AXPress"`), which QA files as a finding against the harness. SwiftUI buttons and links check where the pointer is when the mouse goes up, so a click away from it does nothing | a PID it did not launch, an element with no frame, off screen, or under another app's window (`covered`, naming the app), another app staying the active app (`not_frontmost`, naming it), both or neither of `path` and `x`/`y` |
-| `qa_hover` | moves the pointer over an element's centre (`path`) or a point on screen (`x`, `y`) after the same checks, and waits up to 2 seconds for the app's accessibility tree to settle, so a hover state can be screenshotted; the pointer stays there. Returns the cursor the app reports it set there, from the cursor report a QA-mode app writes in its QA root (`cursor/<pid>.json`, read again for up to a second until it is for the point moved to): `cursor` (`pointing_hand`, `arrow`, `i_beam`, `open_hand`, `closed_hand`, `operation_not_allowed`, `resize_left_right`, `resize_up_down`, …), `cursor_element` (the named element that set it), `cursor_source` (`recorded`; `none`, the arrow no element set; `unrecorded`, a cursor the app holds that none of its recording places set there; `no_report` from a build without the report) and `cursor_note`. Never compares cursor images | what `qa_click` refuses, a point outside the app's windows, both or neither of `path` and `x`/`y` |
-| `qa_context_menu` | right-clicks an element's centre or a point after the same checks and returns the menu that opened (each item's path, title, enabled state and shortcut) and its pop-up `window_id`, for rows and controls whose `AXShowMenu` is unsupported | what `qa_hover` refuses; no menu opening within 2 seconds (`no_menu`) |
-| `qa_drag` | drags as a mouse does between `from` and `to` (each an element's centre, `path`, or a point, `x` and `y`) after the same checks at both ends: moves the pointer to the start, presses the left button, holds it `hold_ms` (150 by default), moves to the end in `steps` moves (30 by default) and lets go there, all through the HID tap; returns the element under the drop, whether the tree or windows `changed`, and whether it `settled` | a PID it did not launch; an end that is not the app's own window on screen (`not_on_screen`, `covered`); another app active (`not_frontmost`); `hold_ms` over 5000 or `steps` outside 2 to 200 |
-| `qa_scroll` | scrolls the `AXScrollArea` at an element (`path`, the area or anything inside it) or a point (`x`, `y`) as a trackpad does, after the same checks: moves the pointer to the middle of the area and posts scroll-wheel events to the app alone, aimed at its window there (when those move nothing, posts them again where the pointer is, over the app's own window: `via: "hid"`). By `dx`/`dy` in `unit` `pixel` (default) or `line`, positive `dy` down, or to an `edge` (`top`, `bottom`, `left`, `right`): rounds of 3000 pt until two in a row move nothing (`at_edge`), so rows a page load adds at the end are reached too, for at most 40 seconds (a round takes seconds on a loaded runner, and the helper stops a command at 60). Returns the rows on screen (`visible`: `count`, `first`, `last`, and a table's `visible_rows`/`rows`), the `scroll_bars` values and, for a delta, how far the content `moved`. A SwiftUI `ScrollView` or `List` answers no scrolling key and its overlay scroll bar takes no `AXValue` | what `qa_hover` refuses, both or neither of `edge` and `dx`/`dy`, a zero delta, more than 20000 pt or 2000 lines; nothing scrolling there (`no_scroll_area`) |
-| `qa_key` | presses a named key (`return`, `escape`, arrows, …) or one character key, with `command`, `shift`, `option` or `control`, in the app's focused window, with key events sent to the app alone; a `command` shortcut goes as a keyboard sends it (each modifier's key down, the key, the modifiers up, through the HID tap) once the app owns the keyboard, since AppKit's menus take key equivalents from no other route; returns the focused window and element, and `via` (`pid` or `hid`) | a PID it did not launch, a key or modifier outside that list, an app with no focused window, a `command` shortcut while another app owns the keyboard (`not_frontmost`) |
-| `qa_resize_window` | sizes the app's main window (or the `AXWindow` at `path`): moves it to the top left of the screen and resizes it to `width`×`height` points, or the screen's usable area when that is smaller, with `AXSize` or else the window's zoom button. Without a size it sets the playbook's QA target window (2560×1440 by default). Returns the window frame it reached, the screen and its usable area, `target`, and for the target `limited` when the screen is under it | a PID it did not launch, a size under 320 or over 8192 pt, a `path` that is not a window |
-| `qa_open_status_menu` | opens a launched app's status-bar menu on screen, as a click on its menu bar item would, and returns the menu's `window_id` and `frame` once it shows, for `qa_screenshot`; `qa_key` with `escape` closes it. It writes an empty `status-menu/open-<pid>` under the app's QA root on the QA VM, which the app takes in [QA mode](../macos/README.md#qa-mode) only, then waits up to 10 seconds for a pop-up menu window (layer 101) in the app's window list. It goes around Accessibility because `AXPress` on the status item blocks until the menu closes (AXError -25204) and a click on it is refused as covered | a PID it did not launch; a menu that does not show within 10 seconds (`qa_status_menu_not_opened`), after which it removes the request so the menu does not open later |
-| `qa_check_app` | says whether a launched app still runs (also after it exited), answers an accessibility request within 10 seconds (else it is hung), and has written a new `~/Library/Logs/DiagnosticReports/<executable>*` crash report since launch (read on the QA VM), with each problem naming the `page` the agent passes and the window size `qa_resize_window` set, and names the app's QA `root` | a PID it did not launch |
-| `qa_wait_check` | waits `seconds` (1 to 120) inside Symphony, then answers as `qa_check_app`, with `waited_seconds`, so no QA session sleeps in its shell. `qa_check_app` and `qa_wait_check` add `app_state`: the page shown (`page`, `page_title`), the `ticket` open and the `selected` and `focused` named elements, as the app reports them in its element report (`null` with `app_state_note` for an app that writes none) | a PID it did not launch (before waiting); `seconds` outside 1 to 120 |
-| `qa_elements` | reads the element report a QA-mode app writes in its QA root (`elements/<pid>.json`, rewritten a moment after its screen changes; a release build writes none): the named elements on screen, each with its stable `name` (also its accessibility identifier), its `frame` in screen points from the main display's top left (as `qa_ax_tree` frames), `visible`, `fully_visible`, `shown` (the part that shows), `selected`, `focused` and its named `parts`' frames; the app's `state`, its `windows` and `names` (the naming scheme, `QAElementNames` in the app). `prefix` and `visible_only` narrow the list. It copies the report aside in the run directory on the QA VM and reads the copy | a PID it did not launch; an app with no report (`qa_elements_missing`) or one it cannot read (`qa_elements_unreadable`) |
-| `qa_scroll_to` | brings a named element into view: scrolls as `qa_scroll` does (at the middle of the window, or of `at`, a shown element of the list) toward the element when the report has it, or a page at a time `direction` (down, then up) for a row a lazy list has not drawn, waiting 400 ms after each scroll for the app to report again, until the report shows all of it (toward the cut edge while only part shows); returns the element with `scrolls` and the app's `state`, with `partly_shown` for an element taller than its list | what `qa_scroll` refuses; a name that never shows within `max_scrolls` (20 by default, at most 50) or once the list stops moving (`qa_element_not_found`) |
-| `qa_measure_elements` | measures between two named elements or parts (`name:part`) from the frames the app reported, not from a picture: each edge's and centre's `offsets` from `a` to `b`, the ones `aligned` within `within` points (0.5 by default), the `gap` on each axis (negative when they overlap), the `size` difference and the centres' `distance` | a name or part not in the report (`qa_element_not_found`); as `qa_elements` |
-| `qa_crop` | cuts a rectangle (points from the picture's top-left) out of a picture in `qa-evidence/`, enlarges it `zoom` times (2 by default) and saves it as a new `qa-evidence/<name>.png`; Symphony decodes and writes the PNG itself, on its own host, with no tool | a path outside `qa-evidence/`, a symlink or a file with other hard links (`qa_picture_refused`); a missing picture (`qa_picture_missing`); a file it cannot read as a PNG (`qa_picture_unreadable`); a rectangle past the picture (`qa_picture_out_of_bounds`); a name that already exists |
-| `qa_measure` | measures in points inside such a picture: the distance between two `points`, or each region's edge (`left`, `right`, `top`, `bottom`: its first or last pixel unlike the region's corner) and, for two or more on one axis, their `offset` and whether they are `aligned` within `within` points (1 by default). A picture's scale comes from its `pHYs` density (144 dpi is 2), else 1, unless the call names `scale` | as `qa_crop`; edges on both axes in one call; a region with no edge in it (`qa_measure_no_edge`) |
-| `qa_sample` | samples a launched app's threads on the QA VM with `/usr/bin/sample <pid> <seconds> -mayDie -file <path>` for `seconds` (1 to 10, default 3), copies the report into `qa-evidence/<name>.txt` (by default `sample-<pid>-<time>`; a new file, never one replaced) and returns the main thread's heaviest path in the report's call graph as `stack`, outermost frame first, each with its sample count, with the thread's header line as `thread` and the `page` the agent passes. QA takes one when an accessibility, scroll or key call times out on an app `qa_check_app` calls healthy, or one it calls hung, and quotes the stack in the finding | a PID it did not launch, an app that exited or a process `sample` cannot find (`qa_no_app`); `seconds` outside 1 to 10; a name that exists (`qa_sample_exists`) |
-| `qa_put_file` | puts a fixture file the agent wrote (a test `symphony.yml`, a `WORKFLOW.md`) where the app can open it and returns that path: a copy in the run directory's `files/` on the QA VM | a file that resolves outside the worktree and the pass's `$TMPDIR`, a symlink, a directory or other non-regular file, a file with other hard links, a file over 1 MB, and a file replaced while it is read |
-| `qa_put_checkout` | puts a git checkout where the app can open it: clones a `git bundle` the agent made into `checkouts/<remote_name>` in the driver's directory (the run directory on the QA VM) with no hooks, sets its `origin` to `remote_url`, and returns its path. Nothing is fetched from GitHub | the bundle files `qa_put_file` refuses, a `remote_url` that is not `https://github.com/<owner>/<repo>`, a `remote_name` that is not a plain file name, a checkout name already taken in the pass |
-| `qa_build_release_pair` | builds the [signed release pair](#the-signed-release-pair) (`make -C macos release-pair`) where the app runs, signed with the QA host's test signing identity, into the pass's private directory, and returns its `manifest.json` | a worktree `qa_build` would refuse; a QA host without the identity (`qa_signing_identity_missing`) or whose identity is not trusted for code signing (`qa_signing_identity_untrusted`), which the QA agent reports as `blocked`, unless a `worker_host` with passwordless `sudo` lets Symphony install it first (`signing_identity_installed: true`) |
-| `qa_relaunched_app` | waits up to `wait_seconds` (default 60) for the update helper of a release pair's app to ask for the app to start again, after an install or a rollback, starts that bundle in QA mode with the launch's environment and returns its PID, `version` and `build` | a pass that launched no `release_pair` app; a bundle no `release_pair` launch made; no request in time (`qa_no_relaunch`) |
-| `qa_update_feed` | returns the release pair's feed's `mode`, `url` and the app's `requests` to it (oldest first, at most 200), after switching it to `mode` when given: `publish` offers N+1, `none` nothing newer, `forbidden` answers 403 | a pass whose feed is not running; another `mode` |
-| `qa_gallery` | for Symphony.app: runs the Component Gallery in the built bundle (`Contents/Helpers/SymphonyGallery`) on the QA VM. Without `entry` it returns the gallery's `entries` and `widths`. A stepped pass's design check calls it for none of the Gallery's pictures: its Gallery step draws and compares them (`symphony:qa_gallery`). With `entry` (and `variation`, `width`: `laptop`, `desktop` or a number of points) it draws that entry without a window and copies each picture into `qa-evidence/` under the gallery's file name; a component's `entry` alone draws all its variations on one board. A picture `qa-evidence/` already holds is kept and returned with `existing: true` | a pass with no successful `qa_build`; a bundle without the gallery (`qa_gallery_missing`); a name that is not letters, digits, `.`, `_` or `-`; a `variation` or `width` without an `entry`; a screen without a `variation`; a gallery that exits non-zero (`qa_gallery_failed`) |
-| `qa_gallery_open` | for Symphony.app: launches the built app as `qa_launch_app` does, on the fixture folder `macos/Tests/Fixtures/gallery` in the `fixture` environment, with `--open <entry>` and the `variation`, `width` and `appearance` given as the app's arguments, so the app starts the Component Gallery's window in its place; returns what a launch returns | what `qa_gallery` and `qa_launch_app` refuse; a call without `entry` |
-| `qa_api_requests` | returns the requests the apps of one QA root logged there, with `api_fixtures` or a live Symphony, that no call returned yet: each move (POST, DELETE) from `api-requests.jsonl` with its `at`, `method`, `path` and `body`, and each read (GET) from `api-reads.jsonl` with its `at`, `method`, `path`, `query` and `status`, oldest first. `method` and `path` narrow the list, and the requests they leave out stay for a later call; at most the last 500 that match, with `dropped` counting the rest. It takes the logs away so the next call returns only newer ones; it reads them on the QA VM. `root: <n>` names the root (a number `qa_launch_app` returned); without it, the root of the last launch. The result names the `root` it read | a `root` the pass does not have (`qa_unknown_root`), a log that cannot be read |
-
-At most three launched apps run at once, and every app still running is quit when the pass ends.
-Only QA agents see these tools; executor and reviewer sessions cannot list or call them.
-
-The playbook judges a window only after it settles: it waits about 10 seconds after the window
-opens (with `qa_wait_check`, never a sleep in the session's shell), changes focus once, and then checks the sizes of the content and scroll areas in the
-accessibility tree, not just the window frame. A window that opens at full height and collapses
-seconds later fails, with the AX tree quoted and a screenshot attached.
-
-QA does three things, in this order, in every app playbook (`macos_app`, `web`, `android_app`):
-the walkthrough steps marked `Proved by: QA`, a **Design check** of every UI deliverable, then the
-playbook's other checks of the running app (on macOS a health check on every page the walkthrough
-visits, below). The Design check judges each window, page, screen or menu the change adds or
-changes by sight: screenshots of the real app, compared with the ticket's or the parent's Screens
-and with `docs/design/design-system.md` (the design system alone when no Screens cover it) for
-layout, spacing, alignment, truncation, contrast, symbols, wording and whether it looks finished.
-The report has one `Design check: <deliverable>` step per UI deliverable, with its screenshots and
-the design it compared with; a visible mismatch fails it, even when every structural check
-passes. On macOS a status-bar menu is opened on screen with `qa_open_status_menu` and judged from
-its screenshot. Android switches appearance with `qa_android_dark_mode`; the web playbook uses the
-page's theme control or the browser's emulated `prefers-color-scheme`, and says when dark is not
-applicable.
-
-On macOS, QA judges the app at one **QA target**, settings of the `macos_app` playbook: its
-`appearance` (dark by default) and its window size, `window_width`×`window_height` (2560×1440 pt by
-default). `qa_launch_app` and the Component Gallery draw the app in the target's appearance when the
-call names none, and the stepped pass's launch step sizes the main window to the target with
-`qa_resize_window` and no size; the agent does the same after each launch it makes. Every
-walkthrough step, screenshot and design check runs there, and the report names the size. The
-Gallery saves a component's board in the target's appearance and a screen at the target window's
-width. Another appearance or size is judged only when the ticket is about it: its ask or plan names
-light mode (or the other appearance), a small window or a specific size, or the change is to how
-the app adapts to its appearance or window size. The QA plan decides, and its briefs name the
-other appearance or size. The app's own opening size and minimum (both 1440×900 for the Director)
-do not count; a target narrower than the minimum cannot be reached.
-
-Some layout crashes only happen in wide windows, so on every page the walkthrough visits, at the
-target size, the agent calls `qa_check_app` with the page's name. The step fails when the app exits,
-hangs (no accessibility answer for 10 seconds) or writes a new crash report, and the report names
-the page and the window size. A QA screen under the target size (a VM with a 1920×1200 pt display,
-or a 2560×1440 display in a Retina mode, which is 1280×720 pt) cannot hold the target window: the
-resize says it was limited, and Symphony reports a `pass` from that screen as `blocked` for a person
-instead of passing it, with a reason that names the screen's size and the size it needs. A `pass`
-that never sized a window to the target is `inconclusive`, with the reason that the app was not
-judged at the QA target: QA runs once more, then a person decides. A `pass` with `scope: none` owes
-no target resize, since it has nothing on screen to judge. An epic review gets every enabled
-playbook whatever the epic shipped, so it owes the target resize only when it launched an app: an
-epic review of a backend-only epic that launched none keeps its `pass`, and one that launched an
-app without it is `blocked`. Give the QA VM a display of the target size in points: stop it, run
-`tart set symphony-qa --display 2560x1440pt` on the Mac that runs it, and start it again. Setup
-measures the QA VM's screen in points (`system_profiler SPDisplaysDataType` over SSH, the size the
-display looks like) and lists a screen under the target size as a problem, naming both sizes and
-that command. The resize needs no grant beyond the helper's Accessibility.
-
-The screenshot and accessibility tools run Symphony's Swift helper on the QA VM, under the Screen
-Recording and Accessibility grants on its `sshd-keygen-wrapper` (step 4 below), so neither grant
-is ever made on the Symphony Mac, to `Symphony.app` or to the terminal you run `symphony` from.
-macOS passes an app's grants to every process it starts, and Symphony starts the coding agents,
-which run with `--dangerously-skip-permissions`. Without a grant the tools return
-`qa_permission_missing`. The QA agent marks the app steps `blocked`, still runs the steps of the
-other playbooks offered (`cli`, `web`) and reports each as `pass` or `fail`, then answers
-`blocked` with the missing permission as the reason, which the QA report records.
-
-##### The seed and the fixtures are checked before QA
+#### The seed and the fixtures are checked before QA
 
 Before a ticket enters QA, Symphony checks that the pull request's head holds the state each QA
 check of the plan is walked on. It reads the plan's data only: each QA check QA still walks, its
@@ -2307,343 +2087,45 @@ on to QA with no `Rework`. The check runs
 where a Code Review approve would move the ticket into QA, and again when a QA pass would start on
 a head it has not passed on, for a ticket that reached QA another way. It is recorded on the
 ticket's history as a step (`qa_state`) bound to the head, with each check, each path and whether
-the head holds it. When state is missing the ticket goes to `Rework` at once, with no QA host or
+the head holds it. When state is missing the ticket goes to `Rework` at once, with no host or
 session taken, and a finding per check names the check and each missing path, which the rework run
 reads with the open findings. A QA check with no `walked_on` and no `setting` (a plan written
 before them) is not judged; a ticket with no plan, no QA check left to walk, or a change QA skips
 gets no check; and a head that cannot be read goes on to QA, the step saying why. No setting turns
 it on or off, and it adds no file to the repository.
 
-##### Running QA in a QA VM
+#### The signed release pair
 
-`qa_build` runs the PR's build and app unsandboxed, as a person building the PR would. To keep
-that away from your credentials, `macos_app` QA runs only in a dedicated macOS VM, which
-`auto_review.worker_host` names:
+The QA app is signed ad hoc and embeds no update key, so it refuses every update. For steps about
+what the app shows once an update installed, or once a failed one was rolled back, a product
+declares the signed release pair among its `app.builds` and its updater's variables as
+`ui.target.update` (`feed_url_env`, `relaunch_env`); the agent installs and relaunches it with
+`ui_install`, `ui_relaunch` and `ui_update_feed`. That the install works is the `macos-ci` check's
+to prove (XCUITest's update, restart and rollback test); QA only judges by sight what the app shows
+afterwards.
 
-```yaml
-auto_review:
-  worker_host: qa@qa-vm.local     # user@host or host:port, as in workers.ssh_hosts
-```
+#### The app's own reports
 
-Symphony never builds or runs the PR's app on its own Mac, as you or as another macOS user there:
-
-- with no `worker_host`, a `macos_app` pass builds and launches nothing. Each `qa_*` tool fails
-  with `qa_worker_missing`, naming this section, and the QA agent answers `blocked`;
-- a `worker_host` that is this Mac under any name (`localhost`, `127.0.0.1`, `::1`, its `.local`
-  name, a LAN address, any user) is refused at the start of each pass with
-  `qa_worker_same_machine`, before anything runs there. Symphony compares the hardware: the
-  `IOPlatformUUID` that `ioreg -rd1 -c IOPlatformExpertDevice` prints on the QA host over SSH, and
-  here. A VM has its own. A QA host whose UUID can't be read is refused as unreachable.
-
-Setup reports both: a repo whose playbooks include `macos_app` while no `worker_host` is set, and a
-`worker_host` that is this Mac, each with a button that opens this section. It also reports a QA VM
-whose screen, in points, is under the QA target window, with the `tart set` command that fixes it.
-
-##### The QA pre-build
-
-With `build`, `app` and a `worker_host` set, Symphony builds the app for a PR head itself, with no
-agent, before QA starts. There is no setting for it: it is on exactly when the playbook is.
-
-- **When.** The build of a head is asked for when its ticket enters `Code Review`, so it runs beside
-  the review and CI, when the PR watcher records a new head for a ticket in `Code Review` or `QA`
-  (branch upkeep, a CI Fix return, a person's push), and at QA dispatch for a head nobody asked for
-  yet, always for a ticket that holds a slot: a ticket without one has its build asked for once it
-  takes one. Builds left running when Symphony stopped are asked for again when it starts.
-- **Which heads.** Only a head whose QA pass selects the `macos_app` playbook is built: the same
-  selection the pass makes from the paths the head changes, the `qa:<kind>` labels and the
-  walkthrough. A head whose pass selects only another playbook (an Android-only repository, a change
-  outside the app's `paths`) gets no build and no hold, and a build that failed on it sends nothing
-  to `Rework`, whatever held it before. The builder reads the paths a head changes once, with its
-  tree, in its own task (fetching a commit or base branch the ticket's workspace does not hold), and
-  stores them with the head; the QA dispatch gate decides from that stored answer and runs no git. A
-  head the builder has not read yet is held while it reads, and released at once when its pass
-  selects no `macos_app` playbook. A head whose changed paths still can't be read is stored so and
-  not read again; it is not built ahead of QA, held or sent back: its pass reads the diff in its own
-  worktree and asks for the build itself when it selects the app.
-- **What is built.** A build is kept by the commit's tree (`git rev-parse <sha>^{tree}`), so a head
-  whose content was already built, such as a merge of the base branch that changed nothing, is ready
-  at once. A tree that built, or whose build failed, is never built again: its files did not change.
-- **A head that moves.** When a ticket's head changes and no other ticket's head (and no waiting QA
-  pass) needs the tree being built, that build is cancelled at once: Symphony kills its whole
-  process group on the QA host (its pid is kept in `build.pid` in the repository's folder there while
-  it runs), and only then starts the next build there. The cancelled tree keeps no record, as if it
-  had never been asked for. Every build also kills a build still running in `work/` before it touches
-  it, so one a restart of Symphony left behind never writes there beside the new one.
-- **Where.** On the QA host, in `~/.symphony-qa/store/<repo key>/`. `work/` is one checkout of the
-  repository that stays between builds: Symphony brings it to the commit by writing only the files
-  whose content changed (`git archive`, then `rsync --checksum`) and removing the files the commit no
-  longer has, so the compiler's own incremental state under it still holds and a build compiles
-  only what changed. `build` runs there, one build at a time on a QA host, with the QA user's login
-  environment and `build_timeout_ms` (a build that runs longer is killed on the QA host).
-  `builds/<tree>/` holds the finished `.app`; the newest five
-  trees are kept. The QA host passes the same checks as for a pass
-  ([Running QA in a QA VM](#running-qa-in-a-qa-vm)).
-- **`QA_HOST_PORTS`.** The pre-build runs outside any pass, so no host-port tunnel is open and
-  `build` gets no `QA_HOST_PORTS`. A build that needs it (to write a stub's URL into the app) must
-  work without it too; the stand-ins `qa_launch_app` sets at launch do not depend on it.
-- **QA waits for it.** A QA ticket whose build is queued or running is not dispatched: it reads
-  "Waiting for a build" until the build ends, and then dispatches at once. A QA pass never builds
-  the app: `qa_build` takes the stored app as the pass's build and says so (`prebuilt: true`).
-- **A failed build.** When `build` exits non-zero, or exits 0 without making a usable `.app` at
-  `app` ("The build command finished, but it made no app at <app>"), the ticket goes to `Rework`
-  without a QA run, each time it reaches QA on that tree (once per arrival). Its QA report carries
-  the build command, its exit status and the end of its output, for the next run to fix.
-- **A build that could not run** (no QA host it may use, the QA host refused or unreachable, the
-  commit not copied, a timeout): the ticket stays in QA, held, reading "The QA build could not run:
-  <reason>". Nothing tries again on a timer. The build is asked for again by a new head, by
-  Symphony's start, by a person who lifts the hold with **Unblock** in the Director, and by each new
-  QA pass the first time its `qa_build` asks for the commit, whoever started the pass ("Run QA
-  again", the Conductor, the machine's own retry): the pass gets the outcome of that new attempt,
-  never the old record. A build unavailable again fails that pass with the new reason, and the next
-  pass tries once more. The Window tests step asks again the same way, once per run of the step.
-- **A ticket with no workspace folder** (reclaimed, deleted by hand): the commit is read only in
-  the ticket's workspace folder, so nothing reads it while the folder is missing, and no record is
-  left. The QA ticket dispatches without a build ahead; its run makes the workspace first, and its
-  pass's `qa_build` asks for the build there.
-
-Symphony reaches the QA VM with the same SSH transport as `workers.ssh_hosts` (`SYMPHONY_SSH_CONFIG`
-applies), non-interactively, so key authentication must already work. Do not list it in
-`workers.ssh_hosts`: that list also receives coding runs. The QA agent still runs on the Symphony
-host and the worktree checks still apply there. Then:
-
-- `qa_build` copies the bundle [the QA pre-build](#the-qa-pre-build) stored for the worktree's
-  `HEAD` into a `0700` run directory under `~/.symphony-qa/runs/` on the QA host, and builds
-  nothing there;
-- `qa_launch_app` starts that copy with only `SYMPHONY_BAR_QA_ROOT` and `SYMPHONY_QA_OPENROUTER_URL`
-  set, plus `SYMPHONY_BAR_QA_API_FIXTURES` when the agent passes `api_fixtures` (the checked files
-  go over SSH as a tar into a fresh `api-fixtures-<n>/` in the run directory) and the stand-ins the
-  agent asks for, over an SSH session that forwards the URL's loopback port on the QA host back to the
-  OpenRouter stub on the Symphony host;
-- at the start of the pass Symphony picks three free loopback ports on the Symphony host and
-  hands them to the QA agent as `QA_HOST_PORTS` (in the prompt and its environment); the app was
-  built before the pass, without them ([the QA pre-build](#the-qa-pre-build)). It opens one
-  SSH session to the QA host that forwards each of them from the QA host's loopback to the same
-  port on the Symphony host (`ssh -o ExitOnForwardFailure=yes -R <port>:127.0.0.1:<port>`), and
-  closes it when the pass ends. The agent serves the app's stubs and proxies on `127.0.0.1` at
-  those ports, and the app uses `http://localhost:<port>`. Loopback works whatever address the QA
-  VM has (a bridged VM cannot reach the NAT address `bridge100` still has) and needs no macOS
-  Local Network permission, which an app connecting to a LAN address asks a person for. A port
-  the QA host refuses is retried with fresh ports; a tunnel that still cannot open makes the pass
-  `blocked` with the reason, and one that closes during the pass is reopened at the next
-  `qa_launch_app`, which fails with `qa_host_tunnel_failed` when it cannot;
-- the Swift helper is compiled there with `swiftc` on first use in each pass, into the run
-  directory's `helper/`. Passes never share it: each PR's build runs as the QA user, and a helper
-  it replaced could answer the permission, window and accessibility calls of later passes. It
-  runs its commands directly over SSH, with the grant on `sshd-keygen-wrapper` (step 4 below);
-- screenshots are captured there and copied back into `qa-evidence/` in the local QA worktree, so
-  the agent attaches them as before;
-- `qa_put_file` copies the fixture over SSH into the run directory's `files/` and returns that
-  path, since the app cannot read files on the Symphony host;
-- `qa_api_requests` moves the app's `api-requests.jsonl` and `api-reads.jsonl` aside in the run
-  directory and copies them back over SSH;
-- `qa_launch_app` with `fresh_root: true` makes the new QA root, `qa-root-<n>/`, in the run
-  directory there with `mkdir` over SSH, and the app runs in it;
-- with `verification.dev_server.start_cmd` set and its `runs` rule `every_qa_pass` (every
-  `macos_app` pass) or `live_qa_pass` (a pass the ticket's plan marks live), whatever
-  `verification.enabled` says (the server then never starts on the Symphony host), the project's
-  dev server runs on the QA host, beside the app, which cannot reach a server on the
-  Symphony host. When the pass starts, before the agent does, Symphony copies the worktree's `HEAD`
-  into `dev-server/src/` in the run directory (a copy of its own, since each `qa_build` unpacks
-  `src/` afresh), runs `verification.dev_server.build_cmd` and then `start_cmd` there as the QA user,
-  unsandboxed like `qa_build`, with `SYMPHONY_VERIFICATION_PORT` set to the playbook's
-  `dev_server_port` (default `8090`), `HOME` set to a fresh `dev-server/home/` (so the QA user's
-  config files are never read) and `TMPDIR` to `dev-server/tmp/`. On macOS that home has a default
-  keychain of its own (`Library/Keychains/symphony-qa.keychain-db`), unlocked with no lock timeout,
-  so a server that keeps a secret in the Keychain runs its real code there and no system window
-  asks for a keychain over the app; it goes with the run directory. `start_cmd` runs in a process
-  group of its own and logs to `dev-server/server.log`. The QA host polls `health_check_url` with
-  `curl` until it answers 200 or `health_timeout_ms` passes, and after each answer checks that
-  `start_cmd` still runs, in the foreground as on the Symphony host: a 200 from another server on
-  the port never counts. A build
-  that fails, a server that exits (one that could not bind its port, say), or a health check that
-  times out makes the pass `blocked` before the agent starts, with the reason
-  `qa_dev_server_failed: …` and the log's last 20 lines; self-heal files its fix ticket, component
-  `dev_server`, in the project's repository. The QA prompt names the server's URL. When the pass
-  ends Symphony sends the group `stop_signal`, waits `stop_timeout_ms` and kills what is left,
-  then removes the run directory. The Symphony host starts no dev server of its own for that
-  playbook.
-
-  One pass at a time runs a dev server on a QA host's port, since the app under test reads its
-  hub URL from its own defaults and the port is fixed. Before it starts its server (so before any
-  `qa_build`), a pass takes a lease on the `worker_host` and `dev_server_port`; a second pass
-  waits for it, first come first served, and starts once the first pass stopped its own server
-  at its end. While it waits, `GET /api/v1/state` lists it under `dispatch_skipped` with
-  `waiting for the QA host's dev server port: 8090 on … is held by TP-…'s QA pass`. Passes
-  without a QA-host dev server never wait. The lease lives in Symphony, so it covers the passes of
-  one Symphony. Before `start_cmd`, a port something already listens on (a server another pass or
-  a crashed Symphony left behind) makes the pass `blocked` with
-  `qa_dev_server_port_busy: 8090 held by pid <n> (<ticket>)`: the listener's pid, from `lsof` on the
-  QA host, and the ticket of the pass whose server it is, read from its run directory.
-
-  The log lines are `QA dev server started issue_id=… issue_identifier=… worker_host=… port=…
-  pid=… lease=<worker_host>:<port>` and `QA dev server stopped … outcome=…`; a pass that has to
-  wait logs `QA dev server lease busy: <ticket> waits worker_host=… port=… held_by=<ticket>`, and
-  the hand-over `QA dev server lease passed from <ticket> to <ticket> …`;
-- `qa_launch_app` adds the playbook's `launch_env` after Symphony's own variables;
-- the run directory is removed when the pass ends. A build that times out is stopped on the
-  Symphony side; on the QA host it may run until it finishes.
-
-At the start of each pass Symphony checks that the QA host cannot reach your credentials and
-refuses it otherwise. The `qa_*` tools then fail with `qa_worker_unsafe` naming each problem, and
-the QA agent answers `blocked`. The check fails when the QA host:
-
-- can open your `~/.ssh`, or read your `~/.config/gh/hosts.yml` or login Keychain
-  (`~/Library/Keychains/login.keychain-db`), at your home path;
-- can read a file in Symphony's private state directory, which means it runs as you;
-- has a private key in its own `~/.ssh`, GitHub CLI credentials in `~/.config/gh`, or a global git
-  credential helper;
-- has a forwarded SSH agent (`ForwardAgent yes` for that host in your SSH config).
-
-An unreachable host gives `qa_worker_unreachable` and a `blocked` verdict.
-
-Next, Symphony looks for each executable the playbook lists in `requires` with `command -v`, in
-the shell and environment the build gets (a non-login shell over SSH on the QA VM):
-
-```yaml
-auto_review:
-  playbooks:
-    macos_app:
-      requires: [go, pg_ctl, initdb]   # default none
-```
-
-A missing one makes the pass `blocked` before the agent starts, with the reason
-`qa_host_missing_tool: <name>`. The fix belongs to the QA host, not to the project, so self-heal
-files it under the `worker_host` component in Symphony's repo, where
-[`scripts/qa-vm/provision.sh`](../scripts/qa-vm/provision.sh) installs the toolchain. A repo's
-`WORKFLOW.md` may set its own list; the app's Settings edits the one in `symphony.yml`, under
-**macOS app QA**.
-
-One QA host keeps state across passes. Removing the run directory removes the pass's source,
-bundles and helper, but anything a build or app leaves behind as the QA user stays on the host: a
-build that timed out and is still running, a background process, or changes to that user's files,
-caches and login environment. Any of these can tamper with a later pass. Symphony does not reset
-the host between passes. For full isolation, reset the VM between passes by running QA from a
-fresh throwaway clone of a clean image (see step 6 below).
-
-**Setting up the QA VM.** With [tart](https://tart.run):
-
-1. `tart clone ghcr.io/cirruslabs/macos-sequoia-xcode:latest symphony-qa` (an image with Xcode,
-   so `swiftc` and your build tools are there), then `tart run symphony-qa`.
-2. In the VM, sign in as its user (tart images use `admin`), turn on **System Settings → General →
-   Sharing → Remote Login** and **Users & Groups → Automatically log in as** that user. QA needs a
-   logged-in desktop session to open windows.
-3. Do not sign in to an Apple Account, copy SSH keys, run `gh auth login` or store passwords in the
-   VM. Add your public key to the VM user's `~/.ssh/authorized_keys` only.
-4. Grant TCC once, in the VM: **Privacy & Security → Screen & System Audio Recording** and
-   **Accessibility**, use **+**, press **⌘⇧G**, enter `/usr/libexec/sshd-keygen-wrapper` and turn it
-   on. Commands started over SSH are attributed to it, so this covers `screencapture` and the
-   helper. Restart the VM.
-5. Install what `build` needs, then run the build once by hand over SSH to confirm it works. For
-   Go, Postgres 18, jq and minisign, run `scripts/qa-vm/provision.sh admin@<vm>` from the Symphony Mac: it
-   installs Go from go.dev (`--go-version`, default `1.26`) and Homebrew's `postgresql@18`, `jq`
-   and `minisign` (which the signed release pair's build signs the update with), links them into `/usr/local/bin` and puts that first on the non-login SSH `PATH` in
-   `~/.zshenv`, and prints each tool's version from a fresh SSH session. It never starts Postgres
-   or creates a cluster, refuses a VM that holds push credentials, and installs nothing when run
-   again. List the tools in the playbook's `requires` so a pass on a VM without them says so. The [signed release pair](#the-signed-release-pair)'s test
-   signing identity needs nothing here: the tart image's `admin` has passwordless `sudo`, so QA
-   installs it the first time a pass builds the pair, and again on a clone reset from an image
-   without it.
-6. Stop the VM and keep it as a clean image. To reset it between passes, delete the working copy
-   and clone it again: `tart delete symphony-qa-run; tart clone symphony-qa symphony-qa-run;
-   tart run --no-graphics symphony-qa-run`. Point `worker_host` at the clone (`tart ip
-   symphony-qa-run` prints its address); it keeps the image's login and TCC grants.
-
-To check a host by hand, run the same tests as the QA user:
-
-```sh
-ssh qa@qa-vm.local 'ls ~/.ssh; ls ~/.config/gh; git config --global credential.helper; echo "agent=$SSH_AUTH_SOCK";
-  ls /Users/<you>/.ssh /Users/<you>/Library/Keychains 2>&1 | head'
-```
-
-Only `authorized_keys` (and `known_hosts`) should show, the next three should be empty, and the
-last command should fail with `Permission denied` or `No such file or directory`.
-
-##### The signed release pair
-
-The `qa_build` app (`make -C macos qa-app`) embeds no update key and is signed ad hoc, so it refuses
-every update (`UpdateInstaller.checkSigner`), and QA could never see what the app shows once an
-update installed, or once a failed one was rolled back. For those steps QA builds the signed
-release pair of the [shared test helpers](../test/support/README.md#the-release-pair): release N of
-the app and its update N+1, signed with one code-signing identity. That the install works is the
-`macos-ci` check's to prove, in its step
-Test update, restart and rollback (QA does not re-walk the install);
-QA only judges by sight what the app shows afterwards.
-
-- `qa_build_release_pair` runs, on the QA VM, the
-  checkout's `scripts/qa/install-test-signing-identity.sh --use`, which unlocks the QA host's test
-  signing identity and names it, then `make -C macos release-pair` with
-  `SYMPHONY_E2E_SIGNING_IDENTITY` and `SYMPHONY_E2E_KEYCHAIN` set to it and `RELEASE_PAIR_OUT` set
-  to the pass's run directory. N+1 is signed with a throwaway minisign key the build makes. The
-  pair builds in a clone of a `git bundle` of the worktree's `HEAD` and tags
-  (`pair-src/` in the run directory), because its release notes and manifest read git history,
-  which `git archive` leaves out. It takes several minutes; after 30 it fails with
-  `qa_release_pair_timeout`.
-- `qa_launch_app` with `release_pair: true` copies N afresh for each launch (`pair-launches/<n>/`)
-  and starts the shared update feed (`test/support/stubs/update_feed.py`, copied from the checkout
-  at build time) beside it, on a free loopback port of the same machine, serving the pair's `feed/`.
-  The app gets `SYMPHONY_BAR_UPDATE_URL` pointing at it, so N finds, verifies and installs N+1 into
-  its own copy, and `SYMPHONY_UPDATE_OPEN` pointing at Symphony's relaunch stand-in in the run
-  directory's `bin/`.
-- After the install (or a rollback) the app's update helper runs that stand-in instead of starting
-  the app: it leaves the bundle's path under the app's QA root, and `qa_relaunched_app` starts the
-  bundle as Symphony's own child, so the QA tools may drive it and it stops with the pass. An app
-  the update helper started itself would run outside Symphony's process tree, which the QA helper
-  app does not drive.
-- `qa_update_feed` reads the feed's request log and switches its mode.
-- Everything stays in the pass's run directory on the QA VM: the
-  operator's installed `Symphony.app`, its settings and the real update feed are never touched.
-  When the pass ends Symphony stops the feed and any process whose command line names the pass's
-  directory, such as an update helper still waiting.
-
-**One-time setup on the QA host.** A persistent test identity, installed and trusted once, rather
-than a throwaway one trusted for each pass: a pass that died would leave its trust setting behind.
-
-On a `worker_host` whose QA user has passwordless `sudo` (`sudo -n true` succeeds there, as for
-the tart VM's `admin`), QA installs it itself: when `--use` finds no identity, or one that is not
-trusted, `qa_build_release_pair` runs the installer below on the QA host, with `sudo -n` for the
-trust step, then `--use` again, and builds the pair in the same call. It runs Symphony's own copy
-of the script, built into the running Symphony, never the PR checkout's, which the PR under test
-may change. Symphony logs the install with the issue's context, and the tool's result says
-`signing_identity_installed: true`, so the QA report shows it. The next pass finds the identity
-and installs nothing.
-
-On a `worker_host` whose `sudo` asks for a password, run it by
-hand as the QA user on the QA host (the clean image, for a VM you reset), from a checkout of this
-repository:
-
-```sh
-scripts/qa/install-test-signing-identity.sh          # asks for sudo once, to trust the certificate
-scripts/qa/install-test-signing-identity.sh --check  # says whether it is installed and trusted; no sudo
-```
-
-It creates a self-signed code-signing identity named `Symphony QA Test Signing`, never Symphony's
-release certificate, in a keychain of its own,
-`~/Library/Keychains/symphony-qa-signing.keychain-db`, whose password it keeps beside it in
-`symphony-qa-signing.password`. It puts that keychain on the user's keychain search list (codesign
-only finds an identity there) and trusts the certificate for code signing only
-(`sudo security add-trusted-cert -d -r trustRoot -p codeSign`). Running it again changes nothing
-once the identity is installed and trusted, and finishes an install that stopped half way. The
-pair's build also needs `minisign` and `jq` (`scripts/qa-vm/provision.sh` installs both) and the
-repository's toolchain for `make release`. Without the identity, where QA cannot install it,
-`qa_build_release_pair` fails with `qa_signing_identity_missing` or
-`qa_signing_identity_untrusted`, and the QA agent answers `blocked` with that message.
-
-The build unlocks the identity's keychain (`--use`) and runs `make -C macos release-pair` in one
-command on the QA host: on a QA VM a keychain unlocked over one SSH connection stays locked for the
-next, so codesign would fail with `errSecInternalComponent`. Before it unlocks anything, the same
-command checks the build's tools; one missing (`minisign`, `jq`, …) fails the tool with
-`qa_host_missing_tool`, and the pass's `blocked` carries that cause, so the self-heal lane files the
-QA host's fix ticket instead of asking a person to run QA again.
+A macOS app with a QA mode that writes its own reports into a folder declares it as
+`ui.target.qa_root`: the variable the app reads the folder from (`env`), its element report in it
+(`element_report`, `{pid}` its process id) and its request logs (`request_logs`, one JSON line a
+request). The adapter makes the folder and sets that variable at each start, and reads the report for
+`ui_look`'s `app_report` and the logs for `ui_requests`. A product that declares none gets no such
+variable, and those two answer that they are not available for it. Symphony.app declares
+`SYMPHONY_BAR_QA_ROOT`, `elements/{pid}.json` and `api-requests.jsonl`, `api-reads.jsonl`.
 
 QA needs `pull_requests.enabled: true` and `pull_requests.checks.enabled: true`: the `QA` run only
 dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-decisions.md)).
 
 #### Android app QA
 
-The built-in `android_app` playbook tests an Android app on an emulator: the QA agent builds the
-APK in its own sandbox, Symphony installs it on an emulator it runs on the host, and the agent
-uses the app through the screen's UI tree, the way a user would. It is off until a repository
-names the build, the APK and the app's IDs, and `symphony.yml` names the emulator:
+The built-in `android_app` playbook tests an Android app on an emulator in the run's sandbox:
+the manifest's product names the app (`app`, its `builds`, and `ui.target.app_package`) and the
+`android-appium` adapter drives it through the `ui_*` tools. A QA run of a manifest with an Android
+product goes to a host whose sandboxes offer `android-emulator`: a Linux host VM with KVM on a
+Windows PC's Hyper-V first, then one on OrbStack, then a macOS host with Hypervisor.framework
+(`RepoManifest.placement/2`); with none the ticket's status says no host has what its run needs.
+The playbook is on when a repository names `build`:
 
 ```md
 ---
@@ -2651,162 +2133,17 @@ names the build, the APK and the app's IDs, and `symphony.yml` names the emulato
 auto_review:
   playbooks:
     android_app:
-      build: ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew :app:assembleDebug
-      apk_path: app/build/outputs/apk/debug/app-debug.apk   # relative to the repo root
-      application_ids: ["com.example.app"]
-      # paths: ["app/src/main/**"]   # optional, default below
+      build: ./gradlew :app:assembleDebug   # turns the playbook on
+      # paths: ["app/src/main/**"]          # optional, default below
 ---
 ```
 
-A repository that ships more than one app, say the product and a design-system catalog, lists
-every APK in `apk_paths` and every app in `application_ids`, and builds them all in one `build`:
-
-```yaml
-auto_review:
-  playbooks:
-    android_app:
-      build: ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew --no-daemon :app:assembleDebug :app-catalog:assembleDebug
-      apk_paths:
-        - app/build/outputs/apk/debug/app-debug.apk
-        - app-catalog/build/outputs/apk/debug/app-catalog-debug.apk
-      application_ids: ["com.example.app", "com.example.app.catalog"]
-```
-
-`apk_path` is a one-item `apk_paths`; a playbook may set both, and `apk_path` comes first.
-
-```yaml
-# symphony.yml
-auto_review:
-  android:
-    avd: Pixel_3a_API_34_extension_level_7_arm64-v8a   # the name `emulator -list-avds` prints
-```
-
-The playbook is on only when `build`, `apk_path` or a non-empty `apk_paths`, a non-empty `application_ids` and
-`auto_review.android.avd` are all set (the [Android settings](#android-settings) hold the rest of
-the host side). It then triggers on `**/*.kt`, `**/*.java`, `**/AndroidManifest.xml`,
-`**/src/main/res/**`, `**/*.gradle.kts` and `**/*.gradle`, and a `qa:android_app` label forces
-it. A change only under `**/src/test/**` or `**/src/androidTest/**` counts as tests and is
-skipped. The QA prompt gives the agent the build command, every APK path and the application IDs.
-
-`build` runs in the QA agent's sandbox with the agent's scrubbed environment, so name what it
-needs in the command itself: `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) and, when the JDK is not the
-one `/usr/libexec/java_home` finds, `JAVA_HOME`. Add `~/.gradle` to
-`permissions.filesystem.allow_write_paths` so the build can use Gradle's caches (see
-[`execution`](#execution)); Maven Central, Google's Maven and the Gradle plugin portal are
-in the built-in network allowlist. A fresh QA worktree has no `local.properties`.
-
-The agent follows the ticket's `## User walkthrough` and acceptance criteria. It lets each screen
-settle (a few seconds after every navigation) before it reads `qa_android_ui_tree`, and judges
-the tree: the controls and text the ticket describes are there, their bounds have a real size,
-nothing is clipped under the status bar, the navigation bar or the keyboard, and the app is still
-in the foreground. It checks back, the keyboard action, rotation and dark mode where the walkthrough
-touches them, takes a screenshot per judged step and after each action that changes the UI, and
-attaches them to the issue. A missing or broken component, or a crash (`qa_app_exited`), fails the
-step, with the tree excerpt and the screenshot.
-
-A pass that runs the playbook takes the emulator when it starts and gets these tools. Symphony
-runs them on the host and checks every argument. No `qa_android_*` tool runs the build, Gradle or
-any other repository command on the host; they only call Symphony's adb.
-
-| Tool | Does | Refuses |
-| --- | --- | --- |
-| `qa_android_install` | copies every APK in `apk_paths`, or only the one its optional `apk` argument names, into a private directory, uninstalls every `application_ids` app (which wipes its data) and every package installed since the pass's first install, runs `adb install -r` from each copy in turn and reports the application IDs each APK installed. Each install starts from no configured app, so a walkthrough that uses two apps installs both at once | an `apk` that is not one of the APK paths; a worktree with changes to tracked files outside `qa-evidence/`; an APK path that resolves (symlinks included) outside the worktree, is a symlink, is not a file or is over 512 MB, checked for every APK before the device changes; an APK that installs or replaces a package not in `application_ids`, which is uninstalled again, as is anything a failed install left behind |
-| `qa_android_launch` | starts the app's launcher activity and waits until it is in the foreground; reports recent logcat when the app exits | an application ID not in `application_ids`, or not installed by `qa_android_install` in this pass |
-| `qa_android_stop` | force-stops the app | an application ID not in `application_ids` |
-| `qa_android_screenshot` | saves the screen to a new file `qa-evidence/<name>.png`, at most 50 per pass | a name that already exists (file or symlink) |
-| `qa_android_ui_tree` | reads the screen with `uiautomator dump` through `adb exec-out` as a flat list of nodes: a path such as `0.2.1`, class, text, content-desc, resource-id, bounds and the clickable, focused, enabled, checked and scrollable flags; filters by `text`, `resource_id` and `class`; caps the depth (`max_depth`, default 30), the nodes (`max_nodes`, default 300) and the JSON (100 KB) and says when nodes were left out; reports the foreground package and warns when it is not one of `application_ids` | |
-| `qa_android_tap` | taps the centre of a node `path` from the last tree, or a point `x`, `y` | a point off the display, a path not in the last tree's result |
-| `qa_android_type` | types `text` (up to 500 characters) into the focused field; a newline presses Enter. Each part is single-quoted for the device's shell, so no character can run a command | anything but printable ASCII and newlines |
-| `qa_android_key` | presses `back`, `enter`, `ime_action`, `tab`, `del`, `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right` or `escape` | any other key |
-| `qa_android_rotate` | turns off auto-rotate and locks `portrait` or `landscape` (`cmd window user-rotation lock`, or the `user_rotation` setting on Android 9 and older), then waits up to 5 s for the display to turn; fails with `qa_android_rotate_failed` when it does not, for example when the app locks its orientation | any other orientation |
-| `qa_android_dark_mode` | turns the night theme `on` or `off` (`cmd uimode night`) | |
-| `qa_android_font_scale` | sets the font scale to 0.85, 1.0, 1.15, 1.3, 1.5, 1.8 or 2.0 | any other scale |
-| `qa_android_put_file` | puts a fixture file the agent wrote (a CSV to import, a malformed file) into the emulator's shared Downloads: copies the checked bytes into the private directory, runs `adb push` to `/sdcard/Download/<name>` and a media scan, so the system file picker lists it under Downloads. `dest` is `Download/<name>`, by default the file's own name. `qa_android_install` wipes app data, not Downloads, so the file survives a reinstall | a file that resolves outside the worktree and the pass's `$TMPDIR`, a symlink, a directory or other non-regular file, a file with other hard links, a file over 1 MB, a file replaced while it is read; a `dest` outside `Download/`, in a subfolder, or with a name other than letters, digits, `.`, `_` and `-` |
-
-`qa_android_ui_tree` through `qa_android_font_scale` work only once `qa_android_install` installed
-one of the `application_ids` in this pass.
-
-When the pass ends, or crashes, Symphony resets what the pass changed (portrait with auto-rotate
-off, dark mode off, font scale 1.0) and removes the files it put in Downloads, so the next pass
-starts clean on the same emulator, then
-uninstalls the `application_ids` apps and every package installed in the pass, gives the emulator back and removes the private directory. Only QA
-agents see these tools; executor and reviewer sessions cannot list or call them.
-
-When the emulator cannot start, every tool fails with `qa_android_unavailable`. The agent marks the
-app steps `blocked`, still runs the steps of the other playbooks offered (`cli`, `web`) and reports
-each as `pass` or `fail`, then answers `blocked` with the tool's message as the reason.
-
-Every QA prompt tells the agent never to start an emulator, a simulator or a device tool itself
-(`emulator`, `qemu-*`, `xcrun simctl boot`, `adb start-server`): its sandbox cannot run them, and
-each attempt leaves crash reports on the host. In a pass without the `android_app` playbook, the
-`qa_android_*` tools fail with `qa_android_driver_unavailable`, and the agent marks each step that
-needs an Android device `blocked` with "no Android QA playbook configured for this repo".
-
-##### The emulator
-
-Symphony runs the emulator on the host, because the QA agent's sandbox cannot (it needs the
-hypervisor, Mach ports, adb sockets and a lot of memory). The agent sandbox does not change.
-
-- At most one emulator runs. A QA pass that needs it while another holds it waits its turn, and
-  gives up with a clear error after 30 minutes.
-- It boots `avd` with `-no-window -no-audio -no-boot-anim -read-only -no-snapshot-save`, so QA
-  never changes the AVD, and waits up to `boot_timeout_ms` for it to finish booting. An unset
-  `avd`, a missing `emulator/emulator` or `platform-tools/adb` under `sdk_root`, an AVD the
-  emulator does not list and a boot timeout each fail with their own message.
-- Symphony starts its own adb server on port `15037` and the emulator on console port `5600`
-  (serial `emulator-5600`), and sends every adb call there. Your own adb server (port `5037`),
-  emulators and phones are left alone, and your adb server does not see Symphony's emulator: it
-  only scans console ports 5554 to 5584.
-- It stops `idle_timeout_ms` after the last QA pass gives it back (or exits), and when Symphony
-  stops. An emulator that crashes is booted again by the next QA pass.
-- The emulator's and adb server's process ids are recorded in
-  `<state root>/qa-android/emulator-processes.json`. If Symphony crashes, its next start stops
-  those processes, only when they still run with the same start time.
-
-##### One-time Android host setup
-
-1. Install the emulator and platform tools, with a system image. From Android Studio, use
-   **Settings → Languages & Frameworks → Android SDK → SDK Tools** and tick **Android Emulator**
-   and **Android SDK Platform-Tools**. Without Android Studio, use the command-line tools:
-
-   ```bash
-   sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;arm64-v8a"
-   ```
-
-   Symphony looks for `emulator/emulator` and `platform-tools/adb` under `sdk_root` (default
-   `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`).
-2. Create or choose an AVD. List the ones you have with
-   `~/Library/Android/sdk/emulator/emulator -list-avds` and put the exact name it prints in
-   `auto_review.android.avd`. Prefer a small phone image with Google APIs but no Play Store. On the
-   maintainer's Mac that is `Pixel_3a_API_34_extension_level_7_arm64-v8a` (API 34, 1.5 GB of guest
-   RAM, 4.3 GB on disk), not `Pixel_9` (API 36.1 with the Play Store, 2 GB of guest RAM, 9.9 GB on
-   disk). To create one:
-
-   ```bash
-   avdmanager create avd -n Pixel_3a_API_34 -d pixel_3a \
-     -k "system-images;android-34;google_apis;arm64-v8a"
-   ```
-
-3. Cold-boot it once by hand to check that it works, then close it:
-
-   ```bash
-   ~/Library/Android/sdk/emulator/emulator -avd Pixel_3a_API_34_extension_level_7_arm64-v8a -no-snapshot-load
-   ```
-
-   It should reach the home screen within a few minutes. When it does not boot by hand, Symphony
-   cannot boot it either; when it boots slowly, raise `boot_timeout_ms`. Close it before the first
-   QA pass.
-4. Plan the memory. While it runs, the emulator takes its guest RAM plus about 1 GB for itself
-   (2.5 to 3 GB for the Pixel 3a AVD above), on top of the QA agent and the Gradle build. It stops
-   `idle_timeout_ms` after the last pass; lower that on a Mac with little memory to spare.
-
-> [!WARNING]
-> Keep the emulator out of the agent sandbox. Do not add the Android SDK, `~/.android` (it holds
-> the AVDs and the key adb uses) or Symphony's state root to
-> `permissions.filesystem.allow_write_paths`, and do not give agents Mach-port or hypervisor
-> allowances to run an emulator themselves. Symphony runs the emulator and adb outside the sandbox
-> and checks every tool call; an agent that could write those paths could change the emulator or
-> the tools Symphony runs.
+It triggers on `**/*.kt`, `**/*.java`, `**/AndroidManifest.xml`, `**/src/main/res/**`,
+`**/*.gradle.kts` and `**/*.gradle`, and a `qa:android_app` label forces it. A change only under
+`**/src/test/**` or `**/src/androidTest/**` counts as tests and is skipped.
+`auto_review.playbooks.android_app.apk_path`, `apk_paths` and `application_ids`, and
+`auto_review.android` (the Mac's emulator), are removed: the manifest's product names the app, and
+Symphony drops them from the file when it starts.
 
 ### `issue_gate`
 
@@ -2960,7 +2297,7 @@ Symphony, so this is the way to move one freely. The ticket keeps its workspace,
 reset. The record's phase is written first, then Linear, and a move Linear refuses stands on the
 record for the reconciler to project. A phase that dispatches starts a cycle at once; a move into
 Backlog or a closed state stops a running turn as Stop does, without the stop's pause. A pause from a
-dispatch loop, a quiet handoff or an idle run's pause lifts with the move (its question is answered "Run it
+dispatch loop or an idle run's pause lifts with the move (its question is answered "Run it
 again"); every other pause reason stays. The ticket's timeline gets one `ticket.moved` event ("Moved
 to In Progress from Backlog") with the note. A move to the phase the ticket is already in answers
 200 with `moved: false`. A ticket in no configured repository, one Symphony has no record of
@@ -3063,39 +2400,27 @@ verification:
     health_timeout_ms: 30000
     stop_signal: TERM
     stop_timeout_ms: 10000
-    runs: symphony_host         # optional, default symphony_host: when the server runs (below)
 ```
 
-`dev_server` is the one description of the project's own server, and `runs` says when it runs
-(TP-1663):
-
-| `runs` | The server runs |
-| --- | --- |
-| `symphony_host` (default) | on the Symphony host, for agent runs (before the first turn) and the `web` playbook's QA passes, while `enabled` is true |
-| `every_qa_pass` | on the QA host (the QA VM, `auto_review.worker_host`), beside the app, for every `macos_app` QA pass. It needs only `dev_server.start_cmd`, not `enabled` |
-| `live_qa_pass` | on the QA host, beside the app, only for a `macos_app` QA pass the ticket's plan marks live (see [Two environments](#two-environments-fixtures-and-a-live-server)). The server gets a fresh control token per pass as `SYMPHONY_QA_CONTROL_TOKEN`, and the app gets `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN` |
-
-With `every_qa_pass` or `live_qa_pass` the server never starts on the Symphony host, even with
-`enabled: true`. On the QA host it listens on `auto_review.playbooks.macos_app.dev_server_port`
-(default `8090`). These replace the `macos_app` playbook's `dev_server: true` and its `live` block,
-which a file that still has them is [migrated](#renamed-keys-are-migrated) from.
+`dev_server` is the one description of the project's own server, which runs on the Symphony host.
+A QA pass on a host runs the project's server as a product of the manifest (see
+[Two environments](#two-environments-fixtures-and-a-live-server)). A file that still sets
+`dev_server.runs` loses it, and with `every_qa_pass` or `live_qa_pass` loses its
+`verification.dev_server` too (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
 `WORKFLOW.md` can override `verification.dev_server` per repo while inheriting the operator-owned
 port range.
 
-With `runs: symphony_host`, `enabled: true` starts `dev_server` on the Symphony host before the
-first turn of every agent run (implementation, review and fix runs alike) on a port from
-`port_allocation.range`, and turns on the QA `web` playbook, whose server runs on this host too.
-With `enabled: false` no agent run starts a dev server or takes a port. A `macos_app` QA pass
-reads only `dev_server`, whatever `enabled` says: with `every_qa_pass` or `live_qa_pass` its server
-runs on the QA VM, never on this host (see [macOS app QA](#macos-app-qa)).
+`enabled: true` starts `dev_server` on the Symphony host before the
+first turn of every agent run on the Mac (Code Review, landing, the epic review's agent) on a port
+from `port_allocation.range`, and turns on the QA `web` playbook. A run on a host starts none: the
+manifest's products' app environments stand in for it. With `enabled: false` no agent run starts a
+dev server or takes a port.
 
-`dev_server` set with `enabled: false`, or with `runs: every_qa_pass` or `live_qa_pass`, is a
-decision Symphony reads: the server must not start on
+`dev_server` set with `enabled: false` is a decision Symphony reads: the server must not start on
 this host. QA's self-heal lane then never files the fix ticket that would turn `enabled` on for a
 pass that has no server; a QA step that needed the server on such a pass is `unprovable` there, with
-that reason, and the pass is decided by its other steps (see [QA passes](#qa-passes)). A `macos_app`
-pass whose `runs` rule starts the server runs it on the QA host and is judged as before.
+that reason, and the pass is decided by its other steps (see [QA passes](#qa-passes)).
 
 The pool hands out the first port in `range` that no other run holds and nothing on the host already
 listens on (on `127.0.0.1`), so a port another program took is skipped rather than failing the run.
@@ -3564,7 +2889,7 @@ conductor:
   the Conductor replies to it, and no run is given the message; `child_message` then shows a
   sub-ticket's message to its parent's Conductor (`docs/control-api.md`, **Messages**). A person's
   answer in their own words (no option picked) to the question a ticket is held on (a dispatch
-  loop's, a quiet handoff's, a park's, a spent budget's, a block report's) is such a message, naming
+  loop's, a park's, a spent budget's, a block report's) is such a message, naming
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
   question, or replies and has the question asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an
@@ -3917,12 +3242,24 @@ cut to 3,000 characters) and may answer:
   the run ends through the run-stop path (the one behind `POST /api/v1/control/stop`, never the
   ticket cancel) and the ticket pauses on the question.
 
+A ticket's coding run works on a host, so its steer goes down the host's command stream (a
+`run.steer` command) to the run's runner, which opens the agent's next turn with it: on a host,
+`now` waits for the next turn as well. The steer is stored as pending when it is sent, so a restart
+does not lose it: it goes down the host's stream again at startup and whenever the host's agent
+connects, until the agent answers it. It is recorded as delivered once the agent acks it. The agent
+declines a steer no runner of the run will take (the run's ticket moved on to another run, or its
+sandbox is not running), saying why, and a steer still pending when the run ends is not delivered
+either: both are recorded without `delivered`, with the reason (`undelivered`). A steer for a run
+on a host that has ended, or that no host holds yet, is not delivered. In each case the ticket says
+so in a status note, which the Conductor's next turn reads (`earlier_tries`), and a plan the steer
+carried counts as a rewrite of the code.
+
 A QA step blocked for a cause earlier passes already reported gets no steer to try again: the watch
 leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
 Each steer is recorded as it reaches the run, a `conductor.steer` event under the run's `run_id` with
 its text, `when`, `trigger` and how and when it was delivered; one the run never reached is recorded
-without `delivered` once the run ends. The Mac app shows it inside the run's group as "Conductor
+without `delivered` once the run ends, and with why (`undelivered`) for a run on a host. The Mac app shows it inside the run's group as "Conductor
 steered" with the message. A watch turn's update is never empty: one plain sentence of at most 140
 characters when it neither steers nor stops, a short markdown message when it does. Its
 `conductor.update` event carries `watch`: `run_id` (the watched run), `trigger`, `steered`, `when`
@@ -4135,13 +3472,19 @@ _Symphony posts a new update when this list changes · list `b1712c40`_
 
 ### `phases`
 
-The list of steps a run of each kind follows: for an implementation run, writing the code, building
-it, checking it, testing it, running its window tests in the QA VM and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
-`implementation`, `rework`, `ci_fix`, `review_feedback`, `qa`, `code_review`, `landing`,
-`epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
-its default list; a `symphony.yml` with no `phases` key follows every default. `symphony workflow
-preview` prints the list a run will follow above its prompt (`--kind` names the run kind, default
-`implementation`), so a change to the list shows in the next preview. The step runner
+The list of steps a run of each kind that is not a coding run follows. Each kind under `phases`
+(`qa`, `code_review`, `landing`, `epic_review`; not `conductor`, which takes no step list) holds
+one setting, its `steps` list (and `qa` its `stepped` switch, below). A kind the file doesn't set
+follows its default list; a `symphony.yml` with no `phases` key follows every default.
+
+The coding kinds (`implementation`, `rework`, `ci_fix`, `review_feedback`) are not under `phases`:
+they follow Symphony's own step list, the same for every repository (`SymphonyElixir.StepList`,
+below), walked by the runner on a host, and the repository supplies only the commands, through its
+manifest. `phases.implementation`, `phases.rework`, `phases.ci_fix` and `phases.review_feedback`
+are removed: Symphony drops them from the file when it starts (see
+[Renamed keys are migrated](#renamed-keys-are-migrated)). `symphony workflow preview` prints the
+list a run will follow above its prompt (`--kind` names the run kind, default `implementation`), so
+a change to the list shows in the next preview. The step runner
 (`SymphonyElixir.PhaseSteps`) drives a list that holds a machine step; any other list leaves the run
 one agent session.
 
@@ -4177,102 +3520,30 @@ the file with `symphony check` first and rewrites only the kind's `steps:` block
 list; a block it can't read (an anchor, a folded `>` prompt) is reported with its line, to change by
 hand.
 
-The default `implementation` list (decision 2 of TP-1085):
+**The coding runs' step list.** An Implementation run walks: `prepare` (the manifest's
+toolchain `install` and `prepare` commands, in the run's runtimes), `code` (delegated), `fast_checks`
+(the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `types`
+(the `types` box with the slow `format` and `lint` entries), `build` (the `generated` box), the
+tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
+`e2e_tests` (only for a repository whose manifest's products declare a suite), `plan_checks` and
+`handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
+findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
+at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
+(`failed_check`), and hands off with no plan check. A step bound to a box runs when an entry of that
+box applies to the changed files; a box the manifest leaves empty keeps its step, which ends as
+empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
+through Symphony and Symphony opens the pull request.
 
-```yaml
-phases:
-  implementation:
-    steps:
-      - id: code
-        title: Write the code
-        mode: delegated
-      - id: build
-        title: Build
-        mode: machine
-        command:
-          - {run: cd macos && make build, when: macos_changed}
-          - {run: mix compile --warnings-as-errors, when: elixir_changed}
-        timeout_ms: 900000
-        on_fail: code
-      - id: checks
-        title: Format and static checks
-        mode: machine
-        command: symphony:static_checks
-        timeout_ms: 600000
-        on_fail: code
-      - id: tests
-        title: Tests and coverage
-        mode: machine
-        command:
-          - {run: mix cover.changed $SYMPHONY_CHANGED_TEST_FILES, when: elixir_source_changed}
-          - {run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER", when: macos_changed}
-        timeout_ms: 1800000
-        on_fail: code
-      - id: window_tests
-        title: Window tests
-        mode: machine
-        command: symphony:window_tests
-        timeout_ms: 7200000
-        on_fail: code
-      - id: plan_checks
-        title: The plan's checks are proved
-        mode: machine
-        command: symphony:checks
-        timeout_ms: 60000
-        on_fail: code
-      - id: handoff
-        title: "Hand off: push and open the pull request"
-        mode: delegated
-```
-
-The default `rework` list is the same steps with `findings` before them:
-
-```yaml
-phases:
-  rework:
-    steps:
-      - id: findings
-        title: Read the open findings
-        mode: machine
-        command: symphony:findings
-        timeout_ms: 60000
-        on_fail: code
-      # code, build, checks, tests, window_tests, plan_checks and handoff, as in the implementation list
-  ci_fix:
-    steps:
-      - id: fix
-        title: Fix the failed check
-        mode: delegated
-      # build, checks and tests as in the implementation list, each with on_fail: fix
-      - id: failed_check
-        title: The failed check
-        mode: machine
-        command: symphony:failed_check
-        timeout_ms: 3600000
-        on_fail: fix
-      # window_tests as in the implementation list, with on_fail: fix
-      - id: handoff
-        title: "Hand off: push the fix"
-        mode: delegated
-```
-
-A list may instead end on a machine step with the id `handoff`, whose command pushes the branch. Once
-it passes, or a person answers its question with "Go on past it", with the workspace HEAD on the
-ticket's PR, Symphony records the handoff for that head and moves the ticket to `Code Review` in the
-same run. Nothing moves when the PR doesn't show that head, the ticket got a hold or left its phase
-while the step ran, a review comment, red check or conflict is pending, or a `Rework` head hasn't moved
-past the one the `Rework` started from.
-
-`symphony:findings` is a command Symphony runs itself, not in a shell, while the run keeps its slot.
-It keeps the open findings by class from the ticket's history as the step's output. When QA failed
+The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
+keeps the open findings by class from the ticket's history as the step's output. When QA failed
 the ticket on the same class in two QA runs (for a finding QA left `unclassified`, on the same step
 at the same viewport), the last of those findings is still open and no answer to this question came
 since, the step ends `paused` on a Question before any code is written: it lists both findings and
 offers "Try another approach" or "Keep this approach". Every answer, an option or the person's own
 words, goes to the `code` step, in its prompt. A later QA failure of the same class asks again.
 
-`symphony:checks` is a command Symphony runs itself, not in a shell, while the run keeps its slot.
-It guards the handoff of a ticket with a plan: it fails back to the step's `on_fail`, naming them,
+The `plan_checks` step (`symphony:checks`) runs no shell command, while the run keeps its slot. It
+guards the handoff of a ticket with a plan: it fails back to the step's `on_fail`, naming them,
 while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
 open, and passes at once when none is, or when the ticket has no plan. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
@@ -4284,70 +3555,47 @@ asked for something new since the version before it (an `ask.recorded`). So that
 proves or waives never sends a ticket around for good, each refusal is noted on the ticket, and
 when two coding runs in a row were refused with no new plan version and no waiver in between,
 Symphony asks the person: send it back for the checks, waive them and pass the ticket on to Code
-Review (the pick records each `check.waived`, then moves it), or cancel it. The
-default `implementation` and `rework` lists run it as `plan_checks`, directly before `handoff`. A
-`symphony.yml` that lists its own steps is not changed: add the step to it, before `handoff`:
-
-```yaml
-- {id: plan_checks, title: "The plan's checks are proved", mode: machine, command: "symphony:checks", timeout_ms: 60000, on_fail: code}
-```
+Review (the pick records each `check.waived`, then moves it), or cancel it. The Implementation,
+Rework and Review Feedback lists run it directly before `handoff`.
 
 Whatever the step list holds, Symphony does not move such a ticket to Code Review while one of
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
 
-`symphony:static_checks` is the command of the default lists' `checks` step, which Symphony runs
-itself: the formatters' checks and the fast static checks of the files the change touches that still
-exist, by the same adapters the [`run_checks` tool](#the-run_checks-tool) uses, changing no file. Each
-runs from its project's directory through the step's runner. The step fails back to its `on_fail`
-with the findings as its output (each tool, how it ended, and its `file:line: message` lines), ends
-with no result when its timeout stops a tool, and is skipped ("no changed file has a formatter or a
-static check") when no adapter has something to run for the changed files, or the workspace is on an
-SSH worker, whose project files Symphony cannot read. A tool the host does not have is reported as
-unavailable and fails nothing. It is not `symphony:checks`, which guards the plan's checks. A
-`symphony.yml` that lists its own steps is not changed: to use it, set the step's command:
+The `fast_checks` step runs the fast (`cost: fast`) `format` and `lint` checks the repository's
+manifest has for the files the change touches that still exist, as the
+[`run_checks` tool](#the-run_checks-tool) runs them, changing no file; `types` runs the slower ones.
+Each runs from its entry's `dir`. The step fails back to `code` with the findings as its output (per
+box, the checks that ran and their `check: file:line: message` lines). A check that checked nothing
+(the host lacks its tool, it timed out or could not start) is listed as not run, never as a finding:
+with no finding, the step ends with no result instead of failing back to the code. An entry with
+only a `fix` runs it here too, and each file it rewrote is a finding.
 
-```yaml
-- {id: checks, title: Format and static checks, mode: machine, command: "symphony:static_checks", timeout_ms: 600000, on_fail: code}
-```
+The `e2e_tests` step runs
+the end-to-end suite of each product the change touches. Which suites exist is declared in one
+place, the repository manifest (`.symphony/manifest.yml`): each product may declare one suite,
+`products[].e2e`, with its `tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or
+`other`), the `run` line that runs it from the product's `path`, and what it `needs` (`desktop`,
+`emulator`). The step runs the whole suite of every product a changed file is under (every product
+with one when the manifest itself changed); which of the suite's tests run is the tool's business,
+never the step's. It is skipped, saying why, when the change touches no product with a suite. A
+suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
+UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
+-only-testing:SymphonyWindowTests/HomeDragTests` from `macos/`) runs only as a desktop job on a
+macOS host: the host agent runs its `xcodebuild test` as the desktop user
+`symphony-desktop`, one at a time under the host's desktop lock
+([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
+so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
+failing suite sends the run back to `code` with what each failing suite printed, and the step's
+result on the ticket names each failed suite in its reason and keeps that list. The step never
+passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
+that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
+before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
+`code`, and starts the run by itself: no separate Unblock is needed, whatever option the person
+picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
+manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
+frontend product.
 
-`symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
-runs the tests that drive an app's window, which no run can launch on Symphony's host, in the QA VM
-(`auto_review.worker_host`, [Running QA in a QA VM](#running-qa-in-a-qa-vm)). Which tests exist and
-which paths each covers is declared in one place, `macos/Tests/window-tests.json` beside the scripts:
-each test's `script`, its `title` in plain words, the `run` line the Mac CI build runs from `macos/`,
-the `covers` globs (`**` spans folders) and, for a test that does not pass on main in the QA VM, why
-it is `off` there. The step runs every test that is on whose script or covered path the change
-touches (every one when the manifest itself changed), and is skipped, saying why, when no test covers
-the change. A change to the script or a covered path of a test that is `off` is never skipped: the
-step runs the tests that are on and then stops on a Question naming the test it could not run, so no
-run hands off with one unrun (a change to the manifest alone does not stop for the tests still `off`,
-so a change can turn one test on at a time). Every test ships `off` until a run's step sees it pass on
-main in the QA VM.
-It builds the workspace's commit with the QA build a QA pass uses (cached by tree, so the QA pass of
-the same commit reuses it), takes the QA VM, copies the commit to a run directory of its own there
-and runs each test from `macos/` with the Mac CI build's environment: the pinned Xcode as
-`DEVELOPER_DIR` (the VM's own Xcode, said in the output, when it lacks it) and the built app's path
-as `SYMPHONY_QA_APP`. Every test's output is the step's output. A failing test that main does not
-run in the QA VM (the manifest at the merge-base with the base branch has it `off`, or lacks it) is
-the change's own: the change turned it on, or changed it while it is `off` on main, so the run goes
-back to `code` with what each failing test printed, never asking whether main fails it too (TP-1569).
-Any other test that fails is run again on the merge-base: when it passes there, the change broke
-it, and the run goes back to `code` with the output; when every failing test fails there too, the
-fault is the VM's or main's. When tests failed, the output ends with the last lines each one printed
-(and printed on main, when it ran there), and the step's result on the ticket, failed or paused,
-names each failed test in its reason and keeps that list. The step never passes by default: when it could not run (no QA VM, the VM unreachable or
-refused, the build could not run there, a tool missing, a test failing on main too, or a covering test
-that is `off`), it pauses on
-a Question in the Inbox naming its cause as it is (the QA VM, main failing or not building there
-too, or a test that is `off`, which recommends sending it to `code`, since running again stops
-again while the test stays `off`), so the run stops before Hand off and nothing is pushed; the
-answer runs it again, or sends the person's words to `code`, and starts the run by itself: no
-separate Unblock is needed, whatever option the person picks. The QA VM is one machine:
-a `macos_app` QA pass holds it for its whole pass and the step while its tests run, so they never
-overlap; a step that waits says on the ticket's timeline which ticket holds it, and a QA pass that
-waits is listed as waiting for the QA VM.
-
-`symphony:failed_check` is the CI Fix run's failed-check step, which Symphony runs itself (TP-1555):
+The `failed_check` step is the CI Fix run's (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
 seen pass. What failed comes from each red check's own result, as the CI log tool reads it (its
 failed steps, annotations and log), for the checks the PR watcher found red on the head the run was
@@ -4355,32 +3603,32 @@ sent for, never from the agent's reading of them. For a red test job it runs the
 failure annotations name (else its log), those still in the workspace, in one `mix test`; for a red
 coverage report, `mix cover.changed --file <lib file>` for each module it names below 100%; for any
 other red job, each failed step it knows how to run outside GitHub (the format, lint, build and
-audit jobs' steps, and the Mac checks' build, tests, gallery and script tests), and a failed step that
-drives an app's window as the Window tests step runs it, in the QA VM, never on Symphony's host. A
+audit jobs' steps, and the Mac checks' build, tests, gallery and script tests); a failed step that drives an app's window it
+does not run, and asks. A
 command that fails sends the run back to `fix` with the output; the run reaches Hand off only when
 the step passes. A check, or one step of one, that only CI can prove is not run: the step says "can
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared
 in Symphony (`Phases.ci_only_checks/0`), short, and shown in the Director's Settings › Phases with the
 CI fix list: `dialyzer` (its full run), `protected-paths-check` and `pr-description-check` (they read the
-pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), and the Mac checks' QA signing
+pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), the `ui-adapters-ci` gate (it sums up the UI
+adapters' conformance jobs), and the Mac checks' QA signing
 identity and update tests (they change the machine they run on). A check that only adds up the
 results of other jobs, as backend-ci's "Summarize gate results" does, is not run either: Symphony reads
 the workspace's workflow files (`.github/workflows`), and a job that `needs` other jobs and whose
 steps are all `run` lines, with no `uses` (nothing checks the repository out or runs an action),
 reports on its `needs`. It counts as proved by them, and the step's output names them. The ones of
 them that failed are failed checks of the run too and run again as above: one that fails again sends
-the run back to `fix`, and one the step has no way to run still asks. Any other check the step has no way
-to run, or can't read, stops the run on a Question before the push: the person lets CI prove it ("Go
-on past it"), runs it again, or sends their words to `fix`. A CI Fix run sent for a merge conflict, with
-no failed check, skips the step. A CI Fix run with neither a failed check nor a merge conflict (a
-failure record lost, or a ticket moved into CI Fix by hand) stops on the same Question: the step
-never passes without running what failed.
+the run back to `fix`. Any other check the step has no way to run, or can't read, is left to CI: the
+step passes, says why in its output, and CI runs the check again on the push. A CI Fix run sent for a
+merge conflict, with no failed check, skips the step. A CI Fix run that does not know which check failed
+(a host run, or a failure record lost) leaves it to CI the same way.
 
 Agents run none of the commands in these lists: the prompts name no check command, and a run with no
 step list leaves them to CI, apart from the test it is fixing and the push check.
 
-Every kind but `implementation`, `rework` and `ci_fix` has no default list: its run is one agent session. A kind set to `steps: []`
-follows no list either.
+Under `phases`, only `qa` has default lists (its stepped passes, below); `code_review`, `landing`
+and `epic_review` have none, and their run is one agent session. A kind set to `steps: []` follows
+no list either.
 
 Each step has:
 
@@ -4397,15 +3645,7 @@ Each step has:
   files, `mix.lock` included; `elixir_source_changed`, when it touches an Elixir source or test
   file, `.ex` or `.exs`, and not for `mix.lock` alone). A step whose `when`, or every command's,
   does not hold is skipped with a plain reason that says what did not change ("no Elixir source or
-  test file changed"): the default list compiles a lock-only change and runs no
-  `mix cover.changed` for it, nor for a change to docs or workflow files only. The tests step is
-  one pass: `mix cover.changed` runs the changed test files, the tests of the changed `lib/` files
-  and the tests that name a changed module once, in several processes at once, and that one run
-  both proves they pass and gives the changed modules' coverage (`docs/development.md`). A
-  repository whose change needs every Elixir test puts `mix cover.changed --all $SYMPHONY_CHANGED_TEST_FILES`
-  in that step in place of a later step that runs the suite: one pass runs every test file and
-  checks the changed modules' coverage, and no test runs twice. A
-  dependency update is proved by CI's full suite; no step of the default list runs the whole suite. The step runner gives a machine step `SYMPHONY_CHANGED_ELIXIR_FILES`
+  test file changed"). The step runner gives a machine step `SYMPHONY_CHANGED_ELIXIR_FILES`
   (the Elixir source files, `.ex` and `.exs`, the change touches that still exist; never a
   generated file such as `mix.lock`), `SYMPHONY_CHANGED_TEST_FILES` (the changed test files and the
   tests of the changed `lib/` files; either may be empty, and `mix cover.changed` then runs the
@@ -4490,7 +3730,15 @@ timeline shows the pass live. A step's answer rides on its own `step.completed` 
 `failed` with its `reason`), never as a `note`. A step answers `pass` only when every check in its
 brief was seen and judged; a part that could not be reached, seen or judged makes it `blocked`.
 Machine steps run without a
-model, through the QA driver the pass holds:
+model, through the QA driver the pass holds. Every pass runs on a host, where the runner's driver
+(`SymphonyElixir.Runner.QaStepDriver`) answers the steps' `qa_*` calls with the `ui_*` tools on the
+pass's product: `qa_build` is a `ui_start_app` in the product's default launch settings (which
+builds the change once per tree) then `ui_stop_app`, `qa_launch_app` a `ui_start_app` with the
+launch settings the product declares (`environment`, `api_fixtures`, `appearance`, `page`,
+`ticket`), `qa_resize_window` a `ui_resize`, `qa_check_app` a `ui_app_status`, `qa_quit_app` a
+`ui_stop_app`, and `qa_gallery` a `ui_catalog_list`; the gallery's pictures are drawn with the
+product's catalog, on the change and on its base. The agent steps' prompts are the host's
+(`priv/qa_steps/<kind>_host/`):
 
 - `symphony:qa_pre_checks`: the steps a recorded test proves, proved as recorded (nothing is read from CI);
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
@@ -4589,13 +3837,13 @@ step, the evidence step reads each step's `evidence`, and the step's `step.compl
 `results` (at most 20 `{step, status, expected, actual}`), which the Director's timeline lists one
 line per walkthrough step.
 
-The mechanical rules are the pass's as before: the QA target audit, the QA host and tunnel checks,
-each turn's timeout (`auto_review.timeout_ms`), `execution.limits.tokens_per_issue` (counted across
-every turn of the pass), and the cleanup of the worktree and its processes. A stepped pass does not
+The mechanical rules are the pass's as before: the QA target audit, each turn's timeout (`auto_review.timeout_ms`) and
+`execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 
 The default `macos_app` list, used when `stepped` is on and the file doesn't set
-`phases.qa.playbooks.macos_app` (its prompts are `priv/qa_steps/macos_app/*.md`, each with only the
+`phases.qa.playbooks.macos_app` (its prompts are `priv/qa_steps/macos_app/*.md`, each replaced on a host by its
+`priv/qa_steps/macos_app_host/` counterpart, each with only the
 playbook rules its step needs; the plan alone reads the playbook's screen rules). Those prompts and
 the built-in `macos_app` playbook are built when Symphony compiles: their step statuses and the QA
 tools they list come from one definition each, and a prompt that names a QA tool the driver does not
@@ -4644,10 +3892,9 @@ with no command, an orchestrated step with no prompt, a `command`, `prompt`, `wh
 step of another mode, an `answer` field with a malformed name or an unknown type, two steps with one id, an unknown key, and an unknown kind. A running Symphony keeps
 the list it last loaded until the edit is fixed (see `symphony check`).
 
-**Upgrading.** The key is new and nothing is renamed or removed: a `symphony.yml` without `phases`
-loads as before and follows the default lists, so no migration is needed; a rework run follows the
-step list from the build that adds its default, and `phases: {rework: {steps: []}}` keeps it one
-agent session. A file that sets `phases`
+**Upgrading.** A `symphony.yml` without `phases` loads as before and follows the default lists.
+A file that sets a coding kind under `phases` is migrated: the key is dropped when Symphony starts.
+A file that sets `phases`
 is refused by a build older than this one (an unknown key), so set it only once Symphony runs a
 build that has it. The same holds for a step's `answer`, which a build older than TP-1394 refuses.
 
@@ -4768,7 +4015,8 @@ others to the implementation runs.
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |
 | `github_merge_pull_request` | Squash-merges it, only in `Merging` with every check green. |
 
-The epic review uses `github_ci_log` to name why CI failed on the commit it reviews, and Symphony
+The epic review uses `github_ci_log` to name why CI failed on the commit it reviews (on a host,
+where the sandbox has no GitHub tools, its prompt lists the CI runs Symphony read instead), and Symphony
 quotes the same log (failed steps, annotations, the last 60 lines of each failed job) in the
 follow-up it files for that CI. The CI Fix run gets the failed log in its prompt, as before.
 
@@ -4790,7 +4038,7 @@ A coding run (not the reviewer, not QA) runs test files with `run_tests`, which 
 paths of test files relative to the workspace, and runs them on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why,
-plus `more_failures`) and, for a project whose tests reached no result (a build error, a timeout), its
+plus `more_failures`) and, for a runner whose tests reached no result (a build error, a timeout), its
 last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
@@ -4799,19 +4047,24 @@ A file whose last run passed runs once per round of the run's `code` step: a rou
 of the run named since then is refused. A file whose last run in the round failed (it has a failure of
 its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more times. A file must be a file in the workspace, with no `..`.
 
-Symphony finds the test framework itself, per file: the file's project is the nearest directory at or
-above it that holds a marker one adapter knows, and the files of each project run in one command from
-that project's directory, all within 10 minutes. A file under no known project, or that is not a test
-file of its project, is refused.
+The repository's manifest (`.symphony/manifest.yml`) names the test runners: a file must match the
+`test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on
+another host (or none of whose runners has it under its `dir`) is refused as `no_test_runner`. The
+files run as the manifest's `changed` tier: each runner that has some of them under its `dir` runs
+its `run` once, from its `dir`, after its `before` steps, all within 10 minutes. A runner with none
+of them never runs, even when its `when` matched: a whole suite runs only in the `wider` tier. A
+runner the host lacks (exit status 127) or that ran out of time is an error, never a failed test. Symphony keeps only the readers of each framework's results, picked by the
+entry's `tool`, and adds the arguments its reader needs (a report file) after the command:
 
-| Adapter | Project marker | Test files | Command |
-| --- | --- | --- | --- |
-| ExUnit | `mix.exs` | `test/**/*_test.exs` | `mix test <files>`, its text output read |
-| Gradle | `settings.gradle(.kts)` and `gradlew` | `<module>/src/test/(kotlin\|java)/…` | `./gradlew --continue <task> --rerun --tests <class>…`: `testDebugUnitTest` for a module applying an Android plugin, else `test`; the JUnit XML of `<module>/build/test-results/<task>/` the run wrote |
-| Swift package | `Package.swift` | `Tests/<Target>/…/*.swift` | `swift test --disable-sandbox --build-system native --parallel --xunit-output <report> --filter <Target>.<File>` |
-| Go | `go.mod` | `*_test.go` | `go test -json <package dirs> -run '^(<the file's test functions>)$'` |
-| Vitest | `package.json` listing `vitest` | `*.test.*`, `*.spec.*`, `__tests__/…` | `vitest run <files> --reporter=junit --outputFile=<report>`, through the lockfile's package manager (`pnpm exec`, `yarn`, `bunx`, else `npx`) |
-| Jest | `package.json` listing `jest` | as Vitest | `jest <files> --json --outputFile=<report>`, through the lockfile's package manager |
+| `tool` | Reads | Added to the command |
+| --- | --- | --- |
+| `exunit` | the text output | nothing |
+| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the test classes | nothing |
+| `swift` | the xUnit report; `{test_names}` are `<Target>.<File>` | `--parallel --xunit-output <report>` |
+| `go` | the JSON event stream; `{test_names}` are the files' test functions | `-json` |
+| `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
+| `jest` | the JSON report | `--json --outputFile=<report>` |
+| any other | the exit status: one passed or one failed test named after the runner | nothing |
 
 ### The `run_checks` tool
 
@@ -4821,33 +4074,30 @@ changed against the merge-base with the repository's base branch, committed or n
 tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused).
 
-Symphony finds what to run itself, per file, as `run_tests` finds a test framework: the file's
-project is the nearest directory at or above it that holds a marker an adapter knows. Each adapter
-has two lists. Its fixers are formatters, run in write mode on the changed files: the fix is
-mechanical, so the tool applies it. Its checks are fast static checks that only report. A fixer or a
-check runs only when the project declares the tool, and never otherwise. Per project the fixers run
-first, then the checks, all within 5 minutes.
+The repository's manifest (`.symphony/manifest.yml`) names the checks: the tool runs the fast
+(`cost: fast`) entries of its `format`, `lint` and `types` boxes whose `files` (or `when`) match a
+changed file, in fix mode (an entry's `fix`, else its `check`), each from its `dir`, all within 5
+minutes. `{files}` is bound to the changed files in the entry's scope, `{sources}` to those that are
+no runner's test files; an entry whose command takes them never runs with none under its `dir`. Symphony keeps only the readers of each tool's output, picked by the
+entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `prettier`, `tsc`, else
+plain `file:line: message` lines), and adds the arguments its reader needs (`--reporter=json`,
+`-f json`, `--format oneline`, `--pretty false`) after the command.
 
-| Adapter | Project marker | Fixers | Checks |
-| --- | --- | --- | --- |
-| Elixir | `mix.exs` | `mix format` with no file argument, when a `.ex`, `.exs` or `.heex` file changed: the project's `.formatter.exs` says which files it formats (step: `mix format --check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
-| Gradle | `settings.gradle(.kts)` and `gradlew` | `./gradlew ktlintFormat`, when a Kotlin file changed and a build file names ktlint (the root's build or settings file, `gradle/libs.versions.toml`, or the build file of a changed file's module) | `./gradlew ktlintCheck`, on the same condition |
-| Swift package | `Package.swift` | `swiftformat <changed .swift files>` when the package has `.swiftformat` (step: `--lint`) | `swiftlint lint --quiet <changed .swift files>` when it has `.swiftlint.yml`. No compile |
-| Go | `go.mod` | `gofmt -w <changed .go files>` (step: `gofmt -l`, which fails when it lists a file) | `go vet <the changed files' package dirs>` |
-| Node package | `package.json` | `prettier --write --ignore-unknown <changed files>` when the package lists `prettier` (step: `--check`) | `tsc --noEmit --pretty false` when it lists `typescript` and has `tsconfig.json`; `eslint <changed js, jsx, ts, tsx files>` when it lists `eslint`. All through the lockfile's package manager |
-
-It returns `formatted`, the files a fixer rewrote (the changed files whose contents differ afterwards,
-and any other file `git status --porcelain` lists only afterwards), which the run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
-its findings as `file:line: message` lines read from what the tool printed (its last 30 lines when
-nothing reads), `unavailable` when the host does not have the tool (exit status 127, or a package
-manager that finds no such command), which is not a failure, or `no_result` when the time ran out. At
-most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
-fixer is listed only when it failed or is unavailable.
+It returns `formatted`, the files a fix rewrote (the changed files whose contents differ afterwards,
+and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
+`checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
+findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
+when nothing reads), `not_run` when its checks checked nothing, or `empty` when the manifest has
+nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
+its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
+finding.
+At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
+run with no manifest is refused (`no_manifest`).
 
 It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
 call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
 counts, and the fourth call of a round is refused: the step list checks again after the step ends,
-with the `checks` step (`symphony:static_checks`), which runs the same adapters and changes no file.
+with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
 
 ### Push check
 

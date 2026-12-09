@@ -28,6 +28,7 @@ defmodule SymphonyElixir.PromptBuilder do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PathUnlock
+  alias SymphonyElixir.StepList
   alias SymphonyElixir.TicketEvents.{Brief, Event}
 
   require Logger
@@ -228,15 +229,22 @@ defmodule SymphonyElixir.PromptBuilder do
   The run a prompt is for, as the template reads it (`run.kind`, `run.step_runner`): its kind,
   from `:run_kind` or the dispatch's `:run_profile` (nil when neither names one), and whether it
   walks a step list whose machine steps run the build, checks and tests between agent turns
-  (`SymphonyElixir.PhaseSteps.walk?/1`; `:step_runner` overrides it). An instruction file branches
+  (a coding run's central list, `SymphonyElixir.StepList`, or `SymphonyElixir.PhaseSteps.walk?/1`;
+  `:step_runner` overrides it, as the agent runner does for a coding run with no manifest). An instruction file branches
   on `run.step_runner` to leave the checks to the step list.
   """
   @spec prompt_run(keyword()) :: %{kind: String.t() | nil, step_runner: boolean()}
   def prompt_run(opts) when is_list(opts) do
-    kind = opts |> Keyword.get(:run_kind) |> Kernel.||(run_profile_kind(Keyword.get(opts, :run_profile))) |> Schema.Phases.kind()
-    step_runner = Keyword.get_lazy(opts, :step_runner, fn -> kind != nil and PhaseSteps.walk?(PhaseSteps.steps(kind)) end)
+    kind = opts |> Keyword.get(:run_kind) |> Kernel.||(run_profile_kind(Keyword.get(opts, :run_profile))) |> prompt_kind()
+    step_runner = Keyword.get_lazy(opts, :step_runner, fn -> walks?(kind) end)
     %{kind: kind && Atom.to_string(kind), step_runner: step_runner == true}
   end
+
+  # A kind `phases` takes, or a coding kind, which follows the central list.
+  defp prompt_kind(kind), do: Schema.Phases.kind(kind) || Enum.find(StepList.kinds(), &(&1 == kind or Atom.to_string(&1) == kind))
+
+  defp walks?(nil), do: false
+  defp walks?(kind), do: StepList.coding_kind?(kind) or PhaseSteps.walk?(PhaseSteps.steps(kind))
 
   defp run_profile_kind(%{kind: kind}), do: kind
   defp run_profile_kind(_profile), do: nil

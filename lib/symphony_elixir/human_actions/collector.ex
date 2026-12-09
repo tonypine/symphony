@@ -17,7 +17,7 @@ defmodule SymphonyElixir.HumanActions.Collector do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{Action, Request}
-  alias SymphonyElixir.{RunStore, SubIssueWait, TicketState}
+  alias SymphonyElixir.{RunStore, StateMachine, SubIssueWait, TicketState}
 
   @typedoc "The open actions of one project."
   @type project_actions :: %{project: %{id: String.t(), name: String.t() | nil}, actions: [Action.t()]}
@@ -133,7 +133,7 @@ defmodule SymphonyElixir.HumanActions.Collector do
   # States Symphony or an agent moves an issue out of; leaving any other state is a person
   # moving the issue on.
   defp owned_states(settings) do
-    [SubIssueWait.state(settings) | settings.tracker.active_states]
+    [SubIssueWait.state(settings) | StateMachine.flow_active_states()]
     |> Enum.filter(&is_binary/1)
   end
 

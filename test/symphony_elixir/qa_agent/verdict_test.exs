@@ -113,6 +113,9 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
       assert {:ok, %{steps: [%{environment: "fixture"}]}} =
                Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "fixtures"}]})
 
+      assert {:ok, %{steps: [%{environment: "host"}]}} =
+               Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "Host sandbox"}]})
+
       # Nothing is dropped: an environment that is not one of its words, a field the tool does not
       # name and an entry that is not a string are refused.
       assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "staging"}]}) ==
@@ -197,6 +200,44 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
     end
   end
 
+  describe "to_map/1 and from_record/1" do
+    test "a result travels as the tool's arguments and reads back to the same result" do
+      args = %{
+        "verdict" => "fail",
+        "summary" => "It broke.",
+        "steps" => [%{"name" => "Open it", "status" => "fail", "details" => "blank", "environment" => "fixture"}],
+        "findings" => [%{"summary" => "Blank", "step" => "Open it"}, "A line"],
+        "covered_by" => "TP-4"
+      }
+
+      {:ok, result} = Verdict.from_map(args)
+      assert Verdict.to_map(result)["findings"] == [%{"summary" => "Blank", "step" => "Open it"}, "A line"]
+      assert {:ok, ^result} = result |> Verdict.to_map() |> Verdict.from_record()
+
+      # Findings with no details travel as their lines.
+      assert Verdict.to_map(%{verdict: :fail, summary: "", steps: [], findings: ["One"]})["findings"] == ["One"]
+    end
+
+    test "only Symphony's own record takes a step's needs, the design check's judgment and inconclusive" do
+      step = %{"name" => "Walkthrough step 1", "status" => "unprovable", "needs" => ["the tool qa_drag"]}
+      record = %{"verdict" => "inconclusive", "steps" => [step], "design" => %{"status" => "pass", "checks" => []}}
+
+      assert {:ok, read} = Verdict.from_record(record)
+      assert %{verdict: :inconclusive, steps: [%{needs: ["the tool qa_drag"]}]} = read
+      assert read.design == %{status: "pass", checks: [], details: nil}
+      assert Verdict.from_map(record) == {:error, :unknown_field}
+      assert Verdict.from_map(Map.delete(record, "design")) == {:error, :invalid_verdict}
+      assert Verdict.from_map(%{"verdict" => "pass", "steps" => [step]}) == {:error, :invalid_step_field}
+
+      for design <- [%{"checks" => []}, %{"status" => "pass", "checks" => [1]}, %{"status" => "pass", "details" => 2}, "pass"] do
+        assert Verdict.from_record(%{"verdict" => "pass", "design" => design}) == {:error, :invalid_design}
+      end
+
+      assert Verdict.from_record(%{"verdict" => "pass", "steps" => [Map.put(step, "needs", [1])]}) == {:error, :invalid_evidence}
+      assert Verdict.from_record("pass") == {:error, :not_a_json_object}
+    end
+  end
+
   test "the tool spec names the verdict's fields" do
     spec = Verdict.tool_spec()
 
@@ -229,6 +270,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
           {:invalid_evidence, "`evidence` and `blocked_by` must be lists of strings."},
           {:invalid_scope, "`scope` must be none, or left out."},
           {:invalid_covered_by, "`covered_by` must be a ticket identifier such as TP-12, or left out."},
+          {:invalid_design, "`design` must be an object with a `status`, `checks` as a list of strings and `details` as a string."},
           {:other, ":other."}
         ] do
       assert Verdict.describe_error(reason) == text

@@ -216,21 +216,15 @@ under the form whichever section is shown; a section holding a refused value car
   with no state change, new PR head or decision, Symphony starts no more and puts it on a Blocked hold whose
   reason says why; the Inbox lists it with **Unblock…**, and **Restart…** under ⋯. Save runs `symphony check`
   first and writes only the changed lines.
-- **macOS app QA** sets what a `macos_app` QA pass on the QA host (`auto_review.worker_host`) needs and how it
-  runs the project's own server: **QA host tools** is `auto_review.playbooks.macos_app.requires`, the programs
-  the pass looks for when it starts, and **App environment** is `launch_env`, a
-  table of variables the app under test gets after Symphony's own, with **Add Variable** and a remove button per
-  row. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
+- **macOS app QA** sets the `macos_app` QA playbook (`auto_review.playbooks.macos_app`) and the project's own
+  server. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
   and **QA target appearance** (Light or Dark) is `appearance` (dark): the one window size and appearance QA
   launches the app in and judges it at. The **Project server** group is the project's own server,
-  `verification.dev_server`, described once: **When it runs** is `runs` (On Symphony's host, `symphony_host`, the
-  default; Every QA pass, `every_qa_pass`; or Live QA passes, `live_qa_pass`, only a pass the plan marks live),
+  `verification.dev_server`, described once, run on Symphony's host:
   **Build command** `build_cmd` (none), **Start command** `start_cmd`, **Health check URL** `health_check_url`,
   **Health check timeout** `health_timeout_ms` (30000), **Stop signal** `stop_signal` (TERM, INT, QUIT, HUP or
-  KILL; TERM) and **Stop timeout** `stop_timeout_ms` (10000), with **Port on the QA host**, the playbook's
-  `dev_server_port` (8090). Values are saved in plain text, so they hold documented QA values only, never a secret. Save runs
-  `symphony check` first, which refuses a name Symphony sets itself, `PATH`, `HOME` or `DYLD_*`, and writes only
-  the changed lines.
+  KILL; TERM) and **Stop timeout** `stop_timeout_ms` (10000). Values are saved in plain text, so they hold
+  documented QA values only, never a secret. Save runs `symphony check` first and writes only the changed lines.
 - Settings has no Models or Harnesses section: what each kind of run starts with, its fallbacks, each
   harness's command and its small models are set on **Factory › Runs** in the Director, in `symphony.yml` itself.
   Its **Harnesses** block, under the runs for All repositories, sets `execution.harnesses`: each harness's
@@ -651,14 +645,16 @@ stay. A new route, default or review setting applies without a restart; a new so
 restarts Symphony as Add Repo does, asking first while agents run. The banner at the top of the detail says
 which.
 
-- **Source** (480×380): **GitHub URL** or **Local folder**, in either direction, with the same check as Add
+- **Source** (480×420): **GitHub URL** or **Local folder**, in either direction, with the same check as Add
   Repo's Source step once you pick another repo or folder, and the base branch (empty uses `origin`'s default
   branch). A caption says what switching does on disk: Symphony makes its own clone on the next start and
   your folder stays as it is, or agents work in worktrees of the new folder and Symphony's old clone stays on
   disk until you remove it. A local repo keeps its folder until you choose another. Switching to a GitHub URL
   drops `repo`, `strategy` and `workflow` (Symphony reads `WORKFLOW.md` from its clone); switching to a folder
   sets them as Add Repo does, and refuses a checkout without a `WORKFLOW.md` at its top (only Add Repo drafts
-  one).
+  one). **Let runs reach any host on the internet** sets the repo's `internet_access` (`open` when on; off
+  removes the key, leaving `strict`, the default); it applies to the next run without a restart. The detail's
+  Source shows an **Internet access: Open** row while it is open, and none for the default.
 - **Linear routing** (480×420): the project, the labels (the token field of Add Repo, completing from the
   project's labels), the route preview, and **Default repo** ("Take the issues no other repo's route
   matches."). A project or label Linear doesn't list stays selectable; **No project** is allowed while
@@ -1323,8 +1319,8 @@ certificate, `SHORT_VERSION=` / `BUILD_NUMBER=` to set the versions in `Info.pli
 `MINISIGN_PUBLIC_KEY=` to embed the update key. `make install` replaces `~/Applications/Symphony.app`, so it
 replaces an installed release too; reinstall the release with the install script afterwards.
 
-The QA state's `macos_app` playbook runs only in a QA VM, which takes its screenshots and reads the
-accessibility tree there (see [Running QA in a QA VM](../docs/configuration.md#running-qa-in-a-qa-vm)). Grant Screen Recording and
+The QA state's `macos_app` playbook runs only on a macOS host, whose desktop user takes the
+screenshots and reads the accessibility tree there (see [macOS app QA](../docs/configuration.md#macos-app-qa)). Grant Screen Recording and
 Accessibility to nothing on the Symphony Mac, Symphony.app least of all: macOS passes Symphony.app's grants to the
 agents it starts.
 
@@ -1484,20 +1480,11 @@ Ten more variables, read only in QA mode:
 - `SYMPHONY_BAR_QA_OPEN_VIEW=audit` opens the Symphony window on that page at launch, named by its name or its
   title, whatever the case (`audit`, `Home`, `Tickets`…); `Inbox` opens Home with the Inbox's drawer. QA's
   `qa_launch_app` sets both from its `page` and `ticket`.
-- `SYMPHONY_BAR_QA_SCRIPTED=1` lets a script drive the app without Accessibility access. The app presses the
-  menu item whose title the first line of a file in `commands/` holds (files are taken in name order and
-  deleted; a name starting with `.` is skipped, so write one and rename it). As a click would, it presses
-  only a visible, enabled item; an item in a visible item's submenu, such as Developer's Open Logs, counts.
-  It keeps `status.json` current: its pid, version, build and bundle path, the pid of the Symphony it runs,
-  every visible menu item (submenu items right after the item they open from) with whether it is enabled,
-  the presses it handled (`pressed`, `disabled` or `missing`) and the alerts it would have shown. It shows
-  no alerts: it records them there, and answers confirmations (Update, Quit) yes. Notifications and the
-  release notes window are recorded the same way, the window as its heading ("Symphony 0.0.1.43") and the
-  text above the notes, then the notes. A recorded notification the app withdraws, such as "Updating Symphony
-  to vX" once its update ends or is cancelled, is listed by its title under `withdrawn`. A prompt is answered
-  with the rest of the command file and cancelled when there is none. Pause Dispatch…, which opens the
-  Symphony window's sheet otherwise, is answered the same way: `Pause Dispatch…` with a second line pauses
-  with that reason, and without one pauses with the menu's.
+In QA mode the app posts no notifications to Notification Center, which is outside the QA root and asks the
+Mac for permission: it records them in `notifications/<pid>.json` under the QA root, named after its own process
+ID, rewritten at each change. `posted` lists each notification it would have posted, with its `title` and
+`body`, and `withdrawn` the title of each one it took back, such as "Updating Symphony to vX" once its update
+ends or is cancelled. Inbox notifications are recorded too, and QA mode never asks for the permission.
 
 In QA mode the app also opens its status-bar menu on screen when asked, so QA can screenshot it: an empty
 file `status-menu/open-<pid>` under the QA root, named after the app's own process ID, makes the app delete it
@@ -1505,8 +1492,9 @@ and open the menu as a click on the menu bar item would (`qa_open_status_menu` w
 through Accessibility can't do this, because the menu holds the press until it closes. A request that comes
 while the menu is open is dropped. Outside QA mode the app watches for no such file.
 
-The [end-to-end test](Tests/e2e/README.md) uses all of this to test Update, Restart and rollback without
-touching the installed app.
+The [end-to-end test](Tests/e2e/README.md) runs the app in QA mode to test Update, Restart and rollback without
+touching the installed app: its XCUITests click the app's real menu and alerts, and it reads the notifications
+from that report.
 
 ## Troubleshooting
 

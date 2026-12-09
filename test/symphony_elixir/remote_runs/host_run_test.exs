@@ -1,0 +1,325 @@
+defmodule SymphonyElixir.RemoteRuns.HostRunTest do
+  # A coding run as the orchestrator's agent task holds it (SymphonyElixir.RemoteRuns.HostRun): sent
+  # to a host with the first-turn prompt and the ticket's plan, then waited on until Symphony read its end.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, Messages, Questions, TicketPlan}
+  alias SymphonyElixir.RemoteRuns.HostRun
+
+  @issue %Issue{id: "issue-host", identifier: "TP-900", title: "Add the export button", description: "Export the table as CSV", state: "In Progress", repo_key: "default"}
+
+  setup do
+    :ok = RunStore.clear()
+    HostDispatchDouble.install()
+    file_tickets!([@issue])
+    :ok
+  end
+
+  defp run_opts(run_id, extra \\ []) do
+    Keyword.merge([run_id: run_id, repo_key: "default", settings: Config.settings!(), run_profile: %{kind: :implementation}], extra)
+  end
+
+  defp read_events, do: @issue.id |> RunStore.list_ticket_events(types: ["message.read"]) |> List.wrap()
+
+  defp start_run(run_id, recipient \\ nil) do
+    test = self()
+
+    task =
+      Task.async(fn ->
+        result = HostRun.run(@issue, recipient, run_opts(run_id))
+        send(test, {:host_run_result, run_id, result})
+        result
+      end)
+
+    assert_receive {:host_dispatched, ^run_id, ticket, kind, opts}
+    {task, %{ticket: ticket, kind: kind, opts: opts}}
+  end
+
+  describe "a coding run sent to a host" do
+    test "carries the first-turn prompt a run on this Mac opens with, and the ticket's plan" do
+      plan = %{shape: "single", layers: ["engine"], summary: "Export", text: "Add a CSV export", checks: [], size: %{tokens: 1, runs: 1}}
+      {:ok, _event} = TicketPlan.write("default", @issue.id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      {task, %{ticket: ticket, kind: :implementation, opts: opts}} = start_run("run-host-1")
+
+      assert ticket == %{repo_key: "default", issue_id: "issue-host", identifier: "TP-900"}
+      assert opts[:run_id] == "run-host-1"
+      assert opts[:phase] == "In Progress"
+      assert opts[:credentials] == ["CLAUDE_CODE_OAUTH_TOKEN"]
+      # The first turn's prompt of a coding run on this Mac, which named no step list: each step's
+      # section comes from the runner.
+      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: false))
+      refute opts[:prompt] =~ "This run follows a step list"
+      assert FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: true)) =~ "This run follows a step list"
+      assert %{summary: "Export", text: "Add a CSV export"} = opts[:plan]
+      assert opts[:plan] == TicketPlan.current(@issue.id)
+      refute Keyword.has_key?(opts, :ci_failure)
+
+      :ok = HostRun.notify_end("run-host-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "hands the token usage its agent reported to the orchestrator as the Mac's harness updates are, so the run's tokens are recorded" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-usage")) end)
+      assert_receive {:host_dispatched, "run-host-usage", _ticket, _kind, _opts}
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-usage"}}
+
+      usage = %{input_tokens: 30, uncached_input_tokens: 10, cached_input_tokens: 20, output_tokens: 5, usage_series: 7}
+      :ok = HostRun.notify_usage("run-host-usage", :token_count, usage)
+      assert_receive {:codex_worker_update, "issue-host", %{event: :token_count, usage_series: 7} = update}
+      assert %{uncached_input_tokens: 10, output_tokens: 5} = update.usage
+
+      :ok = HostRun.notify_usage("run-host-usage", :turn_completed, usage)
+      assert_receive {:codex_worker_update, "issue-host", %{event: :turn_completed}}
+
+      :ok = HostRun.notify_end("run-host-usage", :decided)
+      assert Task.await(task) == :ok
+      assert HostRun.notify_usage("run-host-usage", :token_count, usage) == :ok
+      refute_receive {:codex_worker_update, _issue, _update}, 50
+    end
+
+    test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
+      ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
+
+      assert_receive {:host_dispatched, "run-host-ci", _ticket, :ci_fix, opts}
+      assert opts[:ci_failure] == %{commit_sha: "abc1234", pr_url: nil, failed_checks: [%{name: "tests", job_id: nil, error: ":no_job"}]}
+
+      :ok = HostRun.notify_end("run-host-ci", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "carries the harness, model and effort of the kind's runs entry, for the runner to start its agent with" do
+      profile = %{kind: :implementation, harness: "claude", provider: "anthropic", model: "claude-test-model", effort: "high"}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-agent", run_profile: profile)) end)
+
+      assert_receive {:host_dispatched, "run-host-agent", _ticket, :implementation, opts}
+      assert opts[:agent] == %{harness: "claude", model: "claude-test-model", effort: "high"}
+
+      :ok = HostRun.notify_end("run-host-agent", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "of a pull request names the pull request as its subject and works on its head branch, with no plan and no message" do
+      pr_context = %{number: 7, url: "https://github.com/acme/web/pull/7", title: "Fix it", body: "", state: "OPEN", head_ref: "fix-it", base_ref: "main", intent: nil}
+      issue = %Issue{id: "pr:default:7", identifier: "PR-7", title: "Fix it", state: "In Progress", run_kind: :pr, pr_context: pr_context}
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: nil}}
+      opts = run_opts("pr-default-7-1", prompt_mode: :pr, pr_context: pr_context, subject: subject)
+
+      task = Task.async(fn -> HostRun.run(issue, nil, opts) end)
+
+      assert_receive {:host_dispatched, "pr-default-7-1", ticket, :implementation, dispatch_opts}
+      assert ticket == %{repo_key: "default", issue_id: "pr:default:7", identifier: "PR-7"}
+      assert dispatch_opts[:subject] == subject
+      assert dispatch_opts[:branch] == "fix-it"
+      refute Keyword.has_key?(dispatch_opts, :plan)
+      assert HostRun.pull_request_run?(opts)
+      refute HostRun.pull_request_run?(run_opts("run-host-x"))
+
+      :ok = HostRun.notify_end("pr-default-7-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "carries no plan for a ticket that was not groomed" do
+      {task, %{opts: opts}} = start_run("run-host-2")
+
+      assert opts[:plan] == nil
+
+      :ok = HostRun.notify_end("run-host-2", :skipped)
+      assert Task.await(task) == :ok
+    end
+
+    test "tells the orchestrator the host it went to" do
+      HostDispatchDouble.place_on("host-7")
+      {task, _dispatched} = start_run("run-host-3", self())
+
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-3", host_id: "host-7"}}
+
+      :ok = HostRun.notify_end("run-host-3", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "tells the orchestrator of a run whose spec can't be read, with no host" do
+      HostDispatchDouble.place_on(nil)
+      {task, _dispatched} = start_run("run-host-4", self())
+
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-4", host_id: nil}}
+
+      :ok = HostRun.notify_end("run-host-4", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "ends as Symphony read the run's end" do
+      ends = [
+        {{:awaiting, "sha-head", "CI runs on the run's head"}, :ok},
+        {{:awaiting, nil, "The run's head could not be read from its clone"}, :ok},
+        {{:failed, "{:linear, :down}"}, {:error, {:host_run_undecided, "{:linear, :down}"}}},
+        {{:ended, "failed", "step tests failed"}, {:error, {:host_run_ended, "failed", "step tests failed"}}},
+        {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}},
+        # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
+        {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}},
+        {{:held, {:usage_limited, %{}}}, {:error, {:usage_limited, %{}}}},
+        {{:pass, %{verdict: "pass"}}, {:ok, %{verdict: "pass"}}}
+      ]
+
+      for {{run_end, result}, index} <- Enum.with_index(ends) do
+        run_id = "run-host-end-#{index}"
+        {task, _dispatched} = start_run(run_id)
+        :ok = HostRun.notify_end(run_id, run_end)
+        assert Task.await(task) == result
+      end
+    end
+
+    test "a run lost because its host's agent declined its start holds the ticket while the host still refuses runs" do
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "refusing-vm", agent_version: "0.1.4"})
+      :ok = Infrastructure.refuse_run_starts(host.id, "run-1", "2026-12-08T09:30:00Z", "no cache")
+      HostDispatchDouble.place_on(host.id)
+
+      {task, _dispatched} = start_run("run-host-refused")
+      :ok = HostRun.notify_end("run-host-refused", {:start_refused, "declined"})
+
+      assert {:error, {:host_held, {:start_refused, "refusing-vm", "no cache"}}} = Task.await(task)
+    end
+
+    test "is awaited while its task waits and not once the run ended" do
+      {task, _dispatched} = start_run("run-host-awaited")
+      assert HostRun.awaited?("run-host-awaited")
+
+      :ok = HostRun.notify_end("run-host-awaited", :decided)
+      assert Task.await(task) == :ok
+      # The registry drops the entry once the task's process is gone.
+      assert Enum.any?(1..50, fn _ -> not HostRun.awaited?("run-host-awaited") or (Process.sleep(10) && false) end)
+    end
+
+    test "renders the prompt with the settings of a run's own profile" do
+      profile = struct!(Config.Runs.Run, kind: :implementation, harness: "claude", command: "claude", provider: "anthropic", model: "m")
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-profile", run_profile: profile)) end)
+      assert_receive {:host_dispatched, "run-host-profile", _ticket, _kind, opts}
+      assert is_binary(opts[:prompt])
+
+      :ok = HostRun.notify_end("run-host-profile", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "reads a run.finished that did not pass as what its waiting task is told" do
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "failed", error: "step tests failed"}) == {:ended, "failed", "step tests failed"}
+      assert HostRun.convert_run_finished_to_run_end(%{"outcome" => "lost", "error" => "gone"}) == {:ended, "lost", "gone"}
+
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 did not start run: no cache", start_refused: true}) ==
+               {:start_refused, "Host h1 did not start run: no cache"}
+    end
+
+    test "is not told the end of another run" do
+      {task, _dispatched} = start_run("run-host-5")
+
+      :ok = HostRun.notify_end("run-host-other", :decided)
+      refute_receive {:host_run_result, "run-host-5", _result}, 100
+
+      :ok = HostRun.notify_end("run-host-5", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "ends when the orchestrator it reports to goes down" do
+      orchestrator = spawn(fn -> receive do: (:stop -> :ok) end)
+      HostDispatchDouble.place_on("host-7")
+      {task, _dispatched} = start_run("run-host-6", orchestrator)
+
+      send(orchestrator, :stop)
+      assert {:error, {:orchestrator_down, _reason}} = Task.await(task)
+    end
+
+    test "ends as undecided once its run ended and nothing decides it, at two checks in a row" do
+      # The spec is gone (the run's run.finished was applied) and no decision is under way.
+      HostDispatchDouble.place_on(nil)
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-orphan", end_check_ms: 20)) end)
+
+      assert {:error, {:host_run_undecided, "Run run-host-orphan ended, but nothing decided its end"}} = Task.await(task)
+    end
+
+    test "keeps waiting while its run is on its host or its end is being decided" do
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-kept", end_check_ms: 20)) end)
+      assert_receive {:host_dispatched, "run-host-kept", _ticket, _kind, _opts}
+      refute Task.yield(task, 100)
+
+      # The decision starts: the spec goes, and the decider registers.
+      test = self()
+
+      decider =
+        spawn(fn ->
+          :ok = HostRun.register_decision("run-host-kept")
+          send(test, :registered)
+          receive do: (:decide -> HostRun.notify_end("run-host-kept", :decided))
+        end)
+
+      assert_receive :registered
+      :ok = RunStore.delete_run_spec("run-host-kept")
+      refute Task.yield(task, 100)
+
+      send(decider, :decide)
+      assert Task.await(task) == :ok
+    end
+
+    test "a held or failed dispatch is the run's error" do
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      assert HostRun.run(@issue, nil, run_opts("run-host-7")) == {:error, {:host_held, :no_free_slot}}
+
+      HostDispatchDouble.answer({:error, {:no_clone, "default"}})
+      assert HostRun.run(@issue, nil, run_opts("run-host-8")) == {:error, {:host_dispatch_failed, {:no_clone, "default"}}}
+    end
+
+    test "leaves the Director's messages unread when the dispatch fails, for the next run's prompt" do
+      {:ok, message} = Messages.send_message("default", @issue.id, "Keep the export button grey.")
+
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      assert {:error, {:host_held, :no_free_slot}} = HostRun.run(@issue, nil, run_opts("run-host-9"))
+      assert_receive {:host_dispatched, "run-host-9", _ticket, _kind, held_opts}
+      assert held_opts[:prompt] =~ "Keep the export button grey."
+      assert read_events() == []
+
+      HostDispatchDouble.answer(:placed)
+      {task, %{opts: opts}} = start_run("run-host-10")
+
+      assert opts[:prompt] =~ "Keep the export button grey."
+      :ok = HostRun.notify_end("run-host-10", :decided)
+      assert Task.await(task) == :ok
+
+      assert [%{payload: %{message_id: message_id, run_id: "run-host-10"}}] = read_events()
+      assert message_id == message.id
+    end
+  end
+
+  describe "the step a run on a host waits at" do
+    @request %{
+      title: "Pick the export format",
+      question: "Should the export write CSV or a spreadsheet file?",
+      why: "The ticket names both formats. Only you can say which one it wants.",
+      if_unanswered: "The ticket stays paused on its code step.",
+      recommendation_reason: "CSV opens everywhere.",
+      options: [%{label: "CSV", effect: "The run writes CSV.", recommended: true}, %{label: "Spreadsheet", effect: "The run writes a spreadsheet file."}]
+    }
+
+    defp ask!(run_id) do
+      {:ok, question} = Questions.ask({:ticket, "default", "issue-host"}, @request, asked_by: %{kind: :run, name: "The run", run_id: run_id}, step: "code")
+      question
+    end
+
+    test "is the step of the question it asked while the question is open" do
+      question = ask!("run-host-q")
+
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") ==
+               %{id: "code", title: "Pick the export format", mode: "delegated", started_at: nil, waiting: "answer", question_id: question.id}
+
+      {:ok, _answered} = Questions.answer({:ticket, "default", "issue-host"}, question.id, "CSV")
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") == nil
+    end
+
+    test "is none for a question another run asked, and for a run with no id" do
+      ask!("run-host-earlier")
+
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") == nil
+      assert HostRun.waiting_step("default", "issue-host", nil) == nil
+    end
+  end
+end

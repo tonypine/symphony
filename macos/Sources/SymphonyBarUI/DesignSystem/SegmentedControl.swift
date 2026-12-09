@@ -141,6 +141,8 @@ public struct Segment<Value: Hashable>: Hashable {
 /// focus, Left and Right move the selection; VoiceOver reads each segment with its place ("Week, selected, 2 of 3"). While
 /// `disabledReason` is set it is off, and the reason shows under it.
 public struct SegmentedControl<Value: Hashable>: View {
+    public var componentName = "segmented-control"
+
     let label: String
     @Binding var selection: Value
     let segments: [Segment<Value>]
@@ -169,7 +171,9 @@ public struct SegmentedControl<Value: Hashable>: View {
     private var selectedIndex: Int? { segments.firstIndex { $0.value == selection } }
     private var disabled: Bool { disabledReason != nil }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         SegmentedFace(
             titles: segments.map(\.title), selected: selectedIndex, size: size, hovered: hovered, pressed: pressed,
             focused: focused, disabled: disabled, reduceMotion: reduceMotion
@@ -230,3 +234,5 @@ public struct SegmentedControl<Value: Hashable>: View {
         return .handled
     }
 }
+
+extension SegmentedControl: NamedComponent {}

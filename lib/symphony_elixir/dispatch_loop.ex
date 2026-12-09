@@ -25,9 +25,7 @@ defmodule SymphonyElixir.DispatchLoop do
 
   The guard pauses the ticket with a question (`question_attrs/2`, through
   `SymphonyElixir.Questions`), on a `:question` reason: "Run it again", "Start it over from main" or
-  "Keep it paused". The answer's option is Unblock, Restart or nothing (`answer_move/1`). A quiet
-  handoff, a ticket whose last runs ended without a handoff (`SymphonyElixir.Orchestrator`), asks the
-  same question.
+  "Keep it paused". The answer's option is Unblock, Restart or nothing (`answer_move/1`).
   """
 
   alias SymphonyElixir.TicketState
@@ -56,8 +54,8 @@ defmodule SymphonyElixir.DispatchLoop do
   @typedoc "A loop: `count` runs of `kind` within `window_ms`, the runs themselves newest first."
   @type loop :: %{kind: String.t(), count: pos_integer(), window_ms: pos_integer(), runs: [TicketState.dispatch()]}
 
-  @typedoc "What made Symphony stop starting runs: a loop, or `runs` quiet runs without a handoff."
-  @type stop :: loop() | {:quiet_handoff, pos_integer()}
+  @typedoc "What made Symphony stop starting runs: a loop."
+  @type stop :: loop()
 
   @doc "The name of a dispatch loop's signal, and of the reason it pauses on when its question can't be asked."
   @spec hold_type() :: String.t()
@@ -129,14 +127,6 @@ defmodule SymphonyElixir.DispatchLoop do
     )
   end
 
-  def question_attrs({:quiet_handoff, runs}, name) do
-    request(
-      "#{name}'s last #{number(runs)} runs ended without a handoff",
-      "The last runs on #{name} stopped without handing the work on, so Symphony started no more runs on it.",
-      name
-    )
-  end
-
   @doc """
   What the answer to a `question_attrs/2` question asks for, by the option it picked: `:unblock`
   for "#{@run_again}" (and a spent budget's "#{@another_budget}"), `:restart` for "#{@start_over}", and `:keep` for "#{@keep_paused}", a
@@ -156,7 +146,7 @@ defmodule SymphonyElixir.DispatchLoop do
 
   @doc """
   The labels of the options that answer a held question with Unblock: "#{@run_again}" (a dispatch
-  loop's, a quiet handoff's, a park's) and "#{@another_budget}" (a spent token budget's,
+  loop's, a park's) and "#{@another_budget}" (a spent token budget's,
   `SymphonyElixir.TokenBudget`).
   """
   @spec unblock_labels() :: [String.t()]
@@ -186,9 +176,6 @@ defmodule SymphonyElixir.DispatchLoop do
       ]
     }
   end
-
-  defp number(2), do: "two"
-  defp number(count), do: Integer.to_string(count)
 
   # Each run is described up to the next newer run's start, or now for the newest.
   defp describe_runs(runs, signals) do

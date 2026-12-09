@@ -1,0 +1,261 @@
+version: 2
+status: mapped
+
+environments:
+  workspace:
+    host: linux
+    runtimes:
+      node: "22"
+      yarn: "4.12.0"
+    install:
+      - run: "yarn install --inline-builds"
+        source: ".github/actions/yarn-install/action.yml (node 22.x default); package.json packageManager"
+      - run: "yarn prisma generate"
+        source: ".github/workflows/unit-tests.yml steps"
+    secrets:
+      - LINGO_DOT_DEV_API_KEY
+
+  app:
+    host: linux
+    services:
+      - "postgres 18"
+      - "mailhog 1.0.1"
+    prepare:
+      - run: "yarn build"
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        source: ".github/actions/cache-build/action.yml"
+      - run: "yarn workspace @calcom/web copy-app-store-static"
+        source: "playwright.config.ts webServer command"
+      - run: "yarn db-seed"
+        source: ".github/actions/cache-db/action.yml"
+    start:
+      run: "yarn workspace @calcom/web start -p 3000"
+      env:
+        NEXT_PUBLIC_IS_E2E: "1"
+      source: "playwright.config.ts webServer[0]"
+    foreground: true
+    ready: "http://localhost:3000"
+    secrets:
+      - DATABASE_URL
+      - CALENDSO_ENCRYPTION_KEY
+      - NEXTAUTH_SECRET
+      - NEXTAUTH_URL
+
+projects:
+  - name: cal.com
+    path: "."
+    ignore:
+      - "packages/prisma/zod/**"
+      - "packages/prisma/enums/**"
+      - "**/public/**"
+      - "**/dist/**"
+      - "**/build/**"
+    format:
+      - name: biome format
+        fix: "biome format --write {files}"
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format; biome.json formatter"
+    lint:
+      - name: biome lint, changed files
+        check: "biome lint --config-path=biome-staged.json {files}"
+        files:
+          - "apps/**/*.{js,ts,jsx,tsx}"
+          - "packages/**/*.{js,ts,jsx,tsx}"
+          - "companion/**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "lint-staged.config.mjs"
+      - name: biome lint, all packages
+        check: "yarn lint"
+        dir: root
+        cost: slow
+        tool: biome
+        source: "package.json scripts.lint (turbo lint, each package biome lint); .github/workflows/lint.yml"
+    types:
+      - name: type-check
+        check: "yarn type-check:ci"
+        dir: root
+        cost: slow
+        tool: tsc
+        source: ".github/workflows/check-types.yml; package.json scripts.type-check:ci"
+    tests:
+      - name: unit
+        test_files:
+          - "apps/**/*.{test,spec}.{ts,js,tsx}"
+          - "packages/**/*.{test,spec}.{ts,js,tsx}"
+        run: "yarn test -- --no-isolate {files}"
+        dir: root
+        tool: vitest
+        source: ".github/workflows/unit-tests.yml 'yarn test -- --no-isolate'; vitest.workspace.ts"
+      - name: timezone
+        test_files:
+          - "apps/**/*.timezone.test.ts"
+          - "packages/**/*.timezone.test.ts"
+        run: "yarn test -- --no-isolate"
+        env:
+          TZ: America/Los_Angeles
+          VITEST_MODE: timezone
+        dir: root
+        tool: vitest
+        source: ".github/workflows/unit-tests.yml 'TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate'"
+      - name: integration
+        test_files:
+          - "apps/**/*.integration-test.ts"
+          - "packages/**/*.integration-test.ts"
+        run: "yarn test"
+        env:
+          VITEST_MODE: integration
+          INTEGRATION_TESTS: "true"
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        dir: root
+        tool: vitest
+        source: ".github/workflows/integration-tests.yml 'VITEST_MODE=integration yarn test'"
+
+  - name: api-v2
+    path: apps/api/v2
+    format:
+      - name: biome format
+        fix: "biome format --write {files}"
+        files:
+          - "src/**"
+          - "test/**"
+        cost: fast
+        tool: biome
+        source: "apps/api/v2/package.json scripts.format"
+    tests:
+      - name: jest
+        test_files:
+          - "src/**/*.spec.ts"
+          - "test/**/*.spec.ts"
+        run: "yarn test"
+        before:
+          - run: "yarn workspace @calcom/platform-libraries build"
+            dir: root
+            source: ".github/workflows/api-v2-unit-tests.yml"
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        tool: jest
+        source: ".github/workflows/api-v2-unit-tests.yml; apps/api/v2/package.json scripts.test; apps/api/v2/jest.config.ts"
+
+actions:
+  - name: prisma-generate
+    run: "yarn prisma generate"
+    when_to_use: "After editing packages/prisma/schema.prisma, to regenerate the Prisma client and types."
+    source: "AGENTS.md Commands"
+  - name: db-migrate
+    run: "yarn workspace @calcom/prisma db-migrate"
+    when_to_use: "Only when the change edits packages/prisma/schema.prisma and a migration is asked for; needs a running database."
+    source: "packages/prisma/package.json scripts.db-migrate"
+  - name: app-store-generate
+    run: "yarn workspace @calcom/app-store-cli generate"
+    when_to_use: "After adding or editing an app-store app, to regenerate *.generated.ts files. Never edit those by hand."
+    source: "packages/app-store-cli/package.json scripts.generate; AGENTS.md Don't"
+
+ci:
+  - name: "Type Checks / check-types"
+    box: types
+    projects: ["cal.com"]
+    trigger: "paths: every changed file except docs, help, *.md, *.mdx, .vscode/**, .github/CODEOWNERS, i18n.lock, packages/i18n/locales/**/common.json"
+    source: ".github/workflows/pr.yml type-check -> check-types.yml"
+  - name: "Linters / lint"
+    box: lint
+    projects: ["cal.com"]
+    trigger: "paths: every changed file except docs, help, *.md, *.mdx, .vscode/**, .github/CODEOWNERS, i18n.lock, packages/i18n/locales/**/common.json"
+    source: ".github/workflows/pr.yml lint -> lint.yml"
+  - name: "Tests / Unit"
+    box: tests
+    projects: ["cal.com"]
+    trigger: "paths: every changed file except docs, help, *.md, *.mdx, .vscode/**, .github/CODEOWNERS, i18n.lock, packages/i18n/locales/**/common.json"
+    source: ".github/workflows/pr.yml unit-test -> unit-tests.yml"
+  - name: "Tests / API v2 Unit"
+    box: tests
+    projects: ["api-v2"]
+    trigger: "paths: every changed file except docs, help, *.md, *.mdx, .vscode/**, .github/CODEOWNERS, i18n.lock, packages/i18n/locales/**/common.json"
+    source: ".github/workflows/pr.yml api-v2-unit-test -> api-v2-unit-tests.yml"
+  - name: "Security Audit"
+    box: none
+    trigger: "paths: every changed file except docs, help, *.md, *.mdx, .vscode/**, .github/CODEOWNERS, i18n.lock, packages/i18n/locales/**/common.json"
+    source: ".github/workflows/security-audit.yml (yarn npm audit; only critical fails)"
+  - name: "Check Prisma Migrations"
+    box: unmapped
+    trigger: "paths: packages/prisma/schema.prisma, packages/prisma/migrations/**"
+    source: ".github/workflows/check-prisma-migrations.yml"
+  - name: "Tests / integration"
+    box: tests
+    projects: ["cal.com"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml integration-test -> integration-tests.yml"
+  - name: "E2E"
+    box: app
+    projects: ["cal.com"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml e2e -> e2e.yml"
+  - name: "E2E Embed Core"
+    box: app
+    projects: ["cal.com"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml e2e-embed -> e2e-embed.yml"
+  - name: "E2E Embed React"
+    box: app
+    projects: ["cal.com"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml e2e-embed-react -> e2e-embed-react.yml"
+  - name: "E2E App Store"
+    box: app
+    projects: ["cal.com"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml e2e-app-store -> e2e-app-store.yml"
+  - name: "E2E API v2"
+    box: app
+    projects: ["api-v2"]
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml e2e-api-v2 -> e2e-api-v2.yml"
+  - name: "Production builds (web)"
+    box: none
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml build -> production-build-without-database.yml"
+  - name: "Production builds (api v2)"
+    box: none
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml build-api-v2 -> api-v2-production-build.yml"
+  - name: "Production builds (atoms)"
+    box: none
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/pr.yml build-atoms -> atoms-production-build.yml"
+  - name: "Analyze Build"
+    box: none
+    trigger: "label: ready-for-e2e (runs after build)"
+    source: ".github/workflows/pr.yml analyze -> nextjs-bundle-analysis.yml"
+
+unmapped:
+  - what: "Playwright e2e suite, sharded (apps/web)"
+    source: ".github/workflows/e2e.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright e2e, embed core"
+    source: ".github/workflows/e2e-embed.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright e2e, embed react"
+    source: ".github/workflows/e2e-embed-react.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright e2e, app store"
+    source: ".github/workflows/e2e-app-store.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "API v2 e2e (jest e2e config, redis and postgres)"
+    source: ".github/workflows/e2e-api-v2.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Atoms e2e (yarn test:e2e)"
+    source: ".github/workflows/e2e-atoms.yml"
+    reason: "needs the app running: belongs to QA; no PR or all-checks workflow calls e2e-atoms.yml"
+  - what: "prisma migrate diff of migrations against schema.prisma"
+    source: ".github/workflows/check-prisma-migrations.yml"
+    reason: "needs a postgres 18 shadow database; no box fits"
+  - what: "jest suites in packages/platform/enums, utils, atoms"
+    source: "packages/platform/enums/package.json scripts.test"
+    reason: "no CI job runs them; not mapped"

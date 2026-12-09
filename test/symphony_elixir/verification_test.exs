@@ -760,16 +760,22 @@ defmodule SymphonyElixir.VerificationTest do
       # Capture it here and print it on failure, where the diagnosis would otherwise be lost.
       {result, log} =
         ExUnit.CaptureLog.with_log(fn ->
-          Verification.start_qa_dev_server(issue, "qa-dashboard-seatbelt-run", worktree, settings: Config.settings!())
+          settings = Config.settings!()
+
+          with {:ok, context} <- Verification.allocate_for_dispatch(issue, "qa-dashboard-seatbelt-run", nil, settings: settings),
+               {:ok, pid} when is_pid(pid) <- Verification.start_dev_server(context, worktree, settings: settings) do
+            {:ok, {context, pid}}
+          end
         end)
 
       case result do
-        {:ok, dev_server} ->
+        {:ok, {context, pid}} ->
           assert File.exists?(Path.join(worktree, "bin/symphony"))
           # The health check answered on `/api/v1/health` through the bridge; ask `/api/v1/state`, the
           # app's poll, with room for a fresh server, in the sandbox, on a shared runner.
           assert_http_ok_within("http://127.0.0.1:#{port}/api/v1/state", 10_000)
-          assert :ok = Verification.stop_qa_dev_server(dev_server)
+          assert :ok = Verification.stop_dev_server(pid)
+          Verification.release(context, "qa pass ended")
 
         {:error, reason} ->
           IO.puts(:stderr, "qa dashboard dev server failed to start: #{inspect(reason)}\n#{log}")
@@ -840,7 +846,7 @@ defmodule SymphonyElixir.VerificationTest do
       }
 
       # A setup block, not a crash: the orchestrator sends it to self-heal instead of retrying it.
-      assert {:setup_block, {:verification_failed, _cause}} = catch_exit(AgentRunner.run(on_ticket_record(issue), nil))
+      assert {:setup_block, {:verification_failed, _cause}} = catch_exit(AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile()))
 
       refute File.exists?(trace_file)
 
@@ -890,18 +896,13 @@ defmodule SymphonyElixir.VerificationTest do
       assert Verification.dev_server_command_configured?(settings)
       refute Verification.dev_server_configured?(settings)
 
-      assert Verification.selection_opts(settings) == [
-               dev_server?: false,
-               verification_enabled?: false,
-               dev_server_command?: true,
-               dev_server_runs: "symphony_host"
-             ]
+      assert Verification.selection_opts(settings) == [dev_server?: false, dev_server_command?: true]
 
       assert Verification.context_for_agent(issue, settings: settings) == {:ok, nil}
       assert Verification.child_specs_for_runtime(settings) == []
 
       try do
-        AgentRunner.run(on_ticket_record(issue), nil)
+        AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
       rescue
         _error -> :ok
       end
@@ -945,7 +946,7 @@ defmodule SymphonyElixir.VerificationTest do
       }
 
       assert_raise RuntimeError, ~r/workspace setup failed|enotdir|file exists/i, fn ->
-        AgentRunner.run(on_ticket_record(issue), nil)
+        AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
       end
 
       assert [%{run_id: run_id, status: "released", release_reason: "workspace setup failed"}] =
@@ -957,131 +958,13 @@ defmodule SymphonyElixir.VerificationTest do
     end
   end
 
-  describe "QA dev servers" do
-    setup do
-      issue = %Issue{id: "issue-qa-web", identifier: "ACME-WEB", title: "Dashboard tweak", state: "Auto Review"}
-      %{issue: issue, port: free_tcp_port()}
-    end
-
+  describe "a dev server's base URL" do
     defp qa_settings(port, dev_server) do
       write_workflow_file!(Workflow.workflow_file_path(),
         verification: %{enabled: true, port_allocation: %{range: [port, port]}, dev_server: dev_server}
       )
 
       Config.settings!()
-    end
-
-    @tag :unix_socket
-    test "starts the dev server in the worktree, reports its URL, then stops it and releases the port", %{issue: issue, port: port} do
-      settings =
-        qa_settings(port, %{
-          start_cmd: "exec python3 #{@dev_server}",
-          health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
-          health_timeout_ms: 5_000,
-          stop_timeout_ms: 1_000
-        })
-
-      assert Verification.dev_server_configured?(settings)
-
-      assert {:ok, %{pid: pid, port: ^port, url: url} = dev_server} =
-               Verification.start_qa_dev_server(issue, "qa-web-run", System.tmp_dir!(), settings: settings, repo_key: "default")
-
-      assert url == "http://127.0.0.1:#{port}/"
-      assert Process.alive?(pid)
-      assert :ok = Verification.stop_qa_dev_server(dev_server)
-      refute Process.alive?(pid)
-      assert [%{run_id: "qa-web-run", status: "released", release_reason: "qa pass ended"}] = RunStore.list_verification_allocations()
-    end
-
-    # A fresh worktree at the PR head has no build output, and on macOS the dev server's sandbox
-    # can't run a build tool that opens a TCP listener (Mix): `build_cmd` builds first, in a
-    # sandbox that allows one.
-    @tag :unix_socket
-    test "runs build_cmd in the worktree, with the port, before the start command", %{issue: issue, port: port} do
-      worktree = Path.join(System.tmp_dir!(), "qa-web-build-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(worktree)
-      on_exit(fn -> File.rm_rf(worktree) end)
-
-      settings =
-        qa_settings(port, %{
-          build_cmd: ~S|echo "$SYMPHONY_VERIFICATION_PORT" > built|,
-          start_cmd: "test -f built && exec python3 #{@dev_server}",
-          health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/built",
-          health_timeout_ms: 5_000,
-          stop_timeout_ms: 1_000
-        })
-
-      assert {:ok, dev_server} = Verification.start_qa_dev_server(issue, "qa-web-build", worktree, settings: settings)
-      assert File.read!(Path.join(worktree, "built")) == "#{port}\n"
-      assert http_ok?("http://127.0.0.1:#{port}/built")
-      assert :ok = Verification.stop_qa_dev_server(dev_server)
-    end
-
-    test "does not start the dev server when build_cmd fails, and releases the port", %{issue: issue, port: port} do
-      worktree = Path.join(System.tmp_dir!(), "qa-web-build-failed-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(worktree)
-      on_exit(fn -> File.rm_rf(worktree) end)
-
-      settings =
-        qa_settings(port, %{
-          build_cmd: "echo build broke; exit 3",
-          start_cmd: "touch started; sleep 5",
-          health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
-          health_timeout_ms: 1_000
-        })
-
-      log =
-        capture_log(fn ->
-          assert {:error, {:verification_failed, {:dev_server_build_failed, 3}}} =
-                   Verification.start_qa_dev_server(issue, "qa-web-build-failed", worktree, settings: settings)
-        end)
-
-      assert log =~ "build broke"
-      refute File.exists?(Path.join(worktree, "started"))
-
-      assert [%{run_id: "qa-web-build-failed", status: "released", release_reason: "qa dev server did not start"}] =
-               RunStore.list_verification_allocations()
-    end
-
-    test "a dev server that fails its health check returns verification_failed and releases the port", %{issue: issue, port: port} do
-      settings =
-        qa_settings(port, %{
-          start_cmd: "sleep 1",
-          health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/healthz",
-          health_timeout_ms: 50,
-          stop_timeout_ms: 100
-        })
-
-      assert {:error, {:verification_failed, {:dev_server_not_on_socket, _socket}}} =
-               Verification.start_qa_dev_server(issue, "qa-web-unhealthy", System.tmp_dir!(), settings: settings)
-
-      assert [%{run_id: "qa-web-unhealthy", status: "released", release_reason: "qa dev server did not start"}] =
-               RunStore.list_verification_allocations()
-    end
-
-    test "needs verification on and a start command", %{issue: issue, port: port} do
-      no_command = qa_settings(port, %{})
-      refute Verification.dev_server_configured?(no_command)
-
-      assert {:error, :dev_server_not_configured} =
-               Verification.start_qa_dev_server(issue, "qa-web-no-command", System.tmp_dir!(), settings: no_command)
-
-      assert [%{status: "released"}] = RunStore.list_verification_allocations()
-
-      write_workflow_file!(Workflow.workflow_file_path())
-      disabled = Config.settings!()
-      refute Verification.dev_server_configured?(disabled)
-
-      assert {:error, :dev_server_not_configured} =
-               Verification.start_qa_dev_server(issue, "qa-web-off", System.tmp_dir!(), settings: disabled)
-    end
-
-    test "fails when the port pool has no free port", %{issue: issue, port: port} do
-      settings = qa_settings(port, %{start_cmd: "sleep 1", health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/"})
-      {:ok, _pid} = PortPool.start_link(reconcile_interval_ms: nil, process_alive?: fn _pid -> true end)
-      assert {:ok, _allocation} = PortPool.allocate(%{run_id: "holder", port_range: [port, port]})
-
-      assert {:error, :exhausted} = Verification.start_qa_dev_server(issue, "qa-web-busy", System.tmp_dir!(), settings: settings)
     end
 
     test "builds the base URL from the health check URL" do

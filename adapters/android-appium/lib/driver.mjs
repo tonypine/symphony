@@ -1,0 +1,630 @@
+// The protocol's methods on an Android app, through the Appium server's UiAutomator2 driver with
+// WebdriverIO, on the sandbox's emulator (host.mjs). One driver drives one app: `start` opens a
+// UiAutomator2 session, which launches the app by its package and activity, `stop` ends the app and
+// the session. `servers` holds the servers (host.mjs startedEarly), the same ones for the adapter's
+// life; `close` stops Appium and leaves the emulator warm.
+//
+// A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device,
+// from the app's root or from the `within` element. Its answer carries each element's attributes
+// and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
+// with no further call; were they missing, each element's are read, all at once. A reveal finds the
+// element's scroll area by XPath too, among the element's own ancestors, and scrolls it with
+// UiAutomator2's scroll gesture toward the element until the element shows or the area can scroll
+// no more: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
+// "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
+// acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
+// XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
+// view is replaced (start, open, relaunch, a device change); a handle of an earlier generation is
+// stale, and an element UiAutomator2 no longer finds answers as it reports it.
+//
+// `stop` and `status` go by the app's process on the emulator, through adb, never through
+// UiAutomator2, so they answer while a call waits on an app that does not respond.
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { AdapterError, fromWebDriver } from "./errors.mjs";
+import { keyPress } from "./keys.mjs";
+import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
+
+// How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
+const ACTION_TIMEOUT_MS = 15_000;
+const RESPONSIVE_WITHIN_MS = 2_000;
+const SESSION_END_MS = 5_000;
+const SETTLE_MS = 300;
+// The longest a view change waits for the app's windows to stop changing.
+const SETTLED_WITHIN_MS = 5_000;
+// The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
+// goes on making them: half of a call's 30 s, so the click that follows still has time.
+const REVEAL_SWIPES = 20;
+const REVEAL_PERCENT = 0.75;
+const REVEAL_WITHIN_MS = 15_000;
+// What a find's answer carries of each element (UiAutomator2's elementResponseAttributes).
+const RESPONSE_ATTRIBUTES = ["rect", ...NATIVE_ATTRIBUTES.map((name) => `attribute/${name}`)];
+// A drag's moves when the call names none, and how long they take together.
+const DRAG_STEPS = 10;
+const DRAG_MS = 300;
+const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
+const ROTATIONS = { portrait: "PORTRAIT", landscape: "LANDSCAPE" };
+// A file put_file puts: its name (protocol.schema.json, file_name) and its most bytes.
+const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_FILE_BYTES = 1024 * 1024;
+
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// The width and height a PNG's header gives.
+export function pngSize(bytes) {
+  if (bytes.length < 24 || bytes.toString("ascii", 12, 16) !== "IHDR") throw new AdapterError("adapter_fault", "the screenshot is not a PNG");
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
+  let browser = null;
+  let emulator = null;
+  let target = null;
+  let pid = null;
+  let stops = 0;
+  let generation = 0;
+  // What each handle of the view stands for: an element id, or a look's node until its first use.
+  let handles = [];
+  let lookHandles = new Map();
+  let pictures = 0;
+  // The packages on the emulator when the session started, the ones it installed that were not
+  // among them (uninstalled at close: a package the session found stays), and the target's
+  // app_path installed.
+  let present = null;
+  const installed = new Set();
+  let installedFrom = null;
+  // The files the session put into the emulator's Downloads, removed at close.
+  const downloads = new Set();
+
+  function session() {
+    if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
+    return browser;
+  }
+
+  async function running() {
+    const active = session();
+    if (!(await host.appPid(emulator, target.app_package))) throw new AdapterError("app_crashed", "the app is no longer running");
+    return active;
+  }
+
+  // A WebDriver call that answers in time, its errors as the protocol's.
+  async function bounded(call) {
+    let timer;
+    const limit = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new AdapterError("timeout", `the app did not answer within ${actionTimeoutMs} ms: it is not responding`)), actionTimeoutMs);
+    });
+    try {
+      return await Promise.race([call, limit]);
+    } catch (error) {
+      throw error instanceof AdapterError ? error : fromWebDriver(error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const execute = async (method, args = {}) => bounded((await running()).execute(method, args));
+
+  function newView() {
+    generation += 1;
+    handles = [];
+    lookHandles = new Map();
+  }
+
+  function handleFor(entry) {
+    handles.push(entry);
+    return `${generation}.${handles.length - 1}`;
+  }
+
+  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  function lookHandleOf(node) {
+    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    return lookHandles.get(node.path);
+  }
+
+  function toWire(node, depth = Infinity) {
+    const wire = { ...describe(node), handle: lookHandleOf(node) };
+    if (depth > 1 && node.children.length > 0) wire.children = node.children.map((child) => toWire(child, depth - 1));
+    return wire;
+  }
+
+  async function source() {
+    return appWindowsOf(parseSource(await bounded((await running()).getPageSource())), target.app_package);
+  }
+
+  // What a source says of the app's windows: each node's key, which names its window by bounds.
+  const layoutOf = (root) => flatten(root).map((node) => node.key).join("\n");
+
+  // Waits, after a view change, until two sources a moment apart show the app's windows alike.
+  // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
+  // answers), so a source read while an activity opens holds a window still animating in, at other
+  // bounds, or none: an element found then is gone, or keyed to bounds the window leaves, a moment
+  // later. Past SETTLED_WITHIN_MS the view is taken as it is.
+  async function settled() {
+    const deadline = Date.now() + SETTLED_WITHIN_MS;
+    let before = null;
+    while (Date.now() < deadline) {
+      await pause(SETTLE_MS);
+      const root = await source();
+      const layout = root.children.length > 0 ? layoutOf(root) : null;
+      if (layout !== null && layout === before) return;
+      before = layout;
+    }
+  }
+
+  function parseHandle(handle) {
+    const match = /^(\d+)\.(\d+)$/.exec(handle);
+    if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
+    if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
+    return Number(match[2]);
+  }
+
+  // The element id WebdriverIO answers a find with; a miss answers an error value, not a throw.
+  function idOfFound(found) {
+    return found?.[ELEMENT_KEY] ?? found?.ELEMENT ?? null;
+  }
+
+  // The WebDriver element id a handle stands for: kept since its find, or found by a look's XPath.
+  async function elementIdOf(handle) {
+    const entry = handles[parseHandle(handle)];
+    if (!entry) throw new AdapterError("not_found", `${handle} is not a handle of this view`);
+    if (!entry.elementId) {
+      const id = idOfFound(await bounded((await running()).findElement("xpath", entry.query)));
+      if (!id) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+      entry.elementId = id;
+    }
+    return entry.elementId;
+  }
+
+  async function nativeAttributes(elementId) {
+    const session = await running();
+    const values = await Promise.all(NATIVE_ATTRIBUTES.map((name) => bounded(session.getElementAttribute(elementId, name))));
+    return Object.fromEntries(NATIVE_ATTRIBUTES.map((name, index) => [name, values[index]]));
+  }
+
+  async function rectOf(elementId) {
+    const rect = await bounded((await running()).getElementRect(elementId));
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  // One element as the protocol's, from its own attributes and rect.
+  async function nativeElement(elementId) {
+    const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+    return describeNative(attributes, rect);
+  }
+
+  // One element a find answered, as the protocol's: from the attributes the answer carries, else
+  // read from the element. UiAutomator2 leaves an attribute that is null out of the answer (org.json
+  // drops a null value), so the answer carries attributes when it has the rect and the class, which
+  // every element has, and an attribute it lacks is null.
+  async function nativeFound(found) {
+    const elementId = idOfFound(found);
+    if ("rect" in found && "attribute/class" in found) return { attributes: Object.fromEntries(NATIVE_ATTRIBUTES.map((name) => [name, found[`attribute/${name}`] ?? null])), rect: found.rect };
+    const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+    return { attributes, rect };
+  }
+
+  async function describeFound(found) {
+    const { attributes, rect } = await nativeFound(found);
+    return { ...describeNative(attributes, rect), handle: handleFor({ elementId: idOfFound(found) }) };
+  }
+
+  // The first `limit` elements a find's fields match, from the root or from an element, each with
+  // a handle on its element id, and how many matched, counted up to one past the limit: the XPath
+  // asks the device for no more.
+  async function findElements(fields, { withinId = null, limit = FIND_LIMIT } = {}) {
+    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(limit) ? limit + 1 : null });
+    if (query === null) return { elements: [], matched: 0 };
+    const session = await running();
+    const answer = withinId === null ? await bounded(session.findElements("xpath", query)) : await bounded(session.findElementsFromElement(withinId, "xpath", query));
+    const found = (Array.isArray(answer) ? answer : []).filter((each) => idOfFound(each) !== null);
+    return { elements: await Promise.all(found.slice(0, limit).map(describeFound)), matched: found.length };
+  }
+
+  // The place of an element among the elements an XPath finds on the device: by its element id,
+  // else by its rect, the one element there (both UiAutomator2's own answers); -1 when neither tells.
+  async function placeAmong(query, elementId, rect) {
+    const found = ((await bounded((await running()).findElements("xpath", query))) ?? []).filter((each) => idOfFound(each) !== null);
+    const byId = found.findIndex((each) => idOfFound(each) === elementId);
+    if (byId !== -1) return byId;
+    const rects = await Promise.all(found.map(async (each) => (await nativeFound(each)).rect));
+    const sameRect = rects.map((each) => ["x", "y", "width", "height"].every((side) => each[side] === rect[side]));
+    return sameRect.filter(Boolean).length === 1 ? sameRect.indexOf(true) : -1;
+  }
+
+  // The page source's node of a handle's element, for look within: a look's node by its path; a
+  // found element as the one at its place among the elements alike it, which UiAutomator2's XPath
+  // finds on the device in the order of the page source it dumps (nodesAlike).
+  async function nodeOf(handle, root) {
+    const path = handles[parseHandle(handle)]?.path;
+    let node = null;
+    if (path) node = nodeAt(root, path);
+    else {
+      const elementId = await elementIdOf(handle);
+      const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
+      const place = await placeAmong(xpathOfElementsAlike(attributes, target.app_package), elementId, rect);
+      node = place === -1 ? null : (nodesAlike(root, attributes)[place] ?? null);
+    }
+    if (!node) throw new AdapterError("not_found", `${handle} is no longer in the view`);
+    return node;
+  }
+
+  function center(frame) {
+    return { x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) };
+  }
+
+  // A target as UiAutomator2's gesture arguments: the element's id, or a point on the screen.
+  async function located(where) {
+    if (where.point) return { x: where.point.x, y: where.point.y };
+    return { elementId: await elementIdOf(where.handle) };
+  }
+
+  async function pointOf(where) {
+    if (where.point) return where.point;
+    return center(await rectOf(await elementIdOf(where.handle)));
+  }
+
+  async function evidenceFile(prefix, extension) {
+    await mkdir(evidenceDirectory, { recursive: true });
+    pictures += 1;
+    return `${prefix}-${process.pid}-${pictures}.${extension}`;
+  }
+
+  async function screenshot() {
+    const bytes = Buffer.from(await bounded((await running()).takeScreenshot()), "base64");
+    const name = await evidenceFile("look", "png");
+    await writeFile(join(evidenceDirectory, name), bytes);
+    return { picture: name, ...pngSize(bytes) };
+  }
+
+  async function endSession() {
+    const ending = browser;
+    browser = null;
+    if (ending) await Promise.race([ending.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
+  }
+
+  async function endApp() {
+    if (emulator && target) await host.forceStop(emulator, target.app_package);
+    pid = null;
+  }
+
+  // The device as every session starts it: upright, the default font scale, light.
+  async function installArtifact(artifact) {
+    const apks = await host.apksOf(artifact);
+    if (!present.has(target.app_package)) installed.add(target.app_package);
+    await host.installApks(emulator, target.app_package, apks);
+  }
+
+  async function resetDevice() {
+    await host.deviceShell(emulator, ["settings", "put", "system", "user_rotation", "0"]);
+    await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", "1.0"]);
+    await host.deviceShell(emulator, ["cmd", "uimode", "night", "no"]);
+  }
+
+  async function findPid() {
+    pid = await host.appPid(emulator, target.app_package);
+    if (!pid) throw new AdapterError("app_crashed", `${target.app_package} did not start`);
+  }
+
+  async function relaunchApp() {
+    await endApp();
+    await host.startActivity(emulator, target.app_package, target.app_activity);
+    await findPid();
+    newView();
+    await settled();
+    return { state: "running" };
+  }
+
+  async function typeKeys(text) {
+    const actions = Array.from(text).flatMap((character) => [
+      { type: "keyDown", value: character },
+      { type: "keyUp", value: character },
+    ]);
+    await bounded((await running()).performActions([{ type: "key", id: "keyboard", actions }]));
+  }
+
+  // The element id of an element's own scroll area: the innermost of its scrollable ancestors,
+  // which UiAutomator2's XPath finds from the element (xpathOfScrollAreasAround); null when it is
+  // in no scroll area. An XPath from an element reaches its ancestors only while
+  // limitXPathContextScope is false, which makes UiAutomator2 dump the whole hierarchy for it, so
+  // the setting is false for this query only: every other find from an element stays within it.
+  // The setting is set back even when a call fails, the one that changed it included (it may time
+  // out here after the device applied it); a failure to set it back then does not hide the first.
+  async function scrollAreaOf(elementId) {
+    const session = await running();
+    const scopeToElement = () => bounded(session.updateSettings({ limitXPathContextScope: true }));
+    let around;
+    try {
+      await bounded(session.updateSettings({ limitXPathContextScope: false }));
+      around = (await bounded(session.findElementsFromElement(elementId, "xpath", xpathOfScrollAreasAround(target.app_package)))) ?? [];
+    } catch (error) {
+      await scopeToElement().catch(() => {});
+      throw error;
+    }
+    await scopeToElement();
+    return idOfFound(around.filter((each) => idOfFound(each) !== null).at(-1));
+  }
+
+  // The app's page source, kept with the evidence, for a reveal that finds the element in no
+  // scroll area: what the device showed then.
+  async function keptSource() {
+    const name = await evidenceFile("reveal", "xml");
+    await writeFile(join(evidenceDirectory, name), await bounded((await running()).getPageSource()));
+    return name;
+  }
+
+  // Which way an area scrolls to bring a hidden element into view: toward the side of the area
+  // the element lies past (a hidden element's bounds are clipped at the area's edge it lies beyond).
+  // An element within the area's bounds that does not show (under a bar the list scrolls beneath)
+  // is scrolled toward from the area's middle: down when its middle is below the area's, else up.
+  function directionToward(element, area) {
+    if (element.y >= area.y + area.height) return "down";
+    if (element.y + element.height <= area.y) return "up";
+    if (element.x >= area.x + area.width) return "right";
+    if (element.x + element.width <= area.x) return "left";
+    return element.y + element.height / 2 > area.y + area.height / 2 ? "down" : "up";
+  }
+
+  // UiAutomator2's scroll gesture on the element's own scroll area (scrollAreaOf), toward the
+  // element, one gesture at a time until the element shows or the area answers it can scroll no
+  // more, at most REVEAL_SWIPES gestures and none begun after revealWithinMs. Each is one short
+  // call, so a reveal that fails leaves no scroll running on the device. The handle's element must
+  // then show, as itself.
+  async function revealElement(handle) {
+    const elementId = await elementIdOf(handle);
+    const attributes = await nativeAttributes(elementId);
+    if (String(attributes.displayed) === "true") return;
+    const areaId = await scrollAreaOf(elementId);
+    if (!areaId) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
+    const direction = directionToward(await rectOf(elementId), await rectOf(areaId));
+    const session = await running();
+    const deadline = Date.now() + revealWithinMs;
+    for (let gesture = 0; gesture < REVEAL_SWIPES && (gesture === 0 || Date.now() < deadline); gesture += 1) {
+      const more = await execute("mobile: scrollGesture", { elementId: areaId, direction, percent: REVEAL_PERCENT });
+      if (String(await bounded(session.getElementAttribute(elementId, "displayed"))) === "true" || more === false) break;
+    }
+    const before = describeNative(attributes, { x: 0, y: 0, width: 0, height: 0 });
+    const after = await nativeElement(elementId).catch(() => null);
+    const stillItself = after && ["role", "test_id", "name"].every((field) => after[field] === before[field]);
+    if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area ${direction}`);
+  }
+
+  // `am start` reads its arguments as a shell does: one with a space or a quote is single-quoted.
+  function intentArguments(launchArguments) {
+    return launchArguments.map((argument) => (/^[A-Za-z0-9_\-.,:/=@%+]+$/.test(argument) ? argument : `'${argument.replaceAll("'", "'\\''")}'`)).join(" ");
+  }
+
+  return {
+    async start({ target: appTarget }) {
+      if (!appTarget.app_package || !appTarget.app_activity) throw new AdapterError("invalid_params", "an Android target names its app's app_package and app_activity");
+      const stopsBefore = stops;
+      await endApp();
+      await endSession();
+      target = appTarget;
+      const started = await servers.get();
+      emulator = started.emulator;
+      present ??= new Set([...(await host.installedPackages(emulator))].map(host.packageOfLine));
+      await resetDevice();
+      if (target.app_path && installedFrom !== target.app_path) {
+        await installArtifact(target.app_path);
+        installedFrom = target.app_path;
+      }
+      let opened;
+      try {
+        opened = await remote({
+          hostname: "127.0.0.1",
+          port: started.appiumPort,
+          path: "/",
+          logLevel: "silent",
+          connectionRetryCount: 0,
+          capabilities: {
+            platformName: "Android",
+            "appium:automationName": "UiAutomator2",
+            "appium:udid": emulator.serial,
+            "appium:adbPort": emulator.adbServerPort,
+            "appium:appPackage": target.app_package,
+            "appium:appActivity": target.app_activity,
+            // The launch arguments (the target's, then its launch settings') ride on the start
+            // intent, as `am start` takes them.
+            ...(target.launch_arguments?.length ? { "appium:optionalIntentArguments": intentArguments(target.launch_arguments) } : {}),
+            "appium:noReset": true,
+            "appium:autoGrantPermissions": true,
+            "appium:newCommandTimeout": 0,
+            "appium:settings[allowInvisibleElements]": true,
+            // Every window the user can reach, so a menu or dialog the app opens never hides its view.
+            "appium:settings[enableMultiWindows]": true,
+            "appium:settings[waitForIdleTimeout]": 0,
+            // A find answers each element's attributes and rect with its id (findElements).
+            "appium:settings[shouldUseCompactResponses]": false,
+            "appium:settings[elementResponseAttributes]": RESPONSE_ATTRIBUTES.join(","),
+          },
+        });
+      } catch (error) {
+        throw new AdapterError("environment_fault", `the UiAutomator2 session did not start: ${String(error?.message ?? error).trim()}`);
+      }
+      if (stops !== stopsBefore) {
+        await Promise.race([opened.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
+        throw new AdapterError("app_crashed", "the app was stopped while it started");
+      }
+      browser = opened;
+      await findPid();
+      newView();
+      await settled();
+      return { state: "running" };
+    },
+
+    async stop() {
+      stops += 1;
+      await endApp();
+      await endSession();
+      return { state: "stopped" };
+    },
+
+    async status() {
+      if (!browser) return { state: "stopped" };
+      if (!(await host.appPid(emulator, target.app_package))) return { state: "crashed", crash_reports: [], detail: "the app is no longer running" };
+      const answered = await Promise.race([
+        browser.findElements("id", "android:id/content").then(() => true, () => true),
+        pause(RESPONSIVE_WITHIN_MS).then(() => false),
+      ]);
+      return answered ? { state: "running" } : { state: "not_responding", detail: `the app did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
+    },
+
+    relaunch: relaunchApp,
+
+    // A deep link, or back: the system Back, which goes back to the screen before (the app's
+    // history is its activities and their back stack).
+    async open({ location, back }) {
+      if (back) await execute("mobile: pressKey", keyPress("BrowserBack"));
+      else await execute("mobile: deepLink", { url: location, package: target.app_package, waitForLaunch: true });
+      newView();
+      await settled();
+      return {};
+    },
+
+    async look({ within, depth }) {
+      const root = await source();
+      const node = within ? await nodeOf(within, root) : root;
+      return { ...(await screenshot()), tree: toWire(node, depth ?? Infinity) };
+    },
+
+    async find({ role, name, test_id: testId, text, within }) {
+      const wanted = { role, name, test_id: testId, text };
+      const { elements, matched } = await findElements(wanted, { withinId: within ? await elementIdOf(within) : null });
+      if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
+      return findResult(elements, matched);
+    },
+
+    async read({ handle }) {
+      return { element: { ...(await nativeElement(await elementIdOf(handle))), handle } };
+    },
+
+    // A touch screen has one button: right is a long press, which opens a context menu.
+    async click({ target: clickTarget, button = "left", count = 1 }) {
+      const where = await located(clickTarget);
+      if (button === "right") await execute("mobile: longClickGesture", where);
+      else if (count === 2) await execute("mobile: doubleClickGesture", where);
+      else for (let click = 0; click < count; click += 1) await execute("mobile: clickGesture", where);
+      return {};
+    },
+
+    async type({ target: typeTarget, text, replace = false }) {
+      if (typeTarget) {
+        const where = await located(typeTarget);
+        await execute("mobile: clickGesture", where);
+        if (replace && where.elementId) {
+          await bounded((await running()).elementClear(where.elementId));
+          if (text !== "") await bounded((await running()).elementSendKeys(where.elementId, text));
+          return {};
+        }
+      }
+      if (replace) {
+        await execute("mobile: pressKey", keyPress("a", ["control"]));
+        await execute("mobile: pressKey", keyPress("Backspace"));
+      }
+      if (text !== "") await typeKeys(text);
+      return {};
+    },
+
+    async key({ key, modifiers = [] }) {
+      await execute("mobile: pressKey", keyPress(key, modifiers));
+      return {};
+    },
+
+    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
+      if (reveal) {
+        await revealElement(reveal);
+      } else {
+        const where = await located(scrollTarget);
+        const frame = where.elementId ? await rectOf(where.elementId) : null;
+        const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
+        const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
+        if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height) });
+        if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width) });
+      }
+      await pause(SETTLE_MS / 3);
+      return {};
+    },
+
+    // A touch drag from one point to another in `steps` moves, injected through Android's input
+    // system as a finger's are (UiAutomator2's W3C actions), so it answers via "hid"; a hold
+    // presses first, as a long press would.
+    async drag({ from, to, hold_ms: holdMs = 0, steps = DRAG_STEPS }) {
+      const start = await pointOf(from);
+      const end = await pointOf(to);
+      const moves = Array.from({ length: steps }, (_unused, index) => ({
+        type: "pointerMove",
+        duration: Math.round(DRAG_MS / steps),
+        x: Math.round(start.x + ((end.x - start.x) * (index + 1)) / steps),
+        y: Math.round(start.y + ((end.y - start.y) * (index + 1)) / steps),
+      }));
+      const actions = [
+        { type: "pointerMove", duration: 0, x: start.x, y: start.y },
+        { type: "pointerDown", button: 0 },
+        { type: "pause", duration: holdMs },
+        ...moves,
+        { type: "pointerUp", button: 0 },
+      ];
+      await bounded((await running()).performActions([{ type: "pointer", id: "finger", parameters: { pointerType: "touch" }, actions }]));
+      return { via: "hid", moves: steps };
+    },
+
+    async context_menu({ target: menuTarget }) {
+      await execute("mobile: longClickGesture", await located(menuTarget));
+      await pause(SETTLE_MS);
+      const items = (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
+      return { items };
+    },
+
+    // Rotation, font scale and dark mode are the emulator's own, and every session starts them
+    // over (resetDevice), so a change never reaches the next session.
+    async device({ rotation, font_scale: fontScale, appearance }) {
+      await running();
+      if (rotation) await bounded(browser.setOrientation(ROTATIONS[rotation]));
+      if (fontScale !== undefined) await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", String(fontScale)]);
+      if (appearance) await host.deviceShell(emulator, ["cmd", "uimode", "night", appearance === "dark" ? "yes" : "no"]);
+      newView();
+      await settled();
+      return {};
+    },
+
+    // The build's APKs replace the app (its data with it), and a running app is started again.
+    async install({ build }) {
+      session();
+      const artifact = target.builds?.[build];
+      if (!artifact) throw new AdapterError("invalid_params", `the target gives no artifact for the build ${build}: its builds are ${Object.keys(target.builds ?? {}).join(", ") || "none"}`);
+      const wasRunning = Boolean(await host.appPid(emulator, target.app_package));
+      await endApp();
+      await installArtifact(artifact);
+      if (wasRunning) await relaunchApp();
+      return { installed: build };
+    },
+
+    // A file into the emulator's shared Downloads, where the system file picker lists it, so a
+    // step that imports a file picks it there. It stays across a reinstall, until the session closes.
+    async put_file({ name, content_base64: content }) {
+      session();
+      if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+      const bytes = Buffer.from(content ?? "", "base64");
+      if (bytes.length > MAX_FILE_BYTES) throw new AdapterError("invalid_params", `${name} is ${bytes.length} bytes, more than the ${MAX_FILE_BYTES} a file may be`);
+      downloads.add(name);
+      const size = await host.pushDownload(emulator, name, bytes);
+      return { path: `Download/${name}`, size };
+    },
+
+    // The session's installs leave with it: the apps it installed that the emulator did not hold
+    // when it started are uninstalled, and the files it put into Downloads are removed.
+    async close() {
+      await endApp();
+      await endSession();
+      if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
+      if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
+      downloads.clear();
+      installed.clear();
+      installedFrom = null;
+      await servers.stop();
+      // Read last, once Appium is down: reading the log drives nothing on the device.
+      if (emulator && logsDirectory) await host.keepDeviceLog(emulator, join(logsDirectory, "logcat.log")).catch(() => {});
+    },
+  };
+}

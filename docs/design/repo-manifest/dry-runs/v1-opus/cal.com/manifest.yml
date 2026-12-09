@@ -1,0 +1,253 @@
+version: 1
+
+environments:
+  workspace:
+    host: linux
+    runtimes:
+      node: "22"
+      yarn: "4.12.0"
+    install:
+      - run: yarn install --immutable --inline-builds
+        source: ".github/actions/yarn-install/action.yml step 'yarn install --inline-builds' (immutable: yarn.lock, package.json packageManager yarn@4.12.0); postinstall runs husky + turbo post-install (prisma generate)"
+      - run: yarn prisma generate
+        source: ".github/workflows/unit-tests.yml job test step 'yarn prisma generate'"
+  app:
+    host: linux
+    start:
+      run: yarn dx
+      source: "package.json scripts.dx (turbo dx -> packages/prisma db-setup: db-up, db-deploy, db-seed; apps/web dx -> yarn dev); README.md 'Quick start with yarn dx'"
+    services:
+      - postgres 18
+    ready: http://localhost:3000
+
+projects:
+  - name: calcom-monorepo
+    path: "."
+    ignore:
+      - "packages/app-store/*.generated.ts"
+      - "packages/app-store/*.generated.tsx"
+    format:
+      - name: biome format
+        check: yarn biome format --reporter json --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        fix: yarn biome format --write --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        cost: fast
+        output: biome-json
+        source: "package.json scripts.format (biome format --write .); biome.json formatter; AGENTS.md 'Run Biome before pushing'"
+    lint:
+      - name: biome lint
+        check: yarn biome lint --reporter json --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        fix: yarn biome lint --write --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        files:
+          - "apps/web/**"
+          - "packages/app-store/**"
+          - "packages/coss-ui/src/**"
+          - "packages/embeds/embed-core/src/**"
+          - "packages/embeds/embed-react/src/**"
+          - "packages/embeds/embed-snippet/src/**"
+          - "packages/features/**"
+          - "packages/lib/**"
+          - "packages/testing/**"
+          - "packages/trpc/**"
+          - "packages/ui/**"
+        cost: fast
+        output: biome-json
+        source: "package.json scripts.lint (turbo lint) -> each package's scripts.lint 'biome lint .' / 'biome lint src' (apps/web, packages/{app-store,coss-ui,embeds/*,features,lib,testing,trpc,ui}); scripts.lint:fix 'biome lint --write'; .github/workflows/lint.yml"
+    types:
+      - name: tsc (turbo type-check:ci)
+        check: yarn type-check:ci
+        cost: slow
+        output: tsc
+        env:
+          NODE_OPTIONS: "--max-old-space-size=12288"
+        source: "package.json scripts.type-check:ci (turbo run type-check:ci --log-prefix=none -> per-package 'tsc-absolute --pretty --noEmit', dependsOn @calcom/trpc#build); .github/workflows/check-types.yml"
+    tests:
+      - name: vitest unit
+        test_files:
+          - "**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+        run: yarn test --no-isolate --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-unit.xml {files}
+        related: TZ=UTC yarn vitest related --run --no-isolate --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-unit.xml {sources}
+        output:
+          junit: test-results/vitest-unit.xml
+        source: "package.json scripts.test (TZ=UTC vitest run); vitest.config.mts test.include/exclude; .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>'"
+      - name: vitest timezone
+        test_files:
+          - "packages/**/*.timezone.test.ts"
+          - "apps/**/*.timezone.test.ts"
+        run: TZ=America/Los_Angeles VITEST_MODE=timezone yarn test --no-isolate --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-timezone.xml {files}
+        output:
+          junit: test-results/vitest-timezone.xml
+        source: ".github/workflows/unit-tests.yml step 'TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate'; vitest.config.mts getTestInclude timezone mode"
+      - name: vitest integration
+        test_files:
+          - "packages/**/*.integration-test.ts"
+          - "apps/**/*.integration-test.ts"
+        run: VITEST_MODE=integration yarn test --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-integration.xml {files}
+        needs:
+          - postgres 18
+          - mailhog
+        env:
+          INTEGRATION_TESTS: "true"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        output:
+          junit: test-results/vitest-integration.xml
+        source: ".github/workflows/integration-tests.yml job integration (services postgres:18, mailhog; step 'VITEST_MODE=integration yarn test'); agents/commands.md Integration Tests"
+
+  - name: "@calcom/api-v2"
+    path: apps/api/v2
+    format:
+      - name: biome format
+        check: yarn biome format --reporter json --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        fix: yarn biome format --write --files-ignore-unknown=true --no-errors-on-unmatched {files}
+        files:
+          - "src/**"
+          - "test/**"
+        cost: fast
+        output: biome-json
+        source: "apps/api/v2/package.json scripts.format (biome format --write src test); biome.json"
+    types:
+      - name: nest build (turbo)
+        check: yarn turbo run build --filter=@calcom/api-v2
+        cost: slow
+        output: tsc
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        source: ".github/workflows/api-v2-production-build.yml job build step 'Build API v2 with Turbo'; apps/api/v2/package.json scripts.build (nest build)"
+    tests:
+      - name: jest unit
+        test_files:
+          - "**/*.spec.ts"
+        run: yarn dev:build && yarn jest {files}
+        related: yarn dev:build && yarn jest --findRelatedTests {sources}
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        output: lines
+        source: "apps/api/v2/package.json scripts.test (yarn dev:build && jest); apps/api/v2/jest.config.ts testRegex .spec.ts; .github/workflows/api-v2-unit-tests.yml"
+      - name: jest e2e
+        test_files:
+          - "**/*.e2e-spec.ts"
+        run: yarn test:e2e {files}
+        needs:
+          - postgres 18
+          - redis
+        env:
+          IS_E2E: "true"
+          REDIS_URL: "redis://localhost:6379"
+        output:
+          junit: test-results/junit.xml
+        source: "apps/api/v2/package.json scripts.test:e2e; apps/api/v2/jest-e2e.ts (testRegex .e2e-spec.ts, jest-junit to ./test-results/junit.xml); .github/workflows/e2e-api-v2.yml (services postgres:18, redis; yarn test:e2e:ci)"
+
+ci:
+  - name: Trust Check
+    box: none
+    source: ".github/workflows/pr.yml job trust-check"
+  - name: Prepare
+    box: none
+    source: ".github/workflows/pr.yml job prepare"
+  - name: Type Checks / check-types
+    box: types
+    project: calcom-monorepo
+    source: ".github/workflows/check-types.yml via pr.yml job type-check"
+  - name: Linters / lint
+    box: lint
+    project: calcom-monorepo
+    source: ".github/workflows/lint.yml via pr.yml job lint"
+  - name: Tests / Unit
+    box: tests
+    project: calcom-monorepo
+    source: ".github/workflows/unit-tests.yml via pr.yml job unit-test"
+  - name: Tests / API v2 Unit
+    box: tests
+    project: "@calcom/api-v2"
+    source: ".github/workflows/api-v2-unit-tests.yml via pr.yml job api-v2-unit-test"
+  - name: Security Audit / audit
+    box: none
+    source: ".github/workflows/security-audit.yml via pr.yml job security-audit"
+  - name: Check Prisma Migrations / Check migrations match schema
+    box: none
+    source: ".github/workflows/check-prisma-migrations.yml via pr.yml job check-prisma-migrations"
+  - name: Setup Database / Setup Database
+    box: none
+    source: ".github/workflows/setup-db.yml via pr.yml job setup-db (label ready-for-e2e)"
+  - name: Production builds / Build Web App
+    box: none
+    source: ".github/workflows/production-build-without-database.yml via pr.yml job build (label ready-for-e2e)"
+  - name: Production builds / Build API v2
+    box: types
+    project: "@calcom/api-v2"
+    source: ".github/workflows/api-v2-production-build.yml via pr.yml job build-api-v2 (label ready-for-e2e)"
+  - name: Production builds / Build Atoms
+    box: none
+    source: ".github/workflows/atoms-production-build.yml via pr.yml job build-atoms (label ready-for-e2e)"
+  - name: Tests / Integration
+    box: tests
+    project: calcom-monorepo
+    source: ".github/workflows/integration-tests.yml via pr.yml job integration-test (label ready-for-e2e)"
+  - name: Tests / E2E API v2 (1-4/4)
+    box: tests
+    project: "@calcom/api-v2"
+    source: ".github/workflows/e2e-api-v2.yml via pr.yml job e2e-api-v2 (label ready-for-e2e, 4 shards)"
+  - name: Tests / E2E (1-8/8)
+    box: none
+    source: ".github/workflows/e2e.yml via pr.yml job e2e (label ready-for-e2e, 8 shards)"
+  - name: Tests / E2E App Store
+    box: none
+    source: ".github/workflows/e2e-app-store.yml via pr.yml job e2e-app-store"
+  - name: Tests / E2E Embed Core
+    box: none
+    source: ".github/workflows/e2e-embed.yml via pr.yml job e2e-embed"
+  - name: Tests / E2E Embed React
+    box: none
+    source: ".github/workflows/e2e-embed-react.yml via pr.yml job e2e-embed-react"
+  - name: Analyze Build / analyze
+    box: none
+    source: ".github/workflows/nextjs-bundle-analysis.yml via pr.yml job analyze"
+  - name: required
+    box: none
+    source: ".github/workflows/pr.yml job required (aggregate gate)"
+  - name: Validate PR title
+    box: none
+    source: ".github/workflows/semantic-pull-requests.yml job validate-pr"
+  - name: labeler
+    box: none
+    source: ".github/workflows/labeler.yml job labeler"
+  - name: apply-labels-from-issue
+    box: none
+    source: ".github/workflows/labeler.yml job apply-labels-from-issue"
+  - name: Welcome new contributors
+    box: none
+    source: ".github/workflows/pr-welcome-bot.yml job welcome"
+  - name: changes-requested
+    box: none
+    source: ".github/workflows/on-changes-requested.yml job changes-requested"
+
+unmapped:
+  - what: "yarn npm audit --all --recursive --severity critical"
+    source: ".github/workflows/security-audit.yml job audit"
+    reason: "Dependency vulnerability audit against the npm registry; not tied to changed code files, fits no box."
+  - what: "npx prisma migrate diff --exit-code --from-migrations ./migrations --to-schema-datamodel ./schema.prisma --shadow-database-url $DATABASE_URL (packages/prisma)"
+    source: ".github/workflows/check-prisma-migrations.yml job check-prisma-migrations"
+    reason: "Needs a Postgres shadow database; format/lint/types boxes have no needs field. Only runs when schema.prisma or migrations change."
+  - what: "Production build of @calcom/web (turbo build --filter=@calcom/web) and Next.js bundle analysis"
+    source: ".github/workflows/production-build-without-database.yml job build; .github/workflows/nextjs-bundle-analysis.yml job analyze"
+    reason: "Full production build, label-gated (ready-for-e2e); type errors are already covered by the types box. Bundle analysis is a report, not a check."
+  - what: "yarn workspace @calcom/atoms run build-npm"
+    source: ".github/workflows/atoms-production-build.yml job build"
+    reason: "Production npm build of packages/platform/atoms (runs a fresh yarn install inside); packages/platform/atoms has no type-check script to map instead."
+  - what: "yarn e2e (Playwright, project @calcom/web, 8 shards)"
+    source: ".github/workflows/e2e.yml; package.json scripts.e2e; playwright.config.ts"
+    reason: "needs the app running: belongs to QA"
+  - what: "yarn e2e:app-store (Playwright, project @calcom/app-store)"
+    source: ".github/workflows/e2e-app-store.yml; package.json scripts.e2e:app-store"
+    reason: "needs the app running: belongs to QA"
+  - what: "yarn e2e:embed (Playwright, project @calcom/embed-core)"
+    source: ".github/workflows/e2e-embed.yml; package.json scripts.e2e:embed"
+    reason: "needs the app running: belongs to QA"
+  - what: "yarn e2e:embed-react && yarn workspace @calcom/embed-react packaged:tests"
+    source: ".github/workflows/e2e-embed-react.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "yarn test:e2e (Playwright, packages/platform/examples/base)"
+    source: ".github/workflows/e2e-atoms.yml"
+    reason: "needs the app running: belongs to QA. Also not called from pr.yml or all-checks.yml, so no PR shows it."
+  - what: "biome lint --config-path=biome-staged.json (nursery useExplicitType as error) and prisma format on schema.prisma"
+    source: "lint-staged.config.mjs via .husky/pre-commit"
+    reason: "Pre-commit hook only, not CI; stricter than CI's lint. Left out so agents are not held to a rule CI does not enforce."
