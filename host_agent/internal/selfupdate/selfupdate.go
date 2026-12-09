@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"time"
@@ -107,7 +108,19 @@ func Install(ctx context.Context, executable, want string, fetch Fetch) error {
 		_ = os.Rename(aside, executable)
 		return fmt.Errorf("recording the update: %w", err)
 	}
+	syncFolder(filepath.Dir(executable))
 	return nil
+}
+
+// syncFolder flushes the folder's entries (the renames) to disk, so a power loss soon after leaves
+// the program and its trial as they were renamed. Best effort: Windows opens no folder to sync.
+func syncFolder(path string) {
+	folder, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	_ = folder.Sync()
+	_ = folder.Close()
 }
 
 func download(ctx context.Context, path, want string, fetch Fetch) error {
@@ -117,6 +130,10 @@ func download(ctx context.Context, path, want string, fetch Fetch) error {
 	}
 	hash := sha256.New()
 	err = fetch(ctx, io.MultiWriter(file, hash))
+	if err == nil {
+		// On disk before it is renamed into place: a rename is not a flush of the file's data.
+		err = file.Sync()
+	}
 	if closed := file.Close(); err == nil {
 		err = closed
 	}
@@ -203,5 +220,16 @@ func writeTrial(executable string, current trial) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(trialPath(executable), data, 0o600)
+	file, err := os.OpenFile(trialPath(executable), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	return err
 }
