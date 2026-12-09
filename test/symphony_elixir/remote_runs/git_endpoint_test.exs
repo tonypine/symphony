@@ -108,10 +108,22 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert payload.branch == @branch and payload.head == head and payload.run_id == "run-1"
     end
 
-    test "pushes its branch while a worktree of the clone has it checked out, detaching that worktree", %{root: root, url: url, token: token, clone: clone} do
+    test "a person's worktree with the branch checked out keeps it, and the push is refused", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      own = Path.join(root, "my-review")
+      git!(clone, ["worktree", "add", "-q", "-b", @branch, own, "main"])
+
+      assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert status != 0
+      assert output =~ "checked out"
+      assert {"refs/heads/" <> @branch <> "\n", 0} = System.cmd("git", ["-C", own, "symbolic-ref", "-q", "HEAD"], env: @git_env)
+      refute_received {:github_push, _args, _clone}
+    end
+
+    test "pushes its branch while a Symphony workspace of the clone has it checked out, detaching that workspace", %{root: root, url: url, token: token, clone: clone} do
       work = clone_and_commit!(root, url, token)
       main = rev!(clone, "refs/heads/main")
-      review = Path.join(root, "review")
+      review = Path.join([root, "workspaces", "web", "review"])
       git!(clone, ["worktree", "add", "-q", "-b", @branch, review, "main"])
 
       assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])

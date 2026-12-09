@@ -49,7 +49,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   alias Plug.Conn
   alias SymphonyElixir.AgentTools.GitHub
-  alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.{Config, PathSafety, PathUnlock, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @services ~w(git-upload-pack git-receive-pack)
@@ -189,16 +189,27 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   # A worktree of the clone with the branch checked out (the Mac's Code Review workspace of the
   # ticket) makes `git receive-pack` refuse to move it. That workspace only reads the head, so it is
-  # detached at the same commit, its files untouched, and the push moves the branch.
+  # detached at the same commit, its files untouched, and the push moves the branch. Only Symphony's
+  # own workspaces (under the workspace root) are detached: a person's worktree of their own checkout
+  # (`workspace.repo`) keeps its branch, and git refuses the push, as it does any push to a branch
+  # checked out elsewhere.
   defp detach_worktrees(clone, ref) do
     {listing, _status} = Workspace.safe_git(["worktree", "list", "--porcelain"], cd: clone, stderr_to_stdout: true)
+    workspace_roots = workspace_roots()
 
     listing
     |> String.split("\n\n", trim: true)
     |> Enum.filter(&String.contains?(&1, "\nbranch #{ref}"))
     |> Enum.map(fn entry -> entry |> String.split("\n") |> hd() |> String.replace_prefix("worktree ", "") end)
-    |> Enum.reject(&(Path.expand(&1) == Path.expand(clone)))
+    |> Enum.filter(fn worktree -> Enum.any?(workspace_roots, &String.starts_with?(worktree, &1 <> "/")) end)
     |> Enum.each(&Workspace.safe_git(["switch", "--detach", "--quiet"], cd: &1, stderr_to_stdout: true))
+  end
+
+  # The workspace root as written and with its links resolved: git names worktrees by their real path.
+  defp workspace_roots do
+    root = Path.expand(Config.settings!().workspace.root)
+    # A root whose links cannot be read (`{:error, _}`) is matched as written only.
+    [root, root |> PathSafety.canonicalize() |> elem(1)] |> Enum.filter(&is_binary/1) |> Enum.uniq()
   end
 
   defp guard(%{spec: spec}, updates, capabilities) do
