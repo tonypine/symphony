@@ -257,8 +257,8 @@ ticket's repository; a data-losing step is refused unless the call says `confirm
 
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
-host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
-and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, any agent's `agent.update`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
+host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`, `run.steer`
+and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, any agent's `agent.update`, each acked by `POST /agent/commands/:id/ack` or declined with a reason by `POST /agent/commands/:id/decline`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
 `slots_used`: tickets with a sandbox on the host), and the agent's build (`agent_digest`, `agent_arch`): a
@@ -419,9 +419,10 @@ user: TCP and UDP out only on the loopback, where the egress proxy listens). Lim
 running outlives the job's grant but keeps what it already opened, and pf filters ICMP by no user. Jobs
 run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
-a QA pass on that host holds it for its whole pass (`SymphonyElixir.QaDriver.Remote.hold_desktop/2`),
-and launches its app and driver in `symphony-desktop`'s session (`launchctl asuser`, then
-`sudo -u symphony-desktop`) from the QA user's SSH. Desktop suites run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
+a QA pass on that host holds it for its whole pass: the runner asks its sandbox's socket for a UI
+session (`/run/ui-session`), and the agent starts the product's UI adapter (`macos-appium`) as
+`symphony-desktop` in a desktop session that holds the lock until the pass ends
+(`host_agent/internal/desktop/session.go`). Desktop suites run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
@@ -439,7 +440,7 @@ prototype and the agent's code. `.symphony/architecture.md` names it as the plac
 | 2 | Environments | Per-repository environments with revisions; the Infrastructure section of the Repos page edits them; a host picker offering existing hosts or a new one | catalogue of 3.3, no destroy |
 | 3 | Plan preview | Desired vs known → steps and cost shown on Save; applies on click; a data-losing step confirms in the sheet | provision and change; cost per D17 |
 | 4a | Drivers | OpenTofu modules per driver for provider resources (VM, firewall, DNS record, tunnel); cloud-init user-data that installs and enrols the agent; the same user-data for Owned through NoCloud | magalu, cloudflare, none |
-| 4b | Host agent | Go daemon on every host: enrols with a one-time token over the tunnel, fetches its manifest, applies it with `compose up`, reports health and what runs | fetch, apply, report; self-update later |
+| 4b | Host agent | Go daemon on every host: enrols with a one-time token over the tunnel, fetches its manifest, applies it with `compose up`, reports health and what runs | fetch, apply, report, self-update (`agent.update`) |
 | 5 | Health and drift | The agent's reports are the host's state in Symphony; the repo card shows it; drift is a situation on the card, not a poll | no separate poller |
 | 6 | Secrets | The store and the four classes of 3.4 | zero host exposure, as Phase 7 step 4 |
 | 7 | Deploy path | A merge builds one image per service per tree (Phase 5, ghcr); Symphony publishes a manifest with the new digests; the agent pulls, starts, waits for health, stops the old; Symphony purges Cloudflare | compose pull + restart with a health wait; no blue-green |

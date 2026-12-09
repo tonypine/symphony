@@ -21,8 +21,8 @@ Symphony runs coding-agent harnesses (claude first; codex and opencode are suppo
 Linear issues and GitHub pull requests, so
 your team manages the work instead of babysitting the agents.
 
-It watches Linear for issues to pick up, creates an isolated workspace for each one, runs the agent
-against a workflow prompt you define per repo, and keeps the run moving — retrying failures and
+It watches Linear for issues to pick up, sends each one's runs to a sandbox on a host (a VM it
+keeps for runs), runs the agent there against a workflow prompt you define per repo, and keeps the run moving — retrying failures and
 recovering stalled sessions — until there is a pull request to review. You can also point it at an
 existing PR from the CLI to address review comments, fix failing CI, or resolve conflicts.
 
@@ -38,7 +38,7 @@ existing PR from the CLI to address review comments, fix failing CI, or resolve 
 ## How It Works
 
 ```text
-Linear issue or PR -> Symphony -> workspace -> agent -> pull request
+Linear issue or PR -> Symphony -> host -> sandbox -> runner -> agent -> pull request
 ```
 
 1. **Pick up work.** Symphony polls Linear and claims eligible issues (or you hand it a PR directly).
@@ -49,8 +49,16 @@ Linear issue or PR -> Symphony -> workspace -> agent -> pull request
    dispatchable before the call answers, and its Linear issue is created from it afterwards. Every
    ticket Symphony files itself (the Conductor's sub-tickets, a run's sub-tickets, an epic review's
    follow-ups, self-heal fix tickets) starts the same way, so a Linear that is down never stops it.
-2. **Isolate it.** Each run gets a fresh workspace — a clean checkout or worktree, never your source repo.
-3. **Run the agent.** It launches the configured agent against that repo's `WORKFLOW.md` prompt.
+2. **Send it to a host.** A coding run (implementation, rework, CI fix, review feedback) and a QA
+   pass go to a sandbox on a host: a container on a Linux host VM, or a user account under Seatbelt
+   on a macOS host VM. The ticket's sandbox clones the repository from Symphony, never from your
+   source repo, and holds no GitHub credential. Symphony sends the run spec down the host's command
+   stream, so the run starts at once.
+3. **Run the agent.** The runner in the sandbox walks Symphony's step list, the same for every
+   repository, with the commands of the repository's manifest (`.symphony/manifest.yml`), runs
+   the agent against that repo's `WORKFLOW.md` prompt, and reports each step to Symphony's Run
+   API. It pushes through Symphony, which opens the pull request. Code Review, the Conductor and
+   landing run on the Mac.
 4. **Keep it moving.** Failed runs retry with backoff, stalled agents are detected and recovered, and
    results are reported back to Linear — so a long queue does not need constant supervision.
 
@@ -67,7 +75,14 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
 
 - **Workflow**: the repo-owned policy and prompt that tells Symphony what to run.
 - **Run**: one attempt to make progress on a Linear issue.
-- **Workspace**: the isolated checkout or worktree for a run.
+- **Workspace**: the isolated checkout of a ticket: its sandbox's clone on a host, or a worktree
+  on the Mac for the kinds that run there.
+- **Host**: a machine that takes runs, with a host agent that keeps its sandboxes; one per kind
+  (`linux` or `macos`) is enough.
+- **Sandbox**: where a ticket's runs happen on a host, kept across its runs.
+- **Runner**: the program in a sandbox that walks one run's steps and reports to Symphony.
+- **Manifest**: a repository's `.symphony/manifest.yml`, the commands Symphony's steps run there
+  and the products QA drives.
 - **Tracker**: the system Symphony polls for work, currently Linear.
 - **Repo route**: an entry under `repositories:` in `symphony.yml` that pairs a repo (a local checkout,
   or a GitHub repo Symphony clones itself) with its `WORKFLOW.md` and optional Linear selectors. One
@@ -149,18 +164,17 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   request's diff against the ticket as soon as the PR is open, whatever CI says; see
   [`code_review`](docs/configuration.md#code_review).
 - **QA** — the `QA` state's agent uses each PR the way a user would, with
-  built-in playbooks for CLIs (`cli`), web apps in a headless browser (`web`), macOS apps through
-  accessibility in a QA VM (`macos_app`) and Android apps on an emulator (`android_app`); web and
-  Android passes run on a host, through the `ui_*` tools. See
-  [`auto_review`](docs/configuration.md#auto_review), which keeps the QA settings;
-  `scripts/qa-vm/provision.sh admin@<vm>` gives a QA VM Go, Postgres and jq. The `Auto Review`
+  built-in playbooks for CLIs (`cli`), web apps (`web`), macOS apps (`macos_app`) and Android apps
+  (`android_app`). Every pass runs on a host: the runner starts the products' app environment the
+  manifest describes, and the agent drives them through the `ui_*` tools, each product through its
+  UI adapter (a browser through Playwright, a Mac app through Appium's Mac2 driver on the macOS
+  host's desktop, an Android app on an emulator in the sandbox). See
+  [`auto_review`](docs/configuration.md#auto_review), which keeps the QA settings. The `Auto Review`
   state and the acceptance gate are retired; the gate's escalation rules now act in Code Review
   (see [docs/acceptance_gate.md](docs/acceptance_gate.md)).
-  A `macos_app` pass has two environments: committed state fixtures, the fast default for how the
-  app draws a state, and, when the change touches the project's server and the walkthrough walks
-  the app, that server running on the QA VM over seeded data, for what happens after a move. The QA
-  agent picks one per step and the report names it (`fixture: update-paused`, `live: seed`); a
-  `qa:live` or `qa:fixture` label overrides the choice. See
+  A pass may start the app in the settings its manifest allows (`ui.launch_settings`), such as
+  Symphony.app on its committed state fixtures or against a live, seeded Symphony server; a
+  `qa:live` or `qa:fixture` label overrides the plan's choice. See
   [Two environments](docs/configuration.md#two-environments-fixtures-and-a-live-server).
 - **macOS menu bar app** — start, stop, pause, and resume Symphony from the menu bar, with its status in
   the icon, the Linear key in a file only you can read, optional launch at login, and updates from the menu. See
@@ -237,24 +251,8 @@ no web dashboard). The read endpoints have no built-in authentication and the se
 loopback only — to expose it remotely, front it with a reverse proxy that handles auth (Tailscale,
 Cloudflare Access, nginx). See [docs/security.md](docs/security.md) for details.
 
-**Machines that run your environments** (Settings › Infrastructure) reach Symphony on its agent channel,
-`/agent/*`, and a Windows PC opens its onboarding page, `/join`. Publish those two paths to your tailnet
-only, with Tailscale Serve, and build the agent and its Windows installer (Go, from `mise install`):
-
-```bash
-tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
-tailscale serve --bg --set-path /join http://127.0.0.1:4000/join
-make host-agent
-```
-
-With a Tailscale account added under Networks (an OAuth client allowed to create auth keys tagged
-`tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. A Windows PC joins
-from `/join`: it downloads the installer (unsigned, so Windows asks before running it), a small window where
-the person types the pairing code Add a machine… shows and presses Install (one administrator prompt; no
-console window). The window follows setup until the host VM reports, and the Start menu's "Symphony agent"
-opens it again; Add/Remove Programs uninstalls the agent, and the host VM only when asked. Its agent runs as a
-Windows service and keeps a Hyper-V host VM that takes the runs; the VM's cores, memory and disk are set from
-VM settings… in Settings › Infrastructure or on the agent's setup page. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+Coding runs and QA passes run on hosts, not on this Mac: see [Hosts and remote runs](#hosts-and-remote-runs)
+before a ticket can start.
 
 ## Configuration
 
@@ -373,14 +371,6 @@ again on every poll so it finds a restarted Symphony on its new port; press `q` 
 ./bin/symphony dashboard --url http://127.0.0.1:4000
 ```
 
-On a Mac with tart, Symphony keeps the Mac it runs on as a machine in Settings › Infrastructure: it
-enrols it at start and loads its agent's launchd job, which owns a macOS host VM in tart. To run a
-Symphony that touches neither launchd nor tart, start it with `SYMPHONY_THIS_MAC=off`:
-
-```bash
-SYMPHONY_THIS_MAC=off ./bin/symphony
-```
-
 Symphony draws the terminal dashboard itself only when its output is a terminal, so a Symphony whose
 output goes to a file (as under the menu bar app) logs no dashboard frames.
 
@@ -404,6 +394,66 @@ QA-mode Symphony or app at it, and runs until stopped (see
 ```bash
 ./bin/symphony openrouter-stub --port 4100
 ```
+
+### Hosts and remote runs
+
+An Implementation, Rework, CI Fix or Review Feedback run, and every QA pass, runs on a host: a VM a
+machine keeps for runs, with a sandbox per ticket (a container on a Linux host, a hidden user under
+Seatbelt on a macOS host). Code Review, landing and the Conductor run on this Mac. A run goes to a
+host of its repository's kind: `macos` when its manifest has a toolchain that targets macOS, else
+`linux`. Until one can take it, the ticket's status says why (for example "No manifest", "No host
+for linux", "Host full", "Claude not connected").
+
+Before a ticket can run:
+
+1. **Publish the agent channel to your tailnet.** Hosts reach Symphony on `/agent/*` (and a run's
+   runner on `/api/v1/runs/*` at the same address), and a Windows PC opens its onboarding page at
+   `/join`. Publish them to your tailnet only, with Tailscale Serve, so the address is `https`:
+
+   ```bash
+   tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
+   tailscale serve --bg --set-path /api/v1/runs http://127.0.0.1:4000/api/v1/runs
+   tailscale serve --bg --set-path /join http://127.0.0.1:4000/join
+   ```
+
+2. **Build the agent and the runner** (from a checkout; a release carries both). `make host-agent`
+   cross-compiles the host agent and the Windows installer (Go, from `mise install`). Symphony
+   builds the runner a host needs itself, once per runner tree and platform
+   (`scripts/build-runner.sh`); the ticket reads "Building the runner" meanwhile.
+3. **Connect Claude** on the Providers page: runs on hosts use Symphony's own Claude Code token.
+4. **Add the run image's pull credential** under Run image in Settings › Infrastructure, for Linux
+   hosts (the image is a private ghcr package).
+5. **Give each repository a manifest**, `.symphony/manifest.yml`: the commands Symphony's step list
+   runs there and the products QA drives. See [Repository manifest](docs/configuration.md#repository-manifest).
+6. **Add a host.** Join a machine, or let Symphony use this Mac (below).
+
+**Joining a machine.** Machines are listed in Settings › Infrastructure. With a Tailscale account
+added under Networks (an OAuth client allowed to create auth keys tagged `tag:symphony-host`), each
+host's cloud-init joins the tailnet with a single-use key. A Windows PC joins from `/join`: it
+downloads the installer (unsigned, so Windows asks before running it), a small window where the person
+types the pairing code Add a machine… shows and presses Install (one administrator prompt; no console
+window). The window follows setup until the host VM reports, and the Start menu's "Symphony agent" opens
+it again; Add/Remove Programs uninstalls the agent, and the host VM only when asked. Its agent runs as
+a Windows service and keeps a Hyper-V Linux host VM that takes the runs; the VM's cores, memory and disk
+are set from VM settings… in Settings › Infrastructure or on the agent's setup page. Symphony keeps
+every agent on the build it serves, updating an idle host by itself. See the
+[infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+
+**The Mac's own machine.** On a Mac with tart and the agent built, Symphony keeps the Mac it runs on
+as a machine too, with no pairing: it enrols it at start (found again by its hardware UUID) and loads
+its agent's launchd job, which owns a macOS host VM in tart, `symphony-host`, where macOS runs go. To
+run a Symphony that touches neither launchd nor tart, start it with `SYMPHONY_THIS_MAC` set to `off`
+(or `false`, `0`):
+
+```bash
+SYMPHONY_THIS_MAC=off ./bin/symphony
+```
+
+**Internet access.** A run's sandbox reaches only its allow list: Anthropic's API, GitHub's
+downloads (where mise fetches runtimes), Symphony, the package registries of its manifest's runtimes
+and the hosts its manifest's `toolchain.network` names. A repository whose runs need any host sets
+`internet_access: open` (Repos › Source in the Mac app: "Let runs reach any host on the internet");
+see [`repositories`](docs/configuration.md#repositories).
 
 ### Slots: one ticket per slot until it is done
 

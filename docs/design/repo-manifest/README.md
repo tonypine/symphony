@@ -126,7 +126,7 @@ folders to projects. v5 has one toolchain for the whole repository:
 Run after every round, cheapest first. A layer runs only when the one before passed. Each
 failure is a finding with the manifest path, what is wrong and the evidence.
 
-1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it).
+1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it, with ExJsonSchema, in `lib/symphony_elixir/repo_manifest/schema.ex`).
 2. **Cross-check against the facts.** Mechanical:
    - every product's `path` is a facts module; every glob in `files` and `test_files` matches a file; product names in `services` and `ci` exist;
    - every `unclassified` entry is resolved;
@@ -197,6 +197,8 @@ not judgment): worth one more Haiku round once the pack exists.
 
 From the v3 reports, left for later: test tags and `--only` subsets, a suite-wide coverage
 threshold, compound CI triggers (label and paths and fork trust), checks that need services
-(`prisma migrate diff`), a build box, runner labels, the desktop lock, and repo-wide hook
+(`prisma migrate diff`), a build box, runner labels and repo-wide hook
 runners (prek `--all-files`). The dependents map comes from the facts pack (workspace
-dependencies), not the manifest.
+dependencies), not the manifest. The desktop lock is not the manifest's either: a macOS host's
+agent holds it for every desktop job and QA session (`host_agent/internal/desktop`), and a
+product asks for it only through `e2e.needs: [desktop]`.
