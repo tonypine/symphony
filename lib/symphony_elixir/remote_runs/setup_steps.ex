@@ -17,7 +17,7 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
   A pull's bytes are no ticket event: only steps beginning and ending are history.
 
   "Start the runner" ends when Symphony hears the runner: its first call on the Run API
-  (`runner_heard/2`). A start the agent declined names the step it failed in (`declined/4`).
+  (`runner_heard/1`), or fails when it never does (`runner_unreached/1`). A start the agent declined names the step it failed in (`declined/4`).
   """
 
   require Logger
@@ -27,6 +27,7 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
   alias SymphonyElixir.TicketEvents
 
   @start_runner "Start the runner"
+  @runner_unreached "The runner could not reach Symphony"
   @states ~w(running done cached failed)
   @step_max 100
   @error_max 2_000
@@ -113,15 +114,43 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
   """
   @spec runner_heard(t()) :: {t(), boolean()}
   def runner_heard(setup) do
-    case Enum.find(setup.steps, fn {{name, _started_at}, state} -> name == @start_runner and state == "running" end) do
-      {{_name, started_at}, _state} ->
-        ended = %{"step" => @start_runner, "state" => "done", "started_at" => started_at, "ended_at" => now()}
-        setup = %{take(ended, setup) | current: nil}
-        {setup, true}
-
+    case start_runner(setup) do
       nil ->
         {setup, false}
+
+      started_at ->
+        ended = %{"step" => @start_runner, "state" => "done", "started_at" => started_at, "ended_at" => now()}
+        {%{take(ended, setup) | current: nil}, true}
     end
+  end
+
+  @doc "Whether the run's \"Start the runner\" step runs: its host started the runner, which has not reached Symphony yet."
+  @spec awaiting_runner?(t()) :: boolean()
+  def awaiting_runner?(setup), do: start_runner(setup) != nil
+
+  @doc "The error of a \"Start the runner\" step whose runner never reached Symphony."
+  @spec runner_unreached_error() :: String.t()
+  def runner_unreached_error, do: @runner_unreached
+
+  @doc """
+  The runner never reached Symphony: its "Start the runner" step, while it runs, is recorded failed
+  with `runner_unreached_error/0`. Answers the setup and whether the step failed now.
+  """
+  @spec runner_unreached(t()) :: {t(), boolean()}
+  def runner_unreached(setup) do
+    case start_runner(setup) do
+      nil ->
+        {setup, false}
+
+      started_at ->
+        failed = %{"step" => @start_runner, "state" => "failed", "started_at" => started_at, "ended_at" => now(), "error" => @runner_unreached}
+        {%{take(failed, setup) | current: nil}, true}
+    end
+  end
+
+  # When the run's running "Start the runner" step began; nil when none runs.
+  defp start_runner(setup) do
+    Enum.find_value(setup.steps, fn {{name, started_at}, state} -> if name == @start_runner and state == "running", do: started_at end)
   end
 
   @doc """

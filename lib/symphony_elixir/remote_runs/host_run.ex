@@ -48,18 +48,27 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   waiting for good: every `end_check_ms` (five minutes by default) the task looks for its run, and a
   run whose spec is gone (its `run.finished` was applied) with no decision of it under way
   (`register_decision/1`) at two checks in a row ends as one whose end could not be decided.
+
+  A runner its host started that never reaches Symphony would leave the run setting up for good:
+  once the run's "Start the runner" step begins, the task waits `runner_connect_timeout_ms` (three
+  minutes by default) for the runner's first Run API call (`notify_runner_heard/1`). Past it, the step
+  fails ("The runner could not reach Symphony") and the run ends lost as a declined start does, its
+  runner stopped on its host (`SymphonyElixir.RemoteRuns.RunnerLoss.runner_unreached/3`).
   """
 
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.FailedCheck
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, SetupSteps}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunnerLoss, SetupSteps}
   alias SymphonyElixir.TicketPullRequest
 
   @registry __MODULE__
   # How often a waiting task looks for a run whose end nobody decides (see the moduledoc).
   @end_check_ms 300_000
+  # How long a run's "Start the runner" step waits for the runner's first Run API call before the run
+  # fails in that step (see the moduledoc).
+  @runner_connect_timeout_ms 180_000
 
   @typedoc "What Symphony made of a remote run's end, as `notify_end/2` tells the waiting task."
   @type run_end ::
@@ -84,7 +93,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
   `dispatcher/0`. `recipient` is the orchestrator, told of the run's
   host; the wait ends with it. `end_check_ms` is how often the wait looks for a run whose end
-  nobody decides (#{@end_check_ms} ms by default).
+  nobody decides (#{@end_check_ms} ms by default); `runner_connect_timeout_ms` how long a started
+  runner has to reach Symphony (#{@runner_connect_timeout_ms} ms by default).
   """
   @spec run(Issue.t(), pid() | nil, keyword()) :: :ok | {:ok, map()} | {:error, term()}
   def run(%Issue{} = issue, recipient, opts) do
@@ -110,7 +120,13 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         host_id = dispatched_host_id(run_id)
         tell_host(recipient, issue.id, run_id, host_id)
         setup = SetupSteps.new(ticket, run_id, host_id)
-        await_end(run_id, host_id, recipient, issue.id, setup, Keyword.get(opts, :end_check_ms, @end_check_ms))
+
+        timing = %{
+          check_ms: Keyword.get(opts, :end_check_ms, @end_check_ms),
+          runner_connect_timeout_ms: Keyword.get(opts, :runner_connect_timeout_ms, @runner_connect_timeout_ms)
+        }
+
+        await_end(run_id, host_id, recipient, issue.id, setup, timing)
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
@@ -165,7 +181,19 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @spec notify_usage(String.t(), :token_count | :turn_completed, map()) :: :ok
   def notify_usage(run_id, event, usage) when is_binary(run_id) and is_map(usage) do
     update = usage_update(event, usage)
-    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :usage, run_id, update})
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :harness_update, run_id, update})
+    :ok
+  end
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, what its agent said or did (`update`, as the
+  Mac's harness gives it: a session started, a message, a tool's call or result), which the task
+  hands to the orchestrator as it does the run's usage, so the run's turns, last message and live
+  lines read as a run's on the Mac.
+  """
+  @spec notify_activity(String.t(), map()) :: :ok
+  def notify_activity(run_id, %{event: _event} = update) when is_binary(run_id) do
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :harness_update, run_id, update})
     :ok
   end
 
@@ -298,10 +326,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp host_name(host_id) when is_binary(host_id), do: Infrastructure.host_name(host_id)
   defp host_name(_host_id), do: nil
 
-  defp await_end(run_id, host_id, recipient, issue_id, setup, check_ms) do
+  defp await_end(run_id, host_id, recipient, issue_id, setup, timing) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
-    wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id, setup: setup}
-    await_end(Map.merge(wait, %{monitor: monitor, check_ms: check_ms}), false)
+    wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id, setup: setup, runner_wait: nil}
+    await_end(Map.merge(wait, Map.put(timing, :monitor, monitor)), false)
   end
 
   defp await_end(%{run_id: run_id, monitor: monitor} = wait, orphaned_before?) do
@@ -309,13 +337,19 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       {__MODULE__, ^run_id, run_end} ->
         result(wait.host_id, run_end)
 
-      {__MODULE__, :usage, ^run_id, update} ->
+      {__MODULE__, :harness_update, ^run_id, update} ->
         if is_pid(wait.recipient), do: send(wait.recipient, {:codex_worker_update, wait.issue_id, update})
         await_end(wait, orphaned_before?)
 
       {__MODULE__, :setup, ^run_id, message} ->
         {setup, changed?} = take_setup(wait.setup, message)
-        if changed? and is_pid(wait.recipient), do: send(wait.recipient, {:host_run_setup, wait.issue_id, run_id, SetupSteps.view(setup)})
+        tell_setup(wait, setup, changed?)
+        await_end(wait_for_runner(%{wait | setup: setup}), orphaned_before?)
+
+      {__MODULE__, :runner_unreached, ^run_id, ref} when ref == wait.runner_wait ->
+        {setup, changed?} = SetupSteps.runner_unreached(wait.setup)
+        tell_setup(wait, setup, changed?)
+        if changed?, do: RunnerLoss.runner_unreached(wait.host_id, run_id, SetupSteps.runner_unreached_error())
         await_end(%{wait | setup: setup}, orphaned_before?)
 
       {:DOWN, ^monitor, :process, _pid, reason} ->
@@ -329,6 +363,25 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           else: await_end(wait, orphaned?)
     end
   end
+
+  defp tell_setup(wait, setup, true) when is_pid(wait.recipient),
+    do: send(wait.recipient, {:host_run_setup, wait.issue_id, wait.run_id, SetupSteps.view(setup)})
+
+  defp tell_setup(_wait, _setup, _changed?), do: :ok
+
+  # Once the run's "Start the runner" step begins, the runner has `runner_connect_timeout_ms` to call
+  # the Run API; the wait is armed once per run.
+  defp wait_for_runner(%{runner_wait: nil, setup: setup} = wait) do
+    if SetupSteps.awaiting_runner?(setup) do
+      ref = make_ref()
+      Process.send_after(self(), {__MODULE__, :runner_unreached, wait.run_id, ref}, wait.runner_connect_timeout_ms)
+      %{wait | runner_wait: ref}
+    else
+      wait
+    end
+  end
+
+  defp wait_for_runner(wait), do: wait
 
   defp take_setup(setup, {:setup_steps, steps}), do: SetupSteps.from_host(setup, steps)
   defp take_setup(setup, {:runner_setup, type, payload}), do: SetupSteps.from_runner(setup, type, payload)

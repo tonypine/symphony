@@ -173,6 +173,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
   defp event(type, payload, artifacts \\ []), do: %Event{type: type, payload: payload, artifacts: artifacts}
   defp render(type, payload, artifacts \\ []), do: Summary.render(event(type, payload, artifacts))
 
+  test "a push Symphony refused reads as its reason" do
+    assert %{title: "Push refused: ci.yml is protected", detail: "sy-1"} =
+             render("git.push_failed", %{run_id: "run-4", branch: "sy-1", head: "abc", error: "denied", reason: "Push refused: ci.yml is protected"})
+  end
+
   test "a setup step with no name still reads as one" do
     assert %{title: "Setup step", detail: "done"} = render("run.setup_step", %{run_id: "run-4", state: "done", started_at: "t1"})
   end

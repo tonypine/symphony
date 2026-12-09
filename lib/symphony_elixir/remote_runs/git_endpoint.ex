@@ -377,10 +377,17 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       {:error, reason} ->
         undone = undo_update(run.clone, update)
         error = reason |> inspect() |> String.slice(0, @error_max)
-        record(run, "git.push_failed", %{run_id: run.run_id, branch: branch, head: new, error: error}, {:error, "failed undone=#{undone} reason=#{error}"})
+        payload = %{run_id: run.run_id, branch: branch, head: new, error: error, reason: refused_reason(reason)}
+        record(run, "git.push_failed", payload, {:error, "failed undone=#{undone} reason=#{error}"})
         refuse_push(conn, updates, capabilities, "#{ref} was not updated: " <> describe_refusal(reason))
     end
   end
+
+  # The refusal as the ticket's timeline says it.
+  defp refused_reason({:protected_paths_changed, files}) when is_list(files),
+    do: "Push refused: #{Enum.join(files, ", ")} #{if match?([_one], files), do: "is", else: "are"} protected"
+
+  defp refused_reason(reason), do: "Push refused: " <> describe_refusal(reason)
 
   defp describe_refusal({:protected_paths_changed, files}),
     do:

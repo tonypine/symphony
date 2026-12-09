@@ -91,6 +91,22 @@ defmodule SymphonyElixir.RemoteRuns.SetupStepsTest do
            ]
   end
 
+  test "a runner that never reached Symphony fails its start step once; with none starting, nothing fails" do
+    setup = SetupSteps.new(@ticket, "run-5", "hst_1")
+    refute SetupSteps.awaiting_runner?(setup)
+    assert {^setup, false} = SetupSteps.runner_unreached(setup)
+
+    {setup, true} = SetupSteps.from_host(setup, [%{"step" => "Start the runner", "state" => "running", "started_at" => "t1"}])
+    assert SetupSteps.awaiting_runner?(setup)
+
+    {setup, true} = SetupSteps.runner_unreached(setup)
+    refute SetupSteps.awaiting_runner?(setup)
+    assert {_setup, false} = SetupSteps.runner_unreached(setup)
+
+    assert [%{payload: %{state: "running"}}, %{payload: %{state: "failed", error: "The runner could not reach Symphony", started_at: "t1"}}] =
+             RunStore.list_ticket_events(@issue_id, types: ["run.setup_step"], run_id: "run-5")
+  end
+
   test "a step the ticket cannot record is logged" do
     setup = SetupSteps.new(%{repo_key: @repo_key, issue_id: @issue_id}, "run-2", nil)
     log = capture_log(fn -> SetupSteps.from_host(setup, [step("Pull the run image", "sleeping", "t1")]) end)

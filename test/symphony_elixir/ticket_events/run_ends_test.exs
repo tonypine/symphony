@@ -176,6 +176,29 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
       assert length(TicketEvents.query(@issue_id, types: ["run.ended"])) == 2
     end
 
+    test "a run on a host Symphony keeps a spec for outlives the boot: it is left open, and its real end is written later" do
+      # MA-7's Code #14: paused on a question across a restart, then answered and working again.
+      record!(@issue_id, 0, "run.started", started("run-14", "implementation", 14))
+      record!(@issue_id, 4, "step.completed", step("run-14"))
+      record!(@other_issue, 0, "run.started", started("run-3", "qa", 3))
+      :ok = RunStore.put_run_spec("run-14", %{run_id: "run-14", host_id: "host-a"})
+
+      capture_log(fn -> assert RunEnds.close_unended() == 1 end)
+      assert TicketEvents.query(@issue_id, types: ["run.ended"]) == []
+      assert [%{payload: %{run_id: "run-3"}}] = TicketEvents.query(@other_issue, types: ["run.ended"])
+
+      record!(@issue_id, 30, "run.ended", %{run_id: "run-14", exit: "handoff"})
+      assert [%{payload: %{exit: "handoff"}}] = TicketEvents.query(@issue_id, types: ["run.ended"])
+    end
+
+    test "specs that can't be read close none" do
+      record!(@issue_id, 0, "run.started", started("run-1", "qa", 1))
+      unreadable = fn -> {:error, :unavailable} end
+      log = capture_log(fn -> assert RunEnds.close_unended(specs: unreadable) == 0 end)
+      assert log =~ "Failed to read the runs that ended without a recorded end"
+      assert TicketEvents.query(@issue_id, types: ["run.ended"]) == []
+    end
+
     test "a store that can't be read closes none" do
       unreadable = fn _opts -> {:error, :unavailable} end
       log = capture_log(fn -> assert RunEnds.close_unended(read: unreadable) == 0 end)

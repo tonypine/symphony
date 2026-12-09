@@ -131,6 +131,22 @@ defmodule SymphonyElixirWeb.TicketEventsRunStatusTest do
     assert %{"status" => "ended", "exit" => "ended; no end was recorded"} = run(timeline, "run-review-1")
   end
 
+  test "a run on a host Symphony keeps a spec for reads as running though the orchestrator doesn't hold it", %{orchestrator: _orchestrator} do
+    # MA-7's Code #14: waiting on an answer, or across a restart, the orchestrator holds no task for it.
+    :ok = RunStore.put_run_spec("run-review-1", %{run_id: "run-review-1", host_id: "host-a"})
+    timeline = json_response(get(build_conn(), @path), 200)["timeline"]
+
+    assert %{"status" => "running", "ended_at" => nil, "exit" => nil} = run(timeline, "run-review-1")
+    assert %{"status" => "ended", "exit" => "ended; no end was recorded"} = run(timeline, "run-impl-1")
+  end
+
+  test "when the runs on hosts can't be read, no run reads as ended without its end", %{orchestrator: _orchestrator} do
+    conn = Plug.Conn.assign(build_conn(), :run_specs, fn -> {:error, :unavailable} end)
+    timeline = json_response(get(conn, @path), 200)["timeline"]
+    assert %{"status" => "running"} = run(timeline, "run-review-1")
+    assert %{"status" => "running"} = run(timeline, "run-impl-1")
+  end
+
   test "the feed read by the ticket's external key is the feed read by its identifier", %{orchestrator: orchestrator} do
     reference = %{system: "linear", id: "lin-1463", key: "LIN-1463"}
 
