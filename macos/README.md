@@ -220,8 +220,7 @@ under the form whichever section is shown; a section holding a refused value car
   server. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
   and **QA target appearance** (Light or Dark) is `appearance` (dark): the one window size and appearance QA
   launches the app in and judges it at. The **Project server** group is the project's own server,
-  `verification.dev_server`, described once: **When it runs** is `runs` (On Symphony's host, `symphony_host`, the
-  only choice),
+  `verification.dev_server`, described once, run on Symphony's host:
   **Build command** `build_cmd` (none), **Start command** `start_cmd`, **Health check URL** `health_check_url`,
   **Health check timeout** `health_timeout_ms` (30000), **Stop signal** `stop_signal` (TERM, INT, QUIT, HUP or
   KILL; TERM) and **Stop timeout** `stop_timeout_ms` (10000). Values are saved in plain text, so they hold

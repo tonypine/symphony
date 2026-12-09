@@ -220,16 +220,17 @@ the server it starts is a product of the repository's manifest (`app.needs`):
 - Every playbook's `dev_server` and `live` go.
 - `verification.dev_server` goes when a `macos_app` playbook had `live` or `dev_server: true`, or
   its `runs` rule is `every_qa_pass` or `live_qa_pass`. That server never ran on Symphony's host,
-  so it is dropped, not kept as `runs: symphony_host`, which would start it on every agent run. A
-  `verification` section left empty goes with it.
+  so it is dropped, not kept on Symphony's host, where it would start on every agent run. A
+  `verification` section left empty goes with it. This runs before the table's rows.
 - The `macos_app` playbook's `dev_server_port` and `launch_env` go.
+- `verification.dev_server.runs` goes: the server it describes runs only on Symphony's host.
 
 A `symphony.yml` is rewritten in place at `symphony start` and `symphony run` (and checked by
 `symphony check --migrate`), with a comment naming TP-1663 where each key was and the file as it
 was kept beside it. A repository's `WORKFLOW.md` is carried over the same way when it loads, in
 memory, so every repository's file and every open ticket's branch keeps working with no edit. Once
 loaded, a playbook that still sets `dev_server` or `live` is refused:
-`` auto_review.playbooks.<kind>.<key> is gone: the project's server is described once, in verification.dev_server, and its runs rule says when it runs ``.
+`` auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts is a product of the repo manifest (app.needs) ``.
 
 A ticket that renames or removes a key adds its row in the same pull request. CI's `build` job loads
 the previous release's `symphony.yml` and `WORKFLOW.md` on the new build, with their migration applied
@@ -1593,7 +1594,7 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | `qa:<kind>` label (for example `qa:cli`) | that playbook runs |
 | only docs, tests or `skip_globs` paths changed | skipped |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
-| web paths changed, `verification.enabled` on and `verification.dev_server` configured with `runs: symphony_host` | `web` playbook runs |
+| web paths changed, `verification.enabled` on and `verification.dev_server` configured | `web` playbook runs |
 | Android paths changed and `android_app` configured | `android_app` playbook runs |
 | a playbook's trigger paths changed | that playbook runs |
 | nothing else | skipped (internal changes rely on tests and Code Review) |
@@ -1876,10 +1877,9 @@ a project's own server QA needs is described there. A `macos_app` pass counts as
 when the manifest's macOS product needs another product (`app.needs`). A playbook that still sets
 `dev_server` or `live` is refused (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
-| `verification.dev_server.runs` | What it does now | Needs |
-| --- | --- | --- |
-| `symphony_host` (default) | starts the server for each agent run on the Mac (see [`verification`](#verification)) and turns on the `web` playbook, whose pass runs on a host | `verification.enabled: true` and `verification.dev_server.start_cmd` |
-
+`verification.dev_server` starts the server for each agent run on Symphony's host (see
+[`verification`](#verification)) and, with `verification.enabled: true` and
+`verification.dev_server.start_cmd`, turns on the `web` playbook, whose pass runs on a host.
 Without what it needs the `web` playbook is off, and the `QA selection` log line says which one is
 missing: `` needs `verification.dev_server` `` without a start command, `` needs `verification.enabled` ``
 with verification off.
@@ -1973,7 +1973,7 @@ sets both. See
 #### Web app QA
 
 The built-in `web` playbook tests a web app in a headless browser on a host. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
-and its `runs` rule is `symphony_host`, the default (see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
+(see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
 `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue` and
 `.svelte` files (override with `paths`, or force it with a `qa:web` label).
 
@@ -2390,25 +2390,18 @@ verification:
     health_timeout_ms: 30000
     stop_signal: TERM
     stop_timeout_ms: 10000
-    runs: symphony_host         # optional, the only value: the server runs on Symphony's host
 ```
 
-`dev_server` is the one description of the project's own server, and `runs` says when it runs
-(TP-1663):
-
-| `runs` | The server runs |
-| --- | --- |
-| `symphony_host` (default) | on the Symphony host, for the agent runs on the Mac (before the first turn), while `enabled` is true; it also turns on the `web` playbook |
-
+`dev_server` is the one description of the project's own server, which runs on the Symphony host.
 A QA pass on a host runs the project's server as a product of the manifest (see
 [Two environments](#two-environments-fixtures-and-a-live-server)). A file that still sets
-`every_qa_pass` or `live_qa_pass` loses its `verification.dev_server` (see
-[Renamed keys are migrated](#renamed-keys-are-migrated)).
+`dev_server.runs` loses it, and with `every_qa_pass` or `live_qa_pass` loses its
+`verification.dev_server` too (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
 `WORKFLOW.md` can override `verification.dev_server` per repo while inheriting the operator-owned
 port range.
 
-With `runs: symphony_host`, `enabled: true` starts `dev_server` on the Symphony host before the
+`enabled: true` starts `dev_server` on the Symphony host before the
 first turn of every agent run on the Mac (Code Review, landing, the epic review's agent) on a port
 from `port_allocation.range`, and turns on the QA `web` playbook. A run on a host starts none: the
 manifest's products' app environments stand in for it. With `enabled: false` no agent run starts a

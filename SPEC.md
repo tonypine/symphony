@@ -1570,17 +1570,16 @@ Fields:
   - Default: `TERM`.
 - `dev_server.stop_timeout_ms` (integer)
   - Default: `10000`.
-- `dev_server.runs` (string)
-  - Default and only value: `symphony_host`. The server runs on the Symphony host, for the agent
-    runs on it (before the first turn), while `enabled` is true; it also turns on the `web`
-    playbook.
+- `dev_server` runs on the Symphony host, for the agent runs on it (before the first turn), while
+  `enabled` is true; it also turns on the `web` playbook.
   - A QA pass runs the project's server as a product of its manifest. A `macos_app` pass the
     ticket's plan marks live (a QA check QA walks whose setting is the live server, a `qa:live` or
     `qa:fixture` label overriding) counts as running it, for the unprovable rule, when the
     manifest's macOS product needs another product (`app.needs`). Nothing else decides a live pass
     or a server start: no word in a ticket or walkthrough and no changed path.
-  - A file that sets the retired `every_qa_pass` or `live_qa_pass` is migrated: its
-    `verification.dev_server` is removed, since that server never ran on the Symphony host.
+  - A file that sets the retired `dev_server.runs` is migrated: the key is removed, and with
+    `every_qa_pass` or `live_qa_pass` so is `verification.dev_server`, since that server never ran
+    on the Symphony host.
 
 Allocation records are durable run-store data so restart reconciliation can preserve ports while a
 previously started dev-server process is still alive and reclaim them once that process is verified
@@ -2414,8 +2413,8 @@ Fields:
   `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
   `2560` and `1440`), the QA target the pass judges at. Its `dev_server_port` and `launch_env` are
   removed from a file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
-  either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the project's server is
-  described once, in verification.dev_server, and its runs rule says when it runs"), and a file
+  either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
+  is a product of the repo manifest (app.needs)"), and a file
   that still has them is migrated (both go, and with the `macos_app` playbook's `live` or
   `dev_server: true` so does `verification.dev_server`). The built-in `web` kind is off unless
   `verification.enabled` is true and `verification.dev_server.start_cmd` is set. The built-in `android_app` kind also takes `build`, and is off unless it is
@@ -2905,7 +2904,6 @@ not require recognizing or validating extension fields unless that extension is 
 - `verification.dev_server.health_timeout_ms`: integer, default `30000`
 - `verification.dev_server.stop_signal`: signal name, default `TERM`
 - `verification.dev_server.stop_timeout_ms`: integer, default `10000`
-- `verification.dev_server.runs`: `symphony_host`, the default and only value
 - `hooks.after_create`: shell script or null
 - `hooks.before_run`: shell script or null
 - `hooks.after_run`: shell script or null

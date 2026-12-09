@@ -618,8 +618,7 @@ bind holds until Symphony restarts; a check that couldn't run is tried again nex
 health check that follows, on `127.0.0.1:<port>` through the bridge, shows the page is served.
 
 The dev server is off by default. On the Symphony host it starts only when `verification.enabled`
-is `true`, `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
-`symphony_host` (the default and only value). A QA pass runs on a host and starts the server the
+is `true` and `verification.dev_server.start_cmd` is set. A QA pass runs on a host and starts the server the
 repository's manifest names, never on the Symphony host. A repo's `WORKFLOW.md` can set
 these, and its values override `symphony.yml`. To turn it off, leave `verification.enabled` unset (or `false`) in
 `symphony.yml` and in every repo's `WORKFLOW.md`, or remove `start_cmd` from them. Without a dev
