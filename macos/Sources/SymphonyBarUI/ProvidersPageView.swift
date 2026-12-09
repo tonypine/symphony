@@ -29,10 +29,11 @@ public struct ProvidersPageActions {
     public var removeKey: (String) -> Void
     /// "Stop new runs at" on a provider: its id and the share in whole percent, nil for no reserve.
     public var setReserve: (String, Int?) -> Void
-    /// Connect or Reconnect Claude, the code typed during its login, Finish, and Disconnect once confirmed.
+    /// Connect or Reconnect Claude, the code typed during its login, Finish, Cancel, and Disconnect once confirmed.
     public var connectClaude: () -> Void
     public var editClaudeCode: (String) -> Void
     public var finishClaudeLogin: () -> Void
+    public var cancelClaudeLogin: () -> Void
     public var disconnectClaude: () -> Void
 
     public init(
@@ -41,7 +42,7 @@ public struct ProvidersPageActions {
         setEnabled: @escaping (String, Bool) -> Void = { _, _ in }, removeKey: @escaping (String) -> Void = { _ in },
         setReserve: @escaping (String, Int?) -> Void = { _, _ in }, connectClaude: @escaping () -> Void = {},
         editClaudeCode: @escaping (String) -> Void = { _ in }, finishClaudeLogin: @escaping () -> Void = {},
-        disconnectClaude: @escaping () -> Void = {}
+        cancelClaudeLogin: @escaping () -> Void = {}, disconnectClaude: @escaping () -> Void = {}
     ) {
         self.select = select
         self.send = send
@@ -53,6 +54,7 @@ public struct ProvidersPageActions {
         self.connectClaude = connectClaude
         self.editClaudeCode = editClaudeCode
         self.finishClaudeLogin = finishClaudeLogin
+        self.cancelClaudeLogin = cancelClaudeLogin
         self.disconnectClaude = disconnectClaude
     }
 
@@ -277,6 +279,10 @@ struct ProviderClaudeBlock: View {
                     )
                     .accessibilityLabel("Claude code")
                     .qaName("providers-claude-code")
+                    Button(ProvidersPage.cancelLoginTitle, action: actions.cancelClaudeLogin)
+                        .directorButton(.quiet, size: tokens.control, disabledReason: row.actingReason)
+                        .fixedSize()
+                        .qaName("providers-claude-cancel")
                     Button(ProvidersPage.finishTitle, action: actions.finishClaudeLogin)
                         .directorButton(.primary, size: tokens.control, disabledReason: row.finishWaitReason)
                         .fixedSize()

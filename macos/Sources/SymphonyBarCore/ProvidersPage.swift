@@ -159,6 +159,7 @@ public struct ProvidersPage: Equatable {
     public static let disconnectTitle = "Disconnect"
     public static let disconnectConfirmation = "Disconnect Claude?"
     public static let finishTitle = "Finish"
+    public static let cancelLoginTitle = "Cancel"
     public static let claudeCodePlaceholder = "Code"
     public static let claudeRefusedWord = "Refused"
     /// The provider whose page has the Claude block.

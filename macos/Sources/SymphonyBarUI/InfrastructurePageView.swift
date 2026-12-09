@@ -53,6 +53,8 @@ public struct InfrastructurePageView: View {
     let selection: String?
     /// The account a Check again or Remove is on its way for.
     let acting: String?
+    /// The host VM a Restart or Recreate is on its way for.
+    let actingHost: String?
     /// The engine's refusal of the last Check again or Remove.
     let notice: InfrastructureNotice?
     let actions: InfrastructurePageActions
@@ -62,13 +64,14 @@ public struct InfrastructurePageView: View {
     let scrolls: Bool
 
     public init(
-        page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
+        page: InfrastructurePage, selection: String?, acting: String? = nil, actingHost: String? = nil, notice: InfrastructureNotice? = nil,
         actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, scrolls: Bool = true
     ) {
         self.page = page
         self.pullCredential = pullCredential
         self.selection = selection
         self.acting = acting
+        self.actingHost = actingHost
         self.notice = notice
         self.actions = actions
         self.scrolls = scrolls
@@ -82,7 +85,7 @@ public struct InfrastructurePageView: View {
             column {
                 if let detail = page.detail(selection) {
                     InfrastructureDetailView(
-                        detail: detail, acting: acting == detail.id,
+                        detail: detail, acting: acting == detail.id, actingHost: actingHost,
                         notice: notice.flatMap { $0.accountID == detail.id ? $0.message : nil }, actions: actions
                     )
                     .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
@@ -132,9 +135,10 @@ public struct InfrastructurePageView: View {
             SettingsGroup {
                 SettingsRow(InfrastructurePage.pullCredentialLabel) {
                     HStack(spacing: DesignTokens.Space.s3) {
+                        // A refused credential holds the runs that pull: it reads as a problem.
                         Text(InfrastructurePage.pullCredentialState(state))
                             .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .foregroundStyle(state == .refused ? DesignTokens.Status.problem.tint : DesignTokens.TextColor.secondary.color)
                         Button(state == .notSet ? InfrastructurePage.setTitle : InfrastructurePage.replaceTitle, action: actions.setPullCredential)
                             .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                             .fixedSize()
@@ -178,6 +182,8 @@ public struct InfrastructurePageView: View {
 struct InfrastructureDetailView: View {
     let detail: InfrastructurePage.Detail
     let acting: Bool
+    /// The host VM a Restart or Recreate is on its way for: its row shows the working mark.
+    var actingHost: String? = nil
     let notice: String?
     let actions: InfrastructurePageActions
     @State private var confirmingRemove = false
@@ -216,7 +222,7 @@ struct InfrastructureDetailView: View {
                 machines
             } else if !detail.hosts.isEmpty {
                 SettingsGroup(InfrastructurePage.hostsTitle) {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, actions: actions) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
                 }
             }
             if !detail.zones.isEmpty {
@@ -286,7 +292,7 @@ struct InfrastructureDetailView: View {
             }
             if !detail.hosts.isEmpty {
                 SettingsGroup {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, actions: actions) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
                 }
             }
         }
@@ -299,6 +305,8 @@ struct InfrastructureDetailView: View {
 /// (confirmed: its sandboxes are lost).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
+    /// A Restart or Recreate is on its way for it.
+    var acting = false
     var actions: InfrastructurePageActions = .none
     @State private var confirmingRecreate = false
 
@@ -350,6 +358,9 @@ struct InfrastructureHostLine: View {
                         .qaPart("edit-vm-settings")
                 }
                 if host.hostVM {
+                    if acting {
+                        InfrastructureWorkingMark()
+                    }
                     Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
@@ -513,6 +524,13 @@ public struct InfrastructureEnrolmentSheetView: View {
             case let .minted(enrolment):
                 if let pairing = enrolment.pairing {
                     pairingGroup(pairing)
+                } else if let refusal = enrolment.pairingRefusal {
+                    VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+                        ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+                        FieldFootnote(footnote: .error(refusal))
+                            .textSelection(.enabled)
+                            .qaName("infrastructure-pairing-refusal")
+                    }
                 }
                 SettingsGroup {
                     SettingsRow(InfrastructureEnrolmentSheet.tokenLabel) {

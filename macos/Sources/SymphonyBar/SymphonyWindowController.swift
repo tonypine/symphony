@@ -154,6 +154,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             model.onAction = { [weak self] action in self?.onAction(action) }
             model.onOpenRepos = { [weak self] key in self?.openRepos(key) }
             model.settingsPage = settingsPage
+            // Settings › Infrastructure reads again on Symphony's notices of infrastructure writes while it shows.
+            settingsPage?.infrastructure?.listen(to: eventStream)
             model.reposPage = reposPage
             if let claudeConnection { model.claudeConnection = claudeConnection }
             model.scope = OverviewScope.load(from: AppStores.current.defaults)

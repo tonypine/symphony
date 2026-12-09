@@ -81,16 +81,17 @@ public struct InfrastructurePage: Equatable {
         public var status: String? = nil
         /// A machine's host VM: drawn under its machine, with Restart and Recreate.
         public var hostVM: Bool = false
-        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones waiting while a change is, nil before any.
+        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones the VM has (a change waiting or failed
+        /// is the host VM's status), nil before any.
         public var vmSettings: String? = nil
         /// A machine whose host VM settings can be changed here: it said what it has.
         public var vmSettingsEditable: Bool = false
 
-        /// Working while the engine restarts or recreates it, a problem while its machine is offline, done while it
-        /// reports, else idle.
+        /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
+        /// applies settings to it, done while it reports, else idle.
         public var dot: DesignTokens.Status {
             switch status {
-            case InfrastructurePage.machineOffline: .problem
+            case let status? where InfrastructurePage.problemStatuses.contains(status): .problem
             case .some: .working
             case nil: reporting ? .done : .idle
             }
@@ -98,6 +99,11 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let machineOffline = "Machine offline"
+    public static let restartFailed = "Restart failed"
+    public static let recreateFailed = "Recreate failed"
+    public static let settingsFailed = "Settings failed"
+    /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
+    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed]
     public static let restartHostTitle = "Restart"
     public static let recreateHostTitle = "Recreate…"
     public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
@@ -282,10 +288,18 @@ public struct InfrastructurePage: Equatable {
         return HostRow(
             id: host.id, name: host.name, spec: host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, vm, host.status, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
-            status: host.status, hostVM: host.machineID != nil, vmSettings: (host.vmSettingsWanted ?? host.vmSettings).map { "VM \($0.line)" },
+            trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
+            status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil
         )
+    }
+
+    /// The engine's status as the row reads it: "Settings failed" carries why its machine's agent could not apply them.
+    private func statusValue(_ host: InfrastructureHost) -> String? {
+        guard host.status == Self.settingsFailed,
+            let reason = hosts.hosts.first(where: { $0.id == host.machineID })?.vmSettingsFailed ?? host.vmSettingsFailed
+        else { return host.status }
+        return "\(Self.settingsFailed): \(reason)"
     }
 
     /// The hosts in the read's order, each machine's host VMs right after it (a VM whose machine isn't listed stays in
@@ -424,7 +438,8 @@ public enum InfrastructureEnrolmentSheet: Equatable {
     public static let windowsTitle = "On a Windows PC, open this address and type the code"
     public static let joinLabel = "Address"
     public static let pairingLabel = "Pairing code"
-    public static let noJoinAddress = "Start Tailscale on this Mac for an address"
+    /// The join address's value while Symphony has none a machine can reach, wherever Symphony runs.
+    public static let noJoinAddress = "No address"
     public static let copyAddressTitle = "Copy address"
     public static let tokenLabel = "Enrolment token"
     public static let userDataTitle = "On a Linux machine, boot an Ubuntu cloud image with this user-data"
@@ -467,6 +482,8 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public let hostID: String
     public let machineName: String
     public let current: InfrastructureVMSettings?
+    /// The change waiting for the VM's runs, nil when none waits (a failed one doesn't).
+    public let waiting: InfrastructureVMSettings?
     public let limits: InfrastructureVMSettingsLimits
     public var chosen: InfrastructureVMSettings
     public var phase: Phase = .editing
@@ -477,10 +494,14 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public static let saveTitle = "Save"
     public static let savingTitle = "Saving…"
 
-    public init(hostID: String, machineName: String, current: InfrastructureVMSettings?, limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings) {
+    public init(
+        hostID: String, machineName: String, current: InfrastructureVMSettings?, waiting: InfrastructureVMSettings? = nil,
+        limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings
+    ) {
         self.hostID = hostID
         self.machineName = machineName
         self.current = current
+        self.waiting = waiting
         self.limits = limits
         self.chosen = chosen
     }
@@ -488,11 +509,13 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     /// "Host VM · tony-pc".
     public var title: String { "Host VM · \(machineName)" }
 
-    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way.
+    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way. Nothing
+    /// changed is measured against what the engine will apply: the change waiting, else the VM's settings. So choosing
+    /// the VM's own settings while a change waits withdraws it.
     public var waitReason: String? {
         if phase == .saving { return "Saving" }
         if !limits.allows(chosen) { return "Outside what this machine allows" }
-        if chosen == current { return "Nothing changed" }
+        if chosen == (waiting ?? current) { return "Nothing changed" }
         return nil
     }
 
@@ -559,7 +582,10 @@ public enum InfrastructureSheet: Equatable {
 
 /// What the page holds while it shows: the last read of the providers and the hosts, the account picked, the sheet
 /// over it, and the engine's refusal of the last Check again or Remove. Every write is followed by a read, and the page
-/// shows what that read answered: nothing of an earlier read is kept when a read fails.
+/// shows what that read answered: nothing of an earlier read is kept when a read fails. While the page shows, Symphony's
+/// notice of an infrastructure write on the live channel (`EventStream`, the infrastructure stream's `issue_id`) reads
+/// it again at once, as does the channel connecting again: a step the engine finishes on its own (a restart, settings
+/// applied, a machine gone silent) shows without leaving the page.
 @MainActor
 public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var page: InfrastructurePage?
@@ -569,6 +595,8 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public var sheet: InfrastructureSheet?
     /// The account a Check again or Remove is on its way for.
     @Published public private(set) var acting: String?
+    /// The host VM a Restart or Recreate is on its way for, until the read after it shows the engine's status.
+    @Published public private(set) var actingHost: String?
     /// The engine's refusal of the last Check again or Remove, on the account it was for.
     @Published public private(set) var notice: InfrastructureNotice?
     /// Where the run image's pull credential stands; nil from a Symphony older than it, which draws no row for it.
@@ -577,10 +605,22 @@ public final class InfrastructureSettings: ObservableObject {
     /// never the credential.
     public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
 
+    /// The `issue_id` Symphony's live-channel notices carry for a write on the infrastructure stream.
+    nonisolated public static let streamIssueID = "infrastructure"
+
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let copy: (String) -> Void
-    private var reading = false
+    /// The page is on screen: only then does a notice read it again.
+    public private(set) var shown = false
+    /// A read a notice started is on its way; another notice meanwhile reads once more after it.
+    private var refreshing = false
+    private var refreshAgain = false
+    /// Bumped by each read, so a read that answers after a later one changes nothing.
+    private var readGeneration = 0
+    /// The live channel's state, as it was last told.
+    private var channel: EventStreamState = .stopped
+    private var cancellables = Set<AnyCancellable>()
 
     public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
         self.api = api
@@ -588,12 +628,16 @@ public final class InfrastructureSettings: ObservableObject {
         self.copy = copy
     }
 
-    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read.
+    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read. A read that
+    /// answers after one started later changes nothing.
     public func read() async {
+        readGeneration += 1
+        let generation = readGeneration
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
         async let pullCredential = api.read(Self.pullCredentialPath)
         let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
+        guard generation == readGeneration else { return }
         self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
@@ -610,6 +654,62 @@ public final class InfrastructureSettings: ObservableObject {
     private func show(_ page: InfrastructurePage?, error: InfrastructureReadError?) {
         self.page = page
         readError = error
+    }
+
+    // MARK: The live channel
+
+    /// The page came on screen: it reads, and notices read it again until it leaves.
+    public func appeared() async {
+        shown = true
+        await read()
+    }
+
+    /// The page left the screen: notices read nothing until it shows again.
+    public func disappeared() {
+        shown = false
+    }
+
+    /// Listens to `stream`: its notices of infrastructure writes and its reconnects.
+    public func listen(to stream: EventStream) {
+        cancellables.removeAll()
+        stream.notices
+            .sink { [weak self] notice in self?.noticed(notice) }
+            .store(in: &cancellables)
+        stream.$state
+            .removeDuplicates()
+            .sink { [weak self] state in self?.channelChanged(state) }
+            .store(in: &cancellables)
+    }
+
+    /// Symphony wrote on the infrastructure stream: the page reads again, when it shows.
+    public func noticed(_ notice: EventStreamNotice) {
+        guard notice.issueId == Self.streamIssueID else { return }
+        refresh()
+    }
+
+    /// The channel connected again: the page reads what was written while it was down, when it shows.
+    public func channelChanged(_ state: EventStreamState) {
+        let wasConnected = channel == .connected
+        channel = state
+        if state == .connected, !wasConnected { refresh() }
+    }
+
+    /// Reads again while the page shows; notices that come during the read read once more after it.
+    @discardableResult
+    public func refresh() -> Task<Void, Never>? {
+        guard shown else { return nil }
+        guard !refreshing else {
+            refreshAgain = true
+            return nil
+        }
+        refreshing = true
+        return Task {
+            repeat {
+                refreshAgain = false
+                await read()
+            } while refreshAgain && shown
+            refreshing = false
+        }
     }
 
     // MARK: Add…
@@ -683,12 +783,13 @@ public final class InfrastructureSettings: ObservableObject {
     // MARK: Add a machine…
 
     /// Add a machine… under Owned: mints a pairing code (a Windows PC) and an enrolment token (a Linux machine's
-    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone.
+    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone; the engine's refusal of
+    /// the pairing code shows in its place.
     public func addMachine() async {
         guard let owner = page?.ownedAccountID else { return }
         sheet = .enrol(.minting)
         async let tokenAnswer = api.send(.mintEnrolmentToken(ownerID: owner))
-        async let codeAnswer = api.send(.mintPairingCode(ownerID: owner))
+        async let codeAnswer = api.sendAnswering(.mintPairingCode(ownerID: owner))
         let (answer, code) = await (tokenAnswer, codeAnswer)
         guard case .enrol = sheet else { return }
         switch answer {
@@ -697,7 +798,12 @@ public final class InfrastructureSettings: ObservableObject {
                 sheet = .enrol(.refused("Symphony's answer couldn't be read"))
                 return
             }
-            if case let .done(codeData) = code { enrolment.pairing = InfrastructurePairing.decode(codeData) }
+            switch code {
+            case let (.done(codeData), _): enrolment.pairing = InfrastructurePairing.decode(codeData)
+            // A Symphony older than pairing has no such route: the token alone shows.
+            case (_, 404?): break
+            case let (.refused(message), _), let (.failed(message), _): enrolment.pairingRefusal = message
+            }
             sheet = .enrol(.minted(enrolment))
         case let .refused(message), let .failed(message):
             sheet = .enrol(.refused(message))
@@ -718,12 +824,18 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: A machine's host VM settings
 
-    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is), within what it allows.
+    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is, the ones that failed
+    /// with why when the last change failed), within what it allows.
     public func openVMSettings(_ hostID: String) {
         guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
         let chosen = host.vmSettingsWanted ?? host.vmSettings
             ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
-        sheet = .vmSettings(InfrastructureVMSettingsDraft(hostID: hostID, machineName: host.name, current: host.vmSettings, limits: limits, chosen: chosen))
+        let waiting = host.vmSettingsFailed == nil ? host.vmSettingsWanted : nil
+        var draft = InfrastructureVMSettingsDraft(
+            hostID: hostID, machineName: host.name, current: host.vmSettings, waiting: waiting, limits: limits, chosen: chosen
+        )
+        if let failure = host.vmSettingsFailed { draft.phase = .refused(failure) }
+        sheet = .vmSettings(draft)
     }
 
     /// Changes the settings draft in place; nothing while it saves.
@@ -756,12 +868,20 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Restart on a host VM: the machine restarts it, and the host's ledger records the Director's move.
     public func restartHost(_ hostID: String) async {
-        await act(.restartHost(hostID: hostID), on: accountOf(hostID))
+        await act(.restartHost(hostID: hostID), onHost: hostID)
     }
 
     /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost.
     public func recreateHost(_ hostID: String) async {
-        await act(.recreateHost(hostID: hostID), on: accountOf(hostID))
+        await act(.recreateHost(hostID: hostID), onHost: hostID)
+    }
+
+    /// An action on a host VM: its row shows the working mark until the read after it.
+    private func act(_ control: InfrastructureControl, onHost hostID: String) async {
+        guard acting == nil else { return }
+        actingHost = hostID
+        await act(control, on: accountOf(hostID))
+        actingHost = nil
     }
 
     /// The account a host is under, where the page shows a refusal of its action.

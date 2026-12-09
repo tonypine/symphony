@@ -114,6 +114,18 @@ final class InfrastructurePageTests: XCTestCase {
             id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
         )
         XCTAssertEqual(offline.dot, .problem)
+        // A step that failed will not proceed: a problem, never a step under way.
+        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
+            XCTAssertEqual(row.dot, .problem, failed)
+        }
+        XCTAssertEqual(["Restart failed", "Recreate failed", "Settings failed"], [
+            InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed,
+        ])
+        for working in ["Restarting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
+            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: working)
+            XCTAssertEqual(row.dot, .working, working)
+        }
         XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
 
         // A host VM whose machine isn't in the read stays in its place.
@@ -151,9 +163,15 @@ final class InfrastructurePageTests: XCTestCase {
     }
 
     func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
+        var actingWhileSent: [String?] = []
         let settings = settings()
         await settings.read()
+        let watch = settings.$actingHost.dropFirst().sink { actingWhileSent.append($0) }
         await settings.restartHost("hst_01M8X7C")
+        // The row shows the working mark from the press until the read after it.
+        XCTAssertEqual(actingWhileSent, ["hst_01M8X7C", nil])
+        XCTAssertNil(settings.actingHost)
+        watch.cancel()
         await settings.recreateHost("hst_01M8X7C")
         XCTAssertEqual(
             requests.filter { $0.hasPrefix("POST") },
@@ -412,12 +430,43 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.addMachine()
         guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
         XCTAssertNil(enrolment.pairing)
+        XCTAssertNil(enrolment.pairingRefusal, "an older Symphony's missing route is no refusal")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.noJoinAddress, "No address")
         XCTAssertEqual(enrolment.token, "sec_1.x")
         XCTAssertNil(InfrastructurePairing.decode(Data("{}".utf8)))
         XCTAssertEqual(
             InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":null}"#.utf8)),
             InfrastructurePairing(code: "AB12-CD34", expiresAt: nil, joinURL: nil)
         )
+    }
+
+    func testAPairingCodeTheEngineRefusesShowsWhyBesideTheToken() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let name = path.hasSuffix("providers") ? "providers" : path.hasSuffix("hosts") ? "hosts" : nil
+                    let refused = path.hasSuffix("pairing_codes")
+                    let data: Data
+                    if let name {
+                        data = try Self.data("infrastructure", name)
+                    } else if refused {
+                        data = Data(#"{"error":{"code":"no_join_address","message":"Symphony has no address a machine can reach."}}"#.utf8)
+                    } else {
+                        data = Data(##"{"token":"sec_1.x","expires_at":null,"user_data":"#cloud-config\n"}"##.utf8)
+                    }
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertNil(enrolment.pairing)
+        XCTAssertEqual(enrolment.pairingRefusal, "Symphony has no address a machine can reach.")
+        XCTAssertEqual(enrolment.token, "sec_1.x")
     }
 
     // MARK: - A machine's host VM settings
@@ -486,7 +535,8 @@ final class InfrastructurePageTests: XCTestCase {
         let machine = try XCTUnwrap(settings.page?.hosts.hosts.first { $0.id == "m" })
         XCTAssertEqual(machine.vmSettingsWanted, InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 120))
         XCTAssertEqual(machine.vmSettingsFailed, "Resize-VHD failed")
-        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 4 cores · 16 GB · 120 GB")
+        // The machine line says what the VM has, never the settings that failed.
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.first?.vmSettings, "VM 8 cores · 16 GB · 120 GB")
 
         // A machine whose VM has no settings yet starts from the least it allows.
         settings.openVMSettings("n")
@@ -494,9 +544,11 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(fresh.chosen, InfrastructureVMSettings(cpuCores: 1, memoryGB: 4, diskGB: 120))
         XCTAssertNil(fresh.waitReason)
 
+        // The change that failed opens with its settings and why the machine's agent couldn't apply them.
         settings.openVMSettings("m")
         guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
         XCTAssertEqual(draft.chosen.cpuCores, 4)
+        XCTAssertEqual(draft.refusal, "Resize-VHD failed")
         settings.editVMSettings { $0.chosen.cpuCores = 2 }
         await settings.submitVMSettings()
         guard case let .vmSettings(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
@@ -507,6 +559,144 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(answers.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/m/vm_settings"])
         await settings.closeSheet()
         XCTAssertNil(settings.sheet)
+    }
+
+    func testAFailedSettingsChangeShowsWhyOnTheHostVMAndTheMachineKeepsWhatItsVMHas() throws {
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"#
+            + #""vm_settings_change":{"wanted":{"cpu_cores":8,"memory_gb":32,"disk_gb":120},"failed":"Hyper-V refused 32 GB"}},"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","status":"Settings failed"}]}"#
+        let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows[0].vmSettings, "VM 8 cores · 16 GB · 120 GB")
+        XCTAssertEqual(rows[1].trail, "Settings failed: Hyper-V refused 32 GB · No heartbeat")
+        XCTAssertEqual(rows[1].dot, .problem)
+    }
+
+    func testAMachineTooSmallForAVMHasNoSettingsToChange() throws {
+        let hosts = #"{"hosts":[{"id":"m","name":"small-pc","provider_account_id":"pac_owned","kind":"machine","#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":0},"memory_gb":{"min":4,"max":2},"disk_gb":{"min":120,"max":80}}}]}"#
+        let host = try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))?.hosts.first)
+        XCTAssertNil(host.vmSettingsLimits)
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
+        let page = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: now)
+        XCTAssertEqual(try XCTUnwrap(page.detail("pac_owned")).hosts.first?.vmSettingsEditable, false)
+    }
+
+    func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {
+        let limits = InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480)
+        let current = InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100)
+        let wanted = InfrastructureVMSettings(cpuCores: 4, memoryGB: 16, diskGB: 100)
+        var draft = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, waiting: wanted, limits: limits, chosen: wanted)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        draft.chosen = current
+        XCTAssertNil(draft.waitReason, "the VM's own settings withdraw the change waiting")
+        XCTAssertEqual(draft.control, .changeVMSettings(hostID: "m", settings: current))
+
+        // With nothing waiting, the VM's settings are what nothing changed means.
+        let idle = InfrastructureVMSettingsDraft(hostID: "m", machineName: "tony-pc", current: current, limits: limits, chosen: current)
+        XCTAssertEqual(idle.waitReason, "Nothing changed")
+    }
+
+    // MARK: - The live channel
+
+    private func infrastructureNotice(_ issueID: String = InfrastructureSettings.streamIssueID) -> EventStreamNotice {
+        EventStreamNotice(repoKey: nil, issueId: issueID, issueIdentifier: nil, eventId: "ev-1", type: "infrastructure.host_vm_recovery", at: nil)
+    }
+
+    private var reads: Int { requests.filter { $0.hasPrefix("GET ") }.count }
+
+    /// Waits until the page has made `count` reads (each of three requests), at most a second.
+    private func waitForReads(_ count: Int) async throws {
+        for _ in 0..<200 where reads < count * 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func testANoticeOfAnInfrastructureWriteReadsThePageAgainOnlyWhileItShows() async throws {
+        let settings = settings()
+        // Not shown: a notice reads nothing.
+        XCTAssertNil(settings.refresh())
+        settings.noticed(infrastructureNotice())
+        XCTAssertEqual(reads, 0)
+
+        await settings.appeared()
+        XCTAssertEqual(reads, 3)
+        // A ticket's notice is not the page's.
+        settings.noticed(infrastructureNotice("i-410"))
+        XCTAssertEqual(reads, 3)
+        settings.noticed(infrastructureNotice())
+        try await waitForReads(2)
+        XCTAssertEqual(reads, 3 * 2)
+
+        // The channel connecting again reads what was written while it was down; staying connected reads nothing.
+        settings.channelChanged(.connecting)
+        settings.channelChanged(.connected)
+        try await waitForReads(3)
+        settings.channelChanged(.connected)
+        try await waitForReads(4)
+        XCTAssertEqual(reads, 3 * 3)
+
+        settings.disappeared()
+        settings.noticed(infrastructureNotice())
+        XCTAssertNil(settings.refresh())
+        XCTAssertEqual(reads, 3 * 3)
+    }
+
+    func testNoticesDuringARefreshReadOnceMoreAfterIt() async throws {
+        // The hosts read of the refresh waits until the test lets it answer.
+        var held: CheckedContinuation<Void, Never>?
+        var holding = false
+        var count = 0
+        let fixtures = APIFixtures(
+            directory: Self.fixtures.appendingPathComponent("infrastructure"),
+            requestLog: FileManager.default.temporaryDirectory.appendingPathComponent("infrastructure-\(UUID().uuidString).jsonl"), bundledBase: nil
+        )
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let hold = await MainActor.run { () -> Bool in
+                        count += 1
+                        return holding && request.url?.path.hasSuffix("hosts") == true
+                    }
+                    if hold { await withCheckedContinuation { continuation in Task { @MainActor in held = continuation } } }
+                    return try await fixtures.transport(request)
+                }
+            ),
+            now: { APIFixtures.clockStart }, copy: { _ in }
+        )
+        await settings.appeared()
+        holding = true
+        let first = try XCTUnwrap(settings.refresh())
+        for _ in 0..<200 where held == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        holding = false
+        XCTAssertNil(settings.refresh(), "a refresh on its way takes the next notice")
+        settings.noticed(infrastructureNotice())
+        held?.resume()
+        await first.value
+        XCTAssertEqual(count, 3 * 3, "the first read, the refresh, and once more for both notices that came during it")
+    }
+
+    func testThePageListensToTheLiveChannel() async throws {
+        let settings = settings()
+        await settings.appeared()
+        var body: AsyncThrowingStream<Data, Error>.Continuation?
+        let stream = EventStream(
+            base: { URL(string: "http://127.0.0.1:4000") },
+            connect: { _ in
+                let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+                body = continuation
+                return EventStream.Response(statusCode: 200, body: stream)
+            }
+        )
+        settings.listen(to: stream)
+        stream.start()
+        for _ in 0..<200 where reads < 6 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 6, "connecting reads again")
+        body?.yield(Data(#"event: ticket\#ndata: {"issue_id":"infrastructure","event_id":"ev-2","type":"infrastructure.host_reported"}\#n\#n"#.utf8))
+        for _ in 0..<200 where reads < 9 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 9, "an infrastructure notice reads again")
+        stream.stop()
     }
 
     func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {

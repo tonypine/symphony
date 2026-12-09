@@ -159,6 +159,13 @@ public final class ClaudeConnectionModel: ObservableObject {
         await read()
     }
 
+    /// Cancel during a login whose code was never sent: the block goes back to the connection. Symphony ends the login
+    /// on its own (no code within its wait), and the next Connect replaces it.
+    public func cancelLogin() {
+        guard let login, login.phase == .editing else { return }
+        self.login = nil
+    }
+
     /// Disconnect, once confirmed: Symphony deletes the token it keeps.
     public func disconnect() async {
         guard !acting else { return }

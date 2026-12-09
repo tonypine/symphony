@@ -73,6 +73,31 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(RepoInfrastructure.settingsPath, "Settings › Infrastructure")
     }
 
+    /// A machine's agent owns its host VM and applies no manifest: the VM is offered, the machine never is, and Owned
+    /// counts the machine once, not its VM as another.
+    func testOwnedOffersAMachinesHostVMNotTheMachine() throws {
+        let base = try section("infrastructure-empty")
+        let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine"},"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m"},"#
+            + #"{"id":"w","name":"bare-pc","provider_account_id":"pac_owned","kind":"machine"}]}"#
+        let section = RepoInfrastructure(
+            providers: base.providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), environments: base.environments, now: now
+        )
+        XCTAssertEqual(section.hostCards("pac_owned").map(\.name), ["symphony-host"])
+        XCTAssertEqual(section.accountCards.map(\.line), ["2 machines enrolled"])
+        XCTAssertEqual(section.accountCards.map(\.hosts), ["1 host"])
+        XCTAssertEqual(section.chooseHostReason("pac_owned"), nil)
+
+        // A machine whose host VM hasn't joined yet offers nothing to run on.
+        let bare = #"{"hosts":[{"id":"w","name":"bare-pc","provider_account_id":"pac_owned","kind":"machine"}]}"#
+        let waiting = RepoInfrastructure(
+            providers: base.providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(bare.utf8))), environments: base.environments, now: now
+        )
+        XCTAssertEqual(waiting.hostCards("pac_owned").map(\.name), [])
+        XCTAssertEqual(waiting.accountCards.map(\.line), ["1 machine enrolled"])
+        XCTAssertEqual(waiting.chooseHostReason("pac_owned"), "No host yet")
+    }
+
     func testAnExistingHostShowsItsNameSizeAndWhatElseRunsOnItComputedFromTheEnvironments() throws {
         let section = try section()
         let magalu = section.hostCards("pac_01M8X6A")

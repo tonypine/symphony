@@ -91,6 +91,13 @@ final class ClaudeConnectionModelTests: XCTestCase {
         XCTAssertEqual(model.refusal, "That code wasn't accepted.")
         XCTAssertFalse(try XCTUnwrap(model.connection).connected)
 
+        // Cancel leaves a login whose code was never sent: the block shows the connection again, nothing is sent.
+        await model.connect()
+        let beforeCancel = sent.count
+        model.cancelLogin()
+        XCTAssertNil(model.login)
+        XCTAssertEqual(sent.count, beforeCancel)
+
         await model.connect()
         XCTAssertNil(model.refusal)
         model.editCode("good-code")
@@ -115,7 +122,7 @@ final class ClaudeConnectionModelTests: XCTestCase {
         await model.connect()
         XCTAssertEqual(model.refusal, "Claude Code isn't installed.")
         XCTAssertNil(model.login)
-        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(opened.count, 3)
     }
 
     func testClaudeControlsAndTheirFailureLines() {

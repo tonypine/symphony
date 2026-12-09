@@ -345,7 +345,8 @@ public struct InfrastructureHosts: Equatable {
             let min: Int
             let max: Int
 
-            var range: ClosedRange<Int> { min...Swift.max(min, max) }
+            /// Nil when the machine is too small for a VM: the engine answers a least above its most.
+            var range: ClosedRange<Int>? { min <= max ? min...max : nil }
         }
 
         struct Limits: Decodable {
@@ -353,8 +354,10 @@ public struct InfrastructureHosts: Equatable {
             let memoryGb: Limit
             let diskGb: Limit
 
-            var limits: InfrastructureVMSettingsLimits {
-                InfrastructureVMSettingsLimits(cpuCores: cpuCores.range, memoryGB: memoryGb.range, diskGB: diskGb.range)
+            /// Nil when any setting has no value the machine allows: the settings can't be changed.
+            var limits: InfrastructureVMSettingsLimits? {
+                guard let cpu = cpuCores.range, let memory = memoryGb.range, let disk = diskGb.range else { return nil }
+                return InfrastructureVMSettingsLimits(cpuCores: cpu, memoryGB: memory, diskGB: disk)
             }
         }
 
@@ -542,12 +545,15 @@ public struct InfrastructureEnrolment: Equatable {
     public var expiresAt: Date?
     public var userData: String
     public var pairing: InfrastructurePairing?
+    /// Why the engine minted no pairing code, nil when it did or when Symphony predates pairing.
+    public var pairingRefusal: String?
 
-    public init(token: String, expiresAt: Date?, userData: String, pairing: InfrastructurePairing? = nil) {
+    public init(token: String, expiresAt: Date?, userData: String, pairing: InfrastructurePairing? = nil, pairingRefusal: String? = nil) {
         self.token = token
         self.expiresAt = expiresAt
         self.userData = userData
         self.pairing = pairing
+        self.pairingRefusal = pairingRefusal
     }
 
     static func decode(_ data: Data) -> InfrastructureEnrolment? {
@@ -633,8 +639,14 @@ public struct InfrastructureAPI {
 
     /// Sends `control` with the control token.
     public func send(_ control: InfrastructureControl) async -> InfrastructureAnswer {
-        guard let endpoint = endpoint() else { return .failed("\(control.failurePrefix): Symphony isn't answering") }
-        guard let token = endpoint.token else { return .failed("\(control.failurePrefix): no control token") }
+        await sendAnswering(control).answer
+    }
+
+    /// Sends `control` and gives the HTTP status beside the answer (nil when nothing answered): a 404 is also how a
+    /// Symphony older than the route answers.
+    public func sendAnswering(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?) {
+        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil) }
+        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil) }
         var request = URLRequest(
             url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
@@ -644,12 +656,12 @@ public struct InfrastructureAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys])
         guard let (data, response) = try? await transport(request) else {
-            return .failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)")
+            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 200 { return .done(data) }
-        if let message = Self.errorMessage(data) { return .refused(message) }
-        return .failed("\(control.failurePrefix): HTTP \(status)")
+        if status == 200 { return (.done(data), status) }
+        if let message = Self.errorMessage(data) { return (.refused(message), status) }
+        return (.failed("\(control.failurePrefix): HTTP \(status)"), status)
     }
 
     static func errorMessage(_ data: Data) -> String? {
