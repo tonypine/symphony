@@ -28,6 +28,11 @@ const (
 	// helperInstalledDir is where a fill's helper sees the cache's installs (MISE_SHARED_INSTALL_DIRS),
 	// so it installs only what is not there yet.
 	helperInstalledDir = "/opt/symphony/installed"
+	// erlangPrecompiledOS is the builds.hex.pm target a fill's erlang is unpacked from: mise has
+	// published erlang builds for Ubuntu releases alone and compiles erlang on any other system, the
+	// run image's Debian bookworm included. Ubuntu 22.04's builds link against a glibc no newer than
+	// bookworm's and against the OpenSSL 3 and ncurses 6 the image carries.
+	erlangPrecompiledOS = "ubuntu-22.04"
 )
 
 // runtimeCache is the driver's cache in RuntimeRoot, made at its first use.
@@ -71,7 +76,7 @@ func (h helperInstaller) Registry(ctx context.Context, name string) ([]byte, err
 		"--pull", "never", "--entrypoint", "mise", h.image, "registry", "--json", name)
 }
 
-func (h helperInstaller) Install(ctx context.Context, fresh, name string, versions []string) ([]byte, error) {
+func (h helperInstaller) Install(ctx context.Context, fresh, name string, versions []string, dependencies map[string]string) ([]byte, error) {
 	// The helper runs as the image's user, whose uid the host does not know.
 	if err := os.Chmod(fresh, 0o777); err != nil {
 		return nil, err
@@ -85,9 +90,12 @@ func (h helperInstaller) Install(ctx context.Context, fresh, name string, versio
 		"-e", "MISE_CACHE_DIR=" + miseSharedDir + "/cache",
 		"-e", "MISE_SHARED_INSTALL_DIRS=" + helperInstalledDir,
 		"-e", "MISE_DISABLE_BACKENDS=" + runtimecache.CodeBackends,
-		"--pull", "never", "--entrypoint", "mise", h.image,
-		"install", "--shared", miseSharedDir + "/installs",
+		"-e", "MISE_ERLANG_PRECOMPILED_OS=" + erlangPrecompiledOS,
 	}
+	for _, setting := range append(append([]string{}, runtimecache.FillSettings...), runtimecache.DependencyEnv(dependencies)...) {
+		args = append(args, "-e", setting)
+	}
+	args = append(args, "--pull", "never", "--entrypoint", "mise", h.image, "install", "--shared", miseSharedDir+"/installs")
 	for _, version := range versions {
 		args = append(args, name+"@"+version)
 	}

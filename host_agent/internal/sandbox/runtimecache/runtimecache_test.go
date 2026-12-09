@@ -28,8 +28,12 @@ func (f fakeInstaller) Registry(_ context.Context, name string) ([]byte, error) 
 	return nil, errors.New("not in the registry")
 }
 
-func (f fakeInstaller) Install(_ context.Context, fresh, name string, versions []string) ([]byte, error) {
-	*f.asked = append(*f.asked, "install "+name+"@"+strings.Join(versions, ","))
+func (f fakeInstaller) Install(_ context.Context, fresh, name string, versions []string, dependencies map[string]string) ([]byte, error) {
+	asked := "install " + name + "@" + strings.Join(versions, ",")
+	if env := DependencyEnv(dependencies); len(env) > 0 {
+		asked += " with " + strings.Join(env, ",")
+	}
+	*f.asked = append(*f.asked, asked)
 	if f.fails != "" {
 		_ = os.MkdirAll(filepath.Join(fresh, "installs", "half"), 0o755)
 		return []byte(f.fails), errors.New("exit status 1")
@@ -202,5 +206,53 @@ func TestAFillWaitingForAnotherOfTheSameToolEndsWithItsContext(t *testing.T) {
 	var asked []string
 	if err := cache.Fill(ctx, fakeInstaller{asked: &asked}, map[string]string{"node": "22"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestElixirIsFilledAfterErlangAndToldErlangsVersion(t *testing.T) {
+	cache := newCache(t, true)
+	var asked []string
+	if err := cache.Fill(context.Background(), fakeInstaller{asked: &asked}, map[string]string{"elixir": "1.19.5-otp-28", "core:erlang": "28", "go": "1.26"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "install elixir@1.19.5-otp-28 with MISE_ERLANG_VERSION=28"
+	if strings.Join(asked, " | ") != "install erlang@28 | "+want+" | install go@1.26" {
+		t.Fatalf("asked %v", asked)
+	}
+	if _, err := os.Stat(filepath.Join(cache.Installs(), "erlang", "28")); err != nil {
+		t.Fatalf("erlang is not in the shared installs the elixir fill reads: %v", err)
+	}
+
+	// A cached erlang is not filled again, and still reaches the elixir fill.
+	asked = nil
+	if err := cache.Fill(context.Background(), fakeInstaller{asked: &asked}, map[string]string{"elixir": "1.18.4-otp-28", "erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(asked, " | ") != "install elixir@1.19.5-otp-28,1.18.4-otp-28 with MISE_ERLANG_VERSION=28" {
+		t.Fatalf("asked %v", asked)
+	}
+}
+
+func TestErlangAloneIsFilledWithoutDependencies(t *testing.T) {
+	cache := newCache(t, false)
+	var asked []string
+	if err := cache.Fill(context.Background(), fakeInstaller{asked: &asked}, map[string]string{"erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(asked, " | ") != "install erlang@28" {
+		t.Fatalf("asked %v", asked)
+	}
+}
+
+func TestFillOrderPutsADependencyFirstAndKeepsTheNamesOrderElse(t *testing.T) {
+	got := FillOrder(map[string]string{"zig": "0.14", "elixir": "1.19", "erlang": "28", "bun": "1"})
+	if strings.Join(got, " ") != "bun erlang elixir zig" {
+		t.Fatalf("order %v", got)
+	}
+	if got := FillOrder(map[string]string{"elixir": "1.19"}); strings.Join(got, " ") != "elixir" {
+		t.Fatalf("order without erlang %v", got)
+	}
+	if env := DependencyEnv(nil); len(env) != 0 {
+		t.Fatalf("env %v", env)
 	}
 }

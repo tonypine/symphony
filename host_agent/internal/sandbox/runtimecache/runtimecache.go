@@ -32,6 +32,14 @@
 // A fill runs, for the tool asked, the versions asked of it before too (Filled), so the version list
 // it publishes resolves each of them to a version that is installed. Fills of one tool run one at a
 // time; a request already filled costs no install and no network.
+//
+// A runtime whose install runs another runtime (mise checks elixir with `elixir --version`, which
+// runs erlang's erl) is filled after it, and its fill names to mise the version of the other the run
+// asks for (DependencyEnv, MISE_ERLANG_VERSION=28), whether this fill installed it or the cache had
+// it: mise then finds it in the shared installs and puts it on the PATH of what it runs at install.
+// A PATH of the fill's own would not do: mise builds the PATH of its install check itself and drops
+// it. Which runtime runs which is InstallDependencies, mise's own (a core backend's dependencies),
+// which no mise command lists.
 package runtimecache
 
 import (
@@ -63,14 +71,26 @@ const (
 	CodeBackends = "npm,cargo,go,pipx,gem,asdf,vfox,spm,dotnet,conda,packslip"
 )
 
+// FillSettings are the mise settings every fill runs with: erlang is unpacked from a published
+// build, never compiled (kerl builds it from source, code a fill must not run, with a compiler a
+// sandbox's image does not have); and a fill is online, whatever the system config the sandboxes
+// read says (prefer_offline, which a Mac's fill reads too, gives a version list 3 seconds, too
+// few for a first connection: on a Mac, the first after the last fill's processes were ended).
+var FillSettings = []string{"MISE_ERLANG_COMPILE=false", "MISE_PREFER_OFFLINE=false"}
+
+// InstallDependencies are, for a tool, the tools its install runs: mise's core backends'
+// dependencies (elixir's install checks itself with erl).
+var InstallDependencies = map[string][]string{"elixir": {"erlang"}}
+
 // Installer runs a fill's mise the driver's way.
 type Installer interface {
 	// Registry answers `mise registry --json <name>`, asked with no network.
 	Registry(ctx context.Context, name string) ([]byte, error)
 	// Install has mise install name at each of versions into fresh: the runtimes in fresh/installs,
-	// the version lists it fetched in fresh/cache. It answers what mise wrote, stdout and stderr
-	// together. ctx is bounded by FillTimeout.
-	Install(ctx context.Context, fresh, name string, versions []string) ([]byte, error)
+	// the version lists it fetched in fresh/cache. dependencies are the runtimes (tool -> version),
+	// in the cache already, that name's install runs, which mise is told of with DependencyEnv. It
+	// answers what mise wrote, stdout and stderr together. ctx is bounded by FillTimeout.
+	Install(ctx context.Context, fresh, name string, versions []string, dependencies map[string]string) ([]byte, error)
 }
 
 // Cache is a host's runtime cache.
@@ -130,29 +150,88 @@ func (c *Cache) Prepare() error {
 }
 
 // Fill installs into the cache, with installer, every runtime of runtimes (name -> version) not
-// filled yet, in the names' order. A runtime it may not install, or one whose fill failed, is a
+// filled yet, each after the runtimes of runtimes its install runs (InstallDependencies), else in
+// the names' order. A runtime it may not install, or one whose fill failed, is a
 // sandbox.RuntimeError.
 func (c *Cache) Fill(ctx context.Context, installer Installer, runtimes map[string]string) error {
-	names := make([]string, 0, len(runtimes))
-	for name := range runtimes {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := CheckRuntime(name, runtimes[name]); err != nil {
+	for name, version := range runtimes {
+		if err := CheckRuntime(name, version); err != nil {
 			return err
 		}
 	}
 	if err := c.Prepare(); err != nil {
 		return err
 	}
-	for _, name := range names {
+	for _, name := range FillOrder(runtimes) {
 		// core:node is node: one tool, one cache folder, one list of filled versions.
-		if err := c.fillRuntime(ctx, installer, strings.TrimPrefix(name, "core:"), runtimes[name]); err != nil {
+		tool := strings.TrimPrefix(name, "core:")
+		if err := c.fillRuntime(ctx, installer, tool, runtimes[name], dependencyVersions(tool, runtimes)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// FillOrder is the names of runtimes (name -> version) in the order they are filled: each after
+// the runtimes of runtimes its install runs (InstallDependencies), else in the names' order.
+func FillOrder(runtimes map[string]string) []string {
+	names := make([]string, 0, len(runtimes))
+	for name := range runtimes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	ordered := make([]string, 0, len(names))
+	placed := map[string]bool{}
+	var place func(name string)
+	place = func(name string) {
+		if placed[name] {
+			return
+		}
+		placed[name] = true
+		for _, dependency := range InstallDependencies[strings.TrimPrefix(name, "core:")] {
+			for _, candidate := range names {
+				if strings.TrimPrefix(candidate, "core:") == dependency {
+					place(candidate)
+				}
+			}
+		}
+		ordered = append(ordered, name)
+	}
+	for _, name := range names {
+		place(name)
+	}
+	return ordered
+}
+
+// dependencyVersions are the runtimes of runtimes (name -> version) that tool's install runs, as
+// tool -> version.
+func dependencyVersions(tool string, runtimes map[string]string) map[string]string {
+	dependencies := map[string]string{}
+	for _, dependency := range InstallDependencies[tool] {
+		for name, version := range runtimes {
+			if strings.TrimPrefix(name, "core:") == dependency {
+				dependencies[dependency] = version
+			}
+		}
+	}
+	return dependencies
+}
+
+// DependencyEnv is the environment that tells a fill's mise the version of each of dependencies
+// (tool -> version), MISE_<TOOL>_VERSION, in the tools' order: mise finds each in the shared
+// installs and puts it on the PATH of what it runs at install.
+func DependencyEnv(dependencies map[string]string) []string {
+	tools := make([]string, 0, len(dependencies))
+	for tool := range dependencies {
+		tools = append(tools, tool)
+	}
+	sort.Strings(tools)
+	env := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		variable := strings.ToUpper(strings.NewReplacer("-", "_", "/", "_", ":", "_", ".", "_").Replace(tool))
+		env = append(env, "MISE_"+variable+"_VERSION="+dependencies[tool])
+	}
+	return env
 }
 
 // installBackends are the mise backends a fill may install with: each only downloads and unpacks
@@ -245,7 +324,7 @@ func checkBackend(ctx context.Context, installer Installer, name string) error {
 }
 
 // fillRuntime fills name@version unless it is filled, one fill of name at a time.
-func (c *Cache) fillRuntime(ctx context.Context, installer Installer, name, version string) error {
+func (c *Cache) fillRuntime(ctx context.Context, installer Installer, name, version string, dependencies map[string]string) error {
 	unlock, err := c.lock(ctx, name)
 	if err != nil {
 		return err
@@ -263,7 +342,7 @@ func (c *Cache) fillRuntime(ctx context.Context, installer Installer, name, vers
 		return err
 	}
 	versions = append(versions, version)
-	if err := c.install(ctx, installer, name, versions); err != nil {
+	if err := c.install(ctx, installer, name, versions, dependencies); err != nil {
 		return &sandbox.RuntimeError{Reason: fmt.Sprintf("could not install %s %s for runs: %v", name, version, err)}
 	}
 	if err := os.MkdirAll(toolFilled, 0o700); err != nil {
@@ -313,7 +392,7 @@ func filledVersions(toolFilled string) ([]string, error) {
 // install has installer install name at each of versions into a fresh folder, then publishes what
 // it installed and name's version list. A failure leaves the cache as it was and answers the end of
 // mise's output.
-func (c *Cache) install(ctx context.Context, installer Installer, name string, versions []string) error {
+func (c *Cache) install(ctx context.Context, installer Installer, name string, versions []string, dependencies map[string]string) error {
 	fresh, err := os.MkdirTemp(c.Filling, "fill-")
 	if err != nil {
 		return err
@@ -326,7 +405,7 @@ func (c *Cache) install(ctx context.Context, installer Installer, name string, v
 	}()
 	ctx, cancel := context.WithTimeout(ctx, FillTimeout)
 	defer cancel()
-	if output, err := installer.Install(ctx, fresh, name, versions); err != nil {
+	if output, err := installer.Install(ctx, fresh, name, versions, dependencies); err != nil {
 		return errors.New(OutputTail(output, err))
 	}
 	placed, err := c.merge(filepath.Join(fresh, "installs"))

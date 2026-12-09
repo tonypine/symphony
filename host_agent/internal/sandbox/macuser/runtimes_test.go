@@ -97,7 +97,7 @@ func TestCreateFillsTheManifestsRuntimesAsTheFillAccountBeforeTheUserIsMade(t *t
 	env := waitFor(t, filepath.Join(f.state, "fill-env"))
 	for _, want := range []string{
 		"MISE_DISABLE_BACKENDS=npm,cargo,go,pipx,gem,asdf,vfox,spm,dotnet,conda,packslip",
-		"MISE_SHARED_INSTALL_DIRS=" + filepath.Join(f.driver.MiseShared, "installs"),
+		"MISE_SHARED_INSTALL_DIRS=" + store + "/fill-", "/installs:" + filepath.Join(f.driver.MiseShared, "installs") + "\n",
 		"HOME=" + store + "/fill-", "MISE_DATA_DIR=" + store + "/fill-", "MISE_CACHE_DIR=" + store + "/fill-",
 	} {
 		if !strings.Contains(env, want) {
@@ -350,5 +350,50 @@ func TestSeatbeltConfinesAFillToItsFolderAndKeepsTheNetworkFromWhatMiseStarts(t 
 		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", port); err == nil {
 			t.Fatalf("network %v: a program that is not mise reached the network: %q", network, output)
 		}
+	}
+}
+
+func TestElixirIsFilledAfterErlangWithMiseToldErlangsVersion(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.driver.fillRuntimes(ctx, map[string]string{"elixir": "1.19.5-otp-28", "erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	fills := f.fills(t)
+	if len(fills) != 2 || !strings.HasSuffix(fills[0], "/installs erlang@28") || !strings.HasSuffix(fills[1], "/installs elixir@1.19.5-otp-28") {
+		t.Fatalf("fills %v", fills)
+	}
+	// The elixir fill: erlang is in the shared installs mise reads, and mise is told its version,
+	// so it puts erl on the PATH of elixir's install check. Erlang is never compiled.
+	env := waitFor(t, filepath.Join(f.state, "fill-env"))
+	for _, want := range []string{"MISE_ERLANG_VERSION=28\n", "MISE_ERLANG_COMPILE=false\n", "/installs:" + filepath.Join(f.driver.MiseShared, "installs") + "\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("the elixir fill's environment lacks %q: %s", want, env)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.MiseShared, "installs", "erlang", "28")); err != nil {
+		t.Errorf("erlang is not in the shared installs: %v", err)
+	}
+
+	// An erlang already in the cache still reaches the elixir fill.
+	if err := f.driver.fillRuntimes(ctx, map[string]string{"elixir": "1.18.4-otp-28", "erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	if fills := f.fills(t); len(fills) != 3 || !strings.HasSuffix(fills[2], "elixir@1.19.5-otp-28 elixir@1.18.4-otp-28") {
+		t.Fatalf("fills %v", fills)
+	}
+	if env := waitFor(t, filepath.Join(f.state, "fill-env")); !strings.Contains(env, "MISE_ERLANG_VERSION=28\n") {
+		t.Errorf("the second elixir fill is not told erlang's version: %s", env)
+	}
+}
+
+func TestErlangAloneIsFilledWithNoVersionOfAnotherTool(t *testing.T) {
+	f := newFixture(t)
+	if err := f.driver.fillRuntimes(context.Background(), map[string]string{"erlang": "28"}); err != nil {
+		t.Fatal(err)
+	}
+	env := waitFor(t, filepath.Join(f.state, "fill-env"))
+	if strings.Contains(env, "_VERSION=") || !strings.Contains(env, "MISE_ERLANG_COMPILE=false\n") {
+		t.Errorf("the erlang fill's environment: %s", env)
 	}
 }
