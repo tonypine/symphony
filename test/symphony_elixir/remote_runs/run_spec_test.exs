@@ -81,6 +81,21 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     none = RunSpec.build(@ticket, :implementation, %{manifest | products: []}, options())
     assert none.app_service_images == []
+    assert none.services == []
+  end
+
+  test "a ticket's run starts with the services attached to the ticket's runs, their images named; a pull request's run with none", %{manifest: manifest} do
+    ticket = %{@ticket | issue_id: "issue-with-services-#{System.unique_integer([:positive])}"}
+    {:ok, _attached} = SymphonyElixir.TicketServices.attach(ticket.repo_key, ticket.issue_id, ["redis", "nats:2"])
+    declaring = %{manifest | raw: Map.put(manifest.raw, "services", [%{"name" => "redis", "version" => "7"}])}
+
+    spec = RunSpec.build(ticket, :implementation, declaring, options())
+    assert spec.services == [%{name: "redis", image: "redis:7", env: %{}, port: 6379}, %{name: "nats", image: "nats:2", env: %{}, port: 4222}]
+    assert spec.app_service_images == ["redis:7", "nats:2"]
+    assert %{"services" => [%{"name" => "redis", "image" => "redis:7", "port" => 6379}, _nats]} = spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+
+    pull_request = {:pull_request, %{repository: "acme/app", number: 7, head_sha: nil}}
+    assert RunSpec.build(ticket, :implementation, declaring, Keyword.put(options(), :subject, pull_request)).services == []
   end
 
   test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do

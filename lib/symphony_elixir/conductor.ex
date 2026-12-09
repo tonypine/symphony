@@ -56,7 +56,9 @@ defmodule SymphonyElixir.Conductor do
 
   The Conductor has the same powers at every junction (`priv/conductor/powers.md`, the one text
   every prompt but Grooming's holds): what its answer may do follows from the ticket's state, never
-  from the kind of turn. Its move, route, hold, waivers, proofs, plan, sub-ticket operations, steer,
+  from the kind of turn. At any turn, Grooming too, its answer may name the services the ticket's
+  runs start with (`services`, `SymphonyElixir.TicketServices`), and it reads them with its
+  `services` tool (`SymphonyElixir.AgentTools.Services`). Its move, route, hold, waivers, proofs, plan, sub-ticket operations, steer,
   stop and question are read at each one. What the state does not allow (a steer with no run
   working, a rerun with no QA pass waiting, a proof that rests on no QA event, a move its path
   refuses) is left out, with the rest of the answer kept, and said on the ticket
@@ -174,6 +176,7 @@ defmodule SymphonyElixir.Conductor do
     TicketChecks,
     TicketEvents,
     TicketPlan,
+    TicketServices,
     TicketState,
     TransitionGuard,
     UsageLimit,
@@ -1157,6 +1160,21 @@ defmodule SymphonyElixir.Conductor do
 
   defp settle(_answer, _plan, _issue), do: :ok
 
+  # The services the answer attaches to the ticket's runs (`TicketServices.attach/4`): the ticket's
+  # later runs on a host start with them. A name that is no service is left out and said on the ticket.
+  defp attach_services(names, plan, issue, run_id) when is_list(names) do
+    case TicketServices.attach(plan.repo_key, plan.issue_id, names, run_id: run_id, junction: plan.junction) do
+      {:ok, %{attached: attached, dropped: dropped}} ->
+        Logger.info("Conductor attached services #{inspect(attached)} #{context(issue, plan)} junction=#{plan.junction}")
+        Enum.each(dropped, &not_carried(plan, run_id, "a service was not attached: #{&1}"))
+
+      {:error, reason} ->
+        Logger.warning("Conductor's services were not attached #{context(issue, plan)}: #{inspect(reason)}")
+    end
+  end
+
+  defp attach_services(_none, _plan, _issue, _run_id), do: :ok
+
   # The stages a move may name, the ones a person's free move takes (`DirectorMoves.phases/1`).
   defp with_stages(facts), do: Map.put_new_lazy(facts, :stages, fn -> DirectorMoves.phases(Config.settings!()) end)
 
@@ -1401,6 +1419,7 @@ defmodule SymphonyElixir.Conductor do
     asked = ask_person(answer.ask_person, plan, issue, run_id)
     # A question what ended answered is settled before the move, so it no longer holds the ticket.
     settle(answer, plan, issue)
+    attach_services(Map.get(answer, :services), plan, issue, run_id)
     # What the answer's `tree` left out is said on the ticket, as what Symphony could not carry out is.
     if answer.dropped != [], do: Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, answer.dropped)
     # A ticket that blocks this one holds it as a question does; only a question lets a watch stop the run.

@@ -2364,8 +2364,16 @@ added this way is an image the spec names or one of Docker Hub: the host agent r
 another registry (`422`, as for an image it could not pull), and a macOS host starts none (`501`).
 The variables of the running services are in the environment of the run's later commands (the
 agent's shell, machine steps, `run_tests`, `run_checks`), each start is recorded on the ticket
-(`service.started`: the service, its image, and `by`, `manifest` or `agent`), every service ends
-with its run, and each run starts with a list of its own. A missing image is pulled first, within
+(`service.started`: the service, its image, and `by`: `manifest`, `conductor` or `agent`), every
+service ends with its run, and each run starts with a list of its own. The Conductor attaches the
+services a ticket's plan needs at planning: at any turn its answer may hold `services`, the whole
+list of names the ticket's runs start with (at most 8; an empty list attaches none; left out, it
+changes nothing), recorded as `services.attached`, the newest one counting
+(`SymphonyElixir.TicketServices`). Every later run of the ticket on a host carries them resolved in
+its spec (`services`, their images named in `app_service_images`), and the runner starts them
+before the walk, so the agent finds them running. The Conductor reads a ticket's services with a
+tool of its own scope, `services`: for all or the one named, the same details and whether each is
+`attached`; `running` there means started in the ticket's newest run on a host that has not ended. A missing image is pulled first, within
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
 `--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
 services starts none, naming why), and the sandbox is held to the other half while they run. Once

@@ -596,6 +596,15 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
     defp said(attrs, opts \\ [message: true]), do: Answer.parse(Jason.encode!(attrs), opts)
 
+    test "the services the ticket's runs start with are the names of a list; anything else changes nothing" do
+      assert {:ok, %{services: nil}} = said(%{"update" => "Done."})
+      assert {:ok, %{services: nil}} = said(%{"update" => "Done.", "services" => "redis"})
+      assert {:ok, %{services: []}} = said(%{"update" => "Done.", "services" => []})
+      assert {:ok, %{services: ["redis", "postgres"]}} = said(%{"update" => "Done.", "services" => [" redis ", "postgres", "redis", "", 7]})
+      assert {:ok, %{services: eight}} = said(%{"update" => "Done.", "services" => Enum.map(1..12, &"svc#{&1}")})
+      assert length(eight) == 8
+    end
+
     test "the reply must be there, and nothing else has to be" do
       assert {:ok, read} = said(%{"update" => "Done."})
       assert %{update: "Done.", instructions: nil, ask: false, plan: nil, new_ticket: nil, waive: []} = read
