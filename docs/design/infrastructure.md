@@ -258,10 +258,13 @@ ticket's repository; a data-losing step is refused unless the call says `confirm
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
 host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
-and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
+and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, any agent's `agent.update`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
-`slots_used`: tickets with a sandbox on the host).
+`slots_used`: tickets with a sandbox on the host), and the agent's build (`agent_digest`, `agent_arch`): a
+build that is not the one Symphony serves gets `agent.update` once the host holds no run, and the agent
+swaps its own program and exits for its service manager to start the new one
+(`lib/symphony_elixir/infrastructure/README.md`, The agent's own build).
 
 **A machine and its host VM.** A Windows PC joins as a machine (`kind` `machine`) from an onboarding page:
 a person opens Symphony's `/join` on it (tailnet only), downloads the unsigned installer
