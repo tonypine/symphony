@@ -49,7 +49,10 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
         }
 
   @doc "The setup of run `run_id` of `ticket` on host `host_id`, before anything was reported: setting up."
-  @spec new(%{repo_key: String.t(), issue_id: String.t()}, String.t(), String.t() | nil) :: t()
+  @typedoc "The ticket a run's setup events go to; other keys of the ticket are ignored."
+  @type ticket :: %{required(:repo_key) => String.t(), required(:issue_id) => String.t(), optional(atom()) => term()}
+
+  @spec new(ticket(), String.t(), String.t() | nil) :: t()
   def new(%{repo_key: _repo_key, issue_id: _issue_id} = ticket, run_id, host_id) when is_binary(run_id),
     do: %{ticket: Map.take(ticket, [:repo_key, :issue_id]), run_id: run_id, host_id: host_id, steps: %{}, current: nil, phase: "setting_up"}
 
