@@ -1540,6 +1540,7 @@ playbooks, its agent's turns). The products'
 `app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
+The host starts only the images the manifest names this way, whatever the run's code asks for.
 The services share half the run's CPU and memory, evenly, and a process limit each, each at
 least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
 while they run and gets its whole slot back after, even when a service never started. A missing

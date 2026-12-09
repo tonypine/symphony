@@ -2352,7 +2352,9 @@ it (a marked step's `needs`, the design check's judgment), which Symphony reads 
 verdict's own reader (`QaAgent.Verdict.from_record/1`), every field kept, and applies as a
 stepped pass on the Mac (a pass that could not end is a block naming why). The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
-its name, started before the walk and removed after it. A missing image is pulled first, within
+its name, started before the walk and removed after it. The run's spec names their images
+(`app_service_images`), and the host agent starts no other image, whatever the sandbox asks for:
+the host's daemon pulls with the host's own internet access. A missing image is pulled first, within
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
 `--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
 services starts none, naming why), and the sandbox is held to the other half while they run. Once

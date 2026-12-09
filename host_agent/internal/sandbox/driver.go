@@ -149,8 +149,12 @@ type Spec struct {
 	APIURL         string   `json:"api_url"`
 	// Caches are the repository's lockfiles at the run's commit, each with its SHA-256: each hash
 	// is a cache folder on the host, shared by the sandboxes of the same lockfile.
-	Caches   []Cache `json:"caches"`
-	Manifest struct {
+	Caches []Cache `json:"caches"`
+	// AppServiceImages are the images of the app services the run may start (its manifest's
+	// products' app.services, as Symphony names them): the agent pulls and runs no other, whatever
+	// the sandbox asks for. A spec without them starts none.
+	AppServiceImages []string `json:"app_service_images"`
+	Manifest         struct {
 		Toolchain Toolchain `json:"toolchain"`
 	} `json:"manifest"`
 }

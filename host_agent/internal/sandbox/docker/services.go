@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -44,20 +45,60 @@ const (
 // them in as it keeps the sandbox in: they reach nothing outside it. limits is the run's slot: while
 // services run they hold serviceShare of its CPUs and memory, split evenly between them, and the
 // sandbox is held to the rest (docker update); each service is also held to servicePIDs processes.
+// images are the ones the ticket's run may start: a request naming another is refused before
+// anything is pulled.
 type appServices struct {
 	ticket string
 	limits sandbox.Limits
+	images *serviceImages
+}
+
+// serviceImages are the app-service images a ticket's run may start: those its spec names
+// (sandbox.Spec.AppServiceImages), set again at each of its runs' Create. The sandbox asks for its
+// services over its agent socket, so it could name any image, and the host's daemon pulls with the
+// host's own internet access: only an image Symphony named is pulled.
+type serviceImages struct {
+	mu     sync.Mutex
+	images map[string]bool
+}
+
+func (s *serviceImages) set(images []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.images = make(map[string]bool, len(images))
+	for _, image := range images {
+		s.images[image] = true
+	}
+}
+
+// check refuses services that name an image the run's spec does not.
+func (s *serviceImages) check(services []uisession.Service) error {
+	if s == nil {
+		return errors.New("the run's spec names no app service")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, service := range services {
+		if !s.images[service.Image] {
+			return fmt.Errorf("app service %s: the run's spec does not name image %s", service.Name, service.Image)
+		}
+	}
+	return nil
 }
 
 func serviceContainer(ticket, name string) string { return "symphony-svc-" + ticket + "-" + name }
 
-// Start removes the ticket's services, then starts these: a pass starts from fresh databases. The
+// Start removes the ticket's services, then starts these: a pass starts from fresh databases. A
+// request naming an image the run's spec does not is refused, before anything else. The
 // images the host lacks are pulled first, within servicePullTimeout; the sandbox gives up the
 // services' share of the slot, each service runs, and Start returns once every one is running,
 // healthy where its image declares a healthcheck and, where it has a port, answering a connect from
 // the sandbox, all within serviceReadyTimeout. An error names the service that did not start or get
 // ready, and the port that never answered.
 func (s appServices) Start(ctx context.Context, services []uisession.Service) error {
+	if err := s.images.check(services); err != nil {
+		return err
+	}
 	if err := s.Stop(ctx); err != nil {
 		return err
 	}
