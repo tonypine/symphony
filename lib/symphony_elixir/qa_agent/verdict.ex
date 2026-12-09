@@ -184,27 +184,63 @@ defmodule SymphonyElixir.QaAgent.Verdict do
 
   @doc "Reads a decoded verdict object into the QA agent's result."
   @spec from_map(term()) :: {:ok, map()} | {:error, term()}
-  def from_map(decoded) when is_map(decoded) do
-    with :ok <- known_fields(decoded, tool_arguments(), :unknown_field),
-         {:ok, verdict} <- coerce_verdict(Map.get(decoded, "verdict")),
-         {:ok, steps} <- coerce_steps(Map.get(decoded, "steps")),
+  def from_map(decoded), do: read(decoded, :agent)
+
+  @doc """
+  Reads back a result `to_map/1` wrote, with the same reading `from_map/1` gives the agent's
+  verdict, so a result that travelled (a stepped pass's end, from a host's runner to Symphony,
+  `SymphonyElixir.RemoteRuns.SteppedQa`) comes back with every field it had. It also takes what
+  only Symphony adds to the agent's verdict, which the tool refuses from the agent: a step's
+  `needs` (a step Symphony marked unprovable, `SymphonyElixir.QaAgent.PlanCheck.verdict_step/1`),
+  the design check's judgment (`design`) and the `inconclusive` verdict.
+  """
+  @spec from_record(term()) :: {:ok, map()} | {:error, term()}
+  def from_record(decoded), do: read(decoded, :record)
+
+  @doc """
+  The QA agent's result (`from_map/1`'s, with what Symphony added to it) as the JSON object
+  `from_record/1` reads back to the same result: the `qa_verdict` tool's arguments, plus a step's
+  `needs` and the verdict's `design`.
+  """
+  @spec to_map(map()) :: map()
+  def to_map(%{verdict: verdict} = result) do
+    %{
+      "verdict" => Atom.to_string(verdict),
+      "summary" => Map.get(result, :summary, ""),
+      "steps" => result |> Map.get(:steps, []) |> Enum.map(&string_keys/1),
+      "findings" => result |> Map.get(:finding_details) |> findings_map(Map.get(result, :findings, []))
+    }
+    |> put_present("reason", Map.get(result, :reason))
+    |> put_present("covered_by", Map.get(result, :covered_by))
+    |> put_present("needs_person", Map.get(result, :needs_person))
+    |> put_present("needs_dev_server", Map.get(result, :needs_dev_server))
+    |> put_present("scope", if(Map.get(result, :scope) == :none, do: "none"))
+    |> put_present("design", result |> Map.get(:design) |> design_map())
+  end
+
+  defp read(decoded, origin) when is_map(decoded) do
+    with :ok <- known_fields(decoded, verdict_fields(origin), :unknown_field),
+         {:ok, verdict} <- coerce_verdict(Map.get(decoded, "verdict"), origin),
+         {:ok, steps} <- coerce_steps(Map.get(decoded, "steps"), origin),
          {:ok, details} <- coerce_findings(Map.get(decoded, "findings")),
          findings = Enum.map(details, & &1.line),
          reason = trimmed(Map.get(decoded, "reason")),
          :ok <- validate_verdict(verdict, steps, findings, reason),
          :ok <- validate_scope(Map.get(decoded, "scope")),
-         :ok <- validate_covered_by(Map.get(decoded, "covered_by")) do
+         :ok <- validate_covered_by(Map.get(decoded, "covered_by")),
+         {:ok, design} <- coerce_design(Map.get(decoded, "design")) do
       {:ok,
        %{verdict: verdict, summary: trimmed(Map.get(decoded, "summary")) || "", steps: steps, findings: findings, finding_details: details}
        |> put_if(:reason, reason, reason)
        |> put_if(:needs_person, true, flag?(Map.get(decoded, "needs_person")))
        |> put_if(:needs_dev_server, true, flag?(Map.get(decoded, "needs_dev_server")))
        |> put_if(:scope, :none, scope_none?(Map.get(decoded, "scope")))
-       |> put_covered_by(Map.get(decoded, "covered_by"))}
+       |> put_covered_by(Map.get(decoded, "covered_by"))
+       |> put_if(:design, design, design)}
     end
   end
 
-  def from_map(_decoded), do: {:error, :not_a_json_object}
+  defp read(_decoded, _origin), do: {:error, :not_a_json_object}
 
   @doc "What was wrong with a verdict, in a sentence the agent can act on."
   @spec describe_error(term()) :: String.t()
@@ -223,26 +259,49 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   def describe_error(:invalid_step_environment), do: "a step's `environment` must be fixture or live."
   def describe_error(:invalid_evidence), do: "`evidence` and `blocked_by` must be lists of strings."
   def describe_error(:invalid_scope), do: "`scope` must be none, or left out."
+  def describe_error(:invalid_design), do: "`design` must be an object with a `status`, `checks` as a list of strings and `details` as a string."
   def describe_error(:invalid_covered_by), do: "`covered_by` must be a ticket identifier such as TP-12, or left out."
   def describe_error(reason), do: "#{inspect(reason)}."
 
-  defp coerce_verdict(verdict) do
-    case Map.fetch(@verdict_words, word(verdict)) do
-      {:ok, verdict} -> {:ok, verdict}
-      :error -> {:error, :invalid_verdict}
+  # What the agent may name, and what Symphony's own record of a result adds to it (`from_record/1`).
+  defp verdict_fields(:agent), do: tool_arguments()
+  defp verdict_fields(:record), do: ["design" | tool_arguments()]
+
+  defp step_fields(:agent), do: Map.keys(@step_schema["properties"])
+  defp step_fields(:record), do: ["needs" | step_fields(:agent)]
+
+  defp coerce_verdict(verdict, origin) do
+    case {Map.fetch(@verdict_words, word(verdict)), origin, word(verdict)} do
+      {{:ok, verdict}, _origin, _word} -> {:ok, verdict}
+      {:error, :record, "inconclusive"} -> {:ok, :inconclusive}
+      _unknown -> {:error, :invalid_verdict}
     end
   end
+
+  # The design check's judgment of a stepped pass (`SymphonyElixir.QaAgent.Steps`), as Symphony
+  # recorded it; only `from_record/1` reads one.
+  defp coerce_design(nil), do: {:ok, nil}
+
+  defp coerce_design(%{"status" => status} = design) when is_binary(status) do
+    checks = design |> Map.get("checks") |> List.wrap()
+
+    if Enum.all?(checks, &is_binary/1) and string_fields?(design, ["details"]),
+      do: {:ok, %{status: status, checks: checks, details: Map.get(design, "details")}},
+      else: {:error, :invalid_design}
+  end
+
+  defp coerce_design(_design), do: {:error, :invalid_design}
 
   defp word(value) when is_binary(value), do: value |> String.trim() |> String.downcase()
   defp word(_value), do: nil
 
-  defp coerce_steps(nil), do: {:ok, []}
-  defp coerce_steps(step) when is_map(step), do: coerce_steps([step])
+  defp coerce_steps(nil, _origin), do: {:ok, []}
+  defp coerce_steps(step, origin) when is_map(step), do: coerce_steps([step], origin)
 
-  defp coerce_steps(steps) when is_list(steps) do
-    with :ok <- each_known(steps, Map.keys(@step_schema["properties"]), :invalid_step_field),
+  defp coerce_steps(steps, origin) when is_list(steps) do
+    with :ok <- each_known(steps, step_fields(origin), :invalid_step_field),
          :ok <- each_valid(steps, &valid_environment?/1, :invalid_step_environment),
-         :ok <- each_valid(steps, &(string_entries?(&1, "evidence") and string_entries?(&1, "blocked_by")), :invalid_evidence),
+         :ok <- each_valid(steps, &Enum.all?(~w(evidence blocked_by needs), fn key -> string_entries?(&1, key) end), :invalid_evidence),
          :ok <- each_valid(steps, &string_fields?(&1, ~w(details check gap defect)), :invalid_steps) do
       steps
       |> Enum.map(&coerce_step/1)
@@ -250,7 +309,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
     end
   end
 
-  defp coerce_steps(_steps), do: {:error, :invalid_steps}
+  defp coerce_steps(_steps, _origin), do: {:error, :invalid_steps}
 
   defp coerce_step(%{"name" => name} = step) when is_binary(name) do
     with name when name != "" <- String.trim(name),
@@ -261,6 +320,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
         |> put_trimmed(:check, Map.get(step, "check"))
         |> put_trimmed(:gap, Map.get(step, "gap"))
         |> put_trimmed(:defect, Map.get(step, "defect"))
+        |> put_needs(step)
 
       case step |> Map.get("blocked_by") |> List.wrap() |> string_list() do
         [] -> {:ok, coerced}
@@ -272,6 +332,10 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   end
 
   defp coerce_step(_step), do: :error
+
+  # What a step Symphony marked unprovable needed, as it recorded it (only `from_record/1` reads it).
+  defp put_needs(coerced, %{"needs" => needs}), do: Map.put(coerced, :needs, needs |> List.wrap() |> string_list())
+  defp put_needs(coerced, _step), do: coerced
 
   # The environment a step was proved in, as a word the report and the ledger read (anything else
   # was refused).
@@ -453,4 +517,29 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   defp trimmed(_value), do: nil
 
   defp string_list(values) when is_list(values), do: values |> Enum.map(&trimmed/1) |> Enum.reject(&is_nil/1)
+
+  # A finding as the tool takes it: the object it was given as (its `summary` key set, possibly
+  # nil), else its line; findings with no details are their lines.
+  defp findings_map([_ | _] = details, _findings), do: Enum.map(details, &finding_map/1)
+  defp findings_map(_details, findings), do: findings
+
+  defp finding_map(%{summary: _summary} = detail) do
+    detail
+    |> Map.take([:summary, :step, :viewport, :expected, :actual, :evidence])
+    |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
+    |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+  end
+
+  defp finding_map(%{line: line}), do: line
+
+  defp design_map(%{status: status, checks: checks} = design), do: %{"status" => status, "checks" => checks, "details" => string_or_nil(Map.get(design, :details))}
+  defp design_map(_design), do: nil
+
+  defp string_or_nil(value) when is_binary(value), do: value
+  defp string_or_nil(_value), do: nil
+
+  defp string_keys(map), do: Map.new(map, fn {key, value} -> {Atom.to_string(key), value} end)
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 end

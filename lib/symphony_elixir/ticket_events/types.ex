@@ -429,7 +429,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
      evidence: {:list, {:string, 100}, 1_000},
      app_started: :boolean,
      faults: {:optional, {:list, @run_qa_fault, 50}},
-     # A stepped pass's end (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`), read field by field there.
+     # A stepped pass's end (`SymphonyElixir.RemoteRuns.SteppedQa.result/1`), read there by `QaAgent.Verdict.from_record/1`.
      stepped: {:optional, :map}
    ]}
   @tokens {:any_of, [:non_neg_integer, :map]}

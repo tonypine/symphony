@@ -2351,7 +2351,9 @@ product's `page` launch setting; the Gallery's comparison draws the base's catal
 `ui_catalog_draw` in a second pass of sessions on a checkout of the merge-base and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
-`qa.stepped` carries the pass's result, which Symphony reads field by field and applies as a
+`qa.stepped` carries the pass's result in the `qa_verdict` tool's own shape, with what Symphony adds to
+it (a marked step's `needs`, the design check's judgment), which Symphony reads back with the
+verdict's own reader (`QaAgent.Verdict.from_record/1`), every field kept, and applies as a
 stepped pass on the Mac (a pass that could not end is a block naming why). The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
 its name, started before the walk and removed after it. A missing image is pulled first, within
