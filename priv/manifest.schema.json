@@ -897,7 +897,7 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
-      "description": "How Symphony's QA tools drive the product: the UI adapter and what it opens.",
+      "description": "How Symphony's QA tools drive the product: the UI adapter, what it opens, and the settings a QA pass may start the app in.",
       "properties": {
         "adapter": {
           "enum": [
@@ -956,6 +956,16 @@
                 }
               }
             }
+          }
+        },
+        "launch_settings": {
+          "type": "object",
+          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/launch_setting"
           }
         }
       }
@@ -1034,6 +1044,141 @@
         },
         "source": {
           "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "launch_setting": {
+      "type": "object",
+      "required": [
+        "description"
+      ],
+      "additionalProperties": false,
+      "description": "One launch setting: a closed list of values, each with its effect, or an open value (pattern or directory) with one effect.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the setting chooses, as the QA agent reads it."
+        },
+        "values": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/launch_effect"
+          },
+          "description": "Each value the setting takes, and what it sets."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open setting: the regular expression a value must match whole."
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open setting: the repository folder whose subfolders are its values (by name)."
+        },
+        "effect": {
+          "$ref": "#/$defs/launch_effect",
+          "description": "An open setting's effect, with {value}."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "values"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "pattern"
+                ]
+              },
+              {
+                "required": [
+                  "directory"
+                ]
+              },
+              {
+                "required": [
+                  "effect"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "pattern",
+            "effect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "values"
+                ]
+              },
+              {
+                "required": [
+                  "directory"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "directory",
+            "effect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "values"
+                ]
+              },
+              {
+                "required": [
+                  "pattern"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "launch_effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What a launch setting's value sets when the app starts.",
+      "properties": {
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "macos: variables the app starts with, over app.env."
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "macos and android: launch arguments, after the target's own."
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "web: the path under base_url the first page opens."
         }
       }
     }

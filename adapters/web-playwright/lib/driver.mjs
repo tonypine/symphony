@@ -125,7 +125,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     dialogOpened = signal();
     context.on("page", watch);
     page = await context.newPage();
-    await go("/");
+    // The route a launch setting picked (start_route), else the app's root.
+    await go(target.start_route ?? "/");
     return { state: "running" };
   }
 

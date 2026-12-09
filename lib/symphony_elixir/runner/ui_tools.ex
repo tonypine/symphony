@@ -51,10 +51,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   can name the fix.
   """
 
-  alias SymphonyElixir.PathSafety
-  alias SymphonyElixir.QaDriver.Checks
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product}
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
@@ -149,6 +147,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             faults: %{},
             app_failures: %{},
             built: MapSet.new(),
+            launched: %{},
             evidence: []
 
   @type t :: %__MODULE__{}
@@ -305,7 +304,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_start_app", arguments, state) do
     with {:ok, product} <- primary_product(arguments, state),
-         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product)) do
+         {:ok, picks, launch} <- launch_settings(state, product, arguments),
+         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
       {{:ok, result}, %{state | primary: product.name, current: product.name}}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -527,21 +527,58 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A live session is asked its status; otherwise the app environment starts, a session opens and
-  # the adapter starts the app from the product's target.
-  defp start_session(state, product, catalog) do
+  # The launch settings `ui_start_app` picks (`settings`), read against the product's allow-list
+  # (`ui.launch_settings`) into what they set at launch.
+  defp launch_settings(state, product, arguments) do
+    case Map.get(arguments, "settings", %{}) do
+      %{} = picks ->
+        case LaunchSettings.resolve(product, picks, state.workspace) do
+          {:ok, launch} -> {:ok, picks, launch}
+          {:error, reason} -> {:error, "invalid_params", reason}
+        end
+
+      _other ->
+        {:error, "invalid_params", "settings is an object of launch settings by name"}
+    end
+  end
+
+  # A live session is asked its status, when it was started in the settings asked for; otherwise
+  # the app environment starts, a session opens and the adapter starts the app from the product's
+  # target, in those settings.
+  defp start_session(state, product, catalog, {picks, launch} \\ {%{}, nil}) do
     entry = state.sessions[product.name]
 
-    if entry && Process.alive?(entry.session) do
-      state |> request(entry, "status", %{}) |> continue_with(entry)
-    else
-      with {:ok, state} <- start_environment(state, product),
-           {:ok, app_path, state} <- target_build(state, product),
-           {:ok, entry, state} <- open_entry(state, product) do
-        target = state |> target(product, catalog) |> put_present("app_path", app_path)
-        state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
-      end
+    cond do
+      entry && Process.alive?(entry.session) && Map.get(state.launched, product.name, %{}) != picks ->
+        {:halt, {:error, "app_running", "#{product.name} is running in other launch settings: stop it with ui_stop_app, then start it in these"}, state}
+
+      entry && Process.alive?(entry.session) ->
+        state |> request(entry, "status", %{}) |> continue_with(entry)
+
+      true ->
+        with {:ok, state} <- start_environment(state, product),
+             {:ok, app_path, state} <- target_build(state, product),
+             {:ok, entry, state} <- open_entry(state, product) do
+          target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
+          state = %{state | launched: Map.put(state.launched, product.name, picks)}
+          state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
+        end
     end
+  end
+
+  # What the launch settings set rides on the target as the adapter takes it: variables in
+  # `environment` (a workspace path made absolute, as app.env's), arguments after the target's
+  # `launch_arguments`, and the route in `start_route`.
+  defp with_launch(target, _state, nil), do: target
+
+  defp with_launch(target, state, launch) do
+    environment = Map.merge(Map.get(target, "environment") || %{}, Map.new(launch.env, fn {name, value} -> {name, workspace_value(state, value)} end))
+    arguments = Map.get(target, "launch_arguments", []) ++ launch.arguments
+
+    target
+    |> put_present("environment", if(environment != %{}, do: environment))
+    |> put_present("launch_arguments", if(arguments != [], do: arguments))
+    |> put_present("start_route", launch.route)
   end
 
   defp continue_with({{:ok, result}, state}, entry), do: {:ok, entry, result, state}
@@ -788,7 +825,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       end)
 
     Enum.each(state.environments, fn {_name, environment} -> AppEnvironment.stop(environment) end)
-    {stopped, %{state | sessions: %{}, environments: %{}, current: nil}}
+    {stopped, %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil}}
   end
 
   ## The runner's own tools and what the adapters' answers add
@@ -836,27 +873,18 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A file the agent wrote, inside the workspace or `$TMPDIR` and at most `@kept_file_max_bytes`,
   # kept as a picture (by its extension) or a report, labelled by its path in the workspace (else
-  # its name under `$TMPDIR`).
+  # its name under `$TMPDIR`). The read is `WorkspaceFile`'s: one descriptor, no link followed, no
+  # other hard link, a regular file within the limit.
   defp keep_agent_file(state, path) do
-    with {:ok, label, absolute} <- agent_file(state.workspace, path),
-         {:ok, roots} <- canonical_roots(state.workspace),
-         {:ok, _canonical, bytes} <- Checks.read_fixture(roots, hd(roots), absolute, "ui_keep_file", @kept_file_max_bytes) do
-      kind = if String.downcase(Path.extname(absolute)) in @picture_extensions, do: :picture, else: :report
+    with {:ok, label, root} <- agent_file(state.workspace, path),
+         {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
+      kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
       {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
     else
-      {:error, detail} when is_binary(detail) -> {{:error, "invalid_params", detail}, state}
-      {:error, {:qa_tool, _code, message}} -> {{:error, refusal_code(message), message}, state}
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+      {:error, code, detail} -> {{:error, code, detail}, state}
     end
   end
-
-  # One safe read for the agent's files (`QaDriver.Checks.read_fixture/5`): one descriptor, no link
-  # followed, no other hard link, a regular file within the limit.
-  defp canonical_roots(workspace) do
-    roots = for root <- [Path.expand(workspace), Path.expand(System.tmp_dir!())], {:ok, canonical} <- [PathSafety.canonicalize(root)], do: canonical
-    {:ok, roots}
-  end
-
-  defp refusal_code(message), do: if(message =~ "could not be read: :enoent", do: "not_found", else: "invalid_params")
 
   # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
   # would let the path name a file outside both while it reads as inside.
@@ -869,7 +897,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       root ->
         label = Path.relative_to(absolute, root)
-        if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, absolute}
+        if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, root}
     end
   end
 
@@ -1137,9 +1165,19 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_start_app"),
     do:
-      spec("ui_start_app", "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target.", %{
-        "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."}
-      })
+      spec(
+        "ui_start_app",
+        "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
+          "settings picks the launch settings the product declares (ui.launch_settings), and no others; an app already running in other settings is stopped first with ui_stop_app.",
+        %{
+          "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
+          "settings" => %{
+            "type" => "object",
+            "additionalProperties" => %{"type" => "string"},
+            "description" => "Launch settings by name, each with its value, as the pass's prompt lists them (the product's ui.launch_settings)."
+          }
+        }
+      )
 
   defp tool_spec("ui_stop_app"), do: spec("ui_stop_app", "Stop every app of the pass and its app environment, and detach.", %{})
   defp tool_spec("ui_app_status"), do: spec("ui_app_status", "The app's health and crash reports. A host lacking a grant answers environment_fault, never a QA failure.", %{})

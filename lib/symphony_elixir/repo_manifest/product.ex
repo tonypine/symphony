@@ -55,10 +55,11 @@ defmodule SymphonyElixir.RepoManifest.Product do
   defmodule Ui do
     @moduledoc """
     How the QA tools drive a product (`products[].ui`): its UI adapter (nil: the platform's
-    default), the adapter's pinned version and what it opens (`target`).
+    default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
+    start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`).
     """
 
-    defstruct adapter: nil, version: nil, target: %{}
+    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
@@ -74,7 +75,35 @@ defmodule SymphonyElixir.RepoManifest.Product do
             optional(:update) => %{String.t() => String.t()}
           }
 
-    @type t :: %__MODULE__{adapter: String.t() | nil, version: String.t() | nil, target: target()}
+    @typedoc """
+    What a launch setting's value sets when the app starts: variables (`env`, macOS), launch
+    arguments (`arguments`, macOS and Android) and the path the first page opens (`route`, web).
+    """
+    @type launch_effect :: %{
+            env: %{optional(String.t()) => String.t()},
+            arguments: [String.t()],
+            route: String.t() | nil
+          }
+
+    @typedoc """
+    One launch setting: what it chooses (`description`), and either its closed `values`, each with
+    its effect, or an open value (matching `pattern`, or naming a folder under `directory`) with one
+    `effect`, whose `{value}` is the value picked.
+    """
+    @type launch_setting :: %{
+            description: String.t(),
+            values: %{optional(String.t()) => launch_effect()} | nil,
+            pattern: String.t() | nil,
+            directory: String.t() | nil,
+            effect: launch_effect() | nil
+          }
+
+    @type t :: %__MODULE__{
+            adapter: String.t() | nil,
+            version: String.t() | nil,
+            target: target(),
+            launch_settings: %{optional(String.t()) => launch_setting()}
+          }
   end
 
   defmodule Catalog do
@@ -181,8 +210,26 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
   defp ui(%{} = ui, platform) do
     target = for {key, value} <- ui["target"] || %{}, into: %{}, do: {Map.fetch!(@targets, key), value}
-    %Ui{adapter: ui["adapter"], version: ui["version"], target: with_test_id_attribute(target, platform)}
+
+    %Ui{
+      adapter: ui["adapter"],
+      version: ui["version"],
+      target: with_test_id_attribute(target, platform),
+      launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end)
+    }
   end
+
+  defp launch_setting(setting) do
+    %{
+      description: setting["description"],
+      values: setting["values"] && Map.new(setting["values"], fn {value, effect} -> {value, launch_effect(effect)} end),
+      pattern: setting["pattern"],
+      directory: setting["directory"],
+      effect: setting["effect"] && launch_effect(setting["effect"])
+    }
+  end
+
+  defp launch_effect(effect), do: %{env: effect["env"] || %{}, arguments: effect["arguments"] || [], route: effect["route"]}
 
   defp with_test_id_attribute(target, :web), do: Map.put_new(target, :test_id_attribute, @default_test_id_attribute)
   defp with_test_id_attribute(target, _platform), do: target

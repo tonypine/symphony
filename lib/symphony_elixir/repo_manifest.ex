@@ -156,7 +156,49 @@ defmodule SymphonyElixir.RepoManifest do
   defp load(document, _window_tests) do
     with :ok <- test_id_attributes(document),
          :ok <- validate(document, 6),
+         :ok <- launch_settings(document),
          do: {:ok, build(document)}
+  end
+
+  # What a launch setting sets must be what its product's platform takes at launch: variables on
+  # macOS, launch arguments on macOS and Android, a route on the web. A pattern must compile.
+  @launch_effect_platforms %{"env" => ["macos"], "arguments" => ["macos", "android"], "route" => ["web"]}
+
+  defp launch_settings(%{"products" => products}) do
+    problems =
+      for {%{"ui" => %{"launch_settings" => %{} = settings}} = product, index} <- Enum.with_index(products),
+          {name, setting} <- Enum.sort(settings),
+          problem <- launch_setting_problems(setting, product["platform"]),
+          do: "#/products/#{index}/ui/launch_settings/#{name}: #{problem}"
+
+    if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp launch_settings(_document), do: :ok
+
+  defp launch_setting_problems(setting, platform) do
+    effects = [setting["effect"] | Map.values(setting["values"] || %{})]
+
+    misplaced =
+      for %{} = effect <- effects,
+          {key, platforms} <- @launch_effect_platforms,
+          Map.has_key?(effect, key),
+          platform not in platforms,
+          uniq: true do
+        "#{key} is taken at launch only by a #{Enum.join(platforms, " or ")} product, not a #{platform || "platform-less"} one"
+      end
+
+    case setting["pattern"] do
+      pattern when is_binary(pattern) -> misplaced ++ pattern_problems(pattern)
+      nil -> misplaced
+    end
+  end
+
+  defp pattern_problems(pattern) do
+    case Regex.compile(pattern) do
+      {:ok, _regex} -> []
+      {:error, {reason, _at}} -> ["pattern #{inspect(pattern)} is not a regular expression: #{reason}"]
+    end
   end
 
   # The schema refuses a test id attribute off the web too, but through a failed if/then, which

@@ -175,6 +175,16 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
 });
 
+test("start passes the launch arguments on the start intent, quoting one a shell would split", async () => {
+  const { driver, world } = await fixture();
+
+  await driver.start({ target: { ...target, launch_arguments: ["--es", "screen", "new survey", "--ez", "seeded", "it's"] } });
+  await driver.start({ target });
+
+  assert.equal(world.sessions[0].capabilities["appium:optionalIntentArguments"], "--es screen 'new survey' --ez seeded 'it'\\''s'");
+  assert.equal(world.sessions[1].capabilities["appium:optionalIntentArguments"], undefined, "a start without launch arguments sets none");
+});
+
 test("a target without a package and activity is invalid", async () => {
   const { driver, world } = await fixture();
   await assert.rejects(driver.start({ target: { bundle_id: "x" } }), (error) => error.code === "invalid_params");

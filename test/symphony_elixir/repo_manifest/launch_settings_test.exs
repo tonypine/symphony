@@ -1,0 +1,72 @@
+defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest.LaunchSettings
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.Ui
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "launch-settings-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "fixtures/busy"))
+    File.write!(Path.join(root, "fixtures/notes.txt"), "")
+    on_exit(fn -> File.rm_rf(root) end)
+    %{root: root}
+  end
+
+  defp effect(fields \\ %{}), do: Map.merge(%{env: %{}, arguments: [], route: nil}, fields)
+
+  defp product(settings), do: %Product{name: "App", kind: :frontend, path: ".", platform: :macos, ui: %Ui{target: %{bundle_id: "dev.app"}, launch_settings: settings}}
+
+  defp closed(description, values), do: %{description: description, values: values, pattern: nil, directory: nil, effect: nil}
+
+  defp app do
+    product(%{
+      "environment" => closed("Which API", %{"fixture" => effect(), "live" => effect(%{env: %{"URL" => "http://live"}})}),
+      "fixtures" => %{description: "The fixtures", values: nil, pattern: nil, directory: "fixtures", effect: effect(%{env: %{"FIXTURES" => "{value}"}})},
+      "ticket" => %{description: "A ticket's page", values: nil, pattern: "[A-Z]+-[0-9]+", directory: nil, effect: effect(%{arguments: ["--ticket", "{value}"]})},
+      "page" => closed("A page", %{"home" => effect(%{route: "/"}), "tickets" => effect(%{route: "/tickets"})}),
+      "url" => closed("Another URL", %{"other" => effect(%{env: %{"URL" => "http://other"}})}),
+      "start" => closed("Another route", %{"new" => effect(%{route: "/new"})})
+    })
+  end
+
+  test "picks resolve to what they set, applied in their names' order", %{root: root} do
+    assert {:ok, %{env: %{"URL" => "http://live", "FIXTURES" => "fixtures/busy"}, arguments: ["--ticket", "TP-12"], route: "/tickets"}} =
+             LaunchSettings.resolve(app(), %{"environment" => "live", "fixtures" => "busy", "ticket" => "TP-12", "page" => "tickets"}, root)
+
+    assert {:ok, %{env: %{}, arguments: [], route: nil}} = LaunchSettings.resolve(app(), %{}, root)
+    assert {:ok, %{env: %{"URL" => "http://live"}}} = LaunchSettings.resolve(app(), %{"environment" => "live", "url" => "other"} |> Map.delete("url"), root)
+  end
+
+  test "a value the setting does not allow is refused with what it takes", %{root: root} do
+    assert {:error, "environment takes `fixture`, `live`, not `staging`"} = LaunchSettings.resolve(app(), %{"environment" => "staging"}, root)
+    assert {:error, "ticket takes a value matching `[A-Z]+-[0-9]+`, not `TP-12; rm`"} = LaunchSettings.resolve(app(), %{"ticket" => "TP-12; rm"}, root)
+    assert {:error, "fixtures takes the name of a folder under `fixtures`, and `notes.txt` is not one"} = LaunchSettings.resolve(app(), %{"fixtures" => "notes.txt"}, root)
+    assert {:error, "fixtures takes the name of a folder under `fixtures`, and `../fixtures` is not one"} = LaunchSettings.resolve(app(), %{"fixtures" => "../fixtures"}, root)
+    assert {:error, "ticket's value must be a string"} = LaunchSettings.resolve(app(), %{"ticket" => 12}, root)
+    assert {:error, "speed is not a launch setting of App: it takes `environment`, `fixtures`, `page`, `start`, `ticket`, `url`"} = LaunchSettings.resolve(app(), %{"speed" => "x"}, root)
+
+    assert {:error, "App declares no launch settings (ui.launch_settings in .symphony/manifest.yml): start it without settings"} =
+             LaunchSettings.resolve(product(%{}), %{"speed" => "x"}, root)
+  end
+
+  test "two settings that set one variable differently, or two routes, are refused", %{root: root} do
+    assert {:error, "url sets URL, which another setting picked sets to another value"} = LaunchSettings.resolve(app(), %{"environment" => "live", "url" => "other"}, root)
+    assert {:error, "start sets the start route, which another setting picked sets already"} = LaunchSettings.resolve(app(), %{"page" => "home", "start" => "new"}, root)
+  end
+
+  test "describe lists each setting with what it takes; values lists a closed one's" do
+    assert LaunchSettings.describe(app()) == [
+             "`environment`: Which API (one of `fixture`, `live`)",
+             "`fixtures`: The fixtures (the name of a folder under `fixtures`)",
+             "`page`: A page (one of `home`, `tickets`)",
+             "`start`: Another route (one of `new`)",
+             "`ticket`: A ticket's page (a value matching `[A-Z]+-[0-9]+`)",
+             "`url`: Another URL (one of `other`)"
+           ]
+
+    assert LaunchSettings.values(app(), "page") == ["home", "tickets"]
+    assert LaunchSettings.values(app(), "ticket") == []
+    assert LaunchSettings.describe(%Product{name: "Lib", kind: :library, path: "."}) == []
+  end
+end

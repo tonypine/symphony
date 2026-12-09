@@ -389,6 +389,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area ${direction}`);
   }
 
+  // `am start` reads its arguments as a shell does: one with a space or a quote is single-quoted.
+  function intentArguments(launchArguments) {
+    return launchArguments.map((argument) => (/^[A-Za-z0-9_\-.,:/=@%+]+$/.test(argument) ? argument : `'${argument.replaceAll("'", "'\\''")}'`)).join(" ");
+  }
+
   return {
     async start({ target: appTarget }) {
       if (!appTarget.app_package || !appTarget.app_activity) throw new AdapterError("invalid_params", "an Android target names its app's app_package and app_activity");
@@ -419,6 +424,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
             "appium:adbPort": emulator.adbServerPort,
             "appium:appPackage": target.app_package,
             "appium:appActivity": target.app_activity,
+            // The launch arguments (the target's, then its launch settings') ride on the start
+            // intent, as `am start` takes them.
+            ...(target.launch_arguments?.length ? { "appium:optionalIntentArguments": intentArguments(target.launch_arguments) } : {}),
             "appium:noReset": true,
             "appium:autoGrantPermissions": true,
             "appium:newCommandTimeout": 0,
