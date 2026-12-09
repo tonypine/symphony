@@ -138,6 +138,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
     {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
+    {"infrastructure.agent_update",
+     %{
+       host_id: "hst_2",
+       from: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       to: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       outcome: "failed",
+       error: "The agent started again on its old build."
+     }, [], %{title: "Agent update failed", detail: "The agent started again on its old build."}},
     {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}, [], %{title: "Pairing code minted", detail: "Expires at 2026-12-08T12:10:00Z"}},
     {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}, [], %{title: "Machine paired", detail: "tony-pc"}},
     {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
@@ -400,6 +408,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
+
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "sent"}) == %{title: "Agent update sent", detail: nil}
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "updated"}).title == "Agent updated"
+      assert render("infrastructure.agent_update", %{host_id: "hst_2", outcome: "refused", error: "a run is going"}) == %{title: "Agent update refused", detail: "a run is going"}
 
       # A force recorded before forcing was removed (TP-1611) still reads as it did.
       assert render("person.action", %{action: "force"}).title == "The Director forced a dispatch"
@@ -705,6 +717,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
+      {"infrastructure.agent_update",
+       %{
+         host_id: "hst_2",
+         from: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         to: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         outcome: "failed",
+         error: "timed out"
+       }},
       {"infrastructure.pairing_code_minted", %{owner_id: "pac_owned", expires_at: "2026-12-08T12:10:00Z"}},
       {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}},
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},

@@ -9,7 +9,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
-      POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_started_at?, host_vm?}
+      POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
+                                  agent_started_at?, host_vm?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
       POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary

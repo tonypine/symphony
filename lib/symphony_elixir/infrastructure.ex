@@ -31,6 +31,8 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.ClaudeCode.Release
 
   alias SymphonyElixir.Infrastructure.{
+    AgentBinary,
+    AgentUpdate,
     AgentUrl,
     ClaudeLogin,
     Compose,
@@ -349,7 +351,9 @@ defmodule SymphonyElixir.Infrastructure do
   `capabilities` it offers runs, such as `node` with its version, the `platform` its sandboxes run,
   which picks the runner a run on it gets, and the `run_images` it holds, whose runs need no image
   pull), the
-  `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
+  `error` when it failed, its `agent_version`, the SHA-256 of its agent's program (`agent_digest`)
+  and the architecture it was built for (`agent_arch`, as `GET /agent/binary/:arch` names them),
+  and when its agent started (`agent_started_at`). A
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
   `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
   its run.start is still `starting`, and for each sandbox's latest started run whether its
@@ -366,6 +370,9 @@ defmodule SymphonyElixir.Infrastructure do
   each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
   with the error as its `cause`.
 
+  An agent on another build than the one Symphony serves is updated once its host has no run going
+  (`SymphonyElixir.Infrastructure.AgentUpdate`).
+
   A host VM's report from an agent started after its recovery step ends the recovery; a machine's
   report records a step its agent could not carry out (`host_vm.last_command`) and decides its host
   VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
@@ -378,6 +385,7 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = AgentUpdate.after_report(host.id, now)
       {:ok, host}
     end
   end
@@ -506,18 +514,23 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  Whether the host VM `host` drains for a settings change of its machine, `hosts` being every host
-  (`list_hosts/0`): placement puts no new run on it.
+  Whether the host `host` drains, `hosts` being every host (`list_hosts/0`): a host VM for a settings
+  change of its machine, any host while an update of its agent is in flight. Placement puts no new
+  run on it.
   """
   @spec host_draining?(record(), [record()]) :: boolean()
-  def host_draining?(host, hosts) when is_map(host) and is_list(hosts), do: HostVm.draining?(host, hosts)
+  def host_draining?(host, hosts) when is_map(host) and is_list(hosts), do: HostVm.draining?(host, hosts) or AgentUpdate.updating?(host)
 
   @doc """
   After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits
-  to apply is sent when that was its last run.
+  to apply is sent when that was its last run, and so is an update of its agent
+  (`SymphonyElixir.Infrastructure.AgentUpdate`).
   """
   @spec after_run_finished(String.t()) :: :ok
-  def after_run_finished(host_id) when is_binary(host_id), do: HostVm.apply_settings_when_drained(host_id)
+  def after_run_finished(host_id) when is_binary(host_id) do
+    :ok = HostVm.apply_settings_when_drained(host_id)
+    AgentUpdate.after_report(host_id)
+  end
 
   @doc """
   The cloud-init user-data a machine (Ubuntu 24.04) boots with to enrol under an enrolment token
@@ -1397,6 +1410,8 @@ defmodule SymphonyElixir.Infrastructure do
          host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
          error: text_or_nil(attr(report, :error)),
          agent_version: text_or_nil(attr(report, :agent_version)),
+         agent_digest: digest_or_nil(attr(report, :agent_digest)),
+         agent_arch: if(attr(report, :agent_arch) in AgentBinary.arches(), do: attr(report, :agent_arch)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
@@ -1425,7 +1440,8 @@ defmodule SymphonyElixir.Infrastructure do
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
         {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
-        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, agent_version: agent_version}, recovered)
+        build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
+        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report}, build) |> Map.merge(recovered)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
         {:ok, host, report_events(host_id, report, now) ++ recovery_events}
     end
@@ -1560,6 +1576,9 @@ defmodule SymphonyElixir.Infrastructure do
   defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)
 
   defp text_or_nil(value), do: if(filled?(value), do: value)
+
+  # A SHA-256 as lowercase hex, else nil.
+  defp digest_or_nil(value), do: if(is_binary(value) and value =~ ~r/\A[0-9a-f]{64}\z/, do: value)
 
   # The projects the host must run, each with the revision it renders.
   defp host_projects(host_id) do

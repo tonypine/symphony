@@ -136,6 +136,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       assert [%{applied_revision_id: applied, status: "live"}] = Store.read(fn -> Store.where(Environment, :host_id, host_id) end)
       assert is_binary(applied)
+      # The agent's build: the SHA-256 of its program and the architecture it was built for.
+      assert %{agent_digest: "5f2b" <> _rest, agent_arch: "amd64"} = Store.read(fn -> Store.get(Host, host_id) end)
 
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
       assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
