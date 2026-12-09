@@ -160,19 +160,21 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 	return d.fetcher
 }
 
-// desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop) and UI sessions
-// (uisession.Path, uisession.EvidencePath).
+// desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
+// (uisession.Path, uisession.EvidencePath) and runtime fills (uisession.RuntimePath, runtimes.go).
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
 		Fetcher:      d.adapterFetcher(),
 		Launcher:     sessionLauncher{driver: d, ticket: ticket},
 		EvidenceRoot: filepath.Join(d.EvidenceRoot, ticket),
+		Runtimes:     runtimeFiller{driver: d},
 		Log:          d.Log,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/run/desktop", desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)))
 	mux.Handle(uisession.Path, sessions)
 	mux.Handle(uisession.EvidencePath, sessions)
+	mux.Handle(uisession.RuntimePath, sessions)
 	return mux
 }
 

@@ -119,9 +119,24 @@ defmodule SymphonyElixir.Runner.Runtimes do
     end
   end
 
+  @doc """
+  The folder of `home` mise keeps its cache in on the host's OS (`os_type`, `:os.type/0`'s answer):
+  where the runner copies the host's runtime cache's version lists, so mise resolves a runtime's
+  version to the one the host installed without asking the network.
+  """
+  @spec mise_cache(String.t(), {atom(), atom()}) :: String.t()
+  def mise_cache(home, os_type \\ :os.type()) do
+    case os_type do
+      {:unix, :darwin} -> Path.join([home, "Library", "Caches", "mise"])
+      _other -> Path.join([home, ".cache", "mise"])
+    end
+  end
+
   defp activate(runner, workspace, tool, home) do
+    cache = mise_cache("$HOME")
+
     command =
-      ~s(mkdir -p "$HOME/.cache/mise" && cp -R #{@shared_versions}/. "$HOME/.cache/mise/" 2>/dev/null; ) <> Prepare.install_command([tool])
+      ~s(mkdir -p "#{cache}" && cp -R #{@shared_versions}/. "#{cache}/" 2>/dev/null; ) <> Prepare.install_command([tool])
 
     case runner.(command, workspace, @fill_timeout_ms) do
       {:ok, {_output, 0}} ->

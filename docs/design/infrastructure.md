@@ -331,7 +331,7 @@ so does a credential whose value the secret store cannot hand over; saving one r
 once. When ghcr refuses the credential (unauthorized, denied) the agent tells Symphony
 (`POST /agent/image_pull_credential/refused`), which marks it refused, hands it out no more and holds
 the runs that need a pull (`Image pull credential refused`, shown as Refused in the Mac app) until a
-person replaces it; the replacement runs a dispatch cycle at once. The repository's runtimes (the manifest's toolchain `runtimes`) are installed once per host into its runtime cache before a sandbox starts, since the egress proxy reaches no runtime download host: a short-lived helper container from the run image, on Docker's default network with only the cache mounted, runs `mise install`, one fill per tool at a time, merged into the cache only when it succeeds; only backends that download and unpack a published artifact (core, aqua, ubi, github), with names and versions held to an allow list of characters (no tool options), are filled, a registry name such as pnpm by the first backend mise's registry gives it (asked with no network), and any other backend refuses the run's start; a failed fill fails the run's start (`could not install <name> <version> for runs: …`). Every sandbox mounts the cache read-only as mise's shared installs at `/usr/local/share/mise` and a mise system config at `/etc/mise` (`prefer_offline`), and the runner's start copies the cache's version lists into mise's cache, so `mise install` and `mise exec` find the versions offline (`host_agent/internal/sandbox/docker/runtimes.go`). The runner cache is mounted read-only at `/opt/symphony/runners`, the
+person replaces it; the replacement runs a dispatch cycle at once. The repository's runtimes (the manifest's toolchain `runtimes`) are installed once per host into its runtime cache before a sandbox starts, since the egress proxy reaches no runtime download host: a short-lived helper container from the run image, on Docker's default network with only the cache mounted, runs `mise install`, one fill per tool at a time, merged into the cache only when it succeeds; only backends that download and unpack a published artifact (core, aqua, ubi, github), with names and versions held to an allow list of characters (no tool options), are filled, a registry name such as pnpm by the first backend mise's registry gives it (asked with no network), and any other backend refuses the run's start; a failed fill fails the run's start (`could not install <name> <version> for runs: …`). Every sandbox mounts the cache read-only as mise's shared installs at `/usr/local/share/mise` and a mise system config at `/etc/mise` (`prefer_offline`), and the runner's start copies the cache's version lists into mise's cache, so `mise install` and `mise exec` find the versions offline (`host_agent/internal/sandbox/docker/runtimes.go`; what both kinds of host share, the allow lists, the fill's lock, the merge and the version lists, is `host_agent/internal/sandbox/runtimecache`). A macOS host fills the same cache, with the same rules, for the same `runtime_add` request on its desktop socket (below). The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
@@ -340,6 +340,25 @@ proxy; a host without iptables makes no sandbox. A ticket runs one runner at a t
 again is done once started, a new run waits while another runner of its ticket is up, and a `run.stop` or
 `run.remove` for a run its ticket moved on from leaves the sandbox alone. A host without a sandbox
 driver reports no slots.
+
+On macOS the runtime cache (`host_agent/internal/sandbox/macuser/runtimes.go`) is mise's own system
+folders, which mise reads with no variable set: `/usr/local/share/mise` (installs and version lists)
+and `/etc/mise/config.toml` (`prefer_offline`; a config there Symphony did not write refuses the fill
+rather than being replaced). With no containers and no mounts, a fill's `mise install` runs as
+`symphony-runtimes`, a hidden account with no password, no admin, no shell and a group of its own,
+started as the runner is (`launchctl asuser`, `as-user`) under a Seatbelt profile of its own
+(`macuser/fill.sb.tmpl`): it reads the system's tools and the cache, writes only the fill's fresh
+folder under `/opt/symphony/runtimes/store`, and only the host's mise binary itself, matched by its
+resolved path (`process-path`), may open connections (HTTPS, the system resolver, the keychains'
+certificates). Whatever mise starts at install (a runtime's own `node -v`, a build) runs with no
+network at all, as an account that holds nothing. Once mise ends, the account's processes are killed
+and the folder is made root's and read-only; it is kept where it was installed and the shared installs
+link to its runtimes, so a path mise wrote into a runtime stays true, and every sandbox's profile reads
+the store. A registry name is looked up the same way with no network. The runner's start copies the
+version lists into the sandbox user's mise cache (`~/Library/Caches/mise` on a Mac), as `runtime_add`
+does after its fill. Isolation's limit: a program the install starts could run the mise binary itself,
+which has the network; it holds nothing to send, since the fill account reads only the system, the
+cache and its own folder.
 
 On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
 password and no shell, with a primary group of its own (its uid's number; never `staff`, and a number
@@ -355,8 +374,8 @@ denies by default: it starts processes only from what it reads, reaches a short 
 (`launchctl submit`), no LaunchServices (`open`), no Apple Events (`osascript`) and no securityd (the
 keychains), and it reads
 nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
-`/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release and
-mise's shared installs, writes nothing outside the home and the user's own temporary folders under
+`/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release,
+mise's shared installs and the runtime cache's store, writes nothing outside the home and the user's own temporary folders under
 `/var/folders` (0700 each, xcrun's cache), reaches only its own
 egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox's allowlist: every
 sandbox connects from the loopback) and listens only in its control folder. Limits of the kind: the
