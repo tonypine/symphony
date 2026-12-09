@@ -36,8 +36,6 @@ defmodule SymphonyElixir.McpServer do
   # pull request is opened from the branch it pushed there, past the dependency audit
   # (`SymphonyElixir.RemoteRuns.PullRequestGate`).
   @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file)
-  # The `linear_` tools that write Symphony's own state, not Linear: they work for a ticket with no Linear.
-  @symphony_backed_linear_tools ~w(linear_request_human_action linear_withdraw_human_action linear_record_walkthrough_proofs)
 
   @type session :: %{
           id: String.t(),
@@ -92,24 +90,15 @@ defmodule SymphonyElixir.McpServer do
   @spec local_tool_names() :: [String.t()]
   def local_tool_names, do: @local_tool_names
 
-  @doc """
-  The tools a remote run's runner forwards to Symphony's Run API: they need Symphony's state or
-  credentials. With `linear: false`, a ticket whose tracker is not Linear, the `linear_` tools that
-  call Linear's API are left out, so its agent never sees them: only those that write Symphony's own
-  state (`linear_request_human_action`, `linear_withdraw_human_action`,
-  `linear_record_walkthrough_proofs`) stay.
-  """
-  @spec forwarded_tool_names(keyword()) :: [String.t()]
-  def forwarded_tool_names(opts \\ []) do
+  @doc "The tools a remote run's runner forwards to Symphony's Run API: they need Symphony's state or credentials."
+  @spec forwarded_tool_names() :: [String.t()]
+  def forwarded_tool_names do
     DynamicTool.tool_specs()
     |> Enum.map(& &1["name"])
     |> Enum.filter(&String.starts_with?(&1, @forwarded_families))
     |> Kernel.--(@workspace_tool_names)
-    |> Enum.reject(&(Keyword.get(opts, :linear, true) == false and linear_api_tool?(&1)))
     |> Enum.uniq()
   end
-
-  defp linear_api_tool?(name), do: String.starts_with?(name, "linear_") and name not in @symphony_backed_linear_tools
 
   @impl true
   def init(opts) do
@@ -1228,15 +1217,12 @@ defmodule SymphonyElixir.McpServer do
   # A remote run's session (`forward_tool` in its context) lists the tools its runner answers and
   # the ones it forwards, and no other.
   defp tool_specs_for_context(%{forward_tool: _forward} = context) do
-    remote = @local_tool_names ++ forwarded(context)
+    remote = @local_tool_names ++ forwarded_tool_names()
     context |> Map.delete(:forward_tool) |> tool_specs_for_context() |> Enum.filter(&(&1["name"] in remote))
   end
 
   defp tool_specs_for_context(%{tool_scope: scope}), do: DynamicTool.tool_specs(scope)
   defp tool_specs_for_context(_context), do: tool_specs()
-
-  # The tools a remote run forwards: the runner's list for its spec, else every forwarded tool.
-  defp forwarded(context), do: Map.get(context, :forwarded_tools) || forwarded_tool_names()
 
   defp execute_tool(tool, arguments, %{runner_tools: %{specs: specs, call: call}} = context) do
     if Enum.any?(specs, &(&1["name"] == tool)),
@@ -1247,7 +1233,7 @@ defmodule SymphonyElixir.McpServer do
   defp execute_tool(tool, arguments, %{forward_tool: forward} = context) do
     cond do
       tool in @local_tool_names -> execute_tool(tool, arguments, Map.delete(context, :forward_tool))
-      tool in forwarded(context) -> forward.(tool, arguments)
+      tool in forwarded_tool_names() -> forward.(tool, arguments)
       true -> %{"success" => false, "output" => Jason.encode!(%{"error" => %{"code" => "tool_not_found", "message" => "#{tool} is not a tool of this run."}})}
     end
   end
