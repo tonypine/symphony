@@ -77,7 +77,7 @@ final class PlanTimelineTests: XCTestCase {
         XCTAssertEqual(proved.map(\.eventIDs), [["k2"], ["k1"]])
         XCTAssertEqual(proved.map(\.title), ["Check proved", "Check proved"])
         XCTAssertEqual(proved.map(\.detail), [nil, nil])
-        XCTAssertEqual(proved.first?.actor, "Implementation run 1")
+        XCTAssertEqual(proved.first?.actor, "Code #1")
 
         let waived = try entry("k3")
         XCTAssertEqual([waived.kind.rawValue, waived.title], ["checkWaived", "Check waived"])
@@ -113,7 +113,7 @@ final class PlanTimelineTests: XCTestCase {
         XCTAssertEqual(reply.junction, .message)
         XCTAssertTrue(reply.isReply)
         XCTAssertEqual(reply.blocks.count, 1)
-        XCTAssertEqual(reply.runTitle, "Conductor run 2")
+        XCTAssertEqual(reply.runTitle, "Conductor #2")
         XCTAssertEqual(
             message.accessibilityLabel(time: "09:45"),
             "09:45, message, You wrote: \u{201C}Keep the button word Release.\u{201D}, by Tony, "
@@ -170,10 +170,10 @@ final class PlanTimelineTests: XCTestCase {
         // What happened before the message never lets it go.
         XCTAssertTrue(try message("m1", in: [Self.plan, update("u0", at: "09:10:00"), sent("m1", at: "09:45:00")]).waitsForRun)
         // A run that read it (`message.read`, the message's `read`) unpins it as on a ticket with no plan.
-        let read = #"{"run_id": "run-9", "run": "Implementation run 2", "at": "2026-10-08T09:46:00Z"}"#
+        let read = #"{"run_id": "run-9", "run": "Code #2", "at": "2026-10-08T09:46:00Z"}"#
         let readOne = try message("m1", in: [Self.plan, sent("m1", at: "09:45:00", read: read)])
         XCTAssertFalse(readOne.waitsForRun)
-        XCTAssertEqual(readOne.detail, "Read by Implementation run 2 at 09:46")
+        XCTAssertEqual(readOne.detail, "Read by Code #2 at 09:46")
     }
 
     func testOnATicketWithNoPlanALaterUpdateLeavesTheMessageOnTop() throws {

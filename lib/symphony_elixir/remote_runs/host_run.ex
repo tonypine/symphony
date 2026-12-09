@@ -54,7 +54,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.FailedCheck
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, SetupSteps}
   alias SymphonyElixir.TicketPullRequest
 
   @registry __MODULE__
@@ -109,7 +109,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
         host_id = dispatched_host_id(run_id)
         tell_host(recipient, issue.id, run_id, host_id)
-        await_end(run_id, host_id, recipient, issue.id, Keyword.get(opts, :end_check_ms, @end_check_ms))
+        setup = SetupSteps.new(ticket, run_id, host_id)
+        await_end(run_id, host_id, recipient, issue.id, setup, Keyword.get(opts, :end_check_ms, @end_check_ms))
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
@@ -117,6 +118,33 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       {:error, reason} ->
         {:error, {:host_dispatch_failed, reason}}
     end
+  end
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, the setup steps its host reported for it
+  (`SymphonyElixir.RemoteRuns.SetupSteps.read/1`), which the task records.
+  """
+  @spec notify_setup_steps(String.t(), [SetupSteps.step()]) :: :ok
+  def notify_setup_steps(run_id, steps) when is_binary(run_id) and is_list(steps), do: tell_waiter(run_id, {:setup_steps, steps})
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, a report of the run's setup its runner made
+  (`run.setup_step`, `run.prepared`), recorded already.
+  """
+  @spec notify_setup(String.t(), String.t(), map()) :: :ok
+  def notify_setup(run_id, type, payload) when is_binary(run_id) and is_binary(type) and is_map(payload),
+    do: tell_waiter(run_id, {:runner_setup, type, payload})
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, that its runner reached Symphony (a call on
+  the Run API): its "Start the runner" step ended.
+  """
+  @spec notify_runner_heard(String.t()) :: :ok
+  def notify_runner_heard(run_id) when is_binary(run_id), do: tell_waiter(run_id, :runner_heard)
+
+  defp tell_waiter(run_id, message) do
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, :setup, run_id, message})
+    :ok
   end
 
   @doc """
@@ -262,13 +290,17 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   end
 
   defp tell_host(recipient, issue_id, run_id, host_id) when is_pid(recipient),
-    do: send(recipient, {:host_run, issue_id, %{run_id: run_id, host_id: host_id}})
+    do: send(recipient, {:host_run, issue_id, %{run_id: run_id, host_id: host_id, host_name: host_name(host_id)}})
 
   defp tell_host(_recipient, _issue_id, _run_id, _host_id), do: :ok
 
-  defp await_end(run_id, host_id, recipient, issue_id, check_ms) do
+  # The host's name as a person reads it, nil when Symphony does not know it.
+  defp host_name(host_id) when is_binary(host_id), do: Infrastructure.host_name(host_id)
+  defp host_name(_host_id), do: nil
+
+  defp await_end(run_id, host_id, recipient, issue_id, setup, check_ms) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
-    wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id}
+    wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id, setup: setup}
     await_end(Map.merge(wait, %{monitor: monitor, check_ms: check_ms}), false)
   end
 
@@ -281,6 +313,11 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         if is_pid(wait.recipient), do: send(wait.recipient, {:codex_worker_update, wait.issue_id, update})
         await_end(wait, orphaned_before?)
 
+      {__MODULE__, :setup, ^run_id, message} ->
+        {setup, changed?} = take_setup(wait.setup, message)
+        if changed? and is_pid(wait.recipient), do: send(wait.recipient, {:host_run_setup, wait.issue_id, run_id, SetupSteps.view(setup)})
+        await_end(%{wait | setup: setup}, orphaned_before?)
+
       {:DOWN, ^monitor, :process, _pid, reason} ->
         {:error, {:orchestrator_down, reason}}
     after
@@ -292,6 +329,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           else: await_end(wait, orphaned?)
     end
   end
+
+  defp take_setup(setup, {:setup_steps, steps}), do: SetupSteps.from_host(setup, steps)
+  defp take_setup(setup, {:runner_setup, type, payload}), do: SetupSteps.from_runner(setup, type, payload)
+  defp take_setup(setup, :runner_heard), do: SetupSteps.runner_heard(setup)
 
   # The run's `run.finished` was applied (its spec is gone) and no decision of it is under way. A
   # spec that cannot be read says nothing.

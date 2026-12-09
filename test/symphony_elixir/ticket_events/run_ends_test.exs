@@ -59,7 +59,7 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
 
   describe "an app update's shutdown" do
     test "a run held between turns keeps, after the next boot, the tokens Symphony last held for it and its real end" do
-      # Implementation run 1 worked from minute 0, reported its tokens as it went and its last agent
+      # Code #1 worked from minute 0, reported its tokens as it went and its last agent
       # event at minute 16, then waited between turns for the update. A Conductor turn looked in at
       # minute 11 meanwhile and spent 40 tokens.
       :ok =
@@ -137,8 +137,8 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
 
   describe "close_unended/1" do
     test "the update's quit: a run Symphony held when it quit gets its end, once, at the next run's start or its last step" do
-      # Implementation run 1 waited between turns for an update; Symphony quit to install it, and the
-      # boot dispatched Implementation run 2. Rework run 5 waited the same way on another ticket, and
+      # Code #1 waited between turns for an update; Symphony quit to install it, and the
+      # boot dispatched Code #2. Rework #5 waited the same way on another ticket, and
       # no run came after it.
       record!(@issue_id, 0, "run.started", Map.merge(started("run-1", "implementation", 1), %{model: "claude-opus-5-5", effort: "high"}))
       record!(@issue_id, 22, "run.started", started("run-2", "implementation", 2))

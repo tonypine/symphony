@@ -53,7 +53,7 @@ defmodule SymphonyElixirWeb.TicketEventsRunStatusTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
     :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-1463"})
 
-    # Implementation run 1 lost its end when Symphony quit for an update; run 2 handed off; the
+    # Code #1 lost its end when Symphony quit for an update; run 2 handed off; the
     # Code Review run started after it and has no end yet.
     record!("run.started", %{run_id: "run-impl-1", run_kind: "implementation", run_number: 1, model: "claude-opus-5-5"}, 0)
     record!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"}, 1, actor: {:agent, "run-impl-1", "implementation"})
@@ -75,7 +75,7 @@ defmodule SymphonyElixirWeb.TicketEventsRunStatusTest do
              "status" => "ended",
              "ended_at" => ended_at,
              "exit" => "ended; no end was recorded",
-             "summary" => %{"title" => "Implementation run 1 ended: ended; no end was recorded", "detail" => detail}
+             "summary" => %{"title" => "Code #1 ended: ended; no end was recorded", "detail" => detail}
            } = run(timeline, "run-impl-1")
 
     assert ended_at == DateTime.to_iso8601(at(20))

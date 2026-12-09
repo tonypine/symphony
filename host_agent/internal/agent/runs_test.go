@@ -51,6 +51,8 @@ type sandboxes struct {
 	imageMissing bool
 	pulled       []string
 	pullFails    error
+	// pullProgress are the bytes done of 100 each pull tells as it goes.
+	pullProgress []int64
 }
 
 func (s *sandboxes) Platform(context.Context) (string, error) {
@@ -69,7 +71,10 @@ func (s *sandboxes) RunImages(context.Context) ([]string, error) {
 
 func (s *sandboxes) HasImage(context.Context, string) (bool, error) { return !s.imageMissing, nil }
 
-func (s *sandboxes) PullImage(_ context.Context, image string, credential sandbox.RegistryCredential) error {
+func (s *sandboxes) PullImage(ctx context.Context, image string, credential sandbox.RegistryCredential) error {
+	for _, done := range s.pullProgress {
+		sandbox.StepProgress(ctx, sandbox.StepPullImage, done, 100)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pulled = append(s.pulled, image+" "+credential.Username+":"+credential.Token)
@@ -845,7 +850,11 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	}
 }
 
+// sameRuns says whether got are the runs want, their setup steps aside (setupsteps_test.go).
 func sameRuns(got, want []manifest.Run) bool {
+	for index := range got {
+		got[index].SetupSteps = nil
+	}
 	sort.Slice(got, func(i, j int) bool { return got[i].RunID < got[j].RunID })
 	sort.Slice(want, func(i, j int) bool { return want[i].RunID < want[j].RunID })
 	return reflect.DeepEqual(got, want)

@@ -31,7 +31,7 @@ final class TimelineKeysTests: XCTestCase {
     @MainActor
     func testAClickLeavesNoRowSelectedAndSoNoOutline() {
         let entry = TimelineItem.entry(TimelineEntry(id: "a1", kind: .phase, at: .now, title: "Moved to Todo", actor: "Tony"))
-        let run = TimelineItem.run(RunGroupModel(id: "r1", title: "Implementation run 1", state: .failed, word: "Failed", steps: []), at: .now)
+        let run = TimelineItem.run(RunGroupModel(id: "r1", title: "Code #1", state: .failed, word: "Failed", steps: []), at: .now)
         let transcripts = StepTranscripts { _ in .unreachable }
         func row(_ item: TimelineItem, selection: String?, click: TimelineClick) -> TimelineRow {
             TimelineSection.makeRow(

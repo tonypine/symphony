@@ -18,7 +18,9 @@ defmodule SymphonyElixir.Runner.Prepare do
     4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
-  Then it reports `run.prepared`. Every git command carries the run token as
+  Each part is reported as a setup step of the run as it begins and ends (`run.setup_step`: "Clone
+  the repository", "Install the runtimes", "Install dependencies"; a part with nothing to do is
+  none). Then it reports `run.prepared`. Every git command carries the run token as
   `-c http.extraHeader=Authorization: Bearer <token>`: never in the URL, never in `.git/config`,
   and never in what a failure answers.
   """
@@ -29,6 +31,8 @@ defmodule SymphonyElixir.Runner.Prepare do
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
+  # The most of a failed setup step's output its report carries: its end.
+  @error_max 2_000
 
   @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `runtimes`, `install`, `prepare`) and its output."
   @type failure :: {:error, String.t(), String.t()}
@@ -45,16 +49,57 @@ defmodule SymphonyElixir.Runner.Prepare do
     git = git_runner(Keyword.get(options, :run_token, &Git.run_token_from_environment/0))
     toolchain = toolchain(spec["manifest"])
 
-    with :ok <- clone_or_fetch(git, spec["repo"], workspace),
-         :ok <- check_out(git, spec["repo"], get_in(spec, ["qa", "head"]), workspace),
-         :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
-         :ok <- install_runtimes(toolchain, workspace, options),
-         :ok <- run_commands("install", toolchain, workspace, options),
-         :ok <- run_commands("prepare", toolchain, workspace, options) do
-      _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: Keyword.get(options, :report_buffer, ReportBuffer))
+    buffer = Keyword.get(options, :report_buffer, ReportBuffer)
+
+    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone(git, spec, workspace) end),
+         :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
+         :ok <- setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end) do
+      _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
       :ok
     end
   end
+
+  defp clone(git, spec, workspace) do
+    repo = spec["repo"]
+
+    with :ok <- clone_or_fetch(git, repo, workspace),
+         :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
+         do: set_commit_identity(git, spec["commit_identity"], workspace)
+  end
+
+  defp install(toolchain, workspace, options) do
+    with :ok <- run_commands("install", toolchain, workspace, options), do: run_commands("prepare", toolchain, workspace, options)
+  end
+
+  # A part of preparing reported as a setup step of the run (`SymphonyElixir.RemoteRuns.SetupSteps`):
+  # `run.setup_step` as it begins and as it ends, done or failed with the end of its output. A part
+  # with nothing to do (`does?` false) is no step.
+  defp setup_step(_buffer, _step, false, fun), do: fun.()
+
+  defp setup_step(buffer, step, true, fun) do
+    started_at = now()
+    report_step(buffer, %{step: step, state: "running", started_at: started_at})
+
+    case fun.() do
+      :ok ->
+        report_step(buffer, %{step: step, state: "done", started_at: started_at, ended_at: now()})
+        :ok
+
+      {:error, _part, output} = failed ->
+        error = String.slice(output, -@error_max, @error_max)
+        report_step(buffer, %{step: step, state: "failed", started_at: started_at, ended_at: now(), error: error})
+        failed
+    end
+  end
+
+  defp report_step(buffer, payload), do: _seq = ReportBuffer.append("run.setup_step", payload, nil, server: buffer)
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+  defp runtimes?(%Toolchain{runtimes: runtimes}), do: map_size(runtimes) > 0
+  defp runtimes?(_toolchain), do: false
+
+  defp commands?(toolchain), do: commands(toolchain, "install") != [] or commands(toolchain, "prepare") != []
 
   @doc "Where the clone goes when the caller names no workspace: `workspace` in the sandbox user's home folder."
   @spec default_workspace() :: Path.t()

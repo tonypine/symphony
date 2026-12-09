@@ -12,7 +12,7 @@ defmodule SymphonyElixirWeb.Plugs.RunCredential do
   import Plug.Conn
 
   alias Plug.Conn
-  alias SymphonyElixir.RemoteRuns.RunToken
+  alias SymphonyElixir.RemoteRuns.{HostRun, RunToken}
 
   @impl true
   def init(opts), do: opts
@@ -23,6 +23,8 @@ defmodule SymphonyElixirWeb.Plugs.RunCredential do
          [scheme, token] <- String.split(value, " ", parts: 2),
          "bearer" <- String.downcase(scheme),
          :ok <- RunToken.verify(run_id, String.trim(token)) do
+      # The runner reached Symphony: its run's "Start the runner" step ends (`SetupSteps`).
+      :ok = HostRun.notify_runner_heard(run_id)
       assign(conn, :run_id, run_id)
     else
       _refused -> refuse(conn)

@@ -128,7 +128,7 @@
   "situation": {
     "kind": "working",
     "word": "Working on the tests step",
-    "cause": "Implementation run 2 is answering QA's finding.",
+    "cause": "Code #2 is answering QA's finding.",
     "next": "It hands off to Code Review when it pushes.",
     "since": "2026-10-08T10:15:06Z",
     "waits_on": {
@@ -144,7 +144,7 @@
       "id": "run-2",
       "kind": "implementation",
       "number": 2,
-      "label": "Implementation run 2"
+      "label": "Code #2"
     },
     "retry": null
   },

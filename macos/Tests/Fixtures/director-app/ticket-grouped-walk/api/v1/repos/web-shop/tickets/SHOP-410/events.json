@@ -58,7 +58,7 @@
           "seq": 2,
           "summary": {
             "detail": "at bbb2222",
-            "title": "QA run 1 started"
+            "title": "QA #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -479,7 +479,7 @@
           "seq": 14,
           "summary": {
             "detail": "13 min",
-            "title": "QA run 1 ended: normal"
+            "title": "QA #1 ended: normal"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -498,7 +498,7 @@
       "status": "ended",
       "summary": {
         "detail": "13 min",
-        "title": "QA run 1 ended: normal"
+        "title": "QA #1 ended: normal"
       },
       "verdict": {
         "at": "2026-10-18T10:14:00.000000Z",

@@ -210,7 +210,7 @@ struct ConductorCodeBlock: View {
 }
 
 /// The Conductor's message between runs: its name in the accent text colour, the junction in words after it, and its
-/// words under. Its run ("Conductor run 2") is the mechanical detail and sits in the name line's help.
+/// words under. Its run ("Conductor #2") is the mechanical detail and sits in the name line's help.
 struct ConductorVoice: View {
     let message: ConductorMessage
     /// Newer than the person's last look: the small accent dot before the name, as the other entries carry it.

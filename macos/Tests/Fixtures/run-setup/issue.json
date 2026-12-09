@@ -1,0 +1,13 @@
+{
+  "issue_identifier": "MA-7",
+  "repo_key": "mayor",
+  "status": "running",
+  "running": {
+    "run_id": "run-2",
+    "phase": "setting_up",
+    "setup_step": {"step": "Pull the run image", "started_at": "2026-12-09T10:00:01Z", "bytes_done": 1200000000, "bytes_total": 3400000000},
+    "current_step": {"id": "setup", "title": "Pull the run image", "mode": null, "started_at": "2026-12-09T10:00:01Z"},
+    "worker_host": "symphony-host (tonypine-m2)",
+    "recent_lines": []
+  }
+}

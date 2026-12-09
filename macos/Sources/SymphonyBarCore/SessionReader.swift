@@ -67,7 +67,7 @@ public struct SessionReader: Equatable {
     /// The characters a line shows in short.
     public static let shortLength = 160
 
-    /// The window's title: "TP-1452 · Implementation run 2".
+    /// The window's title: "TP-1452 · Code #2".
     public var windowTitle: String { "\(identifier) · \(run.title)" }
 
     /// Every line of the session, top to bottom.
