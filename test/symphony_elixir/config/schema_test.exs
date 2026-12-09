@@ -12,14 +12,9 @@ defmodule SymphonyElixir.Config.SchemaTest do
     assert message =~ "auto_review.playbooks.cli.live is gone: the server a QA pass starts is a product of the repo manifest"
   end
 
-  test "the project's server runs on Symphony's host only, the rules for Mac app QA passes retired" do
-    assert DevServer.runs_values() == ~w(symphony_host)
-    assert %DevServer{runs: "symphony_host"} = %DevServer{}
-    assert DevServer.changeset(%DevServer{}, %{"runs" => "symphony_host"}).valid?
-
-    for runs <- ~w(every_qa_pass live_qa_pass sometimes) do
-      assert {"must be one of symphony_host", _} = DevServer.changeset(%DevServer{}, %{"runs" => runs}).errors[:runs]
-    end
+  test "the project's server has no `runs` rule: it runs on Symphony's host" do
+    refute Map.has_key?(%DevServer{}, :runs)
+    refute Map.has_key?(DevServer.changeset(%DevServer{}, %{"runs" => "symphony_host"}).changes, :runs)
   end
 
   test "the Conductor lists every junction in the order a ticket meets them" do

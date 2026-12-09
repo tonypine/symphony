@@ -40,20 +40,12 @@ defmodule SymphonyElixir.Verification do
   def enabled?(_settings), do: false
 
   @doc """
-  Whether verification is on, `verification.dev_server.start_cmd` is set and its `runs` rule is
-  `symphony_host`: what a dev server on this host needs, for an agent run or a `web` pass.
+  Whether verification is on and `verification.dev_server.start_cmd` is set: what a dev server on
+  this host needs, for an agent run or a `web` pass. A QA pass's server is a product of the
+  repository's manifest (`app.needs`), which the runner starts.
   """
   @spec dev_server_configured?(Schema.t()) :: boolean()
-  def dev_server_configured?(%Schema{} = settings),
-    do: enabled?(settings) and dev_server_command_configured?(settings) and runs(settings) == "symphony_host"
-
-  @doc """
-  When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host`, this
-  host, for agent runs while verification is on, and the rule that turns on the `web` playbook. A
-  QA pass's server is a product of the repository's manifest (`app.needs`), which the runner starts.
-  """
-  @spec runs(Schema.t()) :: String.t()
-  def runs(%Schema{verification: %{dev_server: %{runs: runs}}}), do: runs
+  def dev_server_configured?(%Schema{} = settings), do: enabled?(settings) and dev_server_command_configured?(settings)
 
   @doc """
   Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says
@@ -144,8 +136,7 @@ defmodule SymphonyElixir.Verification do
     settings = Keyword.get(opts, :settings, Config.settings!())
     dev_server = settings.verification.dev_server
 
-    # A server whose `runs` rule puts it on the QA host never starts on this one.
-    case runs(settings) == "symphony_host" and dev_server.start_cmd do
+    case dev_server.start_cmd do
       command when is_binary(command) and command != "" ->
         child_opts = [
           run_id: run_id,

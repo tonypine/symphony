@@ -14,9 +14,10 @@ defmodule SymphonyElixir.Config.Migration do
   of its own (`agent: {run_profiles: {...}}`) can't be rewritten, and that is an error naming it and
   the line it sits on, and only the keys the rewrite left in place.
 
-  Moves the table can't say have movers of their own, run after it: the `agent` section's move to
-  `execution` and `runs` (`RunsRewrite`), and the removal of the server a Mac app QA pass started
-  (`DevServerMove`).
+  Moves the table can't say have movers of their own: the removal of the server a Mac app QA pass
+  started (`DevServerMove`), run before it, since it reads the `verification.dev_server.runs` the
+  table removes, and the `agent` section's move to `execution` and `runs` (`RunsRewrite`), run
+  after it.
 
   `symphony start` and `symphony run` migrate the file in place. `symphony check --migrate`, which
   the macOS app runs with a downloaded build before it installs it, checks a migrated copy and
@@ -245,6 +246,13 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "verification.dev_server.runs",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "the project's server runs only on Symphony's host; a QA pass's server is a product of the repo manifest"
     })
   ]
 
@@ -265,15 +273,25 @@ defmodule SymphonyElixir.Config.Migration do
   def plan(text, backup) when is_binary(text) and is_binary(backup) do
     case read_map(text) do
       nil -> {:ok, text, []}
-      document -> text |> plan_document(document, backup) |> move_runs(backup) |> move_dev_server(backup)
+      document -> {:ok, text, []} |> move_dev_server(document, backup) |> plan_table(backup) |> move_runs(backup)
     end
   end
 
-  # Then a file that still describes the server a Mac app QA pass started, in a playbook's
-  # `dev_server` or `live` or a retired `runs` rule, loses it (`DevServerMove`).
-  defp move_dev_server({:ok, text, notes}, backup) do
+  # The table's renames, on the text the server's removal left.
+  defp plan_table({:ok, text, notes}, backup) do
+    # `DevServerMove` only returns a text that still reads as a map.
     %{} = document = read_map(text)
 
+    with {:ok, migrated, table_notes} <- plan_document(text, document, backup) do
+      {:ok, migrated, notes ++ table_notes}
+    end
+  end
+
+  defp plan_table({:error, _reason} = error, _backup), do: error
+
+  # First a file that still describes the server a Mac app QA pass started, in a playbook's
+  # `dev_server` or `live` or a retired `runs` rule, loses it (`DevServerMove`).
+  defp move_dev_server({:ok, text, notes}, document, backup) do
     if DevServerMove.needed?(document) do
       with {:ok, moved, moved_notes} <- DevServerMove.plan(text, document, backup, BuildInfo.current().version) do
         {:ok, moved, notes ++ moved_notes}
@@ -282,8 +300,6 @@ defmodule SymphonyElixir.Config.Migration do
       {:ok, text, notes}
     end
   end
-
-  defp move_dev_server({:error, _reason} = error, _backup), do: error
 
   # After the table's renames, a file that still has the `agent` section has it moved to
   # `execution` and `runs` (`RunsRewrite`).

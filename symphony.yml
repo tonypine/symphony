@@ -244,9 +244,6 @@ pull_requests:
 #     health_timeout_ms: 30000
 #     stop_signal: TERM
 #     stop_timeout_ms: 10000
-#     # When the project's server runs: symphony_host (beside the web playbook, with
-#     # verification.enabled). A QA pass's server is a product of the repo manifest (app.needs).
-#     runs: symphony_host
 
 dashboard:
   # Terminal dashboard on Symphony's own output; the web dashboard and control API stay up either way.

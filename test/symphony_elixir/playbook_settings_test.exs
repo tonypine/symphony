@@ -95,5 +95,12 @@ defmodule SymphonyElixir.PlaybookSettingsTest do
       assert workflow.verification.dev_server.start_cmd == nil
       refute Map.has_key?(workflow.auto_review["playbooks"]["macos_app"], "dev_server")
     end
+
+    test "a repository's WORKFLOW.md that still sets the server's `runs` rule loads without it and keeps the server" do
+      verification = %{"enabled" => true, "dev_server" => %{"start_cmd" => "bin/hub", "health_check_url" => "http://x/", "runs" => "symphony_host"}}
+      assert {:ok, workflow} = RepoWorkflowSchema.parse(%{"verification" => verification})
+      assert workflow.verification.dev_server.start_cmd == "bin/hub"
+      refute Map.has_key?(workflow.configured_paths["verification"]["dev_server"], "runs")
+    end
   end
 end

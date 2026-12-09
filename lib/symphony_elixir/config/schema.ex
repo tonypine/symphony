@@ -1490,10 +1490,6 @@ defmodule SymphonyElixir.Config.Schema do
 
       @primary_key false
       @stop_signals ["TERM", "INT", "QUIT", "HUP", "KILL"]
-      # When the project's server runs (TP-1663): on Symphony's host for agent runs while
-      # `verification.enabled` is on (and the `web` playbook's switch). A QA pass's server is a
-      # product of the repository's manifest (`app.needs`), so no other value is left.
-      @runs ["symphony_host"]
 
       embedded_schema do
         field(:build_cmd, :string)
@@ -1502,19 +1498,14 @@ defmodule SymphonyElixir.Config.Schema do
         field(:health_timeout_ms, :integer, default: 30_000)
         field(:stop_signal, :string, default: "TERM")
         field(:stop_timeout_ms, :integer, default: 10_000)
-        field(:runs, :string, default: "symphony_host")
       end
-
-      @doc "The values `runs` takes: when the project's server runs."
-      @spec runs_values() :: [String.t()]
-      def runs_values, do: @runs
 
       @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
       def changeset(schema, attrs) do
         schema
         |> cast(
           attrs,
-          [:build_cmd, :start_cmd, :health_check_url, :health_timeout_ms, :stop_signal, :stop_timeout_ms, :runs],
+          [:build_cmd, :start_cmd, :health_check_url, :health_timeout_ms, :stop_signal, :stop_timeout_ms],
           empty_values: []
         )
         |> normalize_optional_string(:build_cmd)
@@ -1524,7 +1515,6 @@ defmodule SymphonyElixir.Config.Schema do
         |> validate_number(:health_timeout_ms, greater_than: 0)
         |> validate_number(:stop_timeout_ms, greater_than_or_equal_to: 0)
         |> validate_inclusion(:stop_signal, @stop_signals)
-        |> validate_inclusion(:runs, @runs, message: "must be one of #{Enum.join(@runs, ", ")}")
         |> validate_health_check_url_when_start_cmd_set()
       end
 

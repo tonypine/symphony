@@ -25,7 +25,8 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
   @dropped_keys ~w(proof_check)
   # An older file describes the server a Mac app QA pass started, in a playbook's `dev_server: true`
   # or `live` or a `verification.dev_server` with a retired `runs` rule: it loads without it
-  # (`DevServerMove`), in memory, so every repository and open ticket branch keeps working.
+  # (`DevServerMove`), in memory, so every repository and open ticket branch keeps working. Then
+  # `verification.dev_server.runs`, which had one value left, `symphony_host`, is dropped too.
 
   embedded_schema do
     field(:configured_paths, :map, virtual: true, default: %{})
@@ -43,7 +44,7 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
 
   @spec parse(map()) :: {:ok, t()} | {:error, {:invalid_repo_workflow_config, String.t()}}
   def parse(config) when is_map(config) do
-    config = config |> normalize_keys() |> Map.drop(@dropped_keys) |> DevServerMove.migrate()
+    config = config |> normalize_keys() |> Map.drop(@dropped_keys) |> DevServerMove.migrate() |> drop_server_rule()
     configured_paths = configured_paths(config)
 
     with :ok <- reject_removed_keys(config),
@@ -111,6 +112,11 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
       end
     end)
   end
+
+  defp drop_server_rule(%{"verification" => %{"dev_server" => %{} = dev_server} = verification} = config),
+    do: Map.put(config, "verification", Map.put(verification, "dev_server", Map.delete(dev_server, "runs")))
+
+  defp drop_server_rule(config), do: config
 
   defp reject_unknown_keys(config) do
     unknown_keys = Map.keys(config) -- @allowed_keys
@@ -218,8 +224,7 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
             "health_check_url" => configured_value(dev_server_paths, "health_check_url", verification.dev_server.health_check_url),
             "health_timeout_ms" => configured_value(dev_server_paths, "health_timeout_ms", verification.dev_server.health_timeout_ms),
             "stop_signal" => configured_value(dev_server_paths, "stop_signal", verification.dev_server.stop_signal),
-            "stop_timeout_ms" => configured_value(dev_server_paths, "stop_timeout_ms", verification.dev_server.stop_timeout_ms),
-            "runs" => configured_value(dev_server_paths, "runs", verification.dev_server.runs)
+            "stop_timeout_ms" => configured_value(dev_server_paths, "stop_timeout_ms", verification.dev_server.stop_timeout_ms)
           }
         end)
     }

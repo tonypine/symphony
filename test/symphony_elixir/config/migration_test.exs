@@ -12,6 +12,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
   @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
   @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
+  @server_rule_note "v0.0.1.1223 removed `verification.dev_server.runs` from your settings: the project's server runs only on Symphony's host; a QA pass's server is a product of the repo manifest"
 
   setup do
     root = Path.join(System.tmp_dir!(), "symphony-migration-#{System.unique_integer([:positive])}")
@@ -797,6 +798,76 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
       assert {:ok, _config} = SystemSchema.parse(document)
       assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "a previous release's file setting the server's `runs` rule loses it, keeps the server and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      verification:
+        enabled: true
+        dev_server:
+          start_cmd: bin/server
+          health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/health"
+          runs: symphony_host  # on this host
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:ok, [@server_rule_note], backup} = Migration.migrate_file(path)
+      assert File.read!(backup) =~ "runs: symphony_host"
+
+      document = YamlElixir.read_from_file!(path)
+
+      assert document["verification"]["dev_server"] == %{
+               "start_cmd" => "bin/server",
+               "health_check_url" => "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/health"
+             }
+
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "a previous release's file with a retired `runs` rule loses the server before the table drops the rule", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      verification:
+        dev_server:
+          start_cmd: bin/server
+          runs: live_qa_pass
+      auto_review:
+        playbooks:
+          macos_app:
+            dev_server_port: 8091
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:ok, [server_note, @server_port_note], _backup} = Migration.migrate_file(path)
+      assert server_note =~ "removed `verification.dev_server`"
+
+      document = YamlElixir.read_from_file!(path)
+      refute Map.has_key?(document, "verification")
+      assert {:ok, _config} = SystemSchema.parse(document)
     end
 
     test "writes nothing when nothing migrates or the file can't be read", %{root: root} do
