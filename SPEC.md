@@ -2351,7 +2351,9 @@ product's `page` launch setting; the Gallery's comparison draws the base's catal
 `ui_catalog_draw` in a second pass of sessions on a checkout of the merge-base and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
-`qa.stepped` carries the pass's result, which Symphony reads field by field and applies as a
+`qa.stepped` carries the pass's result in the `qa_verdict` tool's own shape, with what Symphony adds to
+it (a marked step's `needs`, the design check's judgment), which Symphony reads back with the
+verdict's own reader (`QaAgent.Verdict.from_record/1`), every field kept, and applies as a
 stepped pass on the Mac (a pass that could not end is a block naming why). The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
 its name, started before the walk and removed after it. A missing image is pulled first, within
@@ -2431,11 +2433,11 @@ Fields:
   `verification.dev_server` with `runs: live_qa_pass`, its `dev_server: true` becomes
   `runs: every_qa_pass`). The built-in `web` kind is off unless `verification.enabled` is true,
   `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
-  `symphony_host`. The built-in `android_app` kind also takes `build`
-  (shell command the QA agent runs in its own sandbox), `apk_paths` (list of the APKs it writes,
-  relative to the repo root; `apk_path`, one string, is a one-item list, and both may be set),
-  and `application_ids` (list of strings), and is off unless `build`, at least one APK path, a
-  non-empty `application_ids` and `auto_review.android.avd` are set. Any kind takes `requires`
+  `symphony_host`. The built-in `android_app` kind also takes `build`, `apk_paths` (list of the
+  APKs it writes, relative to the repo root; `apk_path`, one string, is a one-item list, and both
+  may be set), and `application_ids` (list of strings), and is off unless `build`, at least one APK
+  path and a non-empty `application_ids` are set. Its pass runs on a host, never on the Symphony
+  host. Any kind takes `requires`
   (list of executable names, default `[]`), the tools its pass needs on the QA host; Symphony
   checks the `macos_app` kind's. A repository's
   `WORKFLOW.md` MAY set `auto_review.playbooks` too; for that repository's QA passes each kind is
@@ -2459,15 +2461,9 @@ Fields:
   `worker_host` and `dev_server_port`: a pass takes that pair's lease before it starts its server,
   a second pass waits for it in turn (listed in `dispatch_skipped` as `waiting for the QA host's
   dev server port: …`), and the lease passes on once the holder's server stopped.
-- `android` (object, optional): host settings for Android QA. `avd` (AVD name, required for
-  Android QA), `sdk_root` (string, default `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then
-  `~/Library/Android/sdk`), `boot_timeout_ms` (positive integer, default `180000`) and
-  `idle_timeout_ms` (positive integer, default `600000`). Symphony runs at most one headless,
-  read-only emulator of `avd` on its host, on its own adb server (port `15037`) and console port
-  (`5600`, outside the ports other adb servers scan), shared by QA passes one at a time. It stops
-  the emulator `idle_timeout_ms` after the last pass releases it and when Symphony stops, and
-  records the emulator's and adb server's process ids under the state root so that the next start
-  stops them after a crash.
+- `android` (object, optional): the retired host-side Android driver's settings (`avd`,
+  `sdk_root`, `boot_timeout_ms`, `idle_timeout_ms`). They are still parsed and validated, and read
+  by nothing: Android QA runs on a host's emulator, through the `ui_*` tools.
 
 Deprecated keys. These load during the deprecation window, each with one warning per loaded
 config naming what replaced it, and have no effect: `enabled`, `state`, `max_concurrent`,
@@ -2619,39 +2615,13 @@ The QA agent:
   `blocked`. Screen Recording and Accessibility are granted on the QA host only, never to
   Symphony or the agents it spawns on the Symphony host. Other tool scopes MUST NOT list or run
   the `qa_*` tools.
-- A pass that runs the `android_app` playbook takes the Android emulator's lease and gets host-side
-  `qa_android_*` tools. The agent runs the playbook's `build` in its own sandbox; these tools MUST
-  NOT run it, Gradle or any other repository command on the host, only adb against Symphony's
-  emulator. `qa_android_install` installs every APK path, or the one its optional `apk` argument
-  names (which MUST be a configured path). It is refused when tracked files outside
-  `qa-evidence/` changed, or when any APK path it installs resolves outside the worktree, is a
-  symlink, is not a regular file or is over the size cap; every path is checked before the device
-  changes. It installs a private copy of each APK in turn after uninstalling the configured
-  `application_ids`, reports the application IDs each APK installed, and MUST uninstall and refuse
-  a package outside `application_ids` that an install added or replaced, including after an
-  install that reported failure.
-  `qa_android_launch` / `qa_android_stop` MUST refuse an application ID outside
-  `application_ids`; `qa_android_screenshot` follows the `qa_screenshot` file rules.
-  `qa_android_ui_tree`, `qa_android_tap`, `qa_android_type`, `qa_android_key`,
-  `qa_android_rotate`, `qa_android_dark_mode` and `qa_android_font_scale` MUST act only while
-  `qa_android_install` has installed a configured app in the pass. The tree MUST be read through
-  `adb exec-out`, never from a file on the device, and capped in depth, nodes and bytes, saying when
-  nodes were left out; tap MUST refuse a point off the display and a path that is not in the last
-  tree; keys, orientations, night modes and font scales MUST come from fixed allowlists; rotate MUST
-  report success only once the display has turned, and `qa_android_rotate_failed` otherwise; and typed
-  text MUST reach the device's shell quoted so that no character in it can run a command.
-  `qa_android_put_file` MUST read its file under the `qa_put_file` rules (a regular file of bounded
-  size inside the worktree or the pass's `$TMPDIR`, no symlink, no other hard link, not swapped
-  while read) and MUST write only to `Download/<name>` on the device's shared storage, with a name
-  of letters, digits, `.`, `_` and `-`, then have the media scanner index it. When the
-  pass ends or crashes, Symphony MUST reset the rotation, dark mode and font scale the pass changed,
-  remove the files it put in Downloads, uninstall the configured apps and every package installed in the pass, release the lease and
-  remove its private directory. An emulator that cannot start MUST
-  surface as `qa_android_unavailable`, telling the agent to answer `blocked`. Other tool scopes MUST
-  NOT list or run them. The QA prompt MUST give the agent the playbook's `build`, every APK path and
-  the `application_ids`. Every QA prompt MUST tell the agent never to start an emulator, simulator or
-  device tool itself, and to mark a step that needs an Android device `blocked` when no
-  `android_app` playbook runs in the pass.
+- The `web` and `android_app` playbooks MUST NOT run on the Symphony host: their pass runs on a
+  host, where the `web-playwright` and `android-appium` UI adapters drive the product's `app`
+  through the runner's `ui_*` tools. A pass on the Symphony host leaves them out and names each
+  in what it cannot prove (`unprovable`); one whose only playbooks they are is `blocked` before
+  any agent starts. Every QA prompt on the Symphony host MUST tell the agent never to start an
+  emulator, simulator or device tool itself, and to mark a step that needs an Android device
+  `blocked` unless the pass names the Android app as one it cannot prove.
 - The `macos_app` build, the app, screenshots and accessibility calls MUST run on the
   `worker_host` over SSH, never on the Symphony host, where PR code would run with the operator's
   access; the worktree checks MUST stay on the Symphony host. `qa_build` ships the worktree's

@@ -326,8 +326,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   on a machine step that failed with nowhere to go, or `{:error, reason, tokens}` when a turn could
   not run, the token limit stopped it, or the pass ended with no verdict.
 
-  `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver` and
-  `:qa_android_driver`, `:qa_parent` (the parent as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent message, as the
+  `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver`, `:qa_parent` (the parent as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent message, as the
   pass forwards them), `:qa_driver_module` (default `SymphonyElixir.QaDriver`),
   `:qa_launch_settle_ms`, and for a pass that runs elsewhere than the Mac (a host's sandbox,
   `SymphonyElixir.Runner.QaSteps`): `:qa_tools` (the driver's tool names the plan checks needs
@@ -1427,7 +1426,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
       run_profile: profile,
       tool_scope: :qa,
       qa_driver: Keyword.get(state.opts, :qa_driver),
-      qa_android_driver: Keyword.get(state.opts, :qa_android_driver),
       qa_verdict_sink: if(match?(%Step{id: @review}, step), do: self()),
       agent_tmp_dir: state.tmp_dir,
       extra_env: Map.merge(AgentTmpDir.env(state.settings.execution.harness, state.tmp_dir), host_ports_env(Map.get(job, :host_ports, []))),

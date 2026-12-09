@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.StepPrompts
+  alias SymphonyElixir.QaAgent.{PlanCheck, StepPrompts, Verdict}
   alias SymphonyElixir.RemoteRuns.SteppedQa
 
   defp job(kind) do
@@ -42,6 +42,8 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     # A kind with no host prompts, or no kind at all, keeps its steps as they are.
     assert {:ok, %{steps: ^steps}} = "web" |> job() |> SteppedQa.pass(steps, nil) |> SteppedQa.read_pass()
     assert {:ok, %{steps: ^steps}} = "cli" |> job() |> SteppedQa.pass(steps, nil) |> SteppedQa.read_pass()
+    shell_only = %{job("cli") | playbooks: [%{kind: "cli", prompt: "Shell."}]}
+    assert {:ok, %{steps: ^steps}} = shell_only |> SteppedQa.pass(steps, nil) |> SteppedQa.read_pass()
   end
 
   test "a pass that cannot be read is said" do
@@ -51,43 +53,66 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     assert SteppedQa.read_pass(nil) == {:error, "The spec carries no stepped QA pass."}
   end
 
-  test "the pass's end goes back as JSON, and Symphony reads only the fields it knows" do
-    result = %{
-      verdict: :fail,
-      summary: "It broke.",
-      steps: [%{name: "Open it", status: "fail", details: "blank", evidence: ["qa-evidence/a.png"], needs: :person, check: %{bad: true}}, %{status: "pass"}],
-      findings: ["Blank page", 7],
-      finding_details: [%{line: "Blank page", step: "Open it", at: ~U[2026-12-09 10:00:00Z]}, %{step: "no line"}, "loose"],
-      reason: "the page is blank",
-      covered_by: "a test",
-      scope: :none,
-      needs_person: true,
-      needs_dev_server: false,
-      design: %{status: "fail", checks: ["c1", 2], details: "off grid"},
-      at: ~U[2026-12-09 10:00:00Z],
-      pair: {:a, 1},
-      keyed: %{1 => "one"},
-      step: %Step{id: "x"}
-    }
+  test "the pass's end goes back as JSON and comes back with every field a pass on the Mac has" do
+    {:ok, verdict} =
+      Verdict.from_map(%{
+        "verdict" => "fail",
+        "summary" => "It broke.",
+        "steps" => [
+          %{
+            "name" => "Open it",
+            "status" => "fail",
+            "details" => "blank",
+            "evidence" => ["qa-evidence/a.png"],
+            "environment" => "host",
+            "check" => "c1",
+            "gap" => "blank page",
+            "blocked_by" => ["TP-3"],
+            "defect" => "empty view"
+          },
+          %{"name" => "Close it", "status" => "pass"}
+        ],
+        "findings" => [
+          %{"summary" => "The page is blank", "step" => "Open it", "viewport" => "1400x900", "expected" => "the list", "actual" => "nothing", "evidence" => ["qa-evidence/a.png"]},
+          %{"actual" => "no title"},
+          "A loose line"
+        ],
+        "reason" => "the page is blank",
+        "covered_by" => "tp-12",
+        "scope" => "none",
+        "needs_person" => true,
+        "needs_dev_server" => "true"
+      })
+
+    marked = PlanCheck.verdict_step(%{target: %{number: 2, check_id: "c2"}, needs: ["the tool qa_drag"]})
+    result = verdict |> Map.update!(:steps, &(&1 ++ [marked])) |> Map.put(:design, %{status: "fail", checks: ["d1"], details: "off grid"})
 
     tokens = Map.put(QaAgent.empty_tokens(), :total_tokens, 12)
     reported = {:ok, %{result: result, tokens: tokens, session_id: "s-1"}} |> SteppedQa.result() |> Jason.encode!() |> Jason.decode!()
 
-    assert {:ok, %{result: read, tokens: %{total_tokens: 12}, session_id: "s-1"}} = SteppedQa.read_result(reported)
-    assert read.verdict == :fail
-    assert [%{name: "Open it", status: "fail", details: "blank", evidence: ["qa-evidence/a.png"], needs: "person"}] = read.steps
-    assert read.findings == ["Blank page"]
-    assert [%{line: "Blank page", step: "Open it"}] = read.finding_details
-    assert %{reason: "the page is blank", covered_by: "a test", scope: :none, needs_person: true} = read
-    assert read.design == %{status: "fail", checks: ["c1"], details: "off grid"}
-    refute Map.has_key?(read, :needs_dev_server)
+    assert SteppedQa.read_result(reported) == {:ok, %{result: result, tokens: tokens, session_id: "s-1"}}
+  end
 
-    assert {:ok, %{result: %{summary: "", steps: [], findings: [], finding_details: []} = bare, tokens: empty}} =
-             SteppedQa.read_result(%{"result" => %{"verdict" => "inconclusive", "steps" => "x", "design" => %{}}, "tokens" => %{"total_tokens" => -1}})
+  test "a pass that ended inconclusive, blocked or with a design check that gave no details comes back as it was" do
+    inconclusive = %{verdict: :inconclusive, summary: "", steps: [], findings: [], finding_details: [], reason: "no verdict after the rechecks"}
+    design = %{status: "pass", checks: [], details: nil}
+    ended = %{verdict: :blocked, summary: "", steps: [], findings: [], finding_details: [], reason: "the session ended"}
+    blocked = Map.put(ended, :design, design)
 
-    assert bare.verdict == :inconclusive
-    refute Map.has_key?(bare, :design)
-    assert empty == QaAgent.empty_tokens()
+    for result <- [inconclusive, blocked] do
+      reported = {:ok, %{result: result, tokens: QaAgent.empty_tokens()}} |> SteppedQa.result() |> Jason.encode!() |> Jason.decode!()
+      assert {:ok, %{result: ^result, session_id: nil}} = SteppedQa.read_result(reported)
+    end
+
+    # Tokens that are not counts read as none.
+    reported = %{"result" => SteppedQa.result({:ok, %{result: inconclusive, tokens: %{}}})["result"], "tokens" => %{"total_tokens" => -1}}
+    assert {:ok, %{tokens: tokens}} = SteppedQa.read_result(reported)
+    assert tokens == QaAgent.empty_tokens()
+
+    # A design check whose details were not text keeps its judgment, without the details.
+    odd = Map.put(blocked, :design, %{status: "fail", checks: ["d1"], details: %{"not" => "text"}})
+    reported = {:ok, %{result: odd, tokens: QaAgent.empty_tokens()}} |> SteppedQa.result() |> Jason.encode!() |> Jason.decode!()
+    assert {:ok, %{result: %{design: %{status: "fail", checks: ["d1"], details: nil}}}} = SteppedQa.read_result(reported)
   end
 
   test "a pass that could not end, or a report Symphony cannot read, is an error" do
@@ -95,7 +120,10 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     assert {:error, {:host_qa_steps, error}, %{total_tokens: 0}} = SteppedQa.read_result(reported)
     assert error =~ "port_exit"
 
-    assert {:error, {:host_qa_steps, "the pass's verdict \"maybe\" is not one Symphony knows"}, _tokens} = SteppedQa.read_result(%{"result" => %{"verdict" => "maybe"}, "tokens" => nil})
+    assert {:error, {:host_qa_steps, "the pass's verdict could not be read: `verdict` must be one of pass, fail or blocked."}, tokens} =
+             SteppedQa.read_result(%{"result" => %{"verdict" => "maybe"}, "tokens" => nil})
+
+    assert tokens == QaAgent.empty_tokens()
     assert {:error, {:host_qa_steps, "the run reported no stepped pass"}, _tokens} = SteppedQa.read_result(nil)
   end
 end

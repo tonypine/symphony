@@ -426,7 +426,6 @@ defmodule SymphonyElixir.Codex.AppServer do
     :settings,
     :tool_scope,
     :qa_driver,
-    :qa_android_driver,
     :unlocked_paths,
     :review_verdict_sink,
     :qa_verdict_sink,
@@ -780,7 +779,6 @@ defmodule SymphonyElixir.Codex.AppServer do
       :settings,
       :tool_scope,
       :qa_driver,
-      :qa_android_driver,
       :unlocked_paths,
       :review_verdict_sink,
       :qa_verdict_sink

@@ -35,13 +35,12 @@ defmodule SymphonyElixir.QaAgent do
   (`QA_HOST_PORTS` in the prompt and the session's environment) for the stubs and
   proxies it serves the app; a pass whose host-port tunnel to the QA host cannot
   open is `blocked` with the reason before the agent starts, and so is one whose QA host lacks an
-  executable the playbook `requires` (`qa_host_missing_tool: <name>`). A pass that runs the
-  `android_app` playbook gets the `qa_android_*` tools of a
-  `SymphonyElixir.QaAndroid.Driver` in the same way, which uninstalls its apps and
-  gives the emulator back when the pass ends. A pass that selects the `web` playbook does not run
-  here: it runs on a host, through the `ui_*` tools the `web-playwright` adapter serves, once the
-  product's `app` is in `.symphony/manifest.yml` (`SymphonyElixir.RemoteRuns.QaPass`). On this Mac
-  such a pass is `blocked` before any agent starts, with `needs_person` and that reason. A `macos_app` pass runs
+  executable the playbook `requires` (`qa_host_missing_tool: <name>`). A pass that selects the
+  `web` or the `android_app` playbook does not run them here: they run on a host, through the
+  `ui_*` tools the `web-playwright` and `android-appium` adapters serve, once the product's `app`
+  is in `.symphony/manifest.yml` (`SymphonyElixir.RemoteRuns.QaPass`). On this Mac a pass whose
+  only playbooks are those is `blocked` before any agent starts, with that reason, and a pass with
+  others runs those and leaves them out (`here_only/1`). A `macos_app` pass runs
   the project's server (`verification.dev_server`) on the QA host when the server's `runs` rule
   says so (`every_qa_pass`, or `live_qa_pass` for a pass the
   plan marks live), beside the app, before the agent starts
@@ -96,7 +95,6 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.QaAgent.PromptTerms
   alias SymphonyElixir.QaAgent.Steps
   alias SymphonyElixir.QaAgent.Verdict
-  alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Verification
@@ -213,52 +211,71 @@ defmodule SymphonyElixir.QaAgent do
       is_binary(Map.get(job, :worker_host)) ->
         {:error, {:remote_worker_unsupported, job.worker_host}, empty_tokens()}
 
-      web_only?(job) ->
-        {:ok, %{result: nothing_here(), tokens: empty_tokens(), session_id: nil}}
+      host_only?(job) ->
+        {:ok, %{result: nothing_here(job), tokens: empty_tokens(), session_id: nil}}
 
       true ->
         job |> here_only() |> run_in_new_worktree(settings, opts)
     end
   end
 
-  defp web_only?(job) do
+  # The playbooks that run only on a host: the `web-playwright` and `android-appium` adapters drive
+  # the product's `app` there through the `ui_*` tools. This Mac starts no browser, no emulator and
+  # no dev server for them.
+  @host_only_kinds ~w(web android_app)
+
+  defp host_only?(job) do
     playbooks = Map.get(job, :playbooks, [])
-    playbooks != [] and Enum.all?(playbooks, &(Map.get(&1, :kind) == "web"))
+    playbooks != [] and Enum.all?(playbooks, &(Map.get(&1, :kind) in @host_only_kinds))
   end
 
-  # A web pass runs on a host: the `web-playwright` adapter drives the product's `app` there through
-  # the `ui_*` tools. This Mac starts no browser and no dev server for one.
-  @web_on_a_host_reason "the `web` playbook runs on a host through the `ui_*` tools, once the product's `app` is " <>
-                          "declared in `.symphony/manifest.yml` (which sends QA there); this Mac runs no browser for it"
-
   @doc """
-  `job` as a pass on this Mac runs it: the `web` playbook, which runs only on a host, left out and
-  named in `unprovable.on_a_host`, so the pass runs its other playbooks and a step only the web app
-  could show is `unprovable` (`SymphonyElixir.QaVerification`), not a block for a person.
+  `job` as a pass on this Mac runs it: the `web` and `android_app` playbooks, which run only on a
+  host, left out and named in `unprovable.on_a_host`, so the pass runs its other playbooks and a
+  step only their app could show is `unprovable` (`SymphonyElixir.QaVerification`), not a block for
+  a person.
   """
   @spec here_only(job()) :: job()
   def here_only(job) do
-    case Enum.split_with(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) == "web")) do
+    case Enum.split_with(Map.get(job, :playbooks, []), &(Map.get(&1, :kind) in @host_only_kinds)) do
       {[], _here} ->
         job
 
-      {_web, here} ->
+      {elsewhere, here} ->
         unprovable = Map.get(job, :unprovable) || %{unselected: [], dev_server_ruled_out: nil}
-        %{job | playbooks: here} |> Map.put(:unprovable, Map.put(unprovable, :on_a_host, ["web"]))
+        kinds = elsewhere |> Enum.map(& &1.kind) |> Enum.uniq()
+        %{job | playbooks: here} |> Map.put(:unprovable, Map.put(unprovable, :on_a_host, kinds))
     end
   end
 
-  # A pass whose only playbook runs on a host proves nothing here: its one step is unprovable,
-  # naming what sends it to a host.
-  defp nothing_here do
+  # Why a playbook that runs only on a host proves nothing here.
+  defp on_a_host_reason(kind) do
+    "the `#{kind}` playbook runs on a host through the `ui_*` tools, once the product's `app` is " <>
+      "declared in `.symphony/manifest.yml` (which sends QA there); this Mac runs no #{device(kind)} for it"
+  end
+
+  defp device("web"), do: "browser"
+  defp device("android_app"), do: "emulator"
+
+  defp app_name("web"), do: "The web app"
+  defp app_name("android_app"), do: "The Android app"
+
+  # A pass whose only playbooks run on a host proves nothing here: one unprovable step per
+  # playbook, naming what sends it to a host.
+  defp nothing_here(job) do
+    kinds = job.playbooks |> Enum.map(& &1.kind) |> Enum.uniq()
+    reason = Enum.map_join(kinds, "; ", &on_a_host_reason/1)
+
     %{
       verdict: :blocked,
-      reason: @web_on_a_host_reason,
-      summary: "QA did not run here: " <> @web_on_a_host_reason <> ".",
-      steps: [%{name: "The web app's steps", status: "unprovable", details: @web_on_a_host_reason, evidence: []}],
+      reason: reason,
+      summary: "QA did not run here: " <> reason <> ".",
+      steps: Enum.map(kinds, &unprovable_here/1),
       findings: []
     }
   end
+
+  defp unprovable_here(kind), do: %{name: app_name(kind) <> "'s steps", status: "unprovable", details: on_a_host_reason(kind), evidence: []}
 
   defp run_in_new_worktree(job, settings, opts) do
     git = Keyword.get(opts, :git, &default_git/2)
@@ -415,7 +432,7 @@ defmodule SymphonyElixir.QaAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
-    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}#{dev_server_section(job)}#{host_ports_section(Map.get(job, :host_ports, []))}#{android_section(job)}
+    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}#{dev_server_section(job)}#{host_ports_section(Map.get(job, :host_ports, []))}
     #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}
     Playbooks to follow:
 
@@ -655,25 +672,29 @@ defmodule SymphonyElixir.QaAgent do
   defp policy_scope_none?(job), do: Enum.any?(job.playbooks, &(Map.get(&1, :scope) == :none))
 
   # The sandbox denies the hypervisor and Mach ports, so an emulator the agent boots dies with
-  # SIGILL and leaves crash reports on the host (TP-497). Only Symphony's host-side driver boots one.
-  # Built from the QA tools of both drivers (`PromptTerms`); the reason is the Android driver's.
+  # SIGILL and leaves crash reports on the host (TP-497). A pass on this Mac drives no Android device:
+  # the `android_app` playbook runs on a host (`here_only/1`). Built from the QA tools (`PromptTerms`).
   @device_rule PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent.ex: the device rule",
                  """
                  Never start an emulator, a simulator or a device tool yourself (`emulator`, `qemu-*`,
                  `xcrun simctl boot`, `adb start-server`, or a script that runs them): your sandbox cannot run
-                 them, and each attempt leaves crash reports on the host. Only Symphony boots a device, for the
-                 `android_app` playbook, and you reach it through the `qa_android_*` tools; when those tools say
-                 the device is unavailable, the step is `blocked`, not a reason to boot one. When a step needs an
-                 Android device and no `android_app` playbook is offered to you below, mark that step `blocked`
-                 with "{{no_playbook_reason}}" in `details`, and do not try to run it another
-                 way.\
+                 them, and each attempt leaves crash reports on the host. A pass on this Mac drives no Android
+                 device: Android QA runs on a host.\
                  """,
-                 PromptTerms.terms(tools: QaDriver.tools() ++ AndroidDriver.tools()),
-                 keep: ~w(no_playbook_reason)
+                 PromptTerms.terms(tools: QaDriver.tools())
                )
 
-  defp device_rule, do: String.replace(@device_rule, "{{no_playbook_reason}}", AndroidDriver.no_playbook_reason())
+  # A pass that left the `android_app` playbook to a host says so where it lists what it cannot
+  # prove (`unprovable_cases/1`); any other marks a device step blocked.
+  @device_step_rule ~s( When a step needs an Android device, mark that step `blocked` with ) <>
+                      ~s("Android QA runs on a host, not on this Mac" in `details`, and do not try to run it another way.)
+
+  defp device_rule(%{unprovable: %{on_a_host: kinds}} = job) when is_list(kinds) do
+    if "android_app" in kinds, do: @device_rule, else: device_rule(Map.delete(job, :unprovable))
+  end
+
+  defp device_rule(_job), do: @device_rule <> @device_step_rule
 
   # The epic review of a plan parent: the epic has to close itself, so the pass
   # judges the merged result against the epic's own plan, not against a PR.
@@ -804,7 +825,7 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  defp evidence_and_process_rules(_job) do
+  defp evidence_and_process_rules(job) do
     """
     Write every artifact (transcripts, logs, screenshots) under `#{@evidence_dir}/` in this worktree
     or under `$TMPDIR`. Attach the files reviewers need with `linear_attach_file` and list the
@@ -816,7 +837,7 @@ defmodule SymphonyElixir.QaAgent do
     stop a detached process later. Symphony stops anything still running from this worktree or
     `$TMPDIR` when the pass ends.
 
-    #{device_rule()}\
+    #{device_rule(job)}\
     """
   end
 
@@ -963,11 +984,7 @@ defmodule SymphonyElixir.QaAgent do
         _none -> []
       end
 
-    on_a_host =
-      case Map.get(unprovable, :on_a_host, []) do
-        [] -> []
-        _kinds -> ["The web app: " <> @web_on_a_host_reason <> "."]
-      end
+    on_a_host = for kind <- Map.get(unprovable, :on_a_host, []), do: app_name(kind) <> ": " <> on_a_host_reason(kind) <> "."
 
     playbooks ++ on_a_host ++ dev_server
   end
@@ -1301,25 +1318,6 @@ defmodule SymphonyElixir.QaAgent do
 
   defp host_ports_section(_ports), do: ""
 
-  # The agent runs the `android_app` build itself, so it needs the playbook's settings.
-  defp android_section(job) do
-    case Enum.find(job.playbooks, &(Map.get(&1, :kind) == "android_app")) do
-      %{build: build, apk_paths: apk_paths, application_ids: application_ids} ->
-        """
-
-        Android app:
-        Build command (run it in your shell from the worktree root): `#{build}`
-        APK paths (relative to the worktree root), each one an `apk` that `qa_android_install` takes:
-        #{Enum.map_join(apk_paths, "\n", &"- `#{&1}`")}
-        Application IDs: #{Enum.map_join(application_ids, ", ", &"`#{&1}`")}
-        `qa_android_install` reports the application IDs each APK installed: launch the one the step needs.
-        """
-
-      _none ->
-        ""
-    end
-  end
-
   @doc "Parses the QA agent's answer."
   @spec parse_response(String.t() | nil) :: {:ok, result()} | {:error, term()}
   def parse_response(text) when is_binary(text) do
@@ -1372,8 +1370,7 @@ defmodule SymphonyElixir.QaAgent do
 
   defp run_with_tools(agent_module, job, worktree, settings, qa_settings, opts) do
     driver = start_driver(job, worktree, settings, opts)
-    android_driver = start_android_driver(job, worktree, opts)
-    opts = Keyword.merge(opts, qa_driver: driver, qa_android_driver: android_driver)
+    opts = Keyword.put(opts, :qa_driver, driver)
 
     try do
       with :ok <- QaDriver.host_check(driver),
@@ -1393,7 +1390,6 @@ defmodule SymphonyElixir.QaAgent do
       end
     after
       QaDriver.stop(driver)
-      AndroidDriver.stop(android_driver)
     end
   end
 
@@ -1652,7 +1648,6 @@ defmodule SymphonyElixir.QaAgent do
       run_profile: Map.get_lazy(job, :run_profile, fn -> qa_settings.execution.run end),
       tool_scope: :qa,
       qa_driver: Keyword.get(opts, :qa_driver),
-      qa_android_driver: Keyword.get(opts, :qa_android_driver),
       qa_verdict_sink: self(),
       agent_tmp_dir: tmp_dir,
       extra_env: Map.merge(AgentTmpDir.env(qa_settings.execution.harness, tmp_dir), host_ports_env(Map.get(job, :host_ports, [])))
@@ -1875,19 +1870,6 @@ defmodule SymphonyElixir.QaAgent do
         ]
 
         {:ok, driver} = QaDriver.start_link(Keyword.merge(driver_opts, Keyword.get(opts, :qa_driver_opts, [])))
-        driver
-    end
-  end
-
-  # The `qa_android_*` host tools exist only for a pass that runs the `android_app` playbook.
-  defp start_android_driver(job, worktree, opts) do
-    case Enum.find(job.playbooks, &(Map.get(&1, :kind) == "android_app")) do
-      nil ->
-        nil
-
-      playbook ->
-        driver_opts = [worktree: worktree, playbook: playbook, tmp_dir: Keyword.get(opts, :qa_tmp_dir), git: Keyword.get(opts, :git, &default_git/2)]
-        {:ok, driver} = AndroidDriver.start_link(Keyword.merge(driver_opts, Keyword.get(opts, :qa_android_driver_opts, [])))
         driver
     end
   end

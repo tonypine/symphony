@@ -9,7 +9,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
-  alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
   alias SymphonyElixir.QaDriver
   alias SymphonyElixir.ReviewAgent.Verdict
 
@@ -1189,159 +1188,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   ]
 
-  # Host-side Android app tools (`SymphonyElixir.QaAndroid.Driver`), listed and
-  # allowed only in the `:qa` scope.
-  @application_id_property %{"type" => "string", "description" => "One of the android_app playbook's application_ids."}
-
-  @qa_android_tool_schemas [
-    %{
-      "name" => "qa_android_install",
-      "description" =>
-        "Install the APKs at the android_app playbook's APK paths, which you build in your sandbox with the playbook's build command, on Symphony's emulator, with fresh app data. " <>
-          "Every install first uninstalls every configured app, so install all of them at once when the walkthrough needs more than one. " <>
-          "Reports the application IDs each APK installed; fails when tracked files in the worktree changed.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "apk" => %{"type" => "string", "description" => "Install only this one of the playbook's APK paths. Defaults to all of them."}
-        }
-      }
-    },
-    %{
-      "name" => "qa_android_launch",
-      "description" => "Launch an installed app's launcher activity on the emulator and wait until it is in the foreground. Reports recent logcat when the app exits.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["application_id"],
-        "properties" => %{"application_id" => @application_id_property}
-      }
-    },
-    %{
-      "name" => "qa_android_stop",
-      "description" => "Force-stop an app on the emulator.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["application_id"],
-        "properties" => %{"application_id" => @application_id_property}
-      }
-    },
-    %{
-      "name" => "qa_android_screenshot",
-      "description" => "Capture the emulator's screen to qa-evidence/<name>.png. Each name can be used once.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["name"],
-        "properties" => %{
-          "name" => %{"type" => "string", "description" => "File name without extension: letters, digits, `.`, `_`, `-`."}
-        }
-      }
-    },
-    %{
-      "name" => "qa_android_ui_tree",
-      "description" =>
-        "Read what is on the emulator's screen (uiautomator dump) as a flat list of nodes: path (like `0.2.1`), class, text, content-desc, resource-id, bounds and the clickable, focused, enabled, checked and scrollable flags, plus the foreground package. Filters keep only matching nodes. Size-capped; says when nodes were left out.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "text" => %{"type" => "string", "maxLength" => 200, "description" => "Only nodes whose text or content-desc contains this, ignoring case."},
-          "resource_id" => %{"type" => "string", "maxLength" => 200, "description" => "Only nodes with this resource-id, full (`com.example.app:id/login`) or after the `/` (`login`)."},
-          "class" => %{"type" => "string", "maxLength" => 200, "description" => "Only nodes of this class, full (`android.widget.Button`) or simple (`Button`)."},
-          "max_depth" => %{"type" => "integer", "minimum" => 1, "maximum" => 100, "default" => 30},
-          "max_nodes" => %{"type" => "integer", "minimum" => 1, "maximum" => 1000, "default" => 300}
-        }
-      }
-    },
-    %{
-      "name" => "qa_android_tap",
-      "description" => "Tap the centre of a node from the last qa_android_ui_tree result, or a point on the display.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "path" => %{"type" => "string", "description" => "A node path from the last qa_android_ui_tree result, like `0.2.1`."},
-          "x" => %{"type" => "integer", "minimum" => 0, "description" => "With y, instead of path: a point in display pixels."},
-          "y" => %{"type" => "integer", "minimum" => 0}
-        }
-      }
-    },
-    %{
-      "name" => "qa_android_type",
-      "description" => "Type text into the focused field on the emulator. Printable ASCII only; a newline presses Enter.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["text"],
-        "properties" => %{"text" => %{"type" => "string", "minLength" => 1, "maxLength" => 500}}
-      }
-    },
-    %{
-      "name" => "qa_android_key",
-      "description" => "Press a key on the emulator. ime_action is the Enter a single-line field treats as its keyboard action.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["key"],
-        "properties" => %{
-          "key" => %{"type" => "string", "enum" => ~w(back enter ime_action tab del dpad_up dpad_down dpad_left dpad_right escape)}
-        }
-      }
-    },
-    %{
-      "name" => "qa_android_rotate",
-      "description" => "Turn off auto-rotate and rotate the emulator; fails with qa_android_rotate_failed when the display does not turn. Reset to portrait when the QA pass ends.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["orientation"],
-        "properties" => %{"orientation" => %{"type" => "string", "enum" => ["portrait", "landscape"]}}
-      }
-    },
-    %{
-      "name" => "qa_android_dark_mode",
-      "description" => "Turn the emulator's dark theme on or off. Turned off when the QA pass ends.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["mode"],
-        "properties" => %{"mode" => %{"type" => "string", "enum" => ["on", "off"]}}
-      }
-    },
-    %{
-      "name" => "qa_android_font_scale",
-      "description" => "Set the emulator's font size scale. Reset to 1.0 when the QA pass ends.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["scale"],
-        "properties" => %{"scale" => %{"type" => "number", "enum" => [0.85, 1.0, 1.15, 1.3, 1.5, 1.8, 2.0]}}
-      }
-    },
-    %{
-      "name" => "qa_android_put_file",
-      "description" =>
-        "Put a fixture file you wrote (a CSV to import, a malformed file) into the emulator's shared Downloads, where the system file picker lists it, so an import step can pick it. " <>
-          "Only a regular file of at most 1 MB under the worktree (such as qa-evidence/) or $TMPDIR, no symlinks, and only into Download/. " <>
-          "qa_android_install wipes app data but not Downloads, so the file survives a reinstall; Symphony removes it when the QA pass ends.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["local_path"],
-        "properties" => %{
-          "local_path" => %{"type" => "string", "description" => "The file, absolute or relative to the worktree, e.g. qa-evidence/import/rows.csv."},
-          "dest" => %{
-            "type" => "string",
-            "description" => "`Download/<name>`, a name of letters, digits, `.`, `_`, `-`. Defaults to Download/ and the local file name."
-          }
-        }
-      }
-    }
-  ]
-
   @tool_names Enum.map(@tool_schemas, & &1["name"])
   @invalid_tool_names Enum.reject(@tool_names, fn name -> Regex.match?(~r/^[a-zA-Z0-9_-]+$/, name) end)
 
@@ -1430,18 +1276,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "qa_put_file" => ["local_path", "remote_name"],
     "qa_put_checkout" => ["local_path", "remote_url", "remote_name"],
     "qa_api_requests" => ["root", "method", "path"],
-    "qa_android_install" => ["apk"],
-    "qa_android_launch" => ["application_id"],
-    "qa_android_stop" => ["application_id"],
-    "qa_android_screenshot" => ["name"],
-    "qa_android_ui_tree" => ["text", "resource_id", "class", "max_depth", "max_nodes"],
-    "qa_android_tap" => ["path", "x", "y"],
-    "qa_android_type" => ["text"],
-    "qa_android_key" => ["key"],
-    "qa_android_rotate" => ["orientation"],
-    "qa_android_dark_mode" => ["mode"],
-    "qa_android_font_scale" => ["scale"],
-    "qa_android_put_file" => ["local_path", "dest"],
     "review_verdict" => Verdict.tool_arguments(),
     "qa_verdict" => QaVerdict.tool_arguments()
   }
@@ -1543,7 +1377,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     @tool_schemas
     |> Enum.filter(&(Map.get(&1, "name") in @qa_tools))
     |> Enum.map(&qa_tool_spec/1)
-    |> Kernel.++(@ticket_tool_schemas ++ @qa_tool_schemas ++ @qa_android_tool_schemas)
+    |> Kernel.++(@ticket_tool_schemas ++ @qa_tool_schemas)
     |> Kernel.++([QaVerdict.tool_spec()])
   end
 
@@ -1606,9 +1440,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   # The QA agent (`SymphonyElixir.QaAgent`) records its verdict with `qa_verdict`.
   defp execute_tool("qa_verdict", _context, args, opts), do: QaVerdict.record(args, Keyword.get(opts, :qa_verdict_sink))
-
-  defp execute_tool("qa_android_" <> _rest = tool, _context, args, opts),
-    do: QaAndroidDriver.call_tool(Keyword.get(opts, :qa_android_driver), tool, args)
 
   # A picture a qa_* tool takes is recorded on the ticket as it is taken (`AgentTools.QaPictures`).
   defp execute_tool(tool, context, args, opts) when tool in @qa_picture_tools,
@@ -2047,16 +1878,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" => "The QA tool scope reads the issue and PR and attaches evidence files; #{tool} is not available. Report findings in your qa_verdict call instead.",
         "tool" => tool,
         "scope" => "qa"
-      }
-    }
-  end
-
-  defp tool_error_payload({:tool_scope_rejected, _scope, "qa_android_" <> _rest = tool}) do
-    %{
-      "error" => %{
-        "code" => "tool_scope_rejected",
-        "message" => "#{tool} drives an Android app on Symphony's emulator for QA and is only available to the QA agent.",
-        "tool" => tool
       }
     }
   end

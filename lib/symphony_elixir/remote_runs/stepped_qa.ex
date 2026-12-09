@@ -12,22 +12,20 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   release as Symphony, so the pass travels as Erlang terms (Base64), read back with `[:safe]`:
   Symphony writes it, and only the runner reads it.
 
-  **Back to Symphony** (`result/1`, `run.finished`'s `qa.stepped`): the pass's result as JSON, which
-  `read_result/1` reads with the fields it knows alone, since the sandbox wrote it: the verdict and
-  its steps, findings, the design check's judgment, the steps Symphony marked unprovable, the
-  tokens the pass spent and the review's session; or why the pass could not end.
+  **Back to Symphony** (`result/1`, `run.finished`'s `qa.stepped`): the pass's result as JSON in the
+  `qa_verdict` tool's own shape (`SymphonyElixir.QaAgent.Verdict.to_map/1`), which `read_result/1`
+  reads with the verdict's own reader (`Verdict.from_record/1`), so the result comes back with every
+  field a pass on the Mac has: the verdict and its steps, findings and their details, the design
+  check's judgment and the steps Symphony marked unprovable; with the tokens the pass spent and the
+  review's session; or why the pass could not end.
   """
 
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.{QaAgent, TicketJourney}
-  alias SymphonyElixir.QaAgent.StepPrompts
+  alias SymphonyElixir.QaAgent.{StepPrompts, Verdict}
 
   # Every part of the QA prompt a step reads (`QaAgent.prompt_parts/3`).
   @prompt_parts [:intro, :issue, :conductor, :design, :servers, :qa_mode, :qa_mode_in_setting, :unprovable]
-  @verdicts %{"pass" => :pass, "fail" => :fail, "blocked" => :blocked, "inconclusive" => :inconclusive}
-  @step_fields ~w(name status details evidence check gap blocked_by defect environment needs)a
-  @finding_fields ~w(line step viewport evidence summary expected actual)a
-  @flags ~w(needs_person needs_dev_server)a
 
   @typedoc "What the runner walks: the job, the step list and the parent, as `Steps.run/6` takes them."
   @type pass :: %{job: QaAgent.job(), steps: [Step.t()], parent: map() | nil}
@@ -85,62 +83,26 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   """
   @spec result({:ok, map()} | {:error, term(), map()}) :: map()
   def result({:ok, %{result: result, tokens: tokens} = run}),
-    do: %{"result" => json(result), "tokens" => json(tokens), "session_id" => Map.get(run, :session_id)}
+    do: %{"result" => Verdict.to_map(result), "tokens" => tokens_map(tokens), "session_id" => Map.get(run, :session_id)}
 
-  def result({:error, reason, tokens}), do: %{"error" => inspect(reason, limit: 50, printable_limit: 2_000), "tokens" => json(tokens)}
+  def result({:error, reason, tokens}), do: %{"error" => inspect(reason, limit: 50, printable_limit: 2_000), "tokens" => tokens_map(tokens)}
 
   @doc """
-  The pass `run.finished`'s `qa.stepped` reports (`result/1`), as `Steps.run/6` answers it, with
-  the fields it knows alone. A report it cannot read is an error.
+  The pass `run.finished`'s `qa.stepped` reports (`result/1`), as `Steps.run/6` answers it, read
+  with `Verdict.from_record/1`. A report it cannot read is an error naming why.
   """
   @spec read_result(term()) :: {:ok, map()} | {:error, term(), map()}
   def read_result(%{"result" => %{} = result} = reported) do
     tokens = read_tokens(reported["tokens"])
 
-    case Map.fetch(@verdicts, result["verdict"]) do
-      {:ok, verdict} ->
-        {:ok, %{result: read_verdict(verdict, result), tokens: tokens, session_id: string(reported["session_id"])}}
-
-      :error ->
-        {:error, {:host_qa_steps, "the pass's verdict #{inspect(result["verdict"])} is not one Symphony knows"}, tokens}
+    case Verdict.from_record(result) do
+      {:ok, read} -> {:ok, %{result: read, tokens: tokens, session_id: string(reported["session_id"])}}
+      {:error, reason} -> {:error, {:host_qa_steps, "the pass's verdict could not be read: " <> Verdict.describe_error(reason)}, tokens}
     end
   end
 
   def read_result(%{"error" => error} = reported) when is_binary(error), do: {:error, {:host_qa_steps, error}, read_tokens(reported["tokens"])}
   def read_result(_reported), do: {:error, {:host_qa_steps, "the run reported no stepped pass"}, QaAgent.empty_tokens()}
-
-  defp read_verdict(verdict, result) do
-    %{
-      verdict: verdict,
-      summary: string(result["summary"]) || "",
-      steps: result |> Map.get("steps") |> list() |> Enum.map(&fields(&1, @step_fields)) |> Enum.filter(&(is_binary(&1[:name]) and is_binary(&1[:status]))),
-      findings: result |> Map.get("findings") |> list() |> Enum.filter(&is_binary/1),
-      finding_details: result |> Map.get("finding_details") |> list() |> Enum.map(&fields(&1, @finding_fields)) |> Enum.filter(&is_binary(&1[:line]))
-    }
-    |> put_string(:reason, result["reason"])
-    |> put_string(:covered_by, result["covered_by"])
-    |> Map.merge(Map.new(for flag <- @flags, result[Atom.to_string(flag)] == true, do: {flag, true}))
-    |> then(&if(result["scope"] == "none", do: Map.put(&1, :scope, :none), else: &1))
-    |> put_design(result["design"])
-  end
-
-  defp put_design(result, %{"status" => status} = design) when is_binary(status) do
-    checks = design |> Map.get("checks") |> list() |> Enum.filter(&is_binary/1)
-    Map.put(result, :design, %{status: status, checks: checks, details: string(design["details"])})
-  end
-
-  defp put_design(result, _design), do: result
-
-  # A step or finding with the fields it may have, by their own names: a string, or a list of strings.
-  defp fields(%{} = map, known) do
-    for field <- known, value = map[Atom.to_string(field)], readable?(value), into: %{}, do: {field, value}
-  end
-
-  defp fields(_other, _known), do: %{}
-
-  defp readable?(value) when is_binary(value), do: true
-  defp readable?(value) when is_list(value), do: Enum.all?(value, &is_binary/1)
-  defp readable?(_value), do: false
 
   defp read_tokens(%{} = tokens) do
     for {key, value} <- QaAgent.empty_tokens(), into: %{}, do: {key, number(tokens[Atom.to_string(key)], value)}
@@ -151,23 +113,8 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   defp number(value, _default) when is_integer(value) and value >= 0, do: value
   defp number(_value, default), do: default
 
-  defp put_string(map, key, value) when is_binary(value), do: Map.put(map, key, value)
-  defp put_string(map, _key, _value), do: map
+  defp tokens_map(tokens), do: Map.new(tokens, fn {key, value} -> {to_string(key), value} end)
 
   defp string(value) when is_binary(value), do: value
   defp string(_value), do: nil
-
-  defp list(value) when is_list(value), do: value
-  defp list(_value), do: []
-
-  # A term as JSON takes it: atoms as strings, a tuple as its inspected text.
-  defp json(%DateTime{} = at), do: DateTime.to_iso8601(at)
-  defp json(%_struct{} = struct), do: inspect(struct)
-  defp json(%{} = map), do: Map.new(map, fn {key, value} -> {json_key(key), json(value)} end)
-  defp json(list) when is_list(list), do: Enum.map(list, &json/1)
-  defp json(value) when is_tuple(value), do: inspect(value)
-  defp json(value), do: value
-
-  defp json_key(key) when is_atom(key) or is_binary(key), do: key
-  defp json_key(key), do: inspect(key)
 end

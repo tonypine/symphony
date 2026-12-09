@@ -10,7 +10,6 @@ defmodule SymphonyElixir.QaAgentTest do
   alias SymphonyElixir.LeftoverProcesses.Table
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection, StepPrompts}
-  alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
   alias SymphonyElixir.QaDriver.DevServerLease
   alias SymphonyElixir.SelfHeal
   alias SymphonyElixir.TestSupport.ProofSteps
@@ -163,20 +162,6 @@ defmodule SymphonyElixir.QaAgentTest do
       {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
       {:ok, %{"pid" => pid}} = QaDriver.call_tool(driver, "qa_launch_app", %{})
       {:ok, %{"healthy" => true}} = QaDriver.call_tool(driver, "qa_check_app", %{"pid" => pid})
-      FakeSession.run_turn(session, prompt, issue, opts)
-    end
-  end
-
-  defmodule AndroidPutFileSession do
-    defdelegate start_session(workspace, opts), to: FakeSession
-    defdelegate stop_session(session), to: FakeSession
-
-    def run_turn(session, prompt, issue, opts) do
-      [tmp_dir] = Map.values(opts[:extra_env])
-      fixture = Path.join(tmp_dir, "rows.csv")
-      File.write!(fixture, "date,minutes\n")
-      result = AndroidDriver.call_tool(opts[:qa_android_driver], "qa_android_put_file", %{"local_path" => fixture})
-      send(Application.fetch_env!(:symphony_elixir, :qa_test_recipient), {:put_file, tmp_dir, result})
       FakeSession.run_turn(session, prompt, issue, opts)
     end
   end
@@ -571,11 +556,8 @@ defmodule SymphonyElixir.QaAgentTest do
       end
 
       android = %{"build" => "./gradlew assembleDebug", "apk_path" => "app.apk", "application_ids" => ["com.example.app"]}
-      android_config = %{android: %{avd: "Pixel"}, playbooks: %{"android_app" => android}}
-
-      for path <- ["priv/qa_playbooks/android_app.md", "lib/symphony_elixir/qa_android/driver.ex"] do
-        assert {:skip, _reason} = Selection.decide(issue(), [path], android_config)
-      end
+      android_config = %{playbooks: %{"android_app" => android}}
+      assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/android_app.md"], android_config)
 
       assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/web.md"], %{}, dev_server?: true)
 
@@ -587,10 +569,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [_cli, %{kind: "api", paths: []}] = Selection.playbooks(%{playbooks: %{"api" => %{"prompt" => "### Playbook: api"}}})
     end
 
-    test "the android_app playbook runs only when the repo names its build, APK and app IDs and the host names an AVD" do
+    test "the android_app playbook runs only when the repo names its build, APK and app IDs" do
       kotlin = ["app/src/main/java/com/example/app/LoginActivity.kt"]
       android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
-      config = %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"android_app" => android}}
+      config = %{playbooks: %{"android_app" => android}}
 
       assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = Selection.decide(issue(), kotlin, config)
       # `apk_path` alone is a one-item `apk_paths`.
@@ -612,11 +594,12 @@ defmodule SymphonyElixir.QaAgentTest do
         assert reason =~ "only changes docs, tests"
       end
 
-      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{}})
-      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{"android_app" => android}})
+      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{}})
 
-      for android_settings <- [nil, %{avd: nil}, %{avd: " "}] do
-        assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{config | android: android_settings})
+      # The host's emulator settings (`auto_review.android`) are the retired Mac driver's: a pass
+      # runs on a host's emulator, so they turn nothing on or off.
+      for android_settings <- [nil, %{avd: nil}, %{avd: "Pixel_3a_API_34"}] do
+        assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), kotlin, Map.put(config, :android, android_settings))
       end
 
       for missing <- [
@@ -718,12 +701,11 @@ defmodule SymphonyElixir.QaAgentTest do
                {"macos_app", "needs `auto_review.playbooks.macos_app.build`, `auto_review.playbooks.macos_app.app`"},
                {"android_app",
                 "needs `auto_review.playbooks.android_app.build`, `auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths`, " <>
-                  "`auto_review.playbooks.android_app.application_ids`, `auto_review.android.avd`"},
+                  "`auto_review.playbooks.android_app.application_ids`"},
                {"web", "needs `verification.dev_server`"}
              ]
 
       config = %{
-        android: %{avd: "Pixel_3a_API_34"},
         playbooks: %{
           "cli" => %{"enabled" => false},
           "macos_app" => %{"build" => "make app", "app" => "build/App.app"},
@@ -734,7 +716,6 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert Selection.unavailable(config, dev_server?: true) == [{"cli", "`enabled: false`"}, {"api", "no `prompt`"}]
       assert config |> Selection.playbooks(dev_server?: true) |> Enum.map(& &1.kind) == ["macos_app", "android_app", "web"]
-      assert Selection.unavailable(%{config | android: nil}, dev_server?: true) -- [{"cli", "`enabled: false`"}, {"api", "no `prompt`"}] == [{"android_app", "needs `auto_review.android.avd`"}]
     end
 
     test "glob matching keeps single stars inside one directory" do
@@ -1216,7 +1197,6 @@ defmodule SymphonyElixir.QaAgentTest do
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
-      assert Map.fetch!(playbooks, "android_app") =~ "Dark: `qa_android_dark_mode` `on`"
       assert Map.fetch!(playbooks, "web") =~ "`ui_appearance` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"
@@ -1330,36 +1310,29 @@ defmodule SymphonyElixir.QaAgentTest do
       refute prompt =~ "stop and answer `blocked`"
     end
 
-    test "an android_app pass gets the playbook, its build settings and the ticket's walkthrough" do
-      android = %{
-        "build" => "./gradlew :app:assembleDebug :app-catalog:assembleDebug",
-        "apk_paths" => ["app/build/outputs/apk/debug/app-debug.apk", "app-catalog/build/outputs/apk/debug/app-catalog-debug.apk"],
-        "application_ids" => ["com.example.app", "com.example.app.catalog"]
-      }
+    test "an android_app pass on this Mac leaves the playbook to a host and keeps the ticket's walkthrough" do
+      android = %{"build" => "./gradlew :app:assembleDebug", "apk_path" => "app/build/outputs/apk/debug/app-debug.apk", "application_ids" => ["com.example.app"]}
 
       {:run, playbooks} =
         Selection.decide(
           issue(%{description: "## User walkthrough\n\n1. Open the app and tap Sign in.\n   The login form shows."}),
           ["app/src/main/java/com/example/app/LoginActivity.kt"],
-          %{android: %{avd: "Pixel_3a_API_34"}, playbooks: %{"cli" => %{"enabled" => false}, "android_app" => android}}
+          %{playbooks: %{"android_app" => android}}
         )
 
-      prompt = QaAgent.prompt(job(%{issue: issue(%{description: "## User walkthrough\n\n1. Open the app and tap Sign in.\n   The login form shows."}), playbooks: playbooks}), nil)
+      job = job(%{issue: issue(%{description: "## User walkthrough\n\n1. Open the app and tap Sign in.\n   The login form shows."}), playbooks: playbooks})
+      here = QaAgent.here_only(job)
+      assert %{playbooks: [%{kind: "cli"}], unprovable: %{on_a_host: ["android_app"]}} = here
+      prompt = QaAgent.prompt(here, nil)
 
-      assert prompt =~ "### Playbook: android_app"
+      refute prompt =~ "### Playbook: android_app"
       assert prompt =~ "1. Open the app and tap Sign in."
-      assert prompt =~ "Build command (run it in your shell from the worktree root): `./gradlew :app:assembleDebug :app-catalog:assembleDebug`"
-
-      assert prompt =~
-               "APK paths (relative to the worktree root), each one an `apk` that `qa_android_install` takes:\n" <>
-                 "- `app/build/outputs/apk/debug/app-debug.apk`\n- `app-catalog/build/outputs/apk/debug/app-catalog-debug.apk`\n" <>
-                 "Application IDs: `com.example.app`, `com.example.app.catalog`\n" <>
-                 "`qa_android_install` reports the application IDs each APK installed"
-
-      assert prompt =~ "Pass `apk` to install only one of them."
-      assert prompt =~ ~r/wait 3 to 5 seconds after each\s+navigation or action/
-      assert prompt =~ "`make_public: false`"
-      refute QaAgent.prompt(job(), nil) =~ "Android app:"
+      assert prompt =~ "The Android app: the `android_app` playbook runs on a host through the `ui_*` tools"
+      assert prompt =~ "this Mac runs no emulator for it."
+      # The device rule leaves such a step to that list: it is unprovable here, not blocked.
+      assert prompt =~ "A pass on this Mac drives no Android\ndevice: Android QA runs on a host."
+      refute prompt =~ "mark that step `blocked` with \"Android QA runs on a host"
+      refute prompt =~ "qa_android_"
     end
 
     test "a job carrying the ticket's journey states the journeys to verify" do
@@ -1512,7 +1485,7 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "every QA prompt forbids starting an emulator or simulator and blocks device steps without the android_app playbook" do
+    test "every QA prompt on this Mac forbids starting an emulator or simulator and sends device steps to a host" do
       parent = issue(%{id: "issue-parent", identifier: "TP-243", title: "Parent", description: "- [ ] parent criterion"})
       verification = issue(%{id: "issue-fv", identifier: "TP-910", title: "Final verification: Parent", description: "- [ ] child criterion"})
       android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
@@ -1525,7 +1498,7 @@ defmodule SymphonyElixir.QaAgentTest do
         assert prompt =~ ~r/Never start an emulator, a simulator or a device tool yourself \(`emulator`, `qemu-\*`,\s+`xcrun simctl boot`, `adb start-server`/
 
         assert prompt =~
-                 ~r/When a step needs an\s+Android device and no `android_app` playbook is offered to you below, mark that step `blocked`\s+with "no Android QA playbook configured for this repo"/
+                 ~r/A pass on this Mac drives no Android\s+device: Android QA runs on a host\. When a step needs an Android device, mark that step `blocked` with "Android QA runs on a host, not on this Mac"/
       end
     end
 
@@ -2562,58 +2535,32 @@ defmodule SymphonyElixir.QaAgentTest do
       refute String.starts_with?(path, tmp_dir)
     end
 
-    test "gives an android_app pass an Android QA driver and stops it when the pass ends" do
-      test = self()
-      lease = %{lease: make_ref(), serial: "emulator-5600", adb: "/sdk/platform-tools/adb", adb_server_port: 15_037}
+    # An Android pass runs on a host, where the `android-appium` adapter drives the product's app on
+    # the host's emulator through the `ui_*` tools: this Mac boots no emulator and starts no agent.
+    test "an android_app pass on this Mac starts no agent and names the Android app unprovable" do
       android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
+      [web] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}}}, dev_server?: true)
 
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [android_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 qa_android_driver_opts: [
-                   checkout: fn -> {:ok, lease} end,
-                   checkin: fn lease -> send(test, {:checked_in, lease}) && :ok end,
-                   cmd: fn executable, args, _opts -> send(test, {:cmd, executable, args}) && {:ok, {"Success", 0}} end
-                 ]
-               )
+      assert {:ok, %{result: result}} = QaAgent.run(job(%{playbooks: [android_app]}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
+      assert %{verdict: :blocked, steps: [%{name: "The Android app's steps", status: "unprovable", details: details}]} = result
+      assert details =~ "this Mac runs no emulator for it"
+      assert result.reason == details
 
+      # Both host-only playbooks: one unprovable step each, the reason naming both.
+      assert {:ok, %{result: both}} = QaAgent.run(job(%{playbooks: [web, android_app]}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
+      assert ["The web app's steps", "The Android app's steps"] = Enum.map(both.steps, & &1.name)
+      assert both.reason =~ ~r/`web` playbook.*; the `android_app` playbook/
+      refute_receive {:qa_session_started, _worktree, _opts}
+
+      # Beside another playbook, that one runs, and the Android steps are unprovable.
+      mixed = job(%{playbooks: [android_app, web | job().playbooks]})
+      assert %{playbooks: [%{kind: "cli"}], unprovable: %{on_a_host: ["android_app", "web"]}} = QaAgent.here_only(mixed)
+      assert {:ok, %{result: %{verdict: :pass}}} = QaAgent.run(mixed, Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
       assert_receive {:qa_session_started, _worktree, session_opts}
-      driver = session_opts[:qa_android_driver]
-      assert is_pid(driver)
-      assert session_opts[:qa_driver] == nil
-      assert_receive {:qa_turn, _session, _prompt, _issue, turn_opts}
-      assert turn_opts[:qa_android_driver] == driver
-      refute Process.alive?(driver)
-      assert_received {:checked_in, ^lease}
-      assert_received {:cmd, "/sdk/platform-tools/adb", [_port_flag, _port, "-s", "emulator-5600", "uninstall", "com.example.app"]}
-
-      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
-      assert_receive {:qa_session_started, _worktree, cli_opts}
-      assert cli_opts[:qa_android_driver] == nil
+      refute Keyword.has_key?(session_opts, :qa_android_driver)
     end
 
-    test "lets the Android QA driver put fixtures from the pass's own $TMPDIR into Downloads" do
-      test = self()
-      lease = %{lease: make_ref(), serial: "emulator-5600", adb: "/sdk/platform-tools/adb", adb_server_port: 15_037}
-      android_app = %{kind: "android_app", paths: [], prompt: "Test the Android app.", build: "./gradlew assembleDebug", apk_paths: ["app.apk"], application_ids: ["com.example.app"]}
-
-      assert {:ok, %{result: %{verdict: :pass}}} =
-               QaAgent.run(job(%{playbooks: [android_app]}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: AndroidPutFileSession,
-                 qa_android_driver_opts: [
-                   checkout: fn -> {:ok, lease} end,
-                   checkin: fn _lease -> :ok end,
-                   cmd: fn _executable, args, _opts -> send(test, {:adb, Enum.drop(args, 4)}) && {:ok, {"", 0}} end
-                 ]
-               )
-
-      assert_receive {:put_file, _tmp_dir, {:ok, %{"path" => "Download/rows.csv", "bytes" => 13}}}
-      assert_received {:adb, ["push", _copy, "/sdcard/Download/rows.csv"]}
-    end
-
-    test "an Android change in a repo without the android_app playbook gets its device steps blocked, not an emulator" do
+    test "an Android change on this Mac gets its device steps blocked, not an emulator" do
       walkthrough = "## User walkthrough\n\n1. Open the app on a foldable.\n   The list and detail panes show side by side."
       android_change = issue(%{description: walkthrough})
 
@@ -2622,34 +2569,25 @@ defmodule SymphonyElixir.QaAgentTest do
 
       refute Enum.any?(playbooks, &(&1.kind == "android_app"))
 
-      # A compliant agent: the qa_android_* tools refuse without the playbook, so it marks the
-      # device step blocked with the reason the prompt and the tool error give.
-      {:error, {:qa_tool, "qa_android_driver_unavailable", tool_message}} = AndroidDriver.call_tool(nil, "qa_android_install", %{})
-      assert tool_message =~ "Do not start an emulator or adb yourself"
-      assert tool_message =~ AndroidDriver.no_playbook_reason()
+      # A compliant agent marks the device step blocked with the reason the prompt gives.
+      reason = "Android QA runs on a host, not on this Mac"
 
       blocked =
         Jason.encode!(%{
           verdict: "blocked",
-          summary: "The device steps need an Android emulator this repo does not configure.",
-          steps: [%{name: "Open the app on a foldable", status: "blocked", details: AndroidDriver.no_playbook_reason(), evidence: []}],
-          reason: AndroidDriver.no_playbook_reason()
+          summary: "The device steps need an Android device, which this Mac does not drive.",
+          steps: [%{name: "Open the app on a foldable", status: "blocked", details: reason, evidence: []}],
+          reason: reason
         })
 
       Application.put_env(:symphony_elixir, :qa_test_turn_result, {:ok, %{result: blocked}})
 
-      assert {:ok, %{result: %{verdict: :blocked, reason: "no Android QA playbook configured for this repo", steps: [%{status: "blocked"}]}}} =
-               QaAgent.run(job(%{issue: android_change, playbooks: playbooks}), Config.settings!(),
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 qa_android_driver_opts: [checkout: fn -> flunk("a pass without the android_app playbook must not boot an emulator") end]
-               )
+      assert {:ok, %{result: %{verdict: :blocked, reason: ^reason, steps: [%{status: "blocked"}]}}} =
+               QaAgent.run(job(%{issue: android_change, playbooks: playbooks}), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
 
-      assert_receive {:qa_session_started, _worktree, session_opts}
-      assert session_opts[:qa_android_driver] == nil
       assert_receive {:qa_turn, _session, prompt, _issue, _turn_opts}
       assert prompt =~ "Never start an emulator, a simulator or a device tool yourself"
-      assert prompt =~ ~r/mark that step `blocked`\s+with "no Android QA playbook configured for this repo"/
+      assert prompt =~ ~s(mark that step `blocked` with "Android QA runs on a host, not on this Mac")
       refute prompt =~ "### Playbook: android_app"
     end
 

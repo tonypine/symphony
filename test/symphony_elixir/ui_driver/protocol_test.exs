@@ -1,7 +1,6 @@
 defmodule SymphonyElixir.UiDriver.ProtocolTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.QaAndroid
   alias SymphonyElixir.QaDriver
   alias SymphonyElixir.UiDriver.{Capabilities, Element, Protocol}
 
@@ -16,6 +15,11 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
                            browser_network_request browser_network_requests browser_press_key browser_resize
                            browser_run_code_unsafe browser_select_option browser_snapshot browser_take_screenshot
                            browser_type browser_wait_for browser_tabs)
+
+  # The retired Android driver's tools (`SymphonyElixir.QaAndroid.Driver`, deleted with it).
+  @android_driver_tools ~w(qa_android_install qa_android_launch qa_android_stop qa_android_screenshot
+                           qa_android_ui_tree qa_android_tap qa_android_type qa_android_key qa_android_rotate
+                           qa_android_dark_mode qa_android_font_scale qa_android_put_file)
 
   @element %{
     "role" => "button",
@@ -151,7 +155,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
     test "maps every tool of the old drivers and the retired browser MCP to a ui_* tool", %{mapping: mapping, retired: retired} do
       browser_tools = @playwright_mcp_tools -- Map.keys(retired)
-      old_tools = QaDriver.tools() ++ QaAndroid.Driver.tools() ++ browser_tools
+      old_tools = QaDriver.tools() ++ @android_driver_tools ++ browser_tools
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
 
       for old <- old_tools do

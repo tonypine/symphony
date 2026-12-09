@@ -389,7 +389,7 @@ defmodule SymphonyElixir.ConfigSplitTest do
     assert {:skip, _reason} = Selection.decide(issue, ["app/Main.kt"], other_settings.auto_review)
   end
 
-  test "an Android repo's android_app playbook runs on app source changes only with an AVD on the host", %{root: root} do
+  test "an Android repo's android_app playbook runs on app source changes, with or without the retired AVD setting", %{root: root} do
     android_repo =
       write_repo!(root, "android", """
       ---
@@ -449,8 +449,9 @@ defmodule SymphonyElixir.ConfigSplitTest do
     assert reason =~ "only changes docs, tests"
     assert {:skip, _reason} = Selection.decide(issue, kotlin, Config.settings_for_repo!("other").auto_review)
 
+    # `auto_review.android` is the retired Mac driver's: still parsed, it no longer decides anything.
     symphony.("")
-    assert {:skip, _reason} = Selection.decide(issue, kotlin, Config.settings_for_repo!("android").auto_review)
+    assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue, kotlin, Config.settings_for_repo!("android").auto_review)
   end
 
   test "repo workflow auto_review accepts only playbooks maps", %{root: root} do
