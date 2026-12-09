@@ -21,7 +21,7 @@ test("the page source becomes a tree whose paths find each node again", () => {
   const all = flatten(root);
   assert.equal(all.length, 9);
   const last = all.at(-1);
-  assert.equal(last.path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2]");
+  assert.equal(last.path, "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2]");
   assert.equal(nodeAt(root, last.path), last);
   assert.equal(last.attributes.label, "Item 30 & more");
 });
@@ -53,7 +53,7 @@ test("a source with no element is refused", () => {
 test("an XPath names the path below the app, since WebDriverAgentMac reads it from the app's element", () => {
   const all = flatten(parseSource(SOURCE));
   assert.equal(queryOf(all[0].path), ".");
-  assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]");
+  assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1]");
 });
 
 test("a find's fields match a node as WebDriverAgentMac's predicate of them did: every field, exact and case-sensitive", () => {
@@ -77,9 +77,19 @@ test("a find's fields match a node as WebDriverAgentMac's predicate of them did:
 test("a look's node is found again by its XPath narrowed by its identifier, else its label", () => {
   const all = flatten(parseSource(SOURCE));
   assert.equal(boundQueryOf(all[0]), ".");
-  assert.equal(boundQueryOf(all[2]), '/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1][@identifier="save"]');
-  assert.equal(boundQueryOf(all.at(-1)), '/XCUIElementTypeWindow[1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2][@label="Item 30 & more"]');
+  assert.equal(boundQueryOf(all[2]), '/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1][@identifier="save"]');
+  assert.equal(boundQueryOf(all.at(-1)), '/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeScrollView[1]/XCUIElementTypeStaticText[2][@label="Item 30 & more"]');
   const quoted = parseSource(`<XCUIElementTypeApplication><XCUIElementTypeStaticText label="say &quot;hi&quot;"/><XCUIElementTypeStaticText label="it's &quot;x&quot;"/></XCUIElementTypeApplication>`);
   assert.equal(boundQueryOf(flatten(quoted)[1]), `/XCUIElementTypeStaticText[1][@label='say "hi"']`);
   assert.equal(boundQueryOf(flatten(quoted)[2]), "/XCUIElementTypeStaticText[2]");
+});
+
+test("a window's path names it by identifier, else title, so a window brought forward keeps its nodes' paths", () => {
+  const window = (title) => `<XCUIElementTypeWindow title="${title}" x="0" y="0" width="10" height="10"><XCUIElementTypeButton label="Go" x="0" y="0" width="5" height="5"/></XCUIElementTypeWindow>`;
+  const app = (windows) => `<XCUIElementTypeApplication title="App">${windows.join("")}</XCUIElementTypeApplication>`;
+  const pathOfGo = (root, title) => flatten(root).find((node) => node.type === "Button" && node.parent.attributes.title === title).path;
+  const before = parseSource(app([window("main"), window("deep")]));
+  const after = parseSource(app([window("deep"), window("main")]));
+  assert.equal(pathOfGo(before, "deep"), pathOfGo(after, "deep"));
+  assert.equal(pathOfGo(before, "deep"), '/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@title="deep"][1]/XCUIElementTypeButton[1]');
 });

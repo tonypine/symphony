@@ -11,7 +11,7 @@ import { flatten, frameOf, nodeAt, parseSource } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
-const BUTTON = "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeButton[1]";
+const BUTTON = "/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1]";
 
 function png(width, height) {
   const bytes = Buffer.alloc(24);
@@ -317,7 +317,7 @@ test("typing with replace selects all and deletes before typing", async () => {
   assert.deepEqual(
     world.executed.map(([method, args]) => [method, args.keys ?? args.text ?? args.elementId]),
     [
-      ["macos: click", "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[1]/XCUIElementTypeTextField[1]"],
+      ["macos: click", "id:/XCUIElementTypeApplication[1]/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeTextField[1]"],
       ["macos: keys", [{ key: "a", modifierFlags: 1 << 4 }, { key: "\u007f", modifierFlags: 0 }]],
       ["send keys", "Ada"],
     ],

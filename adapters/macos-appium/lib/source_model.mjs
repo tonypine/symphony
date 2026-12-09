@@ -91,16 +91,27 @@ export function parseSource(xml) {
       if (stack.length > 1) stack.pop();
       continue;
     }
-    parent.counts[name] = (parent.counts[name] ?? 0) + 1;
     const attributes = {};
     for (const [, key, value] of (attributesText ?? "").matchAll(attribute)) attributes[key] = unescape(value);
-    const node = { type: name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name, attributes, path: `${parent.path}/${name}[${parent.counts[name]}]`, children: [], counts: {} };
+    const step = stepOf(name, attributes, parent);
+    parent.counts[step] = (parent.counts[step] ?? 0) + 1;
+    const node = { type: name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name, attributes, path: `${parent.path}/${step}[${parent.counts[step]}]`, children: [], counts: {} };
     node.parent = parent === root ? null : parent;
     parent.children.push(node);
     if (!selfClosing) stack.push(node);
   }
   if (root.children.length === 0) throw new Error("the page source holds no element");
   return root.children[0];
+}
+
+// A node's step in its path. A window of the app is named by its identifier, else its title: the
+// source lists windows front to back, so a click that brings another window forward would move a
+// window counted by place, and a handle within it would name the other window.
+function stepOf(name, attributes, parent) {
+  if (name !== `${PREFIX}Window` || parent.type !== "Application") return name;
+  const [key, value] = blank(attributes.identifier) !== null ? ["identifier", attributes.identifier] : ["title", attributes.title ?? ""];
+  const quoted = xpathLiteral(value);
+  return quoted === null ? name : `${name}[@${key}=${quoted}]`;
 }
 
 export function roleOf(node) {
