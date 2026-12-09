@@ -61,8 +61,9 @@ How to judge:
 - Judge from the tree, not the window frame alone: the controls the step describes are there, with
   sensible titles and values, and content areas have a real size. An empty or collapsed window, a
   missing control or a control that does nothing is a {{status:fail}}.
-- One `ui_look` per judgment, named as the brief's `screenshots` say, and one after every
-  action that changes what is on screen.
+- One `ui_look` per judgment, named as the brief's `screenshots` say. After an action that
+  changes what is on screen, ask for the view it left with `look: true` on the action itself
+  rather than a separate `ui_look`.
 - Taking a picture records it: each `ui_look` or `ui_catalog_draw` picture is on the ticket's
   history the moment it is taken, under this step, and the tool's `recorded` names its event and
   artifact. Never record it again with `ticket_record`: name its path in your answer's `evidence`.

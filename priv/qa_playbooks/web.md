@@ -6,6 +6,9 @@ the code says. This pass runs on a host: `ui_start_app` starts the product's app
 the `web-playwright` adapter drives, and the `ui_*` tools act on it. The browser reaches only the
 app the environment started.
 
+A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
+locator matches several elements.
+
 Do not start a second server: use the one `ui_start_app` started.
 Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
 
@@ -26,7 +29,8 @@ and dark (step 5); (c) the console check (step 6).
    `ui_tabs`; go back with `ui_open` and `back: true`. `ui_requests` lists the page's API requests,
    with the body a save or delete sent; to judge a page under reduced motion, call `ui_appearance`
    with `reduced_motion: true` (and `false` to go back).
-3. After each step, read the page with `ui_look` and judge it against the ticket: the text, links
+3. After each step, judge the page the step's last action answered (`look: true`), or a
+   `ui_look`, against the ticket: the text, links
    and controls it describes are there, have sensible labels, and react when used. Wait for the
    page to settle (`ui_wait_for` on the element or text you expect) before you judge it.
 4. Keep one picture per step from `ui_look`, and name its path, as the tool answered it, in the

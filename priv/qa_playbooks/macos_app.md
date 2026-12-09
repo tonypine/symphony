@@ -14,6 +14,9 @@ app's health and crash reports, `ui_wait_for` waits for a condition, `ui_measure
 frames and gaps, `ui_resize` sets the window size, `ui_requests` lists the requests the app sent
 to its API, `ui_menu_bar` its status-bar items, and `ui_stop_app` stops it all.
 
+A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
+locator matches several elements.
+
 A fixture's shared base beside its directory (`_base`) goes with it, so it answers every read the
 fixture does not state and every page of the window loads. A fixture with a `clock.json` tells its
 times from the launch, so a state it started eight minutes before its story's moment reads as
