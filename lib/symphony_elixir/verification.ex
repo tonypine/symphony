@@ -49,16 +49,17 @@ defmodule SymphonyElixir.Verification do
 
   @doc """
   When the project's server runs, `verification.dev_server.runs` (TP-1663): `symphony_host` (this
-  host, for agent runs and `web` passes, while verification is on), `every_qa_pass` (the QA host,
-  beside every `macos_app` pass) or `live_qa_pass` (the QA host, beside a `macos_app` pass the
-  ticket's plan marks live).
+  host, for agent runs, while verification is on, and the rule that turns on the `web` playbook),
+  `every_qa_pass` or `live_qa_pass`. The last two start no server anywhere: QA passes run on hosts,
+  and `SymphonyElixir.QaAgent.Selection` only reads them to flag the `macos_app` playbook
+  (`dev_server: true`, `live_server: true`).
   """
   @spec runs(Schema.t()) :: String.t()
   def runs(%Schema{verification: %{dev_server: %{runs: runs}}}), do: runs
 
   @doc """
-  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says: what a
-  `macos_app` pass's dev server on the QA host needs, as it uses no port pool and no sandbox here.
+  Whether `verification.dev_server.start_cmd` is set, whatever `verification.enabled` says: all the
+  `macos_app` playbook's `every_qa_pass` and `live_qa_pass` flags need (`selection_opts/1`).
   """
   @spec dev_server_command_configured?(Schema.t()) :: boolean()
   def dev_server_command_configured?(%Schema{verification: %{dev_server: %{start_cmd: command}}}),

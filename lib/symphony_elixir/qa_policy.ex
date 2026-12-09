@@ -27,17 +27,17 @@ defmodule SymphonyElixir.QaPolicy do
   the QA agent is told up front that building and launching the app are the whole check, and the
   merge stays gated on the app starting (`SymphonyElixir.QaVerification`).
 
-  A `macos_app` playbook whose project server runs on live passes (`verification.dev_server.runs:
-  live_qa_pass`, carried as `live_server: true`) is marked
-  `live: true` when the pass should run that server on the QA host beside the app
-  (`SymphonyElixir.QaAgent.Selection.live/1`): the ticket's plan sets a QA check QA still walks on
-  the live server. The plan decides, never the words of a step or the changed paths; a plan with no
-  setting on its QA checks, and a ticket with no plan, get fixtures only. A `qa:live` label marks it
-  live and a `qa:fixture` label never does. The same rule selects the playbook for a diff outside its
-  paths. A pass not marked live starts no server, and the app reads its fixtures only. Either way the
-  playbook keeps the reason as `live_reason`, which the QA report's header states. A `macos_app`
-  playbook without that server is never live: when the plan asks for the server it keeps that
-  reason too.
+  A `macos_app` playbook whose project server is set to run on live passes
+  (`verification.dev_server.runs: live_qa_pass`, carried as `live_server: true`) is marked
+  `live: true` when the ticket's plan asks for the live server (`SymphonyElixir.QaAgent.Selection.live/1`):
+  it sets a QA check QA still walks on the live server. The plan decides, never the words of a step
+  or the changed paths; a plan with no setting on its QA checks, and a ticket with no plan, get
+  fixtures only. A `qa:live` label marks it live and a `qa:fixture` label never does. The same rule
+  selects the playbook for a diff outside its paths. The mark is a fact the pass's prompt and plan
+  checks read (`SymphonyElixir.QaAgent.PlanCheck`); no pass on a host starts the project's server
+  beside the app, live or not. Either way the playbook keeps the reason as `live_reason`, which the
+  QA report's header states. A `macos_app` playbook without `live_server` is never live: when the
+  plan asks for the server it keeps that reason too.
   """
 
   require Logger

@@ -39,7 +39,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does). A run that
   names the Claude token as a credential (`SymphonyElixir.Infrastructure.claude_credential_name/0`)
   is held while Claude is not connected (`:claude_not_connected`) or its connection has expired
-  (`:claude_connection_expired`): Connect Claude on Settings › Infrastructure stores it.
+  (`:claude_connection_expired`): Connect Claude on Factory › Providers stores it.
 
   A QA run always goes to a host (a repository with no manifest holds it on `:no_manifest`); its spec carries
   the UI adapters of the manifest's products that have an app environment (none when no product has

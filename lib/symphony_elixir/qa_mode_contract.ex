@@ -2,10 +2,13 @@ defmodule SymphonyElixir.QaModeContract do
   @moduledoc """
   Renders "QA mode, what Symphony's driver gives the app": the short section an app repository's
   implementation, rework and QA runs get when its workflow enables the `macos_app` playbook, so a
-  QA-mode change is written against the driver's real paths (TP-1346).
+  QA-mode change is written against the QA-mode contract the app keeps (TP-1346).
 
-  The names come from `app_contract/0`, `SymphonyElixir.Verification.env_var/0` and the playbook's
-  own `dev_server_port` and `launch_env`, so the text cannot drift from the code.
+  The names come from `app_contract/0`, the QA tools' names (`SymphonyElixir.QaAgent.PromptTerms`),
+  `SymphonyElixir.Verification.env_var/0` and, for a playbook flagged `dev_server: true`
+  (`verification.dev_server.runs: every_qa_pass`), its own `dev_server_port` and `launch_env`. That
+  dev-server line is the only reader of those two settings, and no host pass starts the server it
+  describes.
   """
 
   alias SymphonyElixir.PlaybookSettings

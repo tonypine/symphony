@@ -121,10 +121,11 @@ defmodule SymphonyElixir.SelfHeal do
   `verification.dev_server`) would then run against a decision the repo already made. A repo that
   configures `verification.dev_server` but keeps `verification.enabled` off made it: its server
   exists, and it must not start on this host, where every agent run would start it inside its
-  sandbox. So does one whose server's `runs` rule puts it on the QA host (`every_qa_pass`,
-  `live_qa_pass`). A selected playbook that runs the server itself (`web`, or a `macos_app` pass
-  the rule runs it beside on the QA host) has it, so that pass is never told
-  otherwise and its `needs_dev_server` block takes the repair as before. When such a `macos_app`
+  sandbox. So does one whose server's `runs` rule is `every_qa_pass` or `live_qa_pass`. A selected
+  playbook counted as having the server (`web`, or a `macos_app` playbook `SymphonyElixir.QaAgent.Selection`
+  flags `dev_server: true`, or `live_server: true` on a pass marked live) is never told otherwise,
+  and its `needs_dev_server` block takes the repair as before; no host pass starts the server
+  beside the Mac app, so for `macos_app` that count rests on the flag alone. When such a `macos_app`
   playbook is enabled but not selected, the reason names it. A repo without
   `verification.dev_server`, or with verification on, gets the repair as before.
   """
@@ -146,7 +147,8 @@ defmodule SymphonyElixir.SelfHeal do
     end
   end
 
-  # The playbooks whose pass starts the project's server (`SymphonyElixir.QaAgent`'s dev server).
+  # The playbooks counted as having the project's server: `web`, whose host starts it from the
+  # repo manifest's product, and a `macos_app` playbook the `runs` rule flags.
   defp runs_server?(playbook) do
     Map.get(playbook, :kind) == "web" or Map.get(playbook, :dev_server) == true or
       (Map.get(playbook, :live_server) == true and Map.get(playbook, :live) == true)

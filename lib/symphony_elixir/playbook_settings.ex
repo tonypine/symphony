@@ -4,23 +4,22 @@ defmodule SymphonyElixir.PlaybookSettings do
   @max_window_size 8192
 
   @moduledoc """
-  Checks the QA playbook settings that place the project's server on the QA host and hand the app
-  under test its environment, wherever `auto_review.playbooks` is set (`symphony.yml` or a
-  repository's `WORKFLOW.md`):
+  Checks the QA playbook settings of the project's server port, the app's environment and the QA
+  target, wherever `auto_review.playbooks` is set (`symphony.yml` or a repository's `WORKFLOW.md`):
 
-  - `dev_server_port` (1..65535, default 8090): the port the project's server
-    (`verification.dev_server`) listens on on the QA host, as `SYMPHONY_VERIFICATION_PORT`, when
-    its `runs` rule runs it beside a `macos_app` pass (`every_qa_pass` or `live_qa_pass`);
-  - `launch_env` (string to string, default `{}`): extra variables `qa_launch_app` sets on the app
-    after Symphony's own, with `$SYMPHONY_VERIFICATION_PORT` replaced by that port. Names match
-    `^[A-Z][A-Z0-9_]*$`, and the ones Symphony sets itself, `PATH`, `HOME` and `DYLD_*` are refused.
-    The values are written in plain text in a public repository: never a secret.
+  - `dev_server_port` (1..65535, default 8090) and `launch_env` (string to string, default `{}`):
+    the port and the extra variables, with `$SYMPHONY_VERIFICATION_PORT` replaced by that port
+    (`launch_env/1`), that the QA-mode text names for a `macos_app` playbook whose server's `runs`
+    rule is `every_qa_pass` (`SymphonyElixir.QaModeContract`). That text is their only reader: QA
+    passes run on hosts, and none starts the project's server or sets these variables on the app.
+    Names match `^[A-Z][A-Z0-9_]*$`, and the ones Symphony sets itself, `PATH`, `HOME` and
+    `DYLD_*` are refused. The values are written in plain text in a public repository: never a
+    secret.
   - the QA target of a `macos_app` playbook, what every Mac app QA pass checks unless the ticket
     is about another appearance or size: `appearance` (`light` or `dark`, default `dark`), the
     appearance QA launches the app in, and `window_width` and `window_height` (points, default
     2560×1440), the size QA sets the app's main window to before the first walkthrough step, where
-    every step, screenshot and design check runs. A QA screen under the target size limits the
-    pass.
+    every step, screenshot and design check runs.
 
   The project's server is described once, in `verification.dev_server`, with the rule for when it
   runs (TP-1663). A playbook's `dev_server` and `live` keys, its two earlier descriptions, are
@@ -38,8 +37,8 @@ defmodule SymphonyElixir.PlaybookSettings do
   @size_keys ~w(window_width window_height)
   @env_name ~r/\A[A-Z][A-Z0-9_]*\z/
 
-  # The variables QA sets on the app itself: QA mode, the OpenRouter stub,
-  # API fixtures and the stand-ins `qa_launch_app` takes.
+  # The variables Symphony's QA mode sets on the app itself (the OpenRouter stub, API fixtures and
+  # the stand-ins), which `launch_env` may not set.
   @symphony_env ~w(
     SYMPHONY_BAR_QA_ROOT
     SYMPHONY_QA_OPENROUTER_URL
@@ -59,7 +58,7 @@ defmodule SymphonyElixir.PlaybookSettings do
 
   @moved_keys ~w(dev_server live)
 
-  @doc "The port a playbook's QA-host dev server listens on when it names none."
+  @doc "The port a playbook's `dev_server_port` is when it names none."
   @spec default_port() :: pos_integer()
   def default_port, do: @default_port
 
