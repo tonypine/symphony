@@ -582,11 +582,18 @@ public struct TimelineModel: Equatable {
     /// The events a run's group stands for: they fold into it.
     static let runTypes: Set<String> = [
         "run.started", "run.ended", "step.started", "step.completed", "step.skipped", "attempt.pushed", "verdict.recorded",
-        "evidence", "checklist.answered", "conductor.steer", "run.setup_step",
+        "evidence", "checklist.answered", "conductor.steer", "run.setup_step", "git.push_failed",
     ]
 
     /// Bookkeeping that changes nothing a person reads.
     static let silentTypes: Set<String> = ["note.read", "message.read"]
+    /// Agent events that are only the runner's bookkeeping: the agent's session id, which the session reader uses.
+    static let silentAgentEventKinds: Set<String> = ["session"]
+
+    /// Whether `event` is bookkeeping no person reads.
+    static func silent(_ event: TicketEventsPayload.Event) -> Bool {
+        silentTypes.contains(event.type) || (event.type == "agent.event" && silentAgentEventKinds.contains(event.payload.kind ?? ""))
+    }
 
     /// The situations worth an entry of their own; every other restates an entry beside it (a pause, a run, a question).
     static let situationsShown: Set<String> = ["retrying"]
@@ -626,7 +633,7 @@ public struct TimelineModel: Equatable {
         let groomed = history.events.contains { $0.type == planType }
 
         for (order, event) in history.events.enumerated() {
-            guard let at = event.date, !silentTypes.contains(event.type), !event.bookkeeping else { continue }
+            guard let at = event.date, !silent(event), !event.bookkeeping else { continue }
             // A groomed ticket's message nothing answered leaves the top once the ticket has moved on without a reply.
             if groomed, event.type == ConductorMessage.eventType || event.runID != nil {
                 for index in drafts.indices

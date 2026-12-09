@@ -105,6 +105,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
           counted = %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}
           turn_options[:on_message].({:token_usage, counted})
           turn_options[:on_message].({:turn_completed, %{input_tokens: 9, output_tokens: 2, usage_series: 5}})
+          turn_options[:on_message].({:agent_text, "Writing the change."})
+          turn_options[:on_message].({:tool_use, "Edit", %{"file_path" => "lib/a.ex"}})
+          turn_options[:on_message].({:tool_result, String.duplicate("x", 5_000), :failed})
           %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
           record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
         end
@@ -141,6 +144,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
              Enum.filter(journal, &(&1["type"] == "agent.usage"))
 
     refute Map.has_key?(counted, "other")
+
+    # What the agent said and did, for the run's live lines: the session, its message, a call and its result, cut short.
+    activity = journal |> Enum.filter(&(&1["type"] == "agent.activity")) |> Enum.map(& &1["payload"])
+    assert [%{"event" => "session_started", "session_id" => "session-1"} | _] = activity
+    assert %{"event" => "agent_text", "text" => "Writing the change.", "at" => at} = Enum.find(activity, &(&1["event"] == "agent_text"))
+    assert {:ok, _at, 0} = DateTime.from_iso8601(at)
+    assert %{"tool" => "Edit", "file" => "lib/a.ex"} = Enum.find(activity, &(&1["event"] == "tool_use"))
+    assert %{"failed" => true, "text" => result} = Enum.find(activity, &(&1["event"] == "tool_result"))
+    assert String.length(result) == 4_000
     assert %{"payload" => %{"outcome" => "passed", "head" => ^head, "workspace" => workspace}} = List.last(journal)
     assert %{"head" => ^head, "pushed_head" => ^head, "clean" => true, "unpushed_commits" => 0, "took_base" => false} = workspace
     assert is_binary(workspace["start_head"]) and workspace["start_head"] != head

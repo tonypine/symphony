@@ -200,6 +200,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert status != 0
       assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert payload.error =~ "permission denied"
+      assert payload.reason == "Push refused: Symphony could not push it to GitHub"
     end
   end
 
@@ -220,8 +221,9 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       refute_received {:github_push, _args, _cd}
       assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
       assert status != 0
-      assert [%{payload: %{error: error}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert [%{payload: %{error: error, reason: reason}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert error =~ "protected_paths_changed"
+      assert reason == "Push refused: .github/workflows/x.yml is protected"
     end
 
     test "a protected path the run's question unlocks, once the Director picks it, lets the push through", %{root: root, url: url, token: token, clone: clone} do

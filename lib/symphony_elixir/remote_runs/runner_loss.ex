@@ -116,6 +116,26 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   @doc """
+  Ends run `run_id` on host `host_id` lost because its runner, started there, never reached Symphony
+  (`SymphonyElixir.RemoteRuns.HostRun`): its loss reads "Start the runner failed: `why`", as a start
+  its host declined in that step does, and the runner is sent `run.stop`, so its sandbox ends as any
+  lost run's does. A run that is not on that host, or ended already, is left alone.
+  """
+  @spec runner_unreached(String.t() | nil, String.t(), String.t(), keyword()) :: :ok
+  def runner_unreached(host_id, run_id, why, opts \\ []) when is_binary(run_id) and is_binary(why) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: ^host_id} when is_binary(host_id) ->
+        if end_lost(run_id, host_id, "Start the runner failed: #{why}") == :ended,
+          do: stop_when_heard(host_id, run_id, Keyword.get(opts, :command_stream, CommandStream))
+
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  @doc """
   Ends lost every run on a host silent longer than `@silent_run_seconds` at `now`, and every run
   whose reports Symphony has refused for as long (see the moduledoc). Options: `since`, the
   earliest time silence counts from (Symphony's start by default); `command_stream`, the server

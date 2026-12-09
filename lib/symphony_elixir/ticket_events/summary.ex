@@ -227,7 +227,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
-  defp summary("git.push_failed", payload, _event), do: {"Branch push to GitHub failed", [text(payload, :branch)]}
+  defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
   defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
   defp summary("run.awaiting", payload, _event), do: {"Waiting on GitHub after the run", [text(payload, :reason), short_sha(text(payload, :head))]}
   defp summary("run.decided", %{result: "failed"}, _event), do: {"Symphony could not decide after the run", []}
