@@ -465,6 +465,17 @@ repositories:
   `enforce` and `decide` → `off`; `watch` was operator monitoring, not a person stopping the ticket,
   so it is `off` too. A repo's own `manual_review` wins over whichever mode applies to it, and a
   repo that sets no `manual_review` keeps the mode's answer.
+- `internet_access`: what the sandboxes of the repo's runs on a host reach, `strict` (the default)
+  or `open`, for every run kind and on both host kinds (a Linux container, a macOS sandbox user).
+  Either way a sandbox's only way out is the host agent's egress proxy, which tunnels HTTPS
+  `CONNECT` and nothing else. `strict` reaches only the run's allow list: the model's API, Symphony,
+  GitHub, the package registries of the manifest's runtimes and the hosts the repository manifest's
+  `toolchain.network` names. `open` reaches any public host on any port besides: the proxy resolves
+  a host the allow list does not name and refuses it when it resolves to an address that is not
+  public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
+  network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
+  run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
+  on the internet**.
 
 Routing validation rejects duplicate keys, workspace-sanitized key collisions, identical routes,
 ambiguous team catch-alls, multiple defaults, and multi-repo global worktree settings that do not

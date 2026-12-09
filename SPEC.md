@@ -3232,6 +3232,12 @@ not require recognizing or validating extension fields unless that extension is 
   merges. `on` pauses the step into `Merging` on a **Needs Decision** hold carrying the summary;
   confirming continues into `Merging`, a redirect directs a move. It is a per-repo setting with no
   global key: a repo that sets none takes the answer of the deprecated acceptance gate mode above.
+- `repositories[].internet_access`: `strict` (default) or `open`, what the sandboxes of the repo's
+  runs on a host reach through the host agent's egress proxy. `strict` reaches the run's allow
+  list only; `open` reaches any public host besides, and the proxy MUST refuse a host outside the
+  allow list that resolves to an address that is not public (loopback, private, link-local, the
+  tailnet's). The run spec carries it (`internet_access`); it applies to every run kind on both
+  host kinds.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`
@@ -5248,7 +5254,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
-  proxy, which tunnels HTTPS (`CONNECT`) and nothing else, so the address the spec names MUST be
+  proxy, which tunnels HTTPS (`CONNECT`) and nothing else, to the run's allow list, or to any
+  public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
   `https://`. While Symphony's configured address for hosts is not, a run that would go to a host
   is held, not sent ("Symphony not on HTTPS"); the dispatch gate reads that address once per poll,
   never per ticket. A runner started behind a proxy with an address that is not `https://`, or with
