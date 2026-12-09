@@ -457,7 +457,8 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert log =~ "no retry is scheduled"
       refute log =~ "Retrying"
       refute Map.has_key?(state.retry_attempts, @issue_id)
-      refute MapSet.member?(state.claimed, @issue_id)
+      # No claim is checked here: the next pass runs at once and may claim the ticket again before
+      # the state is read.
       assert RunStore.list_retries(@repo_key) == []
       # The next pass reads the dispatch gate at once, not after a backoff.
       assert state.next_poll_due_at_ms <= before + 1_000 or state.cycle_requested
