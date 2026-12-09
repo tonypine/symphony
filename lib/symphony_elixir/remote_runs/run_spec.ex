@@ -41,6 +41,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
+  alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
 
   @protocol 1
@@ -71,6 +72,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             claude_code_version: nil,
             credentials: [],
             caches: [],
+            app_service_images: [],
             adapters: [],
             session: %{resume_id: nil},
             resume: nil,
@@ -105,6 +107,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           claude_code_version: String.t() | nil,
           credentials: [String.t()],
           caches: [%{path: String.t(), sha256: String.t()}],
+          app_service_images: [String.t()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
@@ -167,7 +170,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
-  no ticket context.
+  no ticket context. `app_service_images` are the images of the app services the manifest's
+  products start (`SymphonyElixir.Runner.AppServices.needed/1`), as they are named there: the
+  host's agent starts no app service whose image the spec does not name.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
@@ -194,6 +199,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
+      app_service_images: manifest |> AppServices.needed() |> Enum.map(& &1.image),
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume:

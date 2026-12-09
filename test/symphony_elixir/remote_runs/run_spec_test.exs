@@ -67,6 +67,18 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     refute json =~ @fake_token
   end
 
+  test "a spec names the images of the app services its manifest's products start, as the host's agent compares them", %{manifest: manifest} do
+    app = %RepoManifest.Product.App{services: ["postgres", "redis"]}
+    api = %RepoManifest.Product{name: "Api", kind: :backend, path: ".", platform: :web, app: app}
+    with_services = %{manifest | products: [api], raw: Map.put(manifest.raw, "services", [%{"name" => "postgres", "version" => "16"}])}
+
+    decoded = @ticket |> RunSpec.build(:qa, with_services, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+    assert decoded["app_service_images"] == ["postgres:16", "redis:latest"]
+
+    none = RunSpec.build(@ticket, :implementation, %{manifest | products: []}, options())
+    assert none.app_service_images == []
+  end
+
   test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do
     head = String.duplicate("b", 40)
     subject = {:pull_request, %{repository: "acme/symphony", number: 7, head_sha: head}}
