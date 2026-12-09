@@ -20,31 +20,28 @@ defmodule SymphonyElixir.QaAgent.Selection do
   definition, no window size by hand); a repo's own `prompt` is used as it is.
 
   The built-in `macos_app` playbook is on only when its config names the `build`
-  command and the `app` bundle (relative to the repo root) that the host-side
-  QA tools build and launch. The built-in `web`
+  command and the `app` bundle (relative to the repo root); its pass runs on a host, where the
+  product's `app` in `.symphony/manifest.yml` is what is built and launched. The built-in `web`
   playbook is on only when `verification.enabled` is on and `verification.dev_server`
   is configured (`dev_server?: true`). Its pass runs on a host, where the product's `app` in
   `.symphony/manifest.yml` starts the server and the `web-playwright` adapter drives it through the
   `ui_*` tools, never on this Mac.
-  The project's server is described once, in `verification.dev_server`, and its `runs` rule says
-  when it runs (`dev_server_runs:`, TP-1663): `symphony_host` keeps it on this host, for agent
-  runs, and turns on the `web` playbook, whose pass runs on a host; `every_qa_pass` runs it on the QA host beside every `macos_app` pass
-  (the playbook is carried with `dev_server: true`); `live_qa_pass` runs it there beside a
-  `macos_app` pass `live/1` says is live (the playbook is carried with `live_server: true`). Both
-  need only `verification.dev_server` (`dev_server_command?: true`), never `verification.enabled`,
-  which turns on this host's server. The `macos_app` playbook's server listens on its
-  `dev_server_port`, and its `launch_env` reaches the app (see
-  `SymphonyElixir.PlaybookSettings`), which also gives it the QA target, its `:window_size` and
-  `:appearance`. When `live/1` says a live server should run (the plan sets a QA check QA walks on
-  the live server), the playbook is selected even for a diff outside its own paths, and
-  `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in a ticket or a walkthrough and
-  no changed path decides it. The built-in
+  The project's server is described once, in `verification.dev_server`, and its `runs` rule
+  (`dev_server_runs:`, TP-1663) is read here: `symphony_host` turns on the `web` playbook;
+  `every_qa_pass` carries the `macos_app` playbook with `dev_server: true`, and `live_qa_pass`
+  carries it with `live_server: true`. Both need only `verification.dev_server`
+  (`dev_server_command?: true`), never `verification.enabled`. Those two flags only shape the
+  decision and the QA-mode text (`SymphonyElixir.QaPolicy`, `SymphonyElixir.SelfHeal`,
+  `SymphonyElixir.QaModeContract`): no pass on a host starts the project's server beside the app.
+  The `macos_app` playbook also carries its `dev_server_port` and `launch_env`, which only
+  `SymphonyElixir.QaModeContract` reads, and its QA target, `:window_size` and `:appearance` (see
+  `SymphonyElixir.PlaybookSettings`). When `live/1` says the plan asks for the live server (it sets a
+  QA check QA walks on the live server), a playbook with `live_server: true` is selected even for a
+  diff outside its own paths, and `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in
+  a ticket or a walkthrough and no changed path decides it. The built-in
   `android_app` playbook is on only when its config names the app's `build` command. Its pass runs on a host,
   where the product's `app` in `.symphony/manifest.yml` runs on the host's emulator and the
   `android-appium` adapter drives it through the `ui_*` tools, never on this Mac.
-
-  Any playbook may list `requires`, the executables its pass needs on the QA host
-  (default none).
   """
 
   alias SymphonyElixir.Linear.Issue
@@ -145,13 +142,11 @@ defmodule SymphonyElixir.QaAgent.Selection do
           required(:prompt) => String.t(),
           optional(:build) => String.t(),
           optional(:app) => String.t(),
-          optional(:build_timeout_ms) => pos_integer() | nil,
           optional(:dev_server_port) => pos_integer(),
           optional(:launch_env) => %{optional(String.t()) => String.t()},
           optional(:window_size) => {pos_integer(), pos_integer()},
           optional(:appearance) => String.t(),
           optional(:dev_server) => true,
-          optional(:requires) => [String.t()],
           optional(:scope) => :none,
           optional(:live_server) => true,
           optional(:live) => true,
@@ -305,16 +300,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp build_playbook(kind, override, host) do
     playbook = %{kind: kind, paths: paths(kind, override), prompt: prompt(kind, override)}
     playbook = if dev_server?(kind, host), do: Map.put(playbook, :dev_server, true), else: playbook
-    playbook = put_requires(playbook, override)
     put_host_settings(playbook, kind, override, host)
-  end
-
-  # The executables the pass needs on the QA host, trimmed and without repeats.
-  defp put_requires(playbook, override) do
-    case override |> Map.get("requires") |> string_list() |> List.wrap() |> Enum.flat_map(&List.wrap(string_value(&1))) do
-      [] -> playbook
-      requires -> Map.put(playbook, :requires, requires |> Enum.map(&String.trim/1) |> Enum.uniq())
-    end
   end
 
   defp prompt(kind, override), do: string_value(Map.get(override, "prompt")) || Map.get(@built_in_prompts, kind)
@@ -343,10 +329,10 @@ defmodule SymphonyElixir.QaAgent.Selection do
     for key <- Map.get(@required_settings, kind, []), is_nil(string_value(Map.get(override, key))), do: "auto_review.playbooks.#{kind}.#{key}"
   end
 
-  # A playbook that drives the project's server needs one configured: the `web` one on this host,
-  # which `verification.enabled` and `runs: symphony_host` turn on, and the `macos_app` one with
-  # `runs: every_qa_pass` on the QA host, which reads only `verification.dev_server`. With
-  # verification on, a `web` playbook whose server runs on the QA host names the rule instead.
+  # A playbook flagged as having the project's server needs one configured: the `web` one, which
+  # `verification.enabled` and `runs: symphony_host` turn on, and the `macos_app` one with
+  # `runs: every_qa_pass`, which reads only `verification.dev_server`. With verification on, a
+  # `web` playbook whose `runs` rule is another names the rule instead.
   defp missing_dev_server(kind, _override, host) do
     cond do
       not dev_server?(kind, host) -> []
@@ -363,7 +349,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp dev_server?(_kind, _host), do: false
 
   defp put_host_settings(playbook, "macos_app", override, host) do
-    timeout = Map.get(override, "build_timeout_ms")
     port = Map.get(override, "dev_server_port")
     launch_env = Map.get(override, "launch_env")
 
@@ -371,7 +356,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
       Map.merge(playbook, %{
         build: Map.fetch!(override, "build"),
         app: Map.fetch!(override, "app"),
-        build_timeout_ms: if(is_integer(timeout) and timeout > 0, do: timeout),
         dev_server_port: if(is_integer(port) and port in 1..65_535, do: port, else: PlaybookSettings.default_port()),
         launch_env: if(is_map(launch_env), do: stringify_keys(launch_env), else: %{}),
         window_size: PlaybookSettings.window_size(override),

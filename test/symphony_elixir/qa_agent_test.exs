@@ -129,11 +129,11 @@ defmodule SymphonyElixir.QaAgentTest do
 
       config = %{
         playbooks: %{
-          "macos_app" => %{"build" => "make -C macos app", "app" => "macos/build/Symphony.app", "build_timeout_ms" => 600_000}
+          "macos_app" => %{"build" => "make -C macos app", "app" => "macos/build/Symphony.app"}
         }
       }
 
-      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", build_timeout_ms: 600_000, prompt: prompt}]} =
+      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", prompt: prompt}]} =
                Selection.decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
@@ -145,20 +145,13 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert {:run, [%{kind: "macos_app"}]} = Selection.decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
       assert {:skip, _reason} = Selection.decide(issue(), ["macos/Tests/SymphonyBarCoreTests/QAModeTests.swift"], config)
-
-      odd_timeout = put_in(config, [:playbooks, "macos_app", "build_timeout_ms"], "soon")
-      assert [_cli, %{kind: "macos_app", build_timeout_ms: nil}] = Selection.playbooks(odd_timeout)
     end
 
-    test "a playbook carries the executables its pass needs on the QA host, trimmed and without repeats" do
-      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app", "requires" => [" go ", "pg_ctl", "go", "", 7]}}}
-      assert [cli, %{kind: "macos_app", requires: ["go", "pg_ctl"]}] = Selection.playbooks(config)
-      refute Map.has_key?(cli, :requires)
-
-      for unset <- [[], "go", nil] do
-        assert [_cli, macos_app] = Selection.playbooks(put_in(config, [:playbooks, "macos_app", "requires"], unset))
-        refute Map.has_key?(macos_app, :requires)
-      end
+    test "a playbook that still names the old QA host's tools or build timeout carries neither" do
+      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app", "requires" => ["go"], "build_timeout_ms" => 600_000}}}
+      assert [_cli, macos_app] = Selection.playbooks(config)
+      refute Map.has_key?(macos_app, :requires)
+      refute Map.has_key?(macos_app, :build_timeout_ms)
     end
 
     test "a change to Symphony's own QA machinery selects no playbook" do

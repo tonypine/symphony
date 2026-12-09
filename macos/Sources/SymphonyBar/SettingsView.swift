@@ -125,7 +125,7 @@ struct SettingsView: View {
             (model.dispatchLoopError, .dispatchLoops), (model.gitHubUpdatesError, .gitHubUpdates),
             (model.linearWebhooksError, .linearWebhooks), (model.ticketPatternsBuiltInError, .codeReview),
             (model.riskRulesError, .riskRules), (model.phasesError, .phases), (model.macAppQAError, .macAppQA),
-            (model.qaHostToolsError, .macAppQA), (model.ledgerError, .ledger), (model.reportsError, .reports),
+            (model.ledgerError, .ledger), (model.reportsError, .reports),
         ]
         for (error, block) in errors where error != nil { failing.insert(block) }
         return failing
@@ -150,7 +150,7 @@ struct SettingsView: View {
         lines += [model.secretsError, model.configFileError, model.tokenLimitsError].compactMap { $0 }
         lines += pointers.compactMap { error, line in error == nil ? nil : line }
         lines += [
-            model.qaHostToolsError, model.workflowStatesError, model.ticketPatternsBuiltInError, model.riskRulesError,
+            model.workflowStatesError, model.ticketPatternsBuiltInError, model.riskRulesError,
             model.phasesError, model.loginItemError,
         ].compactMap { $0 }
         return lines
@@ -648,36 +648,20 @@ private struct RiskRulesSection: View {
     }
 }
 
-/// The `macos_app` QA playbook: the tools the QA host needs and the variables the app under test gets
-/// (`auto_review.playbooks.macos_app.requires` and `launch_env`), the QA target it judges the app at: the window size
-/// and appearance (`window_width`, `window_height` and `appearance`), and the project's own server
-/// (`verification.dev_server`, with `dev_server_port` for its port on the QA host). The tools are a group of their
-/// own, since they wait on their own read of symphony.yml; the project's server is one group too.
+/// The `macos_app` QA playbook: the variables the app under test gets (`auto_review.playbooks.macos_app.launch_env`),
+/// the QA target it judges the app at: the window size and appearance (`window_width`, `window_height` and
+/// `appearance`), and the project's own server (`verification.dev_server`, with the playbook's `dev_server_port`).
+/// The project's server is a group of its own.
 private struct MacAppQASection: View {
     @ObservedObject var model: SettingsViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            SettingsGroup("macOS app QA (saved in symphony.yml)") {
-                SettingsRow(
-                    "QA host tools",
-                    help: "The programs a macOS app QA pass needs on the QA host, comma-separated. Symphony looks for "
-                        + "each when the pass starts; a missing one blocks the pass, and self-heal files the fix "
-                        + "for the QA host.",
-                    disabledReason: model.canEditQAHostTools ? nil : SettingsView.waits
-                ) {
-                    DirectorTextField(nil, text: $model.qaHostToolsText, placeholder: "e.g. go, pg_ctl", mono: true)
-                        .frame(width: DesignTokens.SettingsRow.fieldWidth)
-                }
-                if model.qaHostToolsError != nil {
-                    CheckErrorPointer(subject: "these QA host tools")
-                }
-            }
             SettingsGroup(
-                footer: "auto_review.playbooks.macos_app.requires (default none), window_width and window_height (default "
-                    + "2560 × 1440), appearance (default dark) and launch_env (default none). A repository's WORKFLOW.md "
-                    + "can set them too, and wins. scripts/qa-vm/provision.sh installs Go, Postgres and jq on a QA VM. Save checks "
-                    + "symphony.yml with symphony check first; the next QA pass uses them."
+                "macOS app QA (saved in symphony.yml)",
+                footer: "auto_review.playbooks.macos_app.window_width and window_height (default 2560 × 1440), appearance "
+                    + "(default dark) and launch_env (default none). A repository's WORKFLOW.md can set them too, and wins. "
+                    + "Save checks symphony.yml with symphony check first; the next QA pass uses them."
             ) {
                 qaTargetControls
                 appEnvironmentControls

@@ -8,6 +8,8 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @active_states_note "v0.0.1.1223 removed `issues.states.active` from your settings: the states that get runs are Symphony's own flow, the same for every install"
   @qa_machine_note "v0.0.1.1223 removed `auto_review.worker_host` from your settings: QA runs on Symphony's hosts, so there is no QA machine to name"
   @android_note "v0.0.1.1223 removed `auto_review.android` from your settings: Android QA runs on a host's emulator, which the repo manifest's product names"
+  @qa_host_tools_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.requires` from your settings: QA runs on a host, whose tools the repo manifest's toolchain names"
+  @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
 
   setup do
     root = Path.join(System.tmp_dir!(), "symphony-migration-#{System.unique_integer([:positive])}")
@@ -297,21 +299,24 @@ defmodule SymphonyElixir.Config.MigrationTest do
   describe "a previous release's live file" do
     @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
 
-    test "loads once its coding phases, active states and old QA machine settings are removed, keeping phases.qa and the terminal states" do
+    test "loads once its coding phases, active states and old QA machine settings are removed, keeping phases.qa, the terminal states and the QA target" do
       text = File.read!(@live)
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 6
+      assert length(notes) == 7
       assert @active_states_note in notes
       assert @qa_machine_note in notes
       assert @android_note in notes
+      assert @build_timeout_note in notes
       assert {:ok, %{} = document} = YamlElixir.read_from_string(migrated)
       assert Map.keys(document["phases"]) == ["qa"]
       assert Map.keys(document["issues"]["states"]) == ["terminal"]
       refute Map.has_key?(document["auto_review"], "worker_host")
       refute Map.has_key?(document["auto_review"], "android")
       assert Map.has_key?(document["auto_review"]["playbooks"], "macos_app")
+      refute Map.has_key?(document["auto_review"]["playbooks"]["macos_app"], "build_timeout_ms")
+      assert document["auto_review"]["playbooks"]["macos_app"]["window_width"] == 1440
       assert {:ok, _config} = SystemSchema.parse(document)
     end
   end
@@ -701,6 +706,49 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
       document = YamlElixir.read_from_file!(path)
       assert document["auto_review"] == %{"enabled" => true, "playbooks" => %{"android_app" => %{"build" => "./gradlew :app:assembleDebug"}}}
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "a previous release's file naming the Mac app QA host's tools and build timeout loses them, with a note, and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      auto_review:
+        enabled: true
+        playbooks:
+          macos_app:
+            build: make -C macos qa-app
+            app: macos/build/Symphony.app
+            requires: [go, pg_ctl]
+            build_timeout_ms: 1200000
+            window_width: 1440
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:ok, notes, backup} = Migration.migrate_file(path)
+      assert notes == [@qa_host_tools_note, @build_timeout_note]
+      assert File.read!(backup) =~ "requires: [go, pg_ctl]"
+      assert File.read!(backup) =~ "build_timeout_ms: 1200000"
+
+      document = YamlElixir.read_from_file!(path)
+
+      assert document["auto_review"]["playbooks"]["macos_app"] == %{
+               "build" => "make -C macos qa-app",
+               "app" => "macos/build/Symphony.app",
+               "window_width" => 1440
+             }
+
       assert {:ok, _config} = SystemSchema.parse(document)
       assert Migration.migrate_file(path) == {:ok, [], nil}
     end

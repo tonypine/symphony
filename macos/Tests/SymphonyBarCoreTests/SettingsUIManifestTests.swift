@@ -139,9 +139,6 @@ final class SettingsUIManifestTests: XCTestCase {
             sizeCounts: .added
         )
         yaml = try record("setting the risk rules", { try RiskRuleSettings.updating($0, from: RiskRuleSettings(), to: asking) }, from: yaml)
-        yaml = try record("setting the QA host tools", {
-            try QAHostTools.updating($0, from: QAHostTools(), to: QAHostTools(tools: ["go", "pg_ctl"]))
-        }, from: yaml)
         let macAppQA = MacAppQAPlaybook(
             projectServer: ProjectServerSettings(
                 buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",

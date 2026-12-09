@@ -118,7 +118,7 @@ in neither of these:
   as `runs`, covers everything under it. A Swift test runs every line-editor write
   and fails when one writes a key the manifest doesn't list, or the manifest lists a key no editor
   writes. The task also fails when the manifest lists a key that is not a setting. It may list a
-  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.requires`, when
+  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.launch_env`, when
   the app edits that one entry; the setting itself still needs its own entry or exemption.
 - **The exemption file**, `config/settings_ui_exempt.yml`: entries with a `key` (a key path, or
   `prefix.*` for every key under the prefix, including later ones) or a `keys` list, a `reason`,
@@ -153,7 +153,9 @@ and `phases.review_feedback` (the coding runs follow Symphony's own step list, w
 the repository's manifest), `issues.states.active` (the states that get runs are Symphony's own
 flow), `auto_review.worker_host` (QA runs on Symphony's hosts, so there is no QA machine to name),
 `auto_review.android` and `auto_review.playbooks.android_app.apk_path`, `apk_paths` and
-`application_ids` (Android QA runs on a host, where the manifest's product names the app).
+`application_ids` (Android QA runs on a host, where the manifest's product names the app), and
+`auto_review.playbooks.macos_app.requires` and `build_timeout_ms` (QA runs on a host, whose tools the
+manifest's toolchain names and which builds the app from the manifest's product).
 
 - Symphony migrates the file once when it starts (`symphony` and `symphony run`), and logs a note.
   `symphony config migrate --config <file>` does the same by hand.
@@ -2032,11 +2034,11 @@ auto_review:
 | `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
 | `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
 | `dev_server_port`, `launch_env` | `8090`, `{}` | still validated, and named in the [QA-mode contract](#the-qa-mode-contract-in-agent-prompts); a pass on a host starts the app with its product's `app.env` and the chosen `launch_settings`, not with these |
-| `build_timeout_ms`, `requires` | none | still accepted; nothing reads them |
 
 The Director's **Settings → macOS app QA** edits `appearance`, `window_width`, `window_height` and
 `launch_env` in `symphony.yml`, and shows the server as one **Project server** group: a control for
 each `verification.dev_server` key, its rule (**When it runs**) and `dev_server_port`.
+`requires` and `build_timeout_ms`, which only the retired Mac QA host read, and
 `wide_pass_width` and `wide_pass_height`, the sizes of the separate wide pass QA ran before
 TP-1595, are removed from a `symphony.yml` that still sets them (see
 [Renamed keys are migrated](#renamed-keys-are-migrated)).

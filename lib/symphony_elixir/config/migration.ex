@@ -217,6 +217,20 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "Android QA runs on a host, where the repo manifest's product names the app"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.requires",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "QA runs on a host, whose tools the repo manifest's toolchain names"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.build_timeout_ms",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "QA runs on a host, which builds the app from the repo manifest's product"
     })
   ]
 

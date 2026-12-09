@@ -194,21 +194,6 @@ final class MacAppQAPlaybookTests: XCTestCase {
         }
     }
 
-    func testKeepsTheQAHostToolsInTheSamePlaybook() throws {
-        let tools = QAHostTools(tools: ["go", "pg_ctl"])
-        let withTools = try QAHostTools.updating(config, from: QAHostTools(), to: tools)
-        var new = configPlaybook
-        new.devServerPort = 8092
-        new.launchEnv.append(LaunchVariable(name: "HUB_DEBUG", value: "1"))
-        let updated = try MacAppQAPlaybook.updating(withTools, from: configPlaybook, to: new)
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
-        XCTAssertEqual(try QAHostTools.values(in: updated), tools)
-
-        let retooled = try QAHostTools.updating(updated, from: tools, to: QAHostTools(tools: ["go"]))
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: retooled), new)
-        XCTAssertEqual(try QAHostTools.values(in: retooled), QAHostTools(tools: ["go"]))
-    }
-
     func testTrimmedDropsBlankRowsAndTrimsNames() {
         let id = UUID()
         let playbook = MacAppQAPlaybook(launchEnv: [

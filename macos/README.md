@@ -216,10 +216,8 @@ under the form whichever section is shown; a section holding a refused value car
   with no state change, new PR head or decision, Symphony starts no more and puts it on a Blocked hold whose
   reason says why; the Inbox lists it with **Unblock…**, and **Restart…** under ⋯. Save runs `symphony check`
   first and writes only the changed lines.
-- **macOS app QA** sets what a `macos_app` QA pass on the QA host (`auto_review.worker_host`) needs and how it
-  runs the project's own server: **QA host tools** is `auto_review.playbooks.macos_app.requires`, the programs
-  the pass looks for when it starts, and **App environment** is `launch_env`, a
-  table of variables the app under test gets after Symphony's own, with **Add Variable** and a remove button per
+- **macOS app QA** sets the `macos_app` QA playbook (`auto_review.playbooks.macos_app`) and the project's own
+  server: **App environment** is `launch_env`, a table of variables the app under test gets after Symphony's own, with **Add Variable** and a remove button per
   row. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
   and **QA target appearance** (Light or Dark) is `appearance` (dark): the one window size and appearance QA
   launches the app in and judges it at. The **Project server** group is the project's own server,

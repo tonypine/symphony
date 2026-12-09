@@ -87,7 +87,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
       auto_review:
         playbooks:
           macos_app:
-            requires: [mise]
+            appearance: light
             live:
               build_cmd: scripts/qa-server-build.sh
               start_cmd: scripts/qa-server-start.sh
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
                "runs" => "live_qa_pass"
              }
 
-      assert document["auto_review"]["playbooks"]["macos_app"] == %{"requires" => ["mise"]}
+      assert document["auto_review"]["playbooks"]["macos_app"] == %{"appearance" => "light"}
       assert Migration.plan(migrated, @backup) == {:ok, migrated, []}
     end
 
@@ -195,7 +195,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
 
       assert {dev_server.build_cmd, dev_server.start_cmd} == {"scripts/qa-server-build.sh", "scripts/qa-server-start.sh"}
       assert {dev_server.health_check_url, dev_server.health_timeout_ms, dev_server.runs} == {@live_url, 600_000, "live_qa_pass"}
-      assert %{live_server: true, dev_server_port: 8090, requires: ["mise"]} = macos_app = macos_app(settings)
+      assert %{live_server: true, dev_server_port: 8090} = macos_app = macos_app(settings)
       refute Map.has_key?(macos_app, :dev_server)
       refute Verification.dev_server_configured?(%{settings | verification: %{settings.verification | enabled: true}})
     end
@@ -206,7 +206,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
 
       assert {dev_server.build_cmd, dev_server.start_cmd} == {"server/scripts/dev-server.sh build", "server/scripts/dev-server.sh start"}
       assert {dev_server.health_check_url, dev_server.health_timeout_ms, dev_server.runs} == {"http://127.0.0.1:8090/v1/health", 180_000, "every_qa_pass"}
-      assert %{dev_server: true, dev_server_port: 8090, requires: ["go", "pg_ctl", "initdb", "jq"]} = macos_app = macos_app(settings)
+      assert %{dev_server: true, dev_server_port: 8090} = macos_app = macos_app(settings)
       refute Map.has_key?(macos_app, :live_server)
       refute settings.verification.enabled
     end

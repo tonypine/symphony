@@ -2412,7 +2412,7 @@ Fields:
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
   manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
   `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
-  `2560` and `1440`), the QA target the pass judges at. It also takes `build_timeout_ms`,
+  `2560` and `1440`), the QA target the pass judges at. It also takes
   `dev_server_port` (1..65535, default `8090`) and `launch_env` (map of string to string, default
   `{}`; names MUST match `^[A-Z][A-Z0-9_]*$`, and `PATH`, `HOME`, `DYLD_*` and the QA-mode
   variables fail validation, naming the key), which a pass on a host does not use beyond the
@@ -2424,8 +2424,10 @@ Fields:
   `runs: every_qa_pass`). The built-in `web` kind is off unless `verification.enabled` is true,
   `verification.dev_server.start_cmd` is set and `verification.dev_server.runs` is
   `symphony_host`. The built-in `android_app` kind also takes `build`, and is off unless it is
-  set; its app is the manifest product's. Any kind takes `requires` (list of executable names,
-  default `[]`), which nothing reads now. A repository's
+  set; its app is the manifest product's. The `macos_app` kind's `requires` and
+  `build_timeout_ms`, which only the retired Mac QA host read, are removed from a `symphony.yml`
+  that still sets them (migrated, with a note); a `WORKFLOW.md` that still sets them loads, and
+  nothing reads them. A repository's
   `WORKFLOW.md` MAY set `auto_review.playbooks` too; for that repository's QA passes each kind is
   merged over this map key by key, the repository's value winning.
 
