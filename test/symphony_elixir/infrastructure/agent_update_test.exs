@@ -86,6 +86,29 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert get(host).agent_update == nil
   end
 
+  # launchd keeps alive the agents Symphony wrote a job for on a Mac: the Mac's own machine, which
+  # Symphony enrolled, and a machine's host VM. A paired Mac or a hand-installed macOS host is not.
+  test "a Mac's agent is updated where launchd runs it under Symphony's job" do
+    mac_served = digest("Mach-O the served build")
+    {:ok, %{host: this_mac}} = Infrastructure.enrol_machine("pac_owned", %{name: "this-mac", created_by: "symphony"})
+    {:ok, []} = CommandStream.connect(this_mac.id, nil)
+    {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(this_mac.id, platform: "macos")
+    {:ok, []} = CommandStream.connect(host_vm.id, nil)
+    {:ok, %{host: paired}} = Infrastructure.enrol_machine("pac_owned", %{name: "paired-mac"})
+    {:ok, []} = CommandStream.connect(paired.id, nil)
+
+    for host <- [this_mac, host_vm, paired], do: report!(host, %{"agent_arch" => "darwin-arm64"})
+
+    this_mac_id = this_mac.id
+    host_vm_id = host_vm.id
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^this_mac_id, arch: "darwin-arm64", sha256: ^mac_served}}
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_vm_id, arch: "darwin-arm64", sha256: ^mac_served}}
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert get(paired).agent_update == nil
+    assert {this_mac.created_by, paired.created_by} == {"symphony", "person"}
+    refute AgentUpdate.updated?(%{agent_arch: "plan9"})
+  end
+
   test "an architecture Symphony has no build for is left alone", %{tmp_dir: tmp_dir} do
     File.rm!(Path.join(tmp_dir, "symphony-agent-linux-amd64"))
     host = host!()

@@ -11,8 +11,11 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   must find in what it downloads. The agent downloads it from `GET /agent/binary/:arch`, checks the
   SHA-256, swaps its own program for it (keeping the old one to put back should the new one not
   start) and exits; systemd (a Linux host) or the Windows service manager (a machine) starts it
-  again on the new build. A macOS host is never sent one: its agent is not kept running by a
-  supervisor Symphony installs.
+  again on the new build. On a Mac (`darwin-arm64`) only the agents launchd keeps alive under a job
+  Symphony wrote are updated: the Mac's own machine (`SymphonyElixir.Infrastructure.ThisMac`) and
+  any machine's host VM (its provisioning script's daemon,
+  `SymphonyElixir.Infrastructure.macos_enrolment_script/2`). Any other macOS host is never sent one:
+  its agent is not kept running by a supervisor Symphony installs.
 
   "No run going": no run spec Symphony keeps is placed on the host (a machine: on its host VM
   either), and its last report lists no run whose runner is alive or starting. The check runs in
@@ -43,8 +46,10 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The architectures whose agents a supervisor restarts once they exit: systemd's Linux host
-  # agents, and the Windows service of a machine's.
+  # agents, and the Windows service of a machine's. A Mac's (`darwin-arm64`) only where launchd
+  # runs it under Symphony's job (`supervised_on_a_mac?/1`).
   @updated_arches ~w(amd64 arm64 windows-amd64)
+  @mac_arch "darwin-arm64"
   # How long the agent has to come back on the new build once it was sent.
   @deadline_seconds 600
   @first_backoff_seconds 60
@@ -53,7 +58,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   @typedoc "How an update ended."
   @type outcome :: :updated | :failed | :refused
 
-  @doc "The architectures whose agents Symphony updates."
+  @doc "The architectures whose agents Symphony updates on any host (a Mac's on some: `updated?/1`)."
   @spec updated_arches() :: [String.t()]
   def updated_arches, do: @updated_arches
 
@@ -102,14 +107,32 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   @spec updating?(map()) :: boolean()
   def updating?(host) when is_map(host), do: in_flight?(Map.get(host, :agent_update))
 
-  defp served_digest(%{agent_arch: arch}) when arch in @updated_arches do
-    case AgentBinary.sha256(arch) do
-      {:ok, digest} -> digest
-      {:error, _reason} -> nil
+  @doc """
+  Whether Symphony keeps `host`'s agent on the build it serves: one built for an architecture of
+  `updated_arches/0`, or a Mac's agent that launchd runs under Symphony's job: the Mac's own machine
+  (enrolled by Symphony) or a machine's host VM.
+  """
+  @spec updated?(map()) :: boolean()
+  def updated?(host) when is_map(host) do
+    case Map.get(host, :agent_arch) do
+      arch when arch in @updated_arches -> true
+      @mac_arch -> supervised_on_a_mac?(host)
+      _other -> false
     end
   end
 
-  defp served_digest(_host), do: nil
+  defp supervised_on_a_mac?(%{kind: "machine", created_by: "symphony"}), do: true
+  defp supervised_on_a_mac?(%{machine_id: machine_id}) when is_binary(machine_id), do: true
+  defp supervised_on_a_mac?(_host), do: false
+
+  defp served_digest(host) do
+    with true <- updated?(host),
+         {:ok, digest} <- AgentBinary.sha256(host.agent_arch) do
+      digest
+    else
+      _none -> nil
+    end
+  end
 
   defp decide_and_record(host_id, now) do
     case Store.get(Host, host_id) do

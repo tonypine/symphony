@@ -12,7 +12,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
                                   agent_started_at?, host_vm?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
-      POST /agent/host_vm/enrolment {agent_url?} (a machine)     -> {"host_id", "user_data"}
+      POST /agent/host_vm/enrolment {agent_url?, platform?} (a machine) -> {"host_id", "user_data"}
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
@@ -35,7 +35,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   ones refuse the address for 10 minutes), reports its host VM's state, and reads back what Symphony
   knows of the VM (`host_vm`: its host, status, last report and slots used) and of its settings
   (`vm_settings`: current, wanted, failed, limits, suggested); it asks for the cloud-init user-data of
-  its VM's disk when it creates or recreates it, and sends the settings a person chose on its page
+  its VM's disk when it creates or recreates it (a Mac's, `platform` `macos`, gets the provisioning
+  script of a macOS guest in its place: `SymphonyElixir.Infrastructure.macos_enrolment_script/2`),
+  and sends the settings a person chose on its page
   (`PUT /agent/vm_settings`, the same write as the Mac app's: `SymphonyElixir.DirectorMoves.change_host_vm_settings/3`).
 
   Enrolment trades the single-use token cloud-init carried for the agent's credential, and pairing
@@ -155,6 +157,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   @spec host_vm_enrolment(Conn.t(), map()) :: Conn.t()
   def host_vm_enrolment(conn, params) do
     opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
+    opts = if params["platform"] == "macos", do: [{:platform, "macos"} | opts], else: opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
       {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data})

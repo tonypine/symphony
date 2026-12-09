@@ -93,6 +93,9 @@ if config_env() == :test do
     # dispatch gate reads the runner as one this build carries none of. Its own tests start it with
     # a fake checkout.
     runner_build: false,
+    # This Mac's own machine (`SymphonyElixir.Infrastructure.ThisMac`) would enrol the Mac the tests
+    # run on and load its agent's launchd job; off here. Its own tests call it with fakes.
+    this_mac: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in
     # tests it reads none, so no epic waits, unless a test gives it its own options.

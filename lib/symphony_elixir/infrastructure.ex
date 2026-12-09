@@ -134,6 +134,29 @@ defmodule SymphonyElixir.Infrastructure do
   [Install]
   WantedBy=multi-user.target
   """
+  # The host agent of a Mac's host VM: a launchd daemon, kept alive, so an update's exit starts it
+  # again on the new build.
+  @macos_agent_label "com.tonypine.symphony.agent"
+  @macos_agent_job """
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+  \t<key>Label</key>
+  \t<string>com.tonypine.symphony.agent</string>
+  \t<key>ProgramArguments</key>
+  \t<array>
+  \t\t<string>/opt/symphony/symphony-agent</string>
+  \t</array>
+  \t<key>RunAtLoad</key>
+  \t<true/>
+  \t<key>KeepAlive</key>
+  \t<true/>
+  \t<key>StandardErrorPath</key>
+  \t<string>/var/log/symphony-agent.log</string>
+  </dict>
+  </plist>
+  """
   # Joins the tailnet with the single-use key, then forgets it.
   @tailnet_commands [
     "curl -fsSL https://tailscale.com/install.sh | sh",
@@ -396,6 +419,9 @@ defmodule SymphonyElixir.Infrastructure do
   its value is kept in the secret store and answered here once, with its expiry and the user-data a
   machine boots with to enrol (`enrolment_user_data/2`).
 
+  `opts`' `platform` `macos` answers a macOS host VM's provisioning script
+  (`macos_enrolment_script/2`) in place of cloud-init's user-data: a Mac's host VM has no cloud-init.
+
   The user-data names the agent channel's address: `opts`' `agent_url` (a home-network address, say),
   else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
   refused (`:no_agent_url`). When a network account exists, its driver mints the key the machine
@@ -416,7 +442,13 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, tailnet_auth_key} <- tailnet_auth_key(),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
-      user_data = enrolment_user_data(token, %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key})
+      enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key}
+
+      user_data =
+        if Keyword.get(opts, :platform) == "macos",
+          do: macos_enrolment_script(token, enrolment),
+          else: enrolment_user_data(token, enrolment)
+
       {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
     end
   end
@@ -444,6 +476,8 @@ defmodule SymphonyElixir.Infrastructure do
   spent (`SymphonyElixir.Infrastructure.Pairing`): a host of kind `machine` named `attrs`' `name`,
   holding the `cpu_cores`, `memory_gb` and `disk_free_gb` it paired with as its first figures (its
   host VM's settings are chosen from them), and its agent's credential, answered here once.
+  `attrs`' `created_by` `symphony` marks a machine Symphony enrolled itself (the Mac it runs on:
+  `SymphonyElixir.Infrastructure.ThisMac`); a paired one is a person's.
   """
   @spec enrol_machine(String.t(), map()) :: {:ok, %{host: record(), agent_credential: String.t()}} | error()
   def enrol_machine(owner_id, attrs) when is_binary(owner_id) and is_map(attrs) do
@@ -466,7 +500,7 @@ defmodule SymphonyElixir.Infrastructure do
         name: name,
         kind: "machine",
         provider_account_id: account.id,
-        created_by: "person",
+        created_by: if(attr(attrs, :created_by) == "symphony", do: "symphony", else: "person"),
         ingress_mode: "tunnel",
         enrolled_at: DateTime.to_iso8601(now),
         agent_credential_id: enrolment.credential_id,
@@ -577,6 +611,70 @@ defmodule SymphonyElixir.Infrastructure do
       "\n"
     ) <> "\n"
   end
+
+  @doc """
+  The script a Mac's host VM (a macOS guest of tart, which has no cloud-init) is provisioned with,
+  run as root in the guest by the Mac's machine agent (`tart exec`, on its standard input, so the
+  token is on no command line). It writes the token (root only) and the agent channel's address where
+  the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
+  at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
+  joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
+  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent` and runs
+  it as the `#{@macos_agent_label}` launchd daemon, kept alive, which starts it again after an
+  update (`SymphonyElixir.Infrastructure.AgentUpdate`). Homebrew runs as the user who owns it, never
+  as root. The token and the tailnet key are the only secrets it carries, both single use.
+  """
+  @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
+  def macos_enrolment_script(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
+    tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+
+    tailnet =
+      if tailnet_auth_key,
+        do: [
+          "(umask 077 && printf '%s' #{shell_quote(tailnet_auth_key)} > /etc/symphony-agent/tailnet-auth-key)",
+          "[ -x /opt/homebrew/bin/tailscale ] || brew install --quiet tailscale",
+          "/opt/homebrew/bin/tailscaled install-system-daemon",
+          "tries=0",
+          "until /opt/homebrew/bin/tailscale up --auth-key=\"$(cat /etc/symphony-agent/tailnet-auth-key)\"; do",
+          "  tries=$((tries + 1)); [ \"$tries\" -lt 30 ] || exit 1; sleep 2",
+          "done",
+          "rm -f /etc/symphony-agent/tailnet-auth-key"
+        ],
+        else: []
+
+    Enum.join(
+      [
+        "#!/bin/sh",
+        "# Symphony's host VM on a Mac: the host agent, enrolled with a single-use token.",
+        "set -eu",
+        "umask 022",
+        "mkdir -p /etc/symphony-agent /opt/symphony",
+        "printf '%s' #{shell_quote(agent_url)} > /etc/symphony-agent/url",
+        "(umask 077 && printf '%s' #{shell_quote(token)} > /etc/symphony-agent/enrolment-token)",
+        "# The disk the machine grew, given to the guest's file system.",
+        "diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true",
+        "# Homebrew refuses root: it runs as the user who owns it.",
+        "brew_owner=$(stat -f %Su /opt/homebrew)",
+        "brew() { sudo -u \"$brew_owner\" -H env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 /opt/homebrew/bin/brew \"$@\"; }",
+        "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise"
+      ] ++
+        tailnet ++
+        [
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
+          "chmod 0755 /opt/symphony/symphony-agent.new",
+          "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
+          "cat > /Library/LaunchDaemons/#{@macos_agent_label}.plist <<'PLIST'",
+          String.trim_trailing(@macos_agent_job),
+          "PLIST",
+          "launchctl bootout system/#{@macos_agent_label} 2>/dev/null || true",
+          "launchctl bootstrap system /Library/LaunchDaemons/#{@macos_agent_label}.plist"
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
+  # A text in single quotes for sh: a quote inside closes, escapes and reopens.
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   @doc """
   The sentence a person reads for a refusal: the driver's reason for a credential refused on an add

@@ -388,6 +388,13 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"machine_id" => ^machine_id, "kind" => "host", "recovery" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == host_id))
     end
 
+    test "a Mac's machine asks for the script that provisions its macOS host VM", %{credential: credential} do
+      assert %{"user_data" => "#!/bin/sh\n" <> script} =
+               post_json("/agent/host_vm/enrolment", %{platform: "macos", agent_url: "http://192.168.64.1:4000/agent"}, credential) |> json_response(200)
+
+      assert script =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
+    end
+
     test "the contract machine report is accepted, its host VM kept and its failed restart recorded", %{machine_id: machine_id, credential: credential} do
       {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine_id)
       {:ok, _} = Infrastructure.recover_host_vm(host_vm.id, :restart, "director")

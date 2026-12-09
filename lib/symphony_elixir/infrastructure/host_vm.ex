@@ -76,8 +76,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   The host VM of machine `machine_id`, made the first time, with the cloud-init user-data its new
-  disk boots with to enrol as that host (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`,
-  `opts` as there). Asked again for a recreate: the same host, a new token.
+  disk boots with to enrol as that host, or for a Mac's VM (`opts`' `platform` `macos`) the script
+  that provisions it (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`, `opts` as there).
+  Asked again for a recreate: the same host, a new token.
   """
   @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t()}} | {:error, term()}
   def enrol(machine_id, opts) when is_binary(machine_id) do
