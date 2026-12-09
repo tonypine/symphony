@@ -38,13 +38,14 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this one and the one before it (`accepted_protocols/0`).
   """
 
-  alias SymphonyElixir.{BuildInfo, PhaseSteps, RepoManifest, RunKind, RunStore, StepList, TicketEvents}
+  alias SymphonyElixir.{BuildInfo, GitConfigCommands, PhaseSteps, RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
   alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
+  alias SymphonyElixir.TicketEvents
 
   @protocol 1
   @default_commit_identity %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
@@ -239,7 +240,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp git_config(directory, key, env) do
-    case System.cmd("git", ["-C", directory, "config", "--get", key], stderr_to_stdout: true, env: env) do
+    args = ["-C", directory | GitConfigCommands.subcommand_args(["config", "--get", key])]
+
+    case System.cmd("git", args, stderr_to_stdout: true, env: env) do
       {value, 0} -> if String.trim(value) == "", do: nil, else: String.trim(value)
       _unset -> nil
     end
