@@ -289,6 +289,30 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
     end
 
+    @tag manifest: {:yaml, "version: 6\nstatus: mapped\nservices: {}\napps: {}\n"}
+    test "a repository whose manifest Symphony refuses is held with the loader's problems until the base moves", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+
+      assert {:held, {:invalid_manifest, problems}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert "#/services: Type mismatch. Expected Array but got Object." in problems
+      assert "#/apps: Schema does not allow additional properties." in problems
+      assert Dispatcher.hold(@ticket) == {:invalid_manifest, problems}
+      assert RunStore.get_run_spec("run-1") == nil
+      assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
+
+      assert {reason, :invalid_manifest} = HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web")
+      assert reason == "Symphony does not take the .symphony/manifest.yml on its repository's base branch: " <> Enum.join(problems, "; ")
+      assert HostHold.describe({:invalid_manifest, problems}) == reason
+
+      # A push to the base branch brings a manifest Symphony takes: the hold is gone.
+      tree = manifest_tree!(clone, "version: 6\nstatus: empty\n")
+      {moved, 0} = System.cmd("git", ["-C", clone, "commit-tree", tree, "-p", base_commit, "-m", "a manifest Symphony takes"], env: @git_env)
+      git!(clone, ["update-ref", "refs/remotes/origin/main", String.trim(moved)])
+
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
     test "the gate reads a base commit's manifest once, and reads again when the base moves", %{clone: clone, base_commit: base_commit} do
       _host_id = host!("linux", 2, 0)
       key = {Dispatcher, :manifest, clone}
@@ -1162,6 +1186,19 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
   # manifest of that name (or the YAML of `{:yaml, yaml}`) as `.symphony/manifest.yml`. Answers the
   # commit.
+  # The tree of a repository that holds only `yaml` as its manifest, written into `clone`.
+  defp manifest_tree!(clone, yaml) do
+    path = Path.join(System.tmp_dir!(), "manifest-#{System.unique_integer([:positive])}.yml")
+    File.write!(path, yaml)
+    {blob, 0} = git!(clone, ["hash-object", "-w", path])
+    File.rm!(path)
+    env = [{"GIT_INDEX_FILE", path <> ".index"} | @git_env]
+    {_output, 0} = System.cmd("git", ["-C", clone, "update-index", "--add", "--cacheinfo", "100644,#{String.trim(blob)},.symphony/manifest.yml"], env: env)
+    {tree, 0} = System.cmd("git", ["-C", clone, "write-tree"], env: env)
+    File.rm!(path <> ".index")
+    String.trim(tree)
+  end
+
   defp origin!(root, manifest) do
     origin = Path.join([root, "remotes", "acme/web.git"])
     seed = Path.join(root, "seed")

@@ -17,11 +17,13 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.GitHub.{CiLog, CommentMarker, PullRequest}
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workspace
 
   @merging_state "Merging"
+  @manifest_path ".symphony/manifest.yml"
   @pr_view_fields "number,state,title,body,url,headRefName,baseRefName"
   @failed_conclusions MapSet.new(["ACTION_REQUIRED", "CANCELLED", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"])
   @max_git_output_bytes 4_096
@@ -183,7 +185,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   credentials, once the push guards pass: `origin` and every push URL are the session's
   (`context.command_security.origin_url`); the branch changes no protected path but those a
   person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
-  (`SecretScanner`), both since the remote's base branch and the branch's remote copy; and the
+  (`SecretScanner`), both since the remote's base branch and the branch's remote copy; a
+  `.symphony/manifest.yml` the branch changes since the base branch is one Symphony's loader takes
+  (`RepoManifest.parse/1`), else `{:manifest_invalid, problems}` with the loader's problems; and the
   repo's push check passes (`PushCheck`): from its result file in `workspace`, or, given
   `opts[:proved_heads]`, at one of those heads (`PushCheck.verify_proved/4`). Git runs through `Workspace.safe_git/2` (or the
   `:git_runner` option). The push of `github_push_branch` and of a remote run's accepted push
@@ -511,8 +515,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       {:ok, heads} ->
         with {:ok, _output} <- run_fetch_origin(workspace, opts),
              :ok <-
-               ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts)) do
-          verify_push_secrets(context, workspace, branch, heads, opts)
+               ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts)),
+             :ok <- verify_push_secrets(context, workspace, branch, heads, opts) do
+          verify_manifest(workspace, branch, heads, opts)
         end
 
       {:error, {:base_branch_not_found, _base_ref}} ->
@@ -536,6 +541,23 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp secret_scan_start(workspace, branch, %{base_sha: base_sha}, opts) do
     with {:ok, output} <- run_git(["merge-base", base_sha, "refs/heads/#{branch}"], workspace, opts), do: {:ok, String.trim(output)}
+  end
+
+  # A branch that changes the repository's manifest since the base branch pushes one Symphony's
+  # loader takes (`RepoManifest.parse/1`, the read a run's dispatch makes of it): a refused one on
+  # the base branch would hold every run of the repository. A branch that leaves the manifest as
+  # the base has it, or removes it, is not this guard's.
+  defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
+    ref = "refs/heads/#{branch}"
+
+    with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
+         true <- String.trim(changed) != "",
+         {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
+         {:error, {:invalid, problems}} <- RepoManifest.parse(yaml) do
+      {:error, {:manifest_invalid, problems}}
+    else
+      _unchanged_removed_or_taken -> :ok
+    end
   end
 
   # The `+` lines of a diff's hunks; a file's `+++ ` header comes before its first hunk.

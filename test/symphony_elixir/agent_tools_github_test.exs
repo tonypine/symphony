@@ -502,6 +502,48 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "push_branch refuses a branch that changes the manifest into one Symphony does not take" do
+    fixture = sync_fixture!("github-agent-push-manifest")
+    manifest = ".symphony/manifest.yml"
+    pushed? = fn -> match?({_output, 0}, System.cmd("git", ["rev-parse", "--verify", "--quiet", "refs/heads/auto/ACME-483"], cd: fixture.origin)) end
+
+    try do
+      commit_files!(fixture.workspace, %{manifest => "version: 6\nstatus: mapped\nservices: {}\napps: {}\n"}, "manifest")
+
+      assert {:error, {:manifest_invalid, problems}} = GitHub.push_branch(fixture.context)
+      assert "#/services: Type mismatch. Expected Array but got Object." in problems
+      assert "#/apps: Schema does not allow additional properties." in problems
+      refute pushed?.()
+
+      # The loader takes it: the push goes through.
+      commit_files!(fixture.workspace, %{manifest => "version: 6\nstatus: empty\n"}, "a manifest Symphony takes")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+      assert pushed?.()
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
+  test "push_branch leaves a refused manifest the branch did not change, or removes, to the base branch" do
+    fixture = sync_fixture!("github-agent-push-manifest-unchanged")
+    manifest = ".symphony/manifest.yml"
+
+    try do
+      commit_files!(fixture.upstream, %{manifest => "version: 6\nstatus: mapped\n"}, "a refused manifest on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"lib/app.ex" => "app v2\n"}, "other work")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", manifest])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "no manifest"])
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
   test "sync_base and push_branch refuse a branch that changes a protected path itself, unless a person pushed it" do
     fixture = sync_fixture!("github-agent-sync-base-protected")
 

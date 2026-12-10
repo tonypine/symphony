@@ -2316,7 +2316,11 @@ state (`SymphonyElixir.QaVerification`, Section 7.6) and its epic review, both w
 settings below, which kept their keys.
 
 Every QA pass goes to a host (`SymphonyElixir.RemoteRuns.QaPass`); a repository with no manifest
-(`.symphony/manifest.yml`) holds it ("No manifest"). Its guards run in Symphony first, on
+(`.symphony/manifest.yml`) holds it ("No manifest"), and one whose manifest on the base branch
+Symphony's loader refuses holds it and its coding runs ("Invalid manifest", with the loader's
+problems) until a push to the base branch changes the manifest; a branch's push that changes the
+manifest into one the loader refuses is refused with the same problems, so no pull request
+carries one. Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
