@@ -65,7 +65,7 @@ defmodule SymphonyElixir.TraceRecord do
           "additionalProperties" => false,
           "required" => ["id", "name", "where", "exists", "evidence", "owner", "tested_by"],
           "properties" => %{
-            "id" => %{"type" => "string", "description" => "s1, s2, and on, in order."},
+            "id" => %{"type" => "string", "description" => "p1, p2, and on, in the order of the path."},
             "name" => %{"type" => "string", "description" => "The segment in a few plain words."},
             "where" => %{"type" => "string", "description" => "The repository, host or external service it lives in."},
             "exists" => %{"type" => "string", "enum" => @exists, "description" => "Whether it exists today."},
@@ -232,18 +232,12 @@ defmodule SymphonyElixir.TraceRecord do
   end
 
   defp collect(entries, name, read) do
-    entries
-    |> Enum.take(most(name))
-    |> Enum.reduce_while({:ok, []}, fn entry, {:ok, taken} ->
-      case if(is_map(entry), do: read.(entry), else: {:error, "must be an object"}) do
-        {:ok, entry} -> {:cont, {:ok, [entry | taken]}}
-        {:error, why} -> {:halt, {:error, "an entry of `#{name}` #{why}"}}
-      end
-    end)
-    |> then(fn
-      {:ok, taken} -> {:ok, Enum.reverse(taken)}
-      error -> error
-    end)
+    read_entries = entries |> Enum.take(most(name)) |> Enum.map(&if(is_map(&1), do: read.(&1), else: {:error, "must be an object"}))
+
+    case List.keyfind(read_entries, :error, 0) do
+      nil -> {:ok, Enum.map(read_entries, &elem(&1, 1))}
+      {:error, why} -> {:error, "an entry of `#{name}` #{why}"}
+    end
   end
 
   defp most(:segments), do: @max_segments
