@@ -723,40 +723,33 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
-  Records that run `run_id` created comment `comment_id` on its ticket, so any later step of the
-  run may edit it (`SymphonyElixir.AgentTools.Linear`). A remote run's tool calls each arrive in a
-  session of their own, so this is where the run's comments are kept.
+  Reads and writes in one step what the tools of remote run `run_id` remember of the run
+  (`SymphonyElixir.AgentTools.Linear.CommentRegistry`): `fun` gets it, nil before the first write,
+  and answers `{reply, registry}`; the registry is kept and the reply returned. A remote run's tool
+  calls each arrive in a session of their own, so this is where the run's memory is.
   """
-  @spec put_run_comment(String.t(), String.t()) :: :ok | {:error, term()}
-  def put_run_comment(run_id, comment_id) when is_binary(run_id) and is_binary(comment_id) do
+  @spec update_run_registry(String.t(), (map() | nil -> {reply, map()})) :: reply | {:error, term()} when reply: term()
+  def update_run_registry(run_id, fun) when is_binary(run_id) and is_function(fun, 1) do
     with :ok <- ensure_started() do
       durable_transaction(fn ->
-        :mnesia.write({@totals_table, run_comments_key(run_id), Enum.uniq([comment_id | read_run_comments(run_id)])})
+        {reply, registry} = fun.(read_run_registry(run_id))
+        :mnesia.write({@totals_table, run_registry_key(run_id), registry})
+        reply
       end)
     end
   end
 
-  @doc "Forgets comment `comment_id` of run `run_id` (`put_run_comment/2`) once the run deleted it."
-  @spec delete_run_comment(String.t(), String.t()) :: :ok | {:error, term()}
-  def delete_run_comment(run_id, comment_id) when is_binary(run_id) and is_binary(comment_id) do
+  @doc "What the tools of run `run_id` remember of it (`update_run_registry/2`), nil when nothing."
+  @spec get_run_registry(String.t()) :: map() | nil | {:error, term()}
+  def get_run_registry(run_id) when is_binary(run_id) do
     with :ok <- ensure_started() do
-      durable_transaction(fn ->
-        :mnesia.write({@totals_table, run_comments_key(run_id), read_run_comments(run_id) -- [comment_id]})
-      end)
+      transaction(fn -> read_run_registry(run_id) end)
     end
   end
 
-  @doc "The comments run `run_id` created (`put_run_comment/2`)."
-  @spec get_run_comments(String.t()) :: [String.t()] | {:error, term()}
-  def get_run_comments(run_id) when is_binary(run_id) do
-    with :ok <- ensure_started() do
-      transaction(fn -> read_run_comments(run_id) end)
-    end
-  end
-
-  @doc "Forgets the comments of run `run_id` (`put_run_comment/2`) once the run finished."
-  @spec delete_run_comments(String.t()) :: :ok | {:error, term()}
-  def delete_run_comments(run_id) when is_binary(run_id), do: delete_totals_key(run_comments_key(run_id))
+  @doc "Forgets what the tools of run `run_id` remember of it (`update_run_registry/2`) once its end is decided."
+  @spec delete_run_registry(String.t()) :: :ok | {:error, term()}
+  def delete_run_registry(run_id) when is_binary(run_id), do: delete_totals_key(run_registry_key(run_id))
 
   @doc """
   Keeps `pending`, a steer sent to remote run `run_id` that its host's agent has not answered yet
@@ -3964,7 +3957,7 @@ defmodule SymphonyElixir.RunStore do
   end
 
   defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
-  defp run_comments_key(run_id), do: {:run_comments, run_id}
+  defp run_registry_key(run_id), do: {:run_registry, run_id}
   defp pending_steers_key(run_id), do: {:pending_steers, run_id}
 
   defp read_pending_steers(run_id) do
@@ -3991,10 +3984,10 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
-  defp read_run_comments(run_id) do
-    case :mnesia.read(@totals_table, run_comments_key(run_id)) do
-      [{@totals_table, _key, comments}] when is_list(comments) -> comments
-      _none -> []
+  defp read_run_registry(run_id) do
+    case :mnesia.read(@totals_table, run_registry_key(run_id)) do
+      [{@totals_table, _key, %{} = registry}] -> registry
+      _none -> nil
     end
   end
 

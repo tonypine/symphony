@@ -360,7 +360,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
           optional(:issue) => Issue.t() | map(),
           optional(:issue_id) => String.t(),
           optional(:workspace) => Path.t(),
-          optional(:comment_registry) => pid() | nil,
+          optional(:comment_registry) => CommentRegistry.t() | nil,
           optional(:command_security) => map(),
           optional(atom()) => term()
         }
@@ -474,7 +474,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, response} <- graphql(mutation, %{variables | issueId: linear_id}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment_id = get_in(response, ["data", "commentCreate", "comment", "id"])
-      record_comment(context, comment_id)
+      CommentRegistry.record(Map.get(context, :comment_registry), comment_id)
       {:ok, response}
     end
   end
@@ -543,7 +543,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with :ok <- verify_comment_owner(context, comment_id),
          {:ok, response} <- graphql(@delete_comment_mutation, %{id: comment_id}, opts),
          {:ok, response} <- check_mutation_success(response, "commentDelete") do
-      forget_comment(context, comment_id)
+      CommentRegistry.remove(Map.get(context, :comment_registry), comment_id)
       {:ok, response}
     end
   end
@@ -1926,38 +1926,12 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  # The comments a run created are its own to edit. A session that lasts the run keeps them in its
-  # registry. A remote run has no such session: each of its tool calls is forwarded on its own
-  # (`SymphonyElixir.RemoteRuns.ForwardedTools`), so its comments are kept with the run in the run
-  # store, where every step of the run finds them, before and after a pause.
-  defp record_comment(%{comment_registry: registry}, comment_id) when is_pid(registry), do: CommentRegistry.record(registry, comment_id)
-
-  defp record_comment(%{run_id: run_id}, comment_id) when is_binary(run_id) and is_binary(comment_id) do
-    _stored = RunStore.put_run_comment(run_id, comment_id)
-    :ok
-  end
-
-  defp record_comment(_context, _comment_id), do: :ok
-
-  # Only a comment the session or the run owns is deleted, so one of the two holds it.
-  defp forget_comment(%{comment_registry: registry}, comment_id) when is_pid(registry), do: CommentRegistry.remove(registry, comment_id)
-
-  defp forget_comment(%{run_id: run_id}, comment_id) when is_binary(run_id) do
-    _stored = RunStore.delete_run_comment(run_id, comment_id)
-    :ok
-  end
-
-  defp comment_owned?(%{comment_registry: registry}, comment_id) when is_pid(registry), do: CommentRegistry.owned?(registry, comment_id)
-
-  defp comment_owned?(%{run_id: run_id}, comment_id) when is_binary(run_id) do
-    comments = RunStore.get_run_comments(run_id)
-    is_list(comments) and comment_id in comments
-  end
-
-  defp comment_owned?(_context, _comment_id), do: false
-
   defp verify_comment_owner(context, comment_id) do
-    if comment_owned?(context, comment_id), do: :ok, else: {:error, :comment_not_owned_by_run}
+    if CommentRegistry.owned?(Map.get(context, :comment_registry), comment_id) do
+      :ok
+    else
+      {:error, :comment_not_owned_by_run}
+    end
   end
 
   defp normalize_limit(nil), do: {:ok, @comment_limit_default}
