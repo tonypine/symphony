@@ -73,19 +73,19 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	user, found, err := d.lookup(lookupCtx, DesktopUser)
+	user, found, err := d.lookup(lookupCtx, d.desktopUserName())
 	if err != nil {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("this host has no %s user yet: the agent makes it at its start", DesktopUser)
+		return nil, fmt.Errorf("this host has no %s user yet: the agent makes it at its start", d.desktopUserName())
 	}
 	if err := d.evidenceFolder(lookupCtx, session.EvidenceDir, user); err != nil {
 		return nil, fmt.Errorf("the session's evidence folder: %w", err)
 	}
 	argv := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
-	home := filepath.Join(d.HomeRoot, DesktopUser)
+	home := filepath.Join(d.HomeRoot, d.desktopUserName())
 	stdio, err := d.sessions().Start(ctx, desktop.Session{
 		Adapter: argv,
 		Dir:     folder,
@@ -137,7 +137,7 @@ func (d *Driver) sessions() *desktop.Sessions {
 	d.adaptersMu.Lock()
 	defer d.adaptersMu.Unlock()
 	if d.desktopSessions == nil {
-		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: DesktopUser, Console: d.consoleName, Processes: d.DesktopProcesses}
+		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.DesktopProcesses}
 	}
 	return d.desktopSessions
 }
@@ -203,8 +203,8 @@ func (d *Driver) Capabilities() map[string]string {
 	}
 	// The desktop is offered while the desktop user is at it: a desktop job or session is refused
 	// with anyone else there, or no one.
-	if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == DesktopUser {
-		offered[CapabilityDesktop] = DesktopUser
+	if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
+		offered[CapabilityDesktop] = d.desktopUserName()
 	}
 	if _, major := d.nodeBin(); major > 0 {
 		offered[CapabilityNode] = strconv.Itoa(major)

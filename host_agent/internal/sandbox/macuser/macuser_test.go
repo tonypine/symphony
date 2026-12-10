@@ -45,7 +45,7 @@ id)
   exit 0 ;;
 sysadminctl)
   case "$1" in
-  -addUser) echo 501 > "$state/users/$2" ;;
+  -addUser) echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName" ;;
   -deleteUser) rm -f "$state/users/$2" "$state/users/$2.gid" ;;
   esac
   exit 0 ;;
@@ -58,7 +58,8 @@ dscl)
   "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
   "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
   "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
-  "-create /Users/"*) [ "$4" = PrimaryGroupID ] && echo "$5" > "$state/users/${3#/Users/}.gid" ;;
+  "-create /Users/"*) case "$4" in PrimaryGroupID) echo "$5" > "$state/users/${3#/Users/}.gid" ;; Comment|RealName) printf '%s' "$5" > "$state/users/${3#/Users/}.$4" ;; esac ;;
+  "-read /Users/"*) [ -f "$state/users/${3#/Users/}.$4" ] || { echo "No such key: $4" >&2; exit 181; }; printf '%s: %s\n' "$4" "$(cat "$state/users/${3#/Users/}.$4")" ;;
   esac
   exit 0 ;;
 chmod)
@@ -172,6 +173,8 @@ func newFixture(t *testing.T) *fixture {
 	// The desktop user exists: its id is 502. So does the VM's admin, 503.
 	_ = os.MkdirAll(filepath.Join(state, "users"), 0o755)
 	_ = os.WriteFile(filepath.Join(state, "users", "symphony-desktop"), []byte("502\n"), 0o644)
+	// It is one the agent made before it marked what it makes: its full name says so.
+	_ = os.WriteFile(filepath.Join(state, "users", "symphony-desktop.RealName"), []byte("Symphony desktop"), 0o644)
 	_ = os.WriteFile(filepath.Join(state, "users", "admin"), []byte("503\n"), 0o644)
 	tools := Tools{}
 	for name, field := range map[string]*string{
@@ -988,15 +991,15 @@ func TestTheHomeIsNotOpenToSymphonyDesktopWhenItIsMade(t *testing.T) {
 	}
 	home := filepath.Join(f.driver.HomeRoot, user)
 	for _, line := range f.argv(t) {
-		if strings.HasPrefix(line, "chmod +a user:symphony-desktop") && line != "chmod +a "+desktopInherited+" "+home {
+		if strings.HasPrefix(line, "chmod +a user:symphony-desktop") && line != "chmod +a "+f.driver.desktopInherited()+" "+home {
 			t.Fatalf("symphony-desktop is given the home: %q", line)
 		}
 	}
-	if desktopInherited != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit" {
-		t.Fatalf("inherited entry %q", desktopInherited)
+	if f.driver.desktopInherited() != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit" {
+		t.Fatalf("inherited entry %q", f.driver.desktopInherited())
 	}
-	if desktopOpen != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity" {
-		t.Fatalf("job entry %q", desktopOpen)
+	if f.driver.desktopOpen() != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity" {
+		t.Fatalf("job entry %q", f.driver.desktopOpen())
 	}
 }
 
@@ -1027,9 +1030,9 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 	var order []string
 	for _, line := range f.argv(t) {
 		switch {
-		case line == "chmod +a "+desktopOpen+" "+home:
+		case line == "chmod +a "+f.driver.desktopOpen()+" "+home:
 			order = append(order, "open")
-		case line == "chmod -a "+desktopOpen+" "+home:
+		case line == "chmod -a "+f.driver.desktopOpen()+" "+home:
 			order = append(order, "close")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
@@ -1065,7 +1068,7 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	var want []string
 	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
 		home := filepath.Join(f.driver.HomeRoot, name)
-		want = append(want, "chmod -a "+desktopOpen+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home)
+		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home)
 	}
 	if got := f.argv(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1203,5 +1206,21 @@ func TestTheTemporaryRootIsRefusedWhenItIsNotTheAgentsOwnFolder(t *testing.T) {
 	}
 	if err := rootOwnedDir(filepath.Join(root, "sy")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
+	d := &Driver{}
+	if got := strings.Join(d.caBundleEnv(), " "); got != "HEX_CACERTS_PATH=/etc/ssl/cert.pem SSL_CERT_FILE=/etc/ssl/cert.pem" {
+		t.Fatalf("no CA: %s", got)
+	}
+	d.CABundle = "/etc/symphony-agent/ca-bundle.pem"
+	want := "HEX_CACERTS_PATH=/etc/symphony-agent/ca-bundle.pem SSL_CERT_FILE=/etc/symphony-agent/ca-bundle.pem NODE_EXTRA_CA_CERTS=/etc/symphony-agent/ca-bundle.pem"
+	if got := strings.Join(d.caBundleEnv(), " "); got != want {
+		t.Fatalf("a CA: %s", got)
+	}
+	// Under /private/etc, which every sandbox's profile reads.
+	if !slices.Contains(systemReads("/r", "/m"), resolve("/private/etc")) {
+		t.Fatal("the bundle's folder is not read by sandboxes")
 	}
 }

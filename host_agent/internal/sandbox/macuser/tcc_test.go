@@ -192,9 +192,9 @@ func TestADesktopJobGrantsItsRunnerWhileItsTestsRun(t *testing.T) {
 	var order []string
 	for _, line := range f.argv(t) {
 		switch {
-		case strings.HasPrefix(line, "chmod +a "+desktopOpen):
+		case strings.HasPrefix(line, "chmod +a "+f.driver.desktopOpen()):
 			order = append(order, "open")
-		case strings.HasPrefix(line, "chmod -a "+desktopOpen):
+		case strings.HasPrefix(line, "chmod -a "+f.driver.desktopOpen()):
 			order = append(order, "close")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")

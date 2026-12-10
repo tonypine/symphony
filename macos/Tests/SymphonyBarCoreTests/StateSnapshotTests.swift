@@ -271,7 +271,8 @@ final class StateSnapshotTests: XCTestCase {
             working: 2,
             tokensToday: 1_840_000,
             reserve: 0.9,
-            atReserve: true
+            atReserve: true,
+            baseURL: "https://llm-gateway.example.com"
         ))
         XCTAssertEqual(snapshot.provider("openrouter"), .init(
             id: "openrouter",

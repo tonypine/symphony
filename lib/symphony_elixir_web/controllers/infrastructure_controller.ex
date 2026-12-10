@@ -13,7 +13,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data", "agent_url", "ca_pem"}
       POST /api/v1/control/infrastructure/pairing_codes                {owner_id} -> {"code", "expires_at", "join_url"}: a machine joins from join_url with the code
       PUT  /api/v1/control/infrastructure/hosts/:id/vm_settings        {cpu_cores, memory_gb, disk_gb} -> {"host": host}: the Director changes a machine's host VM
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}

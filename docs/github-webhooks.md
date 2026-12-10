@@ -219,7 +219,7 @@ export GITHUB_WEBHOOK_SECRET="$(security find-generic-password -a "$USER" -s sym
 Or write it to the state folder, where Symphony reads it when `github.webhooks.secret` is unset:
 
 ```sh
-STATE_ROOT="$HOME/Library/Application Support/symphony"   # or $SYMPHONY_STATE_ROOT
+STATE_ROOT="$HOME/Library/Application Support/symphony"   # or $SYMPHONY_STATE_ROOT; ~/.local/share/symphony on Linux
 openssl rand -hex 32 > "$STATE_ROOT/github_webhook_secret"
 chmod 600 "$STATE_ROOT/github_webhook_secret"
 ```

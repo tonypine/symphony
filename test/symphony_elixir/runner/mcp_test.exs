@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Runner.McpTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.{McpServer, RepoManifest}
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiTools}
@@ -197,6 +198,14 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Mcp.session_options(Map.put(@spec_map, "agent", agent), "code")[:run_profile] == %{model: "claude-test-model", effort: "high"}
     assert Mcp.session_options(Map.put(@spec_map, "agent", %{agent | "effort" => nil}), "code")[:run_profile] == %{model: "claude-test-model"}
     assert Mcp.session_options(@spec_map, "code")[:run_profile] == %{}
+  end
+
+  test "the harness settings carry the endpoint the spec's agent names as Anthropic's" do
+    agent = %{"harness" => "claude", "base_url" => "http://127.0.0.1:8099"}
+    settings = Mcp.session_options(Map.put(@spec_map, "agent", agent), "code")[:settings]
+
+    assert Execution.base_url(settings.execution, "anthropic") == "http://127.0.0.1:8099"
+    assert Execution.base_url(Mcp.harness_settings(@spec_map).execution, "anthropic") == nil
   end
 
   test "only a secret the manifest names is read from the runner's environment, never the run token or a credential the spec names" do

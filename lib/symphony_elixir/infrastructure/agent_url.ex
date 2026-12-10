@@ -3,12 +3,19 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   The address a host's agent reaches Symphony's agent channel at (`/agent`), the one cloud-init
   carries (`SymphonyElixir.Infrastructure.enrolment_user_data/2`).
 
-  Symphony runs on the person's Mac, so a host reaches it over the tailnet: Tailscale Serve
+  A host reaches Symphony at one of three addresses, in this order: the one configured (below);
+  Tailscale's, when this machine is on a tailnet; else Symphony's own HTTPS listener on this
+  machine's network address (`SymphonyElixir.Infrastructure.HostsListener`), whose certificate the
+  host trusts through the authority it got at enrolment. Tailscale is not required.
+
+  On the person's Mac with Tailscale, a host reaches it over the tailnet: Tailscale Serve
   publishes the paths hosts use to the tailnet only, never to the internet. The address is Serve's:
   `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that
   knows better passes the address itself (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s
   `agent_url`); tests set it under `:host_agent` `url` in the app's environment, or the Tailscale
-  CLI it asks under `tailscale_cli`.
+  CLI it asks under `tailscale_cli`. A Symphony started without the Mac app, on a machine with no
+  Tailscale (a Linux server, CI), names its address in `SYMPHONY_AGENT_URL`, which the release reads
+  at boot (`set_url_from_env/1`) into that same `url`.
 
   At start (a task after the HTTP server, `child_spec/1`), `publish/2` has Serve publish every path
   a host or a machine uses on that address (`served_paths/0`): the agent channel with the agent's
@@ -21,6 +28,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   require Logger
 
   alias SymphonyElixir.HttpServer
+  alias SymphonyElixir.Infrastructure.HostsListener
 
   @typedoc "Runs a command with its arguments: `{output, exit status}`, as `System.cmd/3`."
   @type runner :: (String.t(), [String.t()] -> {String.t(), non_neg_integer()})
@@ -29,20 +37,52 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   @type outcome :: {:ok, String.t()} | {:skipped, String.t()} | {:error, term()}
 
   @app_cli "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  @url_env "SYMPHONY_AGENT_URL"
   @served_paths ["/agent", "/join", "/run-api"]
 
   @doc "The paths of the address Tailscale Serve publishes to the tailnet for hosts and machines."
   @spec served_paths() :: [String.t()]
   def served_paths, do: @served_paths
 
-  @doc "The agent channel's address, or nil when no address is configured and Tailscale names none."
-  @spec resolve(runner()) :: String.t() | nil
-  def resolve(runner \\ &run/2) do
+  @doc """
+  Configures the agent channel's address from `SYMPHONY_AGENT_URL` (`value`), as the moduledoc
+  says: an `http://` or `https://` address with a host, `/agent` added when it does not end in it.
+  Unset or blank leaves the configuration as it is; anything else is refused, naming the variable.
+  """
+  @spec set_url_from_env(String.t() | nil) :: :ok | {:error, String.t()}
+  def set_url_from_env(value \\ System.get_env(@url_env)) do
+    case String.trim(value || "") do
+      "" ->
+        :ok
+
+      url ->
+        case URI.new(url) do
+          {:ok, %URI{scheme: scheme, host: host}} when scheme in ["http", "https"] and host not in [nil, ""] ->
+            Application.put_env(:symphony_elixir, :host_agent, Keyword.put(config(), :url, agent_path(url)))
+
+          _not_an_address ->
+            {:error, "#{@url_env} is #{inspect(url)}; it takes the http:// or https:// address hosts reach Symphony at"}
+        end
+    end
+  end
+
+  defp agent_path(url) do
+    url = String.trim_trailing(url, "/")
+    if String.ends_with?(url, "/agent"), do: url, else: url <> "/agent"
+  end
+
+  @doc """
+  The agent channel's address: the configured one; else Tailscale's; else Symphony's own HTTPS
+  listener's on this machine's network address (`own_url`, `HostsListener.agent_url/0` by default);
+  nil when there is none of them.
+  """
+  @spec resolve(runner(), (-> String.t() | nil)) :: String.t() | nil
+  def resolve(runner \\ &run/2, own_url \\ &HostsListener.agent_url/0) do
     config = config()
 
     case config[:url] do
       url when is_binary(url) and url != "" -> url
-      _none -> tailscale_url(cli(config), runner)
+      _none -> tailscale_url(cli(config), runner) || own_url.()
     end
   end
 

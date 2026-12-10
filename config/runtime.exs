@@ -10,6 +10,18 @@ if config_env() == :prod do
     raise ArgumentError, message
   end
 
+  # The address hosts reach Symphony at, for a Symphony with no Tailscale to name it
+  # (SymphonyElixir.Infrastructure.AgentUrl).
+  with {:error, message} <- SymphonyElixir.Infrastructure.AgentUrl.set_url_from_env() do
+    raise ArgumentError, message
+  end
+
+  # The port of the HTTPS listener hosts reach Symphony at with no Tailscale, or off
+  # (SymphonyElixir.Infrastructure.HostsListener).
+  with {:error, message} <- SymphonyElixir.Infrastructure.HostsListener.set_port_from_env() do
+    raise ArgumentError, message
+  end
+
   # The release launcher (bin/symphony-app) boots the BEAM directly, without
   # distribution, and never sources rel/env.sh. Resolve the secure cookie here (state root must be
   # resolved first) so a bad cookie fails the boot; SymphonyElixir.ReleaseNode

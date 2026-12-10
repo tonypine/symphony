@@ -66,7 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             kind: nil,
             prompt: nil,
             plan: nil,
-            agent: %{harness: nil, model: nil, effort: nil},
+            agent: %{harness: nil, model: nil, effort: nil, base_url: nil},
             manifest: %{},
             steps: [],
             limits: %{},
@@ -109,7 +109,12 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           kind: RunKind.t(),
           prompt: String.t() | nil,
           plan: map() | nil,
-          agent: %{harness: String.t() | nil, model: String.t() | nil, effort: String.t() | nil},
+          agent: %{
+            harness: String.t() | nil,
+            model: String.t() | nil,
+            effort: String.t() | nil,
+            base_url: String.t() | nil
+          },
           manifest: map(),
           steps: [map()],
           limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
@@ -181,7 +186,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
   (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
-  `model` and `effort`; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
+  `model` and `effort`, and `base_url`, the endpoint Claude Code reaches Anthropic at; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `commit_identity` (default
@@ -218,7 +223,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       kind: kind,
       prompt: Keyword.get(opts, :prompt),
       plan: Keyword.get(opts, :plan),
-      agent: Map.merge(%{harness: nil, model: nil, effort: nil}, Map.take(Keyword.get(opts, :agent, %{}), [:harness, :model, :effort])),
+      agent: Map.merge(%{harness: nil, model: nil, effort: nil, base_url: nil}, Map.take(Keyword.get(opts, :agent, %{}), [:harness, :model, :effort, :base_url])),
       manifest: manifest.raw,
       steps: Enum.map(steps, &encode_step/1),
       limits: Keyword.fetch!(opts, :limits),
