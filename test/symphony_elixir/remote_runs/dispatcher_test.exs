@@ -832,8 +832,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
     test "finish revokes the token and forgets the spec and how far the reports were applied" do
       :ok = RunStore.put_run_reports("run-1", %{applied_through: 3, repo_key: "web", issue_id: @issue_id})
+      :ok = RunStore.put_run_comment("run-1", "comment-1")
 
       assert Dispatcher.finish("run-1") == :ok
+      assert RunStore.get_run_comments("run-1") == []
       assert RunStore.get_run_token_digest("run-1") == nil
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_reports("run-1") == nil

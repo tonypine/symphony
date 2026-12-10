@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Handoff, ManagedClone, McpServer, Questions, TicketEvents, WorkflowSource}
-  alias SymphonyElixir.RemoteRuns.ForwardedTools
+  alias SymphonyElixir.RemoteRuns.{ForwardedTools, RunQuestions}
 
   @issue_id "issue-1"
   @other_issue_id "issue-other"
@@ -44,6 +44,67 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", arguments, linear_client: client)
     assert_received {:linear_called, %{issueId: @issue_id, body: "Done"}}
     refute_received {:linear_called, _variables}
+  end
+
+  describe "a comment the run created" do
+    defp comment_client(test_pid) do
+      fn query, variables, _opts ->
+        send(test_pid, {:linear_called, variables})
+
+        cond do
+          query =~ "commentCreate" -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "brief", "body" => variables.body}}}}}
+          query =~ "commentUpdate" -> {:ok, %{"data" => %{"commentUpdate" => %{"success" => true, "comment" => %{"id" => variables.id, "body" => variables.body}}}}}
+          query =~ "commentDelete" -> {:ok, %{"data" => %{"commentDelete" => %{"success" => true}}}}
+        end
+      end
+    end
+
+    defp question do
+      %{
+        "step_id" => "code",
+        "title" => "Pick the export format",
+        "question" => "Which format should the export of SY-1 use?",
+        "why" => "The ticket names an export and no format for it.",
+        "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+        "recommendation_reason" => "CSV opens in every spreadsheet.",
+        "options" => [%{"label" => "CSV", "effect" => "The export is a CSV file.", "recommended" => true}, %{"label" => "JSON", "effect" => "The export is a JSON file."}]
+      }
+    end
+
+    test "is the run's to edit at a later step, after the run paused on a question and went on", %{repo_key: repo_key} do
+      client = comment_client(self())
+
+      # The code step posts the review brief.
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+
+      # The run pauses on a question, the Director answers, and the same run goes on.
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", question())
+        assert {:ok, _answered} = Questions.answer({:ticket, repo_key, @issue_id}, question_id, "CSV")
+      end)
+
+      # The handoff step edits the brief.
+      arguments = %{"comment_id" => "brief", "body" => "## Review brief\n\nCSV export."}
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: client)
+      assert_received {:linear_called, %{id: "brief", body: "## Review brief\n\nCSV export."}}
+    end
+
+    test "stays refused to another run, and to its own run once that run deleted it" do
+      client = comment_client(self())
+      # Another run of the same ticket.
+      :ok = RunStore.put_run_spec("run-2", %{RunStore.get_run_spec("run-1") | run_id: "run-2"})
+      refused = fn _query, _variables, _opts -> flunk("Linear is not called for a comment the run does not own") end
+      arguments = %{"comment_id" => "brief", "body" => "Edited"}
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-2", "linear_update_comment", arguments, linear_client: refused)
+      assert %{"error" => %{"code" => ":comment_not_owned_by_run"}} = output(result)
+      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: refused)
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: client)
+      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: refused)
+    end
   end
 
   test "the agent's ledger tool records on the run's ticket as the agent, never on the ticket the arguments name" do

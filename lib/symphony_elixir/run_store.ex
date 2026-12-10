@@ -723,6 +723,42 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Records that run `run_id` created comment `comment_id` on its ticket, so any later step of the
+  run may edit it (`SymphonyElixir.AgentTools.Linear`). A remote run's tool calls each arrive in a
+  session of their own, so this is where the run's comments are kept.
+  """
+  @spec put_run_comment(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_run_comment(run_id, comment_id) when is_binary(run_id) and is_binary(comment_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_comments_key(run_id), Enum.uniq([comment_id | read_run_comments(run_id)])})
+      end)
+    end
+  end
+
+  @doc "Forgets comment `comment_id` of run `run_id` (`put_run_comment/2`) once the run deleted it."
+  @spec delete_run_comment(String.t(), String.t()) :: :ok | {:error, term()}
+  def delete_run_comment(run_id, comment_id) when is_binary(run_id) and is_binary(comment_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_comments_key(run_id), read_run_comments(run_id) -- [comment_id]})
+      end)
+    end
+  end
+
+  @doc "The comments run `run_id` created (`put_run_comment/2`)."
+  @spec get_run_comments(String.t()) :: [String.t()] | {:error, term()}
+  def get_run_comments(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_comments(run_id) end)
+    end
+  end
+
+  @doc "Forgets the comments of run `run_id` (`put_run_comment/2`) once the run finished."
+  @spec delete_run_comments(String.t()) :: :ok | {:error, term()}
+  def delete_run_comments(run_id) when is_binary(run_id), do: delete_totals_key(run_comments_key(run_id))
+
+  @doc """
   Keeps `pending`, a steer sent to remote run `run_id` that its host's agent has not answered yet
   (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), after the ones already kept: it is sent again
   from here at startup and when the host connects, until the agent acks or declines it or the run ends.
@@ -3928,6 +3964,7 @@ defmodule SymphonyElixir.RunStore do
   end
 
   defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
+  defp run_comments_key(run_id), do: {:run_comments, run_id}
   defp pending_steers_key(run_id), do: {:pending_steers, run_id}
 
   defp read_pending_steers(run_id) do
@@ -3951,6 +3988,13 @@ defmodule SymphonyElixir.RunStore do
     case :mnesia.read(@totals_table, run_spec_key(run_id)) do
       [{@totals_table, _key, %{} = spec}] -> spec
       _none -> nil
+    end
+  end
+
+  defp read_run_comments(run_id) do
+    case :mnesia.read(@totals_table, run_comments_key(run_id)) do
+      [{@totals_table, _key, comments}] when is_list(comments) -> comments
+      _none -> []
     end
   end
 
