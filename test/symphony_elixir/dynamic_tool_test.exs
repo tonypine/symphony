@@ -89,6 +89,38 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       refute_received {:review_verdict, _result}
     end
 
+    test "refuses an approve while a check of the session ticket's plan is not stated as proved" do
+      issue_id = "issue-review-verdict-checks-#{System.unique_integer([:positive])}"
+
+      plan = %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["engine"],
+        summary: "s",
+        text: "t",
+        checks: [%{id: "c1", kind: "outcome", statement: "The PR says why.", proof: "test"}],
+        size: %{tokens: 100_000, runs: 1}
+      }
+
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", issue_id, plan)
+      on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue_id) end)
+
+      for opts <- [[issue: %Issue{id: issue_id}], [issue: %Issue{}, issue_id: issue_id]] do
+        opts = opts ++ [tool_scope: :read_only, review_verdict_sink: self()]
+        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, opts)
+
+        assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message}} = Jason.decode!(response["output"])
+        assert message =~ "approve needs every check of the plan stated as proved in `checks`, and c1 is not."
+        refute_received {:review_verdict, _result}
+
+        checks = [%{"id" => "c1", "proved" => true, "evidence" => "The description's second paragraph."}]
+        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "checks" => checks}, opts)
+        assert %{"recorded" => true} = Jason.decode!(response["output"])
+        assert_received {:review_verdict, %{verdict: :approve, checks: [%{id: "c1", proved: true}]}}
+      end
+    end
+
     test "is unavailable in a reviewer session with no process to record to" do
       response = DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, issue: %Issue{id: "issue-current"}, tool_scope: :read_only)
 
