@@ -8583,7 +8583,7 @@ defmodule SymphonyElixir.Orchestrator do
          {:ok, pid} <- Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, wait) do
       ref = Process.monitor(pid)
       Logger.info("Taking back the run on a host: #{issue_context(issue)} run_id=#{run_id} host_id=#{kept.host_id} pid=#{inspect(pid)}")
-      if Map.get(record, :status) != "running", do: repo_key |> RunStore.update_run(run_id, %{status: "running", ended_at: nil, error: nil}) |> log_run_store_error("reopen the run taken back")
+      if Map.get(record, :status) != "running", do: RunStore.update_run(repo_key, run_id, %{status: "running", ended_at: nil, error: nil}) |> log_run_store_error("reopen the run taken back")
 
       running_entry =
         issue
