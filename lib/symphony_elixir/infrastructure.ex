@@ -800,6 +800,8 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec refusal_message(term()) :: String.t()
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
+  def refusal_message({:address_refused, reason}) when is_binary(reason), do: reason
+  def refusal_message(:switch_running), do: "Symphony is still switching its address: wait for it to finish."
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
   def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."

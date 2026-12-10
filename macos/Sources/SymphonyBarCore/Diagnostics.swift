@@ -56,7 +56,6 @@ public struct DiagnosticsPayload: Decodable, Equatable {
 
     public struct Webhooks: Decodable, Equatable {
         public var enabled: Bool?
-        public var relay: String?
         public var lastEventAt: String?
         public var eventsReceived: Int?
         public var rejected: Int?
@@ -253,7 +252,6 @@ public struct DiagnosticsReport: Equatable {
             return rows
         }
         var value = "On"
-        if let relay = webhooks.relay, !relay.isEmpty { value += " through \(relay)" }
         if let last = webhooks.lastEventAt.flatMap(SymphonyState.parseDate) {
             value += ", last event \(duration(seconds: max(Int(now.timeIntervalSince(last)), 0))) ago"
         } else {

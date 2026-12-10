@@ -26,7 +26,6 @@ dashboard:
 github:
   webhooks:
     enabled: true
-    relay: gh_webhook_forward
     secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET
     fallback_poll_interval_ms: 300000
     silence_alert_minutes: 10

@@ -7,6 +7,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
   alias SymphonyElixir.Secret
 
   @t0 ~U[2026-10-17 09:00:00Z]
+  @address "https://symphony.example.com"
+  @payload_url "https://symphony.example.com/api/v1/github/webhook"
   @scopes "github.com\n  ✓ Logged in to github.com account octo (keyring)\n  - Token scopes: 'admin:repo_hook', 'gist', 'repo'\n"
 
   setup do
@@ -44,6 +46,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     configured = [%{key: "app", github: "acme/app"}, %{key: "lib", github: "acme/lib"}, %{key: "local", github: nil}]
     repos = start_supervised!({Agent, fn -> configured end}, id: :repos)
     port = start_supervised!({Agent, fn -> 4040 end}, id: :port)
+    address = start_supervised!({Agent, fn -> nil end}, id: :address)
 
     opts = [
       gh: fn args -> fake_gh(test, gh, args) end,
@@ -55,10 +58,21 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
       relays: relays,
       now: fn -> Agent.get(clock, & &1) end,
       repos: fn -> Agent.get(repos, & &1) end,
-      port: fn -> Agent.get(port, & &1) end
+      port: fn -> Agent.get(port, & &1) end,
+      address: fn -> Agent.get(address, & &1) end
     ]
 
-    %{opts: opts, gh: gh, secret: secret, clock: clock, repos: repos, port: port, relays: relays, dir: dir}
+    %{
+      opts: opts,
+      gh: gh,
+      secret: secret,
+      clock: clock,
+      repos: repos,
+      port: port,
+      address: address,
+      relays: relays,
+      dir: dir
+    }
     |> Map.put(:relay_clock, relay_clock)
   end
 
@@ -119,6 +133,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
   defp default_gh(_gh, ["api", "repos/" <> _path | _rest], _state), do: {:ok, "{}"}
 
   defp gh_respond(gh, key, response), do: Agent.update(gh, &put_in(&1, [:overrides, key], response))
+  defp gh_default(gh, key), do: Agent.update(gh, &%{&1 | overrides: Map.delete(&1.overrides, key)})
 
   defp gh_calls do
     receive do
@@ -139,6 +154,12 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
   defp repo(section, key), do: Enum.find(section.repos, &(&1.key == key))
   defp yml, do: Workflow.symphony_file_path() |> File.read!()
   defp webhooks, do: YamlElixir.read_from_string!(yml()) |> get_in(["github", "webhooks"])
+  # The public URL a person pasted for a tunnel before Symphony had an address, as the record keeps it.
+  defp keep_pasted_url(url) do
+    record = RunStore.get_github_updates({:setup, :webhooks}) || %{}
+    :ok = RunStore.put_github_updates({:setup, :webhooks}, Map.put(record, :relay_url, url))
+  end
+
   defp at(clock, seconds), do: Agent.update(clock, fn _now -> DateTime.add(@t0, seconds) end)
 
   defp wait_for(path) do
@@ -174,7 +195,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
   # Sets up instant updates through `gh webhook forward` for `app` (on) and `lib` (no admin).
   defp set_up_forwarding(%{opts: opts, dir: dir}) do
-    act("turn_on", %{"relay" => "gh_webhook_forward"}, opts)
+    act("turn_on", %{}, opts)
 
     for step <- ["relay", "gh_ready", "secret", "port", "repo:app", "repo:lib", "repo:local"] do
       act("run_step", %{"step" => step}, opts)
@@ -197,7 +218,16 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert %{status: "failed", detail: "Symphony has no webhook secret on this Mac.", fix: "Run the secret step: " <> _} = step(section, "secret")
     assert %{status: "failed", fix: "Run this step: Symphony pins dashboard.port to 4040 in symphony.yml."} = step(section, "port")
     assert %{status: "pending"} = step(section, "test:app")
-    assert section.relay == %{kind: "smee", label: "smee.io", runs_in_symphony: false, url: nil, payload_url: nil, local_url: "http://127.0.0.1:4040/api/v1/github/webhook"}
+
+    assert section.relay == %{
+             kind: "gh_webhook_forward",
+             label: "GitHub CLI forwarding",
+             runs_in_symphony: true,
+             url: nil,
+             payload_url: nil,
+             local_url: "http://127.0.0.1:4040/api/v1/github/webhook"
+           }
+
     assert section.secret == %{present: false, item: "symphony-github-webhook", env: "SYMPHONY_GITHUB_WEBHOOK_SECRET"}
     assert section.poll == %{interval_ms: 30_000, fallback_interval_ms: 300_000, silence_alert_minutes: 10}
     assert section.rate_limit == nil
@@ -213,11 +243,11 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
   # Every `/api/v1/state` poll carries the section; each settings read parses the configuration
   # again, and each repositories read asks git for every repository's GitHub name.
-  test "the section reads the settings, the repositories, the port and the secret once", %{opts: opts} do
+  test "the section reads the settings, the repositories, the port, the secret and the address once", %{opts: opts} do
     reads = start_supervised!({Agent, fn -> %{} end}, id: :reads)
 
     counted =
-      for key <- [:settings, :repos, :port, :secret] do
+      for key <- [:settings, :repos, :port, :secret, :address] do
         read = Keyword.get(opts, key, &Config.settings!/0)
 
         {key,
@@ -228,16 +258,17 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
       end
 
     assert WebhookSetup.section(Keyword.merge(opts, counted)) == WebhookSetup.section(opts)
-    assert Agent.get(reads, & &1) == %{settings: 1, repos: 1, port: 1, secret: 1}
+    assert Agent.get(reads, & &1) == %{settings: 1, repos: 1, port: 1, secret: 1, address: 1}
   end
 
   ## J1–J3: turn on through gh webhook forward
 
   test "turn on, run each step, test: a repository without admin access fails alone and the mode is on", %{opts: opts, dir: dir, clock: clock} do
-    section = act("turn_on", %{"relay" => "gh_webhook_forward"}, opts)
+    section = act("turn_on", %{}, opts)
 
     assert section.mode == "setting_up"
-    assert %{"enabled" => true, "relay" => "gh_webhook_forward"} = webhooks()
+    assert %{"enabled" => true} = webhooks()
+    assert %{title: "How GitHub's updates reach Symphony"} = step(section, "relay")
     assert %{status: "failed", detail: "The GitHub CLI's webhook extension isn't installed."} = step(section, "relay")
     assert %{status: "done"} = step(section, "gh_ready")
     # A repository whose step hasn't run is pending, not failed.
@@ -488,10 +519,11 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert {:error, {:conflict, "Instant GitHub updates are off. Turn them on first."}} = WebhookSetup.action("leave_on_polling", %{"repo" => "app"}, opts)
   end
 
-  ## URL relays
+  ## At Symphony's address
 
-  test "leave on polling deletes the hook Symphony created, and keeps one GitHub wouldn't delete", %{opts: opts, gh: gh} do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/AbC"}, opts)
+  test "leave on polling deletes the hook Symphony created, and keeps one GitHub wouldn't delete", %{opts: opts, gh: gh, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     for step <- ["secret", "port", "repo:app"], do: act("run_step", %{"step" => step}, opts)
     gh_calls()
 
@@ -511,11 +543,26 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert gh_calls() == [{["api", "repos/acme/app/hooks/11", "--method", "DELETE"], nil}]
   end
 
-  test "a URL relay registers a hook per repository, pings it, and turn off deletes only the hooks Symphony created", %{opts: opts} do
-    section = act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/AbC/"}, opts)
-    assert %{status: "done", detail: "Through smee.io"} = step(section, "relay")
-    assert %{kind: "smee", url: "https://smee.io/AbC", payload_url: "https://smee.io/AbC", runs_in_symphony: false} = section.relay
+  test "at Symphony's address each repository gets a hook, a ping tests it, and turn off deletes only the hooks Symphony created",
+       %{opts: opts, address: address, relays: relays} do
+    Agent.update(address, fn _none -> @address end)
+    # Nothing to install: the relay step is done before updates are on.
+    assert %{status: "done", detail: "At symphony.example.com"} = step(WebhookSetup.section(opts), "relay")
+
+    section = act("turn_on", %{}, opts)
+    assert %{status: "done", detail: "At symphony.example.com"} = step(section, "relay")
+
+    assert section.relay == %{
+             kind: "address",
+             label: "Symphony's address",
+             runs_in_symphony: false,
+             url: @address,
+             payload_url: @payload_url,
+             local_url: "http://127.0.0.1:4040/api/v1/github/webhook"
+           }
+
     assert %{status: "pending"} = step(section, "repo:app")
+    refute Enum.any?(gh_calls(), fn {args, _input} -> args == ["extension", "list"] end)
 
     act("run_step", %{"step" => "secret"}, opts)
     assert_received {:handed_off, secret}
@@ -535,7 +582,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
              "name" => "web",
              "active" => true,
              "events" => ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"],
-             "config" => %{"url" => "https://smee.io/AbC", "content_type" => "json", "insecure_ssl" => "0", "secret" => secret}
+             "config" => %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => secret}
            }
 
     # A hook that is there already is kept.
@@ -547,14 +594,18 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     WebhookSetup.delivered("https://github.com/acme/app", opts)
     assert WebhookSetup.section(opts).mode == "on"
 
-    assert {:error, {:conflict, "Symphony doesn't run the smee.io relay; restart it where it runs."}} = WebhookSetup.action("restart_relay", %{}, opts)
+    assert {:error, {:conflict, "GitHub delivers to Symphony's address, so there is no relay to restart."}} = WebhookSetup.action("restart_relay", %{}, opts)
 
     section = act("recreate_secret", %{}, opts)
     assert_received {:handed_off, new_secret}
     assert [{["api", "repos/acme/app/hooks/11", "--method", "PATCH", "--input", "-"], patch}] = gh_calls()
     # GitHub replaces the whole config, so the hook keeps its URL.
-    assert patch == %{"config" => %{"url" => "https://smee.io/AbC", "content_type" => "json", "insecure_ssl" => "0", "secret" => new_secret}}
+    assert patch == %{"config" => %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => new_secret}}
     assert %{status: "done"} = step(section, "repo:app")
+
+    # At start, no relay runs for it.
+    assert WebhookSetup.resume(opts) == :ok
+    assert RelaySupervisor.repo_keys(relays) == []
 
     section = act("turn_off", %{}, opts)
     assert section.mode == "off"
@@ -562,12 +613,15 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert repo(section, "app").hook == nil
   end
 
-  test "a tunnel's public host gets Symphony's webhook path, and a hook that is gone is reported", %{opts: opts, gh: gh} do
-    section = act("turn_on", %{"relay" => "cloudflare_tunnel", "url" => "https://hooks.example.com"}, opts)
-    assert section.relay.payload_url == "https://hooks.example.com/api/v1/github/webhook"
+  test "a URL pasted before Symphony had an address stays its address, and a hook that is gone is reported", %{opts: opts, gh: gh, address: address} do
+    keep_pasted_url("https://mac.tail.ts.net/")
+    section = act("turn_on", %{}, opts)
+    assert %{kind: "address", url: "https://mac.tail.ts.net/", payload_url: "https://mac.tail.ts.net/api/v1/github/webhook"} = section.relay
+    assert %{status: "done", detail: "At mac.tail.ts.net"} = step(section, "relay")
+
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
-    assert gh_calls() |> List.last() |> elem(1) |> get_in(["config", "url"]) == "https://hooks.example.com/api/v1/github/webhook"
+    assert gh_calls() |> List.last() |> elem(1) |> get_in(["config", "url"]) == "https://mac.tail.ts.net/api/v1/github/webhook"
 
     gh_respond(gh, ["api", "repos/acme/app/hooks/11"], {:error, {:gh_failed, [], 1, "gh: Not Found (HTTP 404)"}})
     assert WebhookSetup.check("repo:app", opts) == {:error, %{detail: "The webhook Symphony added to acme/app is gone.", fix: "Run the webhook step for app again: Symphony adds a new one."}}
@@ -575,29 +629,31 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     section = act("run_step", %{"step" => "repo:app"}, opts)
     assert repo(section, "app").hook.id == 12
 
-    # A tunnel URL that already ends in the path is used as it is.
-    section = act("change_relay", %{"relay" => "tailscale_funnel", "url" => "https://mac.tail.ts.net/api/v1/github/webhook"}, opts)
-    assert %{kind: "tailscale_funnel", payload_url: "https://mac.tail.ts.net/api/v1/github/webhook"} = section.relay
+    # A pasted URL that already ends in the path is used as it is.
+    keep_pasted_url("https://mac.tail.ts.net/api/v1/github/webhook")
+    assert WebhookSetup.section(opts).relay.payload_url == "https://mac.tail.ts.net/api/v1/github/webhook"
+
+    # Symphony's address comes before it.
+    Agent.update(address, fn _none -> @address end)
+    assert %{url: @address, payload_url: @payload_url} = WebhookSetup.section(opts).relay
   end
 
-  test "change relay deletes Symphony's hooks, clears the repository steps and keeps the rest", %{opts: opts, gh: gh} do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
+  test "turn off deletes Symphony's hooks; one GitHub won't delete stays listed and is tried again", %{opts: opts, gh: gh, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
     gh_calls()
 
-    # A hook GitHub won't delete stays listed, so turning off tries it again.
     gh_respond(gh, ["api", "repos/acme/app/hooks/11", "--method", "DELETE"], {:error, {:gh_failed, [], 1, "gh: Server Error (HTTP 500)"}})
 
-    log = capture_log(fn -> act("change_relay", %{"relay" => "gh_webhook_forward"}, opts) end)
+    log = capture_log(fn -> act("turn_off", %{}, opts) end)
     assert log =~ "Instant GitHub updates couldn't delete hook=11 github=acme/app: gh: Server Error (HTTP 500)"
 
     section = WebhookSetup.section(opts)
-    assert webhooks()["relay"] == "gh_webhook_forward"
     assert repo(section, "app").hook == %{id: 11, created_by_symphony: true}
     assert %{status: "pending"} = step(section, "repo:app")
     assert %{status: "done"} = step(section, "secret")
-    assert section.relay.url == nil
 
     gh_respond(gh, ["api", "repos/acme/app/hooks/11", "--method", "DELETE"], {:error, {:timeout, 5_000}})
     capture_log(fn -> act("turn_off", %{}, opts) end)
@@ -607,26 +663,24 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert repo(act("turn_off", %{}, opts), "app").hook == nil
   end
 
-  test "turning on through another relay removes what the old one connected", %{opts: opts} do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
+  test "turning on again keeps the hooks, and a relay or URL sent with it changes nothing", %{opts: opts, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
     gh_calls()
 
-    # The same relay again keeps everything.
-    act("turn_on", %{"relay" => "smee"}, opts)
+    section = act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
     refute Enum.any?(gh_calls(), fn {args, _input} -> "DELETE" in args end)
-
-    section = act("turn_on", %{"relay" => "gh_webhook_forward"}, opts)
-    assert {["api", "repos/acme/app/hooks/11", "--method", "DELETE"], nil} in gh_calls()
-    assert repo(section, "app").hook == nil
-    # The old relay's done step goes back to pending until the new relay connects it.
-    assert %{status: "pending", checked_at: nil} = step(section, "repo:app")
-    assert %{status: "done"} = step(section, "secret")
+    assert repo(section, "app").hook == %{id: 11, created_by_symphony: true}
+    assert %{status: "done"} = step(section, "repo:app")
+    assert section.relay.url == @address
+    refute Map.has_key?(webhooks(), "relay")
   end
 
-  test "an action whose symphony.yml edit fails leaves the hooks, the relays and the record as they were", %{opts: opts, dir: dir} = ctx do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
+  test "an action whose symphony.yml edit fails leaves the hooks, the relays and the record as they were", %{opts: opts, dir: dir, address: address} = ctx do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
     gh_calls()
@@ -634,23 +688,26 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
     unwritable = Keyword.put(opts, :symphony_file, Path.join(dir, "missing.yml"))
 
-    for {action, params} <- [{"turn_off", %{}}, {"change_relay", %{"relay" => "gh_webhook_forward"}}, {"turn_on", %{"relay" => "gh_webhook_forward"}}] do
-      assert {:error, {:config, "Symphony couldn't change symphony.yml" <> _}} = WebhookSetup.action(action, params, unwritable)
+    for action <- ["turn_off", "turn_on"] do
+      assert {:error, {:config, "Symphony couldn't change symphony.yml" <> _}} = WebhookSetup.action(action, %{}, unwritable)
     end
 
     refute Enum.any?(gh_calls(), fn {args, _input} -> "DELETE" in args end)
-    assert %{"enabled" => true, "relay" => "smee"} = webhooks()
+    assert %{"enabled" => true} = webhooks()
     assert WebhookSetup.section(opts) == before
     assert repo(before, "app").hook == %{id: 11, created_by_symphony: true}
 
     # A relay Symphony runs keeps running too.
+    act("turn_off", %{}, opts)
+    Agent.update(address, fn _address -> nil end)
     set_up_forwarding(ctx)
     assert {:error, {:config, _message}} = WebhookSetup.action("turn_off", %{}, unwritable)
     assert RelaySupervisor.repo_keys(ctx.relays) == ["app"]
   end
 
-  test "a delivery waits while a setup action changes the record, then keeps both changes", %{opts: opts} do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
+  test "a delivery waits while a setup action changes the record, then keeps both changes", %{opts: opts, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "port"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
@@ -680,10 +737,99 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert repo(section, "app").hook == %{id: 11, created_by_symphony: true}
   end
 
+  ## Moving to a new address
+
+  # `app` connected by forwarding, `web` by a hook at the URL pasted before Symphony had an address.
+  defp connect_forwarded_and_hooked(%{opts: opts, repos: repos, dir: dir}) do
+    Agent.update(repos, fn _repos -> [%{key: "app", github: "acme/app"}, %{key: "web", github: "acme/web"}] end)
+    act("turn_on", %{}, opts)
+    for step <- ["relay", "secret", "port", "repo:app"], do: act("run_step", %{"step" => step}, opts)
+    relay_args(dir)
+
+    keep_pasted_url("https://old.example.com")
+    assert %{status: "done"} = step(act("run_step", %{"step" => "repo:web"}, opts), "repo:web")
+    gh_calls()
+  end
+
+  test "move_to: a hook gets the new URL, a forwarded repository gets a hook and its relay stops, and the pasted URL goes",
+       %{opts: opts, relays: relays, address: address} = ctx do
+    connect_forwarded_and_hooked(ctx)
+    assert_received {:handed_off, secret}
+    assert RelaySupervisor.repo_keys(relays) == ["app"]
+
+    assert WebhookSetup.move_to(@address, opts) == :ok
+
+    calls = gh_calls()
+    config = %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => secret}
+    assert {["api", "repos/acme/web/hooks/11", "--method", "PATCH", "--input", "-"], %{"config" => config}} in calls
+    assert Enum.any?(calls, &match?({["api", "repos/acme/app/hooks", "--method", "POST", "--input", "-"], %{"config" => ^config}}, &1))
+    assert RelaySupervisor.repo_keys(relays) == []
+
+    # The pasted URL is gone: with no address, GitHub's updates would be forwarded again.
+    assert WebhookSetup.section(opts).relay.kind == "gh_webhook_forward"
+
+    Agent.update(address, fn _none -> @address end)
+    section = WebhookSetup.section(opts)
+    assert %{kind: "address", url: @address} = section.relay
+    assert %{status: "done", detail: "At symphony.example.com"} = step(section, "relay")
+    assert %{status: "done"} = step(section, "repo:app")
+    assert %{status: "done"} = step(section, "repo:web")
+    assert repo(section, "app").hook == %{id: 12, created_by_symphony: true}
+    assert Enum.map(section.repos, &{&1.key, &1.connection}) == [{"app", "webhook"}, {"web", "webhook"}]
+  end
+
+  test "move_to: the first failure is one plain sentence, each repository step says its own, and the pasted URL stays",
+       %{opts: opts, gh: gh, relays: relays, secret: secret} = ctx do
+    connect_forwarded_and_hooked(ctx)
+    patch = ["api", "repos/acme/web/hooks/11", "--method", "PATCH", "--input", "-"]
+    create = ["api", "repos/acme/app/hooks", "--method", "POST", "--input", "-"]
+
+    gh_respond(gh, patch, {:error, {:gh_failed, [], 1, "gh: Must have admin rights to Repository. (HTTP 403)"}})
+    gh_respond(gh, create, {:error, {:gh_failed, [], 1, "gh: Validation Failed (HTTP 422)"}})
+    assert WebhookSetup.move_to(@address, opts) == {:error, "GitHub didn't move the webhook on acme/app to Symphony's address."}
+    # The forwarded repository is on polling until its step runs again.
+    assert RelaySupervisor.repo_keys(relays) == []
+
+    section = WebhookSetup.section(opts)
+    assert %{status: "failed", detail: "GitHub didn't move the webhook on acme/app to Symphony's address.", fix: "Run the webhook step for app again."} = step(section, "repo:app")
+    assert %{status: "failed", detail: "You need admin access to acme/web to move its webhook."} = step(section, "repo:web")
+    assert section.relay.url == "https://old.example.com"
+
+    gh_default(gh, create)
+    for step <- ["repo:app", "repo:web"], do: assert(%{status: "done"} = step(act("run_step", %{"step" => step}, opts), step))
+
+    for {response, sentence} <- [
+          {{:error, {:gh_failed, [], 1, "gh: Not Found (HTTP 404)"}}, "The webhook Symphony added to acme/web is gone."},
+          {{:error, {:gh_failed, [], 1, "gh: Server Error (HTTP 500)"}}, "GitHub didn't move the webhook on acme/web to Symphony's address."},
+          {{:error, {:gh_unavailable, "enoent"}}, "The GitHub CLI (gh) isn't installed, so Symphony couldn't move the webhook on acme/web."},
+          {{:error, {:timeout, 5_000}}, "GitHub didn't move the webhook on acme/web to Symphony's address."}
+        ] do
+      gh_respond(gh, patch, response)
+      assert WebhookSetup.move_to(@address, opts) == {:error, sentence}
+      assert %{status: "done"} = step(act("run_step", %{"step" => "repo:web"}, opts), "repo:web")
+    end
+
+    Agent.update(secret, fn _secret -> nil end)
+    assert WebhookSetup.move_to(@address, opts) == {:error, "Symphony has no webhook secret on this Mac."}
+  end
+
+  test "move_to has nothing to move while updates are off, were never turned on here, or connect no repository", %{opts: opts} do
+    assert WebhookSetup.move_to(@address, opts) == :none
+    assert WebhookSetup.move_to(@address) == :none
+
+    :ok = LineEditor.write(Workflow.symphony_file_path(), [{["github", "webhooks", "enabled"], "true"}])
+    Cache.clear()
+    assert WebhookSetup.move_to(@address, opts) == :none
+
+    act("turn_on", %{}, opts)
+    assert WebhookSetup.move_to(@address, opts) == :none
+    assert gh_calls() |> Enum.filter(fn {args, _input} -> "PATCH" in args or "POST" in args end) == []
+  end
+
   ## J6: a symphony.yml brought from another Mac
 
   test "on with no setup on this Mac needs setup, with the steps already done shown done", %{opts: opts, secret: secret} do
-    File.write!(Workflow.symphony_file_path(), yml() <> "github:\n  webhooks:\n    enabled: true\n    relay: gh_webhook_forward\n    secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET\n")
+    File.write!(Workflow.symphony_file_path(), yml() <> "github:\n  webhooks:\n    enabled: true\n    secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET\n")
     Cache.clear()
 
     section = WebhookSetup.section(opts)
@@ -742,8 +888,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert WebhookSetup.check("gh_ready", opts) == :ok
   end
 
-  test "relay: extensions that can't be listed or installed, and a URL relay without its URL", %{opts: opts, gh: gh} do
-    write_relay("gh_webhook_forward")
+  test "relay: extensions that can't be listed or installed, and nothing to install at Symphony's address", %{opts: opts, gh: gh, address: address} do
     gh_respond(gh, ["extension", "list"], {:error, {:gh_failed, ["extension", "list"], 1, "boom\nnetwork down"}})
     assert {:error, %{detail: "Symphony couldn't list the GitHub CLI's extensions (network down).", fix: "Run gh extension list in Terminal" <> _}} = WebhookSetup.check("relay", opts)
 
@@ -756,12 +901,12 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     gh_respond(gh, ["extension", "list"], {:ok, "gh webhook\tcli/gh-webhook\n"})
     assert WebhookSetup.run("relay", %{}, opts) == :ok
 
-    write_relay("cloudflare_tunnel")
-    assert {:error, %{detail: "Symphony needs the public URL of your Cloudflare Tunnel relay.", fix: "Run this step with the relay's https URL."}} = WebhookSetup.run("relay", %{}, opts)
-    assert {:error, %{detail: "The Cloudflare Tunnel URL must be an https:// address, not “http://x.example.com”."}} = WebhookSetup.run("relay", %{"url" => "http://x.example.com"}, opts)
-    assert {:error, %{detail: "The Cloudflare Tunnel URL must be an https:// address, not “42”."}} = WebhookSetup.run("relay", %{"url" => 42}, opts)
-    assert WebhookSetup.run("relay", %{"url" => "https://x.example.com"}, opts) == :ok
+    Agent.update(address, fn _none -> @address end)
+    gh_respond(gh, ["extension", "list"], {:error, {:gh_unavailable, "enoent"}})
+    gh_calls()
+    assert WebhookSetup.run("relay", %{}, opts) == :ok
     assert WebhookSetup.check("relay", opts) == :ok
+    assert gh_calls() == []
   end
 
   test "secret: a hand-off that fails, and a symphony.yml that can't be edited", %{opts: opts} do
@@ -793,8 +938,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
              WebhookSetup.check("port", opts)
   end
 
-  test "repo: no secret or port yet, a hook GitHub refuses or doesn't name, and unknown repositories", %{opts: opts, secret: secret, port: port, gh: gh} do
-    write_relay("gh_webhook_forward")
+  test "repo: no secret or port yet, a hook GitHub refuses or doesn't name, and unknown repositories", %{opts: opts, secret: secret, port: port, gh: gh, address: address} do
     assert {:error, %{detail: "There is no webhook secret yet.", fix: "Run the secret step first."}} = WebhookSetup.run("repo:app", %{}, opts)
 
     Agent.update(secret, fn _none -> Secret.wrap("a-test-secret-long-enough") end)
@@ -805,11 +949,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     Agent.update(port, fn _port -> 4040 end)
     assert {:error, %{detail: "You need admin access to acme/app to add a webhook."}} = WebhookSetup.run("repo:app", %{}, opts)
 
-    write_relay("smee")
+    Agent.update(address, fn _none -> @address end)
     gh_respond(gh, ["api", "repos/acme/app", "--jq", ".permissions.admin"], {:ok, "true"})
-    assert {:error, %{detail: "Symphony needs the public URL of your smee.io relay."}} = WebhookSetup.run("repo:app", %{}, opts)
-
-    assert WebhookSetup.run("relay", %{"url" => "https://smee.io/x"}, opts) == :ok
     gh_respond(gh, ["api", "repos/acme/app/hooks", "--method", "POST", "--input", "-"], {:error, {:gh_failed, [], 1, "gh: Validation Failed (HTTP 422)"}})
     assert {:error, %{detail: "GitHub refused the webhook on acme/app (gh: Validation Failed (HTTP 422)).", fix: "Check your admin access to acme/app" <> _}} = WebhookSetup.run("repo:app", %{}, opts)
 
@@ -825,7 +966,6 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
   test "repo with gh webhook forward: a relay still starting, one already forwarded by someone else, or one that can't start", %{opts: opts, secret: secret, dir: dir} = ctx do
     Agent.update(secret, fn _none -> Secret.wrap("a-test-secret-long-enough") end)
-    write_relay("gh_webhook_forward")
 
     File.write!(Path.join(dir, "gh"), "#!/bin/sh\necho 'error: Hook already exists on this repository'\nexit 1\n")
 
@@ -838,8 +978,9 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert {:error, %{detail: "Symphony couldn't start the relay for acme/app.", fix: "Restart Symphony, then run this step again."}} = WebhookSetup.run("repo:app", %{}, stopped)
   end
 
-  test "test: GitHub refuses the ping, or the hook is no longer listed", %{opts: opts, gh: gh} do
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/a"}, opts)
+  test "test: GitHub refuses the ping, or the hook is no longer listed", %{opts: opts, gh: gh, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     act("run_step", %{"step" => "repo:app"}, opts)
 
@@ -849,7 +990,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert repo(section, "app").test == nil
 
     act("turn_off", %{}, opts)
-    act("turn_on", %{"relay" => "smee"}, opts)
+    act("turn_on", %{}, opts)
     assert {:error, %{detail: "acme/app isn't connected yet."}} = WebhookSetup.run("test:app", %{}, opts)
   end
 
@@ -857,21 +998,17 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
   test "names what's wrong with an action or its params", %{opts: opts} do
     assert {:error, {:not_found, ~s(There is no GitHub updates action named "explode".)}} = WebhookSetup.action("explode", %{}, opts)
-    assert {:error, {:unprocessable, "relay must be one of gh_webhook_forward, smee, cloudflare_tunnel, tailscale_funnel."}} = WebhookSetup.action("turn_on", %{"relay" => "ngrok"}, opts)
-    assert {:error, {:unprocessable, "The smee.io URL must be an https:// address" <> _}} = WebhookSetup.action("turn_on", %{"relay" => "smee", "url" => "ftp://x"}, opts)
-
-    act("turn_on", %{"url" => "https://ignored.example.com"}, opts)
-    assert WebhookSetup.section(opts).relay.url == nil
+    act("turn_on", %{"relay" => "ngrok", "url" => "https://ignored.example.com"}, opts)
+    assert %{kind: "gh_webhook_forward", url: nil} = WebhookSetup.section(opts).relay
     assert {:error, {:unprocessable, "Name the step to run in step."}} = WebhookSetup.action("run_step", %{}, opts)
     assert {:error, {:not_found, "There is no setup step named “repo:nope”."}} = WebhookSetup.action("run_step", %{"step" => "repo:nope"}, opts)
     assert {:error, {:conflict, "No repository is connected yet: run the webhook steps first."}} = WebhookSetup.action("test", %{}, opts)
-    assert {:error, {:unprocessable, _message}} = WebhookSetup.action("change_relay", %{"relay" => "x"}, opts)
+    assert {:error, {:not_found, _message}} = WebhookSetup.action("change_relay", %{"relay" => "x"}, opts)
 
     assert {:error, {:conflict, "Symphony couldn't save the webhook secret (permission denied)."}} =
              WebhookSetup.action("recreate_secret", %{}, Keyword.put(opts, :hand_off, fn _secret -> {:error, :eacces} end))
 
-    assert WebhookSetup.actions() == ~w(turn_on run_step test leave_on_polling restart_relay recreate_secret change_relay turn_off)
-    assert hd(WebhookSetup.relays()) == "gh_webhook_forward"
+    assert WebhookSetup.actions() == ~w(turn_on run_step test leave_on_polling restart_relay recreate_secret turn_off)
   end
 
   test "a delivery without a repository, or with no test running, changes nothing", %{opts: opts} do
@@ -881,7 +1018,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
   end
 
   test "running the secret step again keeps the secret already set", %{opts: opts} do
-    act("turn_on", %{"relay" => "gh_webhook_forward"}, opts)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     assert_received {:handed_off, _first}
 
@@ -931,9 +1068,10 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     end
   end
 
-  test "a GitHub Enterprise repository is called on its host", %{opts: opts, repos: repos} do
+  test "a GitHub Enterprise repository is called on its host", %{opts: opts, repos: repos, address: address} do
     Agent.update(repos, fn _repos -> [%{key: "ent", github: "ghe.acme.dev/acme/ent"}] end)
-    act("turn_on", %{"relay" => "smee", "url" => "https://smee.io/e"}, opts)
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
     act("run_step", %{"step" => "secret"}, opts)
     gh_calls()
 
@@ -968,11 +1106,6 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
     runner = fn ["auth", "status"], _opts -> {"  - Token scopes: 'repo'\n", 0} end
     assert WebhookSetup.check("gh_ready", gh_runner: runner) == :ok
-  end
-
-  defp write_relay(relay) do
-    :ok = LineEditor.write(Workflow.symphony_file_path(), [{["github", "webhooks", "enabled"], "true"}, {["github", "webhooks", "relay"], relay}])
-    Cache.clear()
   end
 
   # A relay that exits at once may still run when the step returns; a later check sees its error.

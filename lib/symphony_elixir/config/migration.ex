@@ -253,6 +253,13 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "the project's server runs only on Symphony's host; a QA pass's server is a product of the repo manifest"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "github.webhooks.relay",
+      to: nil,
+      ticket: "feat/symphony-address",
+      release: "0.0.1.1256",
+      why: "Symphony's address in Settings › Symphony decides where GitHub delivers"
     })
   ]
 

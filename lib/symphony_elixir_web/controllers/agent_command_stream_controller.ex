@@ -12,7 +12,8 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   the commands not yet acked whose id is above the `Last-Event-ID` the agent resumes from (all of
   them without it), then each command as it is sent, and the answers the host's runs got that its
   agent never acked (`SymphonyElixir.RemoteRuns.Control.connect/2`). A `: ping` comment every 15
-  seconds keeps an idle stream open through Tailscale Serve. A second stream of the same host ends
+  seconds keeps an idle stream open through Tailscale Serve. The name the stream came at (its `Host`)
+  tells Symphony's address which of its names the host uses (`SymphonyElixir.Infrastructure.Address.host_reached/3`). A second stream of the same host ends
   the first; a write that fails ends the response and the host's connection.
 
   The agent acks a command once its driver accepted it, and declines one no runner on the host will
@@ -28,7 +29,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{Address, CommandStream}
   alias SymphonyElixir.RemoteRuns.Control
 
   @keep_alive_ms 15_000
@@ -37,6 +38,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   def index(conn, _params) do
     host_id = conn.assigns.host.id
     {:ok, commands} = Control.connect(host_id, last_event_id(conn))
+    :ok = Address.host_reached(host_id, conn.host)
     interval = keep_alive_ms()
 
     conn

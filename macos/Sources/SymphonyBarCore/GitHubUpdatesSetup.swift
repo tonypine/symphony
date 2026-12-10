@@ -1,7 +1,7 @@
 import Foundation
 
 /// S2–S6: the guided sheet behind Turn On Instant Updates… and Finish Setup… (J1, J6). Five pages, each saying what it
-/// does and why: the relay, the GitHub CLI, the secret and the port, the repos, a test update. Each page runs its steps
+/// does and why: turning on, the GitHub CLI, the secret and the port, the repos, a test update. Each page runs its steps
 /// as it opens (`GitHubUpdatesSetupController`) and shows each one done, working or failed with what fixes it; Continue
 /// is on once the page's steps are done. A repo can be left on polling, and Done works with some repos left so.
 /// Kept free of SwiftUI, so every state is unit tested.
@@ -14,7 +14,8 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
     }
 
     public enum Page: Int, CaseIterable, Equatable, Comparable {
-        case relay = 1
+        /// What instant updates are and how GitHub's reach Symphony; Continue turns them on.
+        case start = 1
         case gitHubCLI
         case secretAndPort
         case repos
@@ -23,7 +24,7 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
         /// The page's question or task, at the top of the sheet.
         public var title: String {
             switch self {
-            case .relay: "Choose how GitHub reaches this Mac"
+            case .start: "Turn on instant updates"
             case .gitHubCLI: "Check the GitHub CLI"
             case .secretAndPort: "Secret and port"
             case .repos: "Connect your repos"
@@ -34,7 +35,7 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
         /// Its name in the step indicator.
         public var shortName: String {
             switch self {
-            case .relay: "Relay"
+            case .start: "Start"
             case .gitHubCLI: "GitHub CLI"
             case .secretAndPort: "Secret and port"
             case .repos: "Repos"
@@ -101,7 +102,6 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
     public static let doneTitle = "Done"
     public static let backTitle = "Back"
     public static let cancelTitle = "Cancel"
-    public static let recommended = "Recommended"
     /// How often a row that waits on the person in Terminal checks again.
     public static let recheckInterval: TimeInterval = 3
     /// How often the test page reads the setup while a test update is on its way.
@@ -111,9 +111,6 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
     public private(set) var page: Page
     /// The section as Symphony's last answer left it.
     public private(set) var section: GitHubUpdatesSection
-    /// The relay picked on the first page, and a URL relay's public URL.
-    public var relay: String
-    public var url: String
     /// The steps whose request is out (`turn_on` while turning on).
     public var running: Set<String> = []
     /// Why the last request for a step failed, by step id (`turn_on` for the first page).
@@ -133,10 +130,7 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
     public init(purpose: Purpose, section: GitHubUpdatesSection) {
         self.purpose = purpose
         self.section = section
-        page = .relay
-        // Turning on picks the recommended relay (D1); finishing keeps the one symphony.yml names.
-        relay = purpose == .turnOn ? GitHubUpdatesSheet.relays[0].id : section.relay.kind
-        url = section.relay.url ?? ""
+        page = .start
     }
 
     // MARK: Changes
@@ -155,31 +149,34 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
     /// "Step 2 of 5".
     public var stepLabel: String { "Step \(page.rawValue) of \(Page.allCases.count)" }
 
-    /// True for a URL relay, which Symphony doesn't run: it adds a hook to each repo instead.
-    public var forwards: Bool { section.relay.kind == "gh_webhook_forward" }
+    /// True while Symphony has no address: it forwards each repo's updates with the GitHub CLI instead of adding a hook.
+    public var forwards: Bool { section.relay.runsInSymphony }
 
     /// What the page does and why, in plain words: the person never reads a doc to get here.
     public var explanation: String {
         let polling = GitHubUpdatesCard.interval(section.poll.intervalMs)
         switch page {
-        case .relay:
+        case .start:
+            let route = forwards
+                ? "Symphony forwards them to this Mac with the GitHub CLI."
+                : "GitHub sends them to Symphony's address" + (section.relay.url.flatMap { URL(string: $0)?.host }.map { ", \($0)." } ?? ".")
             return "Today Symphony asks GitHub every \(polling) whether CI or a pull request changed. With instant updates, "
-                + "GitHub tells Symphony the moment it happens. A relay carries those updates from GitHub to this Mac."
+                + "GitHub tells Symphony the moment it happens. " + route
         case .gitHubCLI:
             return forwards
                 ? "Symphony forwards GitHub's updates with the GitHub CLI (gh) and its forwarding extension, which it installs "
                 + "if needed. gh also needs permission to manage your repos' webhooks."
-                : "Symphony adds a webhook to each repo with the GitHub CLI (gh), pointing at your relay's address. "
+                : "Symphony adds a webhook to each repo with the GitHub CLI (gh), pointing at Symphony's address. "
                 + "gh needs permission to manage your repos' webhooks."
         case .secretAndPort:
             return "GitHub signs every update with a secret only GitHub and this Mac know, so Symphony refuses anything else. "
-                + "Symphony makes the secret and the app keeps it in your Keychain. The relay also needs Symphony at the "
-                + "same address each time, so Symphony fixes its port in symphony.yml."
+                + "Symphony makes the secret and the app keeps it in your Keychain. GitHub's updates need Symphony on the "
+                + "same port each time, so Symphony fixes its port in symphony.yml."
         case .repos:
             return forwards
                 ? "Symphony starts forwarding each repo's updates. That needs admin access to the repo. A repo you leave on "
                 + "polling works as it does now: Symphony checks it every \(polling)."
-                : "Symphony adds a webhook to each repo that sends its updates to your relay. That needs admin access to the "
+                : "Symphony adds a webhook to each repo that sends its updates to Symphony's address. That needs admin access to the "
                 + "repo. A repo you leave on polling works as it does now: Symphony checks it every \(polling)."
         case .test:
             return "Symphony asks GitHub for one update from each connected repo and checks that it arrives and its "
@@ -187,41 +184,16 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
         }
     }
 
-    /// The relays the first page offers, the recommended one first and picked.
-    public var relayOptions: [GitHubUpdatesSheet.RelayOption] { GitHubUpdatesSheet.relays }
-
-    public var option: GitHubUpdatesSheet.RelayOption? { relayOptions.first { $0.id == relay } }
-
-    /// How VoiceOver reads a relay's card (N7): "Option 2 of 4, smee.io. Free, no account. …", with Recommended after
-    /// the recommended one's name; the card adds "selected" while it is picked.
-    public func accessibilityLabel(_ option: GitHubUpdatesSheet.RelayOption) -> String {
-        let number = (relayOptions.firstIndex { $0.id == option.id } ?? 0) + 1
-        let name = option.recommended ? "\(option.label), \(Self.recommended)" : option.label
-        return "Option \(number) of \(relayOptions.count), \(name). \(option.summary)"
-    }
-
-    /// A URL relay needs its public URL before it can turn on.
-    public var needsURL: Bool { option?.needsURL == true }
-
-    /// What Continue on the first page sends.
-    public var turnOnParams: [String: String] {
-        var params = ["relay": relay]
-        let url = url.trimmingWhitespace()
-        if needsURL, !url.isEmpty { params["url"] = url }
-        return params
-    }
-
     /// The rows of the page shown; none on the first page.
     public var rows: [Row] { rows(on: page) }
 
     public func rows(on page: Page) -> [Row] {
         switch page {
-        case .relay:
+        case .start:
             return []
         case .gitHubCLI:
             return [
-                stepRow("relay", title: forwards ? "GitHub CLI and its forwarding extension" : "Relay address",
-                        done: forwards ? "Installed." : section.relay.url.map { "Updates reach this Mac through \($0)." }),
+                stepRow("relay", title: forwards ? "GitHub CLI and its forwarding extension" : "Symphony's address", done: forwards ? "Installed." : nil),
                 permissionRow,
             ]
         case .secretAndPort:
@@ -238,15 +210,13 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
 
     /// Why Continue (or Done) is off, shown beside it and as its help; nil while it is on.
     public var continueProblem: String? {
-        if page == .relay {
-            if running.contains("turn_on") { return "Turning on instant updates…" }
-            if needsURL, url.trimmingWhitespace().isEmpty { return "Paste the relay's public URL." }
-            return nil
+        if page == .start {
+            return running.contains("turn_on") ? "Turning on instant updates…" : nil
         }
         let rows = rows
         if rows.contains(where: \.isWorking) || !running.isEmpty { return "Symphony is working on this step…" }
         switch page {
-        case .relay:
+        case .start:
             return nil
         case .gitHubCLI, .secretAndPort:
             return rows.allSatisfy(\.isDone) ? nil : "Continue is available once every row is done."
@@ -259,15 +229,15 @@ public struct GitHubUpdatesSetup: Equatable, Identifiable {
 
     public var canContinue: Bool { continueProblem == nil }
 
-    public var canGoBack: Bool { page != .relay && running.isEmpty }
+    public var canGoBack: Bool { page != .start && running.isEmpty }
 
-    /// The first page's failure, shown under the relays.
+    /// The first page's failure, shown under its explanation.
     public var turnOnError: String? { failures["turn_on"] }
 
     /// The pages whose steps are all done, ticked in the step indicator (J6).
     public var donePages: Set<Page> {
         var done: Set<Page> = []
-        if section.mode != .off, section.mode != .needsSetup, section.step("relay")?.status == .done { done.insert(.relay) }
+        if section.mode != .off, section.mode != .needsSetup, section.step("relay")?.status == .done { done.insert(.start) }
         for page in [Page.gitHubCLI, .secretAndPort] where rows(on: page).allSatisfy(\.isDone) {
             done.insert(page)
         }
@@ -438,26 +408,14 @@ public final class GitHubUpdatesSetupController {
 
     // MARK: The person
 
-    /// A relay picked on the first page.
-    public func pick(relay: String) {
-        guard setup.page == .relay, !setup.running.contains("turn_on") else { return }
-        setup.relay = relay
-        setup.failures["turn_on"] = nil
-    }
-
-    public func setURL(_ url: String) {
-        guard setup.page == .relay else { return }
-        setup.url = url
-    }
-
     /// Continue, or Done on the last page.
     public func goForward() async {
         guard !closed, setup.canContinue else { return }
         switch setup.page {
-        case .relay:
+        case .start:
             setup.running.insert("turn_on")
             setup.failures["turn_on"] = nil
-            let result = await services.send(.turnOn, setup.turnOnParams)
+            let result = await services.send(.turnOn, [:])
             setup.running.remove("turn_on")
             guard case let .updated(section) = result else {
                 if case let .failed(message) = result { setup.failures["turn_on"] = message }
@@ -514,7 +472,7 @@ public final class GitHubUpdatesSetupController {
     private func enter(_ page: GitHubUpdatesSetup.Page) async {
         setup.show(page)
         switch page {
-        case .relay:
+        case .start:
             break
         case .gitHubCLI:
             await runUnlessDone("relay")

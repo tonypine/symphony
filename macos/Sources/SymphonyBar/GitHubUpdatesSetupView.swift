@@ -4,8 +4,6 @@ import SymphonyBarUI
 
 /// What the guided setup's controls do.
 struct GitHubUpdatesSetupActions {
-    var pick: (String) -> Void = { _ in }
-    var setURL: (String) -> Void = { _ in }
     var perform: (GitHubUpdatesSetup.Button, _ rowID: String) -> Void = { _, _ in }
     var back: () -> Void = {}
     var forward: () -> Void = {}
@@ -13,7 +11,7 @@ struct GitHubUpdatesSetupActions {
 }
 
 /// S2–S6 (C17's sheet, 520 pt with a fixed footer): "Step 2 of 5" and the page's title, the five steps with those done
-/// ticked, what the page does and why, then the relays to pick or the page's rows, each done, working or failed with
+/// ticked, what the page does and why, then the page's rows (none on the first page), each done, working or failed with
 /// its fix and buttons. The footer keeps Cancel, Back and Continue (Done on the last page) in place on every page.
 struct GitHubUpdatesSetupView: View {
     static let size = CGSize(width: 520, height: 520)
@@ -46,9 +44,14 @@ struct GitHubUpdatesSetupView: View {
                 .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if setup.page == .relay {
-                relays
-            } else {
+            if let error = setup.turnOnError {
+                Label(error, systemImage: DesignTokens.Status.problem.symbol)
+                    .font(DesignTokens.TypeStyle.secondary.font)
+                    .foregroundStyle(DesignTokens.Status.problem.tint)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !setup.rows.isEmpty {
                 GitHubUpdatesSetupRows(rows: setup.rows, perform: actions.perform)
             }
         }
@@ -69,37 +72,6 @@ struct GitHubUpdatesSetupView: View {
         }
     }
 
-    // MARK: S2
-
-    private var relays: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-                ForEach(setup.relayOptions) { option in
-                    RelayOptionRow(option: option, label: setup.accessibilityLabel(option), selected: option.id == setup.relay) {
-                        actions.pick(option.id)
-                    }
-                }
-            }
-            .disabled(setup.running.contains("turn_on"))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(GitHubUpdatesSetup.Page.relay.title)
-            if setup.needsURL {
-                TextField("Public URL", text: Binding(get: { setup.url }, set: actions.setURL), prompt: Text("https://smee.io/…"))
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(setup.running.contains("turn_on"))
-                    .qaCursor(setup.running.contains("turn_on") ? nil : .iBeam)
-                    .accessibilityLabel("The relay's public URL")
-            }
-            if let error = setup.turnOnError {
-                Label(error, systemImage: DesignTokens.Status.problem.symbol)
-                    .font(DesignTokens.TypeStyle.secondary.font)
-                    .foregroundStyle(DesignTokens.Status.problem.tint)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
     // MARK: Footer
 
     private var footer: some View {
@@ -108,7 +80,7 @@ struct GitHubUpdatesSetupView: View {
                 .keyboardShortcut(.cancelAction)
                 .directorButton()
             Spacer(minLength: DesignTokens.Space.s2)
-            if setup.page != .relay {
+            if setup.page != .start {
                 Button(GitHubUpdatesSetup.backTitle, action: actions.back)
                     .directorButton(disabledReason: setup.canGoBack ? nil : "Wait until the step running now ends.")
             }
@@ -121,7 +93,7 @@ struct GitHubUpdatesSetupView: View {
     }
 }
 
-/// "1 Relay › 2 GitHub CLI › 3 Secret and port › 4 Repos › 5 Test": the page shown in bold, the pages done ticked.
+/// "1 Start › 2 GitHub CLI › 3 Secret and port › 4 Repos › 5 Test": the page shown in bold, the pages done ticked.
 struct GitHubUpdatesSetupIndicator: View {
     let current: GitHubUpdatesSetup.Page
     let done: Set<GitHubUpdatesSetup.Page>
@@ -129,7 +101,7 @@ struct GitHubUpdatesSetupIndicator: View {
     var body: some View {
         HStack(spacing: DesignTokens.Space.s1) {
             ForEach(GitHubUpdatesSetup.Page.allCases, id: \.self) { page in
-                if page != .relay {
+                if page != .start {
                     Image(systemName: "chevron.right")
                         .font(DesignTokens.TypeStyle.caption.font)
                         .foregroundStyle(.tertiary)
@@ -153,51 +125,6 @@ struct GitHubUpdatesSetupIndicator: View {
             "Step \(current.rawValue) of \(GitHubUpdatesSetup.Page.allCases.count): \(current.shortName)"
                 + (done.isEmpty ? "" : ". Done: " + GitHubUpdatesSetup.Page.allCases.filter(done.contains).map(\.shortName).joined(separator: ", "))
         )
-    }
-}
-
-/// One relay on S2 (as an N7 option card): a radio, the label with Recommended on the recommended one, and what it takes.
-/// The whole card is the button.
-private struct RelayOptionRow: View {
-    let option: GitHubUpdatesSheet.RelayOption
-    /// N7's reading, "Option 2 of 4, smee.io. Free, no account. …".
-    let label: String
-    let selected: Bool
-    let choose: () -> Void
-
-    var body: some View {
-        Button(action: choose) {
-            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s3) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                        Text(option.label).font(DesignTokens.TypeStyle.rowTitle.font)
-                        if option.recommended { Badge.recommended() }
-                    }
-                    Text(option.summary)
-                        .font(DesignTokens.TypeStyle.secondary.font)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(DesignTokens.Space.s3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                selected ? AnyShapeStyle(Color.accentColor.opacity(0.07)) : AnyShapeStyle(DesignTokens.Surface.content.color),
-                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
-                    .strokeBorder(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(DesignTokens.Surface.separator.color), lineWidth: selected ? 2 : 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous))
-        }
-        .buttonStyle(.plainPointer)
-        // Labelled on the button itself, which keeps its own press: AXPress and a click both pick the relay.
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

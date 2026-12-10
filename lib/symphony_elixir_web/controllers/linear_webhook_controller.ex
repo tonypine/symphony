@@ -1,6 +1,6 @@
 defmodule SymphonyElixirWeb.LinearWebhookController do
   @moduledoc """
-  Receives the deliveries of Linear's workspace webhook (through a relay), files a ticket Symphony
+  Receives the deliveries of Linear's workspace webhook (at Symphony's address), files a ticket Symphony
   has not seen from its `Issue` delivery (`SymphonyElixir.TicketObservation.observe_delivery/2`) and
   counts each delivery with what that did in `SymphonyElixir.Linear.Webhook.Deliveries`. The
   observation is bounded in time and never changes the answer: an accepted delivery is answered 200

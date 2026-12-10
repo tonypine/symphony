@@ -2,8 +2,8 @@ defmodule SymphonyElixir.GitHub.Webhook do
   @moduledoc """
   Verifies and reads GitHub webhook deliveries for the PR and CI watcher.
 
-  Symphony listens on 127.0.0.1, so deliveries reach it through a relay (smee.io, a Cloudflare
-  tunnel or `gh webhook forward`). A delivery patches the facts the watcher keeps and asks it to
+  Deliveries reach Symphony at its public address, or through `gh webhook forward` while it has
+  none (`SymphonyElixir.GitHub.WebhookSetup`). A delivery patches the facts the watcher keeps and asks it to
   read the PR now (`SymphonyElixir.PrWatch.Ingest`); only that read decides what happens, so
   webhooks and polling share one state machine.
   """

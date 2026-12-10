@@ -1294,7 +1294,6 @@ defmodule SymphonyElixirWeb.Presenter do
   defp normalize_webhooks(%{} = webhooks) do
     %{
       enabled: Map.get(webhooks, :enabled) == true,
-      relay: Map.get(webhooks, :relay),
       last_event_at: iso8601(Map.get(webhooks, :last_event_at)),
       events_received: integer_map_value(webhooks, :events_received),
       rejected: integer_map_value(webhooks, :rejected),

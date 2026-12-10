@@ -756,7 +756,7 @@ defmodule SymphonyElixir.CiPollerTest do
     Process.cancel_timer(state.timer_ref)
 
     assert %{status: :running, poll_interval_ms: 3_600_000, webhooks: webhooks} = CiPoller.status()
-    assert %{enabled: false, relay: "smee", events_received: 0, repos: %{}} = webhooks
+    assert %{enabled: false, events_received: 0, repos: %{}} = webhooks
   end
 
   test "poll callback backs off, emits degradation audit, and recovers" do

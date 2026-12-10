@@ -1,6 +1,6 @@
 defmodule SymphonyElixirWeb.GitHubWebhookController do
   @moduledoc """
-  Receives GitHub webhook deliveries (through a relay) and hands them to the PR and CI watcher
+  Receives GitHub webhook deliveries (at Symphony's address, or forwarded) and hands them to the PR and CI watcher
   (`SymphonyElixir.PrWatch.Ingest`).
 
   The `X-Hub-Signature-256` HMAC is the only authentication, so the route sits outside the

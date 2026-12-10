@@ -1,8 +1,8 @@
 import Foundation
 
 /// The GitHub updates card on the Setup page (S1, S7, S8, S10, S14, S18): what reaches Symphony from GitHub now, in a
-/// symbol and a word, a sentence, each repo with its last update, the card's buttons, and Details (relay, secret, the
-/// two intervals, events, address).
+/// symbol and a word, a sentence, each repo with its last update, the card's buttons, and Details (how updates arrive,
+/// secret, the two intervals, events, address).
 public struct GitHubUpdatesCard: Equatable {
     public enum State: Equatable {
         /// S1: instant updates off; Symphony polls.
@@ -52,7 +52,6 @@ public struct GitHubUpdatesCard: Equatable {
         case restartRelay
         case turnOff
         case recreateSecret
-        case changeRelay
 
         public var title: String {
             switch self {
@@ -61,7 +60,6 @@ public struct GitHubUpdatesCard: Equatable {
             case .restartRelay: "Restart Relay"
             case .turnOff: "Turn Off…"
             case .recreateSecret: "Re-create Secret…"
-            case .changeRelay: "Change Relay…"
             }
         }
     }
@@ -89,7 +87,7 @@ public struct GitHubUpdatesCard: Equatable {
         public var detail: String?
     }
 
-    /// A line under Details: a label, its value and, for the relay and the secret, its button.
+    /// A line under Details: a label, its value and, for the secret, its button.
     public struct DetailRow: Equatable, Identifiable {
         public var id: String { label }
         public var label: String
@@ -193,7 +191,7 @@ public struct GitHubUpdatesCard: Equatable {
         }
 
         details = [
-            DetailRow(label: "Relay", value: section.relay.url.map { "\(section.relay.label), \($0)" } ?? section.relay.label, action: .changeRelay),
+            DetailRow(label: "Delivery", value: section.relay.label, action: nil),
             DetailRow(
                 label: "Secret",
                 value: section.secret.present ? "Saved in your Keychain" + (section.secret.item.map { " as \($0)" } ?? "") : "Not created on this Mac",
@@ -307,47 +305,19 @@ public struct GitHubUpdatesCard: Equatable {
     }
 }
 
-/// The consequence sheets of the card (P5, C17): S12 Turn Off, S11 Re-create Secret, and the relay sheet behind Change
-/// Relay…. The title is the question; then what happens, what stays, and Cancel with the verb. Nothing changes until its
+/// The consequence sheets of the card (P5, C17): S12 Turn Off and S11 Re-create Secret. The title is the question; then what happens, what stays, and Cancel with the verb. Nothing changes until its
 /// button is pressed; a failure stays in the sheet with the reason. Turn On Instant Updates… and Finish Setup… open the
 /// guided setup instead (`GitHubUpdatesSetup`).
 public struct GitHubUpdatesSheet: Equatable, Identifiable {
     public enum Kind: Equatable {
         case turnOff
         case recreateSecret
-        case changeRelay
     }
 
     public enum Phase: Equatable {
         case ready
         case working
         case failed(String)
-    }
-
-    /// A relay the sheet offers, with what it needs.
-    public struct RelayOption: Equatable, Identifiable {
-        public var id: String
-        public var label: String
-        /// What it takes and what it costs, in a sentence.
-        public var summary: String
-        /// The relay Symphony recommends (D1).
-        public var recommended = false
-        /// A URL relay needs its public URL.
-        public var needsURL: Bool { id != "gh_webhook_forward" }
-        /// The summary, after "Recommended." on the recommended one.
-        public var note: String { recommended ? "Recommended. " + summary : summary }
-    }
-
-    /// The relays Symphony can run updates through, the recommended one first (D1).
-    public static let relays: [RelayOption] = [
-        RelayOption(id: "gh_webhook_forward", label: "GitHub CLI forwarding", summary: "Symphony runs it with your GitHub CLI; no account to create.", recommended: true),
-        RelayOption(id: "smee", label: "smee.io", summary: "Free, no account. Anyone with the channel URL can read the updates."),
-        RelayOption(id: "cloudflare_tunnel", label: "Cloudflare Tunnel", summary: "Needs a Cloudflare account and a domain."),
-        RelayOption(id: "tailscale_funnel", label: "Tailscale Funnel", summary: "Needs a Tailscale account."),
-    ]
-
-    public static func relayLabel(_ kind: String) -> String {
-        relays.first { $0.id == kind }?.label ?? kind
     }
 
     public let kind: Kind
@@ -358,17 +328,12 @@ public struct GitHubUpdatesSheet: Equatable, Identifiable {
     public var verb: String
     /// Turn Off is destructive: it removes webhooks.
     public var isDestructive: Bool
-    /// The relay picked, for Change Relay.
-    public var relay: String
-    /// A URL relay's public URL.
-    public var url: String
     public var phase: Phase = .ready
 
     public var id: String {
         switch kind {
         case .turnOff: "turn_off"
         case .recreateSecret: "recreate_secret"
-        case .changeRelay: "change_relay"
         }
     }
 
@@ -378,8 +343,6 @@ public struct GitHubUpdatesSheet: Equatable, Identifiable {
         let polling = GitHubUpdatesCard.interval(section.poll.intervalMs)
         let connected = section.connected.count
         let repos = connected == 1 ? "1 repo" : "\(connected) repos"
-        relay = section.relay.kind
-        url = section.relay.url ?? ""
         isDestructive = false
 
         switch action {
@@ -390,7 +353,7 @@ public struct GitHubUpdatesSheet: Equatable, Identifiable {
             title = "Turn off instant GitHub updates?"
             let stop = section.relay.runsInSymphony
                 ? "Symphony stops forwarding GitHub's updates for \(repos)"
-                : "Symphony stops listening through \(section.relay.label) and removes the webhooks it added to \(repos)"
+                : "Symphony removes the webhooks it added to \(repos)"
             happens = "\(stop). It goes on checking GitHub every \(polling), so tickets react within a minute instead of seconds."
             stays = "The webhook secret stays in your Keychain, and webhooks you added yourself stay on GitHub. "
                 + "Turn On Instant Updates… sets them up again."
@@ -403,21 +366,8 @@ public struct GitHubUpdatesSheet: Equatable, Identifiable {
                 + "Updates signed with the old secret are refused from then on."
             stays = "Symphony goes on checking GitHub every \(polling) while the repos connect again, so no change is missed."
             verb = "Re-create Secret"
-        case .changeRelay:
-            kind = .changeRelay
-            title = "Change how GitHub reaches this Mac?"
-            happens = "Symphony switches to the relay you pick. What the old relay connected is removed, and each repo connects again through the new one."
-            stays = "Symphony goes on checking GitHub every \(polling) while the repos connect again."
-            verb = "Change Relay"
         }
     }
-
-    /// True when the sheet picks a relay.
-    public var picksRelay: Bool { kind == .changeRelay }
-
-    public var option: RelayOption? { Self.relays.first { $0.id == relay } }
-
-    public var needsURL: Bool { picksRelay && option?.needsURL == true }
 
     public var isWorking: Bool { phase == .working }
 
@@ -436,22 +386,14 @@ public struct GitHubUpdatesSheet: Equatable, Identifiable {
 
     /// Why the verb is off, in plain words; nil while it is on.
     public var confirmReason: String? {
-        if isWorking { return TicketList.waitReason }
-        return needsURL && url.trimmingWhitespace().isEmpty ? "Enter the address first." : nil
+        isWorking ? TicketList.waitReason : nil
     }
 
     /// What the button sends.
     public var request: (action: GitHubUpdatesAPI.Action, params: [String: String]) {
-        var params: [String: String] = [:]
-        if picksRelay {
-            params["relay"] = relay
-            let url = url.trimmingWhitespace()
-            if needsURL, !url.isEmpty { params["url"] = url }
-        }
         switch kind {
-        case .turnOff: return (.turnOff, params)
-        case .recreateSecret: return (.recreateSecret, params)
-        case .changeRelay: return (.changeRelay, params)
+        case .turnOff: (.turnOff, [:])
+        case .recreateSecret: (.recreateSecret, [:])
         }
     }
 

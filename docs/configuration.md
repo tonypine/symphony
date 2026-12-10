@@ -2562,10 +2562,9 @@ github:
   # draft. A human reviewer marks it ready. Set to false to open PRs ready for
   # review by default. An explicit draft argument from the agent always wins.
   open_pull_requests_as_draft: true
-  # GitHub webhooks through a relay; they feed the PR and CI watcher, whose poll stays on.
+  # GitHub webhooks, at Symphony's address or forwarded; they feed the PR and CI watcher, whose poll stays on.
   webhooks:
     enabled: false
-    relay: smee # smee | cloudflare_tunnel | tailscale_funnel | gh_webhook_forward
     secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET # unset: read <state-root>/github_webhook_secret
     events: [check_suite, check_run, workflow_run, pull_request, push, release]
     fallback_poll_interval_ms: 300000 # the safety-net poll while deliveries are healthy
@@ -2575,7 +2574,8 @@ github:
 `webhooks` lets GitHub tell Symphony at once that a pull request's checks finished, its head moved,
 it closed, or its base branch moved, so a red head or a conflict reaches its CI Fix run within
 seconds instead of up to one `pull_requests.poll_interval_ms`. Symphony listens on `127.0.0.1`, so
-the deliveries come through a relay to `POST /api/v1/github/webhook` on the dashboard port. Each
+the deliveries reach `POST /api/v1/github/webhook` at Symphony's address (the public HTTPS name set
+in the app's Settings › Symphony), or through `gh webhook forward` while it has none. Each
 delivery patches the facts the PR and CI watcher keeps for the PRs it names (`watch.source` reads
 `webhook`), and the watcher reads those PRs 3 seconds later, once a CI run's burst of deliveries
 settled (a PR that closed by merging at once); only that read decides and acts, as the timed poll does, and only a read calls a head
@@ -2587,7 +2587,7 @@ watcher of the first repository also reads it on each timed tick, with one condi
 `gh api` request. `/api/v1/state` reports it to the macOS app under `app_update.latest_release`. Deliveries whose `X-Hub-Signature-256` does not verify get `401` and are logged
 without their payload.
 
-Polling stays on and catches up on anything the relay drops while the Mac sleeps or Symphony
+Polling stays on and catches up on anything a delivery drops while the Mac sleeps or Symphony
 restarts. While deliveries are healthy (one arrived, and no read since found a change none
 reported) the watcher's timed poll is only a safety net, every `fallback_poll_interval_ms`; a read
 that finds a change no delivery reported marks them unhealthy, and the watcher polls every
@@ -2595,19 +2595,20 @@ that finds a change no delivery reported marks them unhealthy, and the watcher p
 delivery, signature failures in the last 24 hours, deliveries missed) is kept across restarts. A
 repository with no delivery for `silence_alert_minutes` is reported as silent. The dashboard's
 GitHub webhooks card shows whether webhooks are on, when the last delivery arrived, and how many CI
-results came through the relay and how many by polling. Both intervals are in the app's Settings
-window, under **GitHub updates**. See [github-webhooks.md](github-webhooks.md) for relay setup on
+results came through deliveries and how many by polling. Both intervals are in the app's Settings
+window, under **GitHub updates**. See [github-webhooks.md](github-webhooks.md) for the setup on
 macOS.
 
 Symphony can set webhooks up itself (`GET /api/v1/setup` → `github_updates`, and
-`POST /api/v1/setup/github_updates/<action>`): turning them on writes `enabled` and `relay`, the
-secret step writes `secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET` (never the value), and the port step
-pins `dashboard.port`; turning them off writes `enabled: false`. With `relay: gh_webhook_forward`
-Symphony runs one `gh webhook forward` per connected repository and restarts it when it drops; the
-other relays need their public URL, and Symphony adds a hook to each repository with
-`gh api repos/:repo/hooks`.
+`POST /api/v1/setup/github_updates/<action>`): turning them on writes `enabled`, the secret step
+writes `secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET` (never the value), and the port step pins
+`dashboard.port`; turning them off writes `enabled: false`. Nobody picks how deliveries arrive:
+with an address, Symphony adds a hook to each repository at `<address>/api/v1/github/webhook` with
+`gh api repos/:repo/hooks`, and moves the hooks when the address changes; without one, it runs one
+`gh webhook forward` per connected repository and restarts it when it drops. Releases before
+0.0.1.1256 had a `relay` key here; Symphony removes it from `symphony.yml` when it starts.
 The app's Setup page drives it from its **GitHub updates** card: **Turn On Instant Updates…** and
-**Turn Off…** (`enabled`), **Change Relay…** (`relay`), **Re-create Secret…** (`secret`), and the
+**Turn Off…** (`enabled`), **Re-create Secret…** (`secret`), and the
 events (`events`) listed under Details; the two intervals there are the same as in Settings.
 
 ### `linear`

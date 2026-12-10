@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/download"
@@ -55,9 +56,11 @@ func (e *RefusedError) Unwrap() error {
 	return nil
 }
 
-// Client talks to one Symphony's agent channel, rooted at BaseURL (".../agent").
+// Client talks to one Symphony's agent channel, rooted at BaseURL (".../agent"), which Move
+// changes when Symphony's address moves (agent.address).
 type Client struct {
 	BaseURL    string
+	baseMu     sync.RWMutex
 	Credential string
 	HTTP       *http.Client
 	// RunnerStall is how long a runner download may go without a byte before it is cancelled
@@ -73,6 +76,19 @@ func New(baseURL, credential string) *Client {
 		Credential: credential,
 		HTTP:       &http.Client{Timeout: 30 * time.Second},
 	}
+}
+
+// Move roots the client at baseURL: every request from now on goes there.
+func (c *Client) Move(baseURL string) {
+	c.baseMu.Lock()
+	defer c.baseMu.Unlock()
+	c.BaseURL = strings.TrimRight(baseURL, "/")
+}
+
+func (c *Client) base() string {
+	c.baseMu.RLock()
+	defer c.baseMu.RUnlock()
+	return c.BaseURL
 }
 
 // Enrolment is what a token trades for: the host Symphony made and the agent's credential.
@@ -219,7 +235,7 @@ func (c *Client) AgentBinary(ctx context.Context, arch string, out io.Writer) er
 // byte came for RunnerStall (download.Guarded).
 func (c *Client) stream(ctx context.Context, path, what string, out io.Writer) error {
 	return download.Guarded(ctx, c.RunnerStall, what, func(ctx context.Context, moved func()) error {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+path, nil)
 		if err != nil {
 			return err
 		}
@@ -300,7 +316,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, authoriz
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
+	request, err := http.NewRequestWithContext(ctx, method, c.base()+path, reader)
 	if err != nil {
 		return err
 	}

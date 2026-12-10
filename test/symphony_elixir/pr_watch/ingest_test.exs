@@ -647,7 +647,7 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
 
       status = Ingest.status(repo_keys: [@repo_key, "other", "quiet"], now: fn -> now end)
 
-      assert %{enabled: true, relay: "smee", last_event_at: ~U[2026-10-16 11:58:00Z], events_received: 2, rejected: 1} = status
+      assert %{enabled: true, last_event_at: ~U[2026-10-16 11:58:00Z], events_received: 2, rejected: 1} = status
       assert %{results_via_webhook: 1, results_via_poll: 1, app_release: %{tag: "v3"}} = status
       assert %{healthy: true, silent: false} = status.repos[@repo_key]
       assert %{healthy: true, silent: true} = status.repos["other"]

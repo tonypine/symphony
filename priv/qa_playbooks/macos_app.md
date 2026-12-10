@@ -516,12 +516,12 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   - Off (walkthrough step 1): pass `macos/Tests/Fixtures/director-app/github-updates-off` as
     `api_fixtures`. In the Symphony window, **Setup** shows the **GitHub updates** card reading
     "Polling only" with **Turn On Instant Updates…**. That button opens the guided setup (TP-954,
-    below) on "Choose how GitHub reaches this Mac"; **Cancel** closes it and `ui_requests`
+    below) on "Turn on instant updates"; **Cancel** closes it and `ui_requests`
     lists nothing.
   - On (step 2): launch with `macos/Tests/Fixtures/director-app/github-updates`. The card reads
     "Instant": acme/web-shop "Last update 2 min ago", acme/api "Last update 19 min ago", and
     acme/docs "Polling only" with "You need admin access to acme/docs to add a webhook.".
-    **Details** shows Relay "GitHub CLI forwarding" with **Change Relay…**, Secret "Saved in
+    **Details** shows Delivery "GitHub CLI forwarding" with no button, Secret "Saved in
     your Keychain as symphony-github-webhook" with **Re-create Secret…**, "Safety-net check every
     5 min", "Warn me after no updates for 10 min", the six events and the address.
     **Re-create Secret…** opens "Re-create the webhook secret?"; **Cancel** sends nothing.
@@ -534,7 +534,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     instant GitHub updates?", which says Symphony goes on checking GitHub every 30 s; **Turn Off**
     (`POST /api/v1/setup/github_updates/turn_off`): the card reads "Polling only" (step 5).
   - Keyboard and VoiceOver: with Full Keyboard Access on, Tab reaches each card button,
-    **Details**, **Change Relay…**, **Re-create Secret…** and both steppers; in a sheet Return
+    **Details**, **Re-create Secret…** and both steppers; in a sheet Return
     presses the verb and Escape cancels. VoiceOver reads the card's state as "GitHub updates,
     Instant" and each repo row as one element ("acme/web-shop, Instant, Last update 2 min ago").
   - Look: judge the card in each state and both sheets in light and dark against
@@ -545,13 +545,10 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   from `ui_requests`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`.
   - Start the app with `macos/Tests/Fixtures/director-app/github-updates-setup` as
     `api_fixtures`. Open **Setup**.
-  - Step 1: **Turn On Instant Updates…** opens a 520 pt sheet, "Step 1 of 5", "Choose how
-    GitHub reaches this Mac", with "GitHub CLI forwarding" selected and its **Recommended** badge,
-    then smee.io, Cloudflare Tunnel and Tailscale Funnel, each with what it takes. Each card is one
-    button ("Option 2 of 4, smee.io. Free, no account. …"): `ui_click` it.
-    Picking smee.io moves the selection ring to it, shows a "Public URL" field and turns
-    **Continue** off with "Paste the relay's public URL."; pick GitHub CLI forwarding again.
-  - Step 2: **Continue** (`POST …/github_updates/turn_on` with `relay` `gh_webhook_forward`, then
+  - Step 1: **Turn On Instant Updates…** opens a 520 pt sheet, "Step 1 of 5", "Turn on instant
+    updates", whose explanation ends "Symphony forwards them to this Mac with the GitHub CLI." (the
+    fixture's Symphony has no address). There is nothing to pick and no field; **Continue** is on.
+  - Step 2: **Continue** (`POST …/github_updates/turn_on` with no params, then
     `run_step` `relay` and `run_step` `gh_ready`): "Step 2 of 5", "GitHub CLI and its forwarding
     extension" Done, "Permission to manage webhooks" Failed with the missing scope in plain words
     and **Grant Permission…**; **Continue** is off with "Continue is available once every row is
@@ -574,7 +571,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     acme/docs "Polling", every step in the indicator is ticked, and the button reads **Done**.
     **Done** closes the sheet; the card reads "Instant" with a banner "Instant updates are on.…".
   - Back and Cancel: start the app again, go to step 2 and press **Back**: step 1
-    shows with the relay still picked and nothing sent. **Cancel** closes the sheet.
+    shows and nothing is sent. **Cancel** closes the sheet.
   - Step 7: start the app with `macos/Tests/Fixtures/director-app/github-updates-add-repo`
     (instant updates on). Copy its
     `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, type the path into Settings' config
@@ -587,11 +584,9 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     then `test` with `repo` `widgets`): "Instant updates for acme/widgets" with "Webhook added"
     Done and "Test update" Done ("Received and verified"), and **Done** enabled. **Done** closes
     the sheet; Setup's card lists acme/widgets as Instant.
-  - Keyboard and VoiceOver: with Full Keyboard Access on, Tab reaches each relay, each row's
-    buttons, **Back** and **Continue**; Return presses **Continue** (or **Done**) and Escape
-    cancels. VoiceOver reads the relays as a group "Choose how GitHub reaches this Mac", the first
-    as "Option 1 of 4, GitHub CLI forwarding, Recommended. …" and selected while it is picked, the
-    step indicator as "Step 2 of 5: GitHub CLI. Done: Relay" and a
+  - Keyboard and VoiceOver: with Full Keyboard Access on, Tab reaches each row's buttons,
+    **Back** and **Continue**; Return presses **Continue** (or **Done**) and Escape cancels.
+    VoiceOver reads the step indicator as "Step 2 of 5: GitHub CLI. Done: Start" and a
     failed row as one element ("acme/docs, Failed, You need admin access to acme/docs to add a
     webhook., …"), and each row button with its repo ("Leave on Polling, acme/docs").
   - Look: judge each page and Add Repo's last step in light and dark against

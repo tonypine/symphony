@@ -11,8 +11,8 @@ struct GitHubUpdatesCardActions {
 }
 
 /// S1, S7, S8, S10, S14, S18 (C10): the GitHub updates card on the Setup page. Its state reads as a symbol and a word,
-/// then a sentence; each repo with its last update; the setup steps while setup isn't finished; Details with the relay,
-/// the secret, the two intervals, the events and the address.
+/// then a sentence; each repo with its last update; the setup steps while setup isn't finished; Details with how updates
+/// arrive, the secret, the two intervals, the events and the address.
 struct GitHubUpdatesCardView: View {
     let card: GitHubUpdatesCard
     var actions = GitHubUpdatesCardActions()
@@ -118,8 +118,8 @@ struct GitHubUpdatesCardView: View {
     }
 }
 
-/// Details: the relay with Change Relay…, the secret with Re-create Secret…, the two intervals with Settings' own
-/// steppers, the events (read-only) and the address.
+/// Details: how updates arrive, the secret with Re-create Secret…, the two intervals with Settings' own steppers, the
+/// events (read-only) and the address.
 private struct GitHubUpdatesDetails: View {
     let card: GitHubUpdatesCard
     let actions: GitHubUpdatesCardActions
@@ -202,11 +202,9 @@ private struct GitHubUpdatesDetails: View {
     }
 }
 
-/// S11, S12 and the relay sheet (P5, C17): the question, what happens, what stays, the relay to pick when there is one,
-/// and Cancel with the verb. A spinner shows while it works; a failure shows inline with Close and Try Again.
+/// S11 and S12 (P5, C17): the question, what happens, what stays, and Cancel with the verb. A spinner shows while it works; a failure shows inline with Close and Try Again.
 struct GitHubUpdatesSheetView: View {
     let sheet: GitHubUpdatesSheet
-    var change: (GitHubUpdatesSheet) -> Void = { _ in }
     let cancel: () -> Void
     let confirm: () -> Void
 
@@ -219,7 +217,6 @@ struct GitHubUpdatesSheetView: View {
             Text(sheet.happens)
                 .font(DesignTokens.TypeStyle.body.font)
                 .fixedSize(horizontal: false, vertical: true)
-            if sheet.picksRelay { relayPicker }
             Text(sheet.stays)
                 .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(.secondary)
@@ -246,38 +243,6 @@ struct GitHubUpdatesSheetView: View {
         }
         .padding(DesignTokens.Space.s5)
         .frame(width: 520)
-    }
-
-    private var relayPicker: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-            Picker("Relay", selection: binding(\.relay)) {
-                ForEach(GitHubUpdatesSheet.relays) { option in
-                    Text(option.label).tag(option.id)
-                }
-            }
-            .pickerStyle(.radioGroup)
-            .disabled(sheet.isWorking)
-            if let option = sheet.option {
-                Text(option.note)
-                    .font(DesignTokens.TypeStyle.secondary.font)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if sheet.needsURL {
-                TextField("Public URL", text: binding(\.url), prompt: Text("https://smee.io/…"))
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(sheet.isWorking)
-                    .accessibilityLabel("The relay's public URL")
-            }
-        }
-    }
-
-    private func binding(_ keyPath: WritableKeyPath<GitHubUpdatesSheet, String>) -> Binding<String> {
-        Binding(get: { sheet[keyPath: keyPath] }, set: { value in
-            var edited = sheet
-            edited[keyPath: keyPath] = value
-            change(edited)
-        })
     }
 }
 

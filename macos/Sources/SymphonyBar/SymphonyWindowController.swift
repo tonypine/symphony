@@ -156,6 +156,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             model.settingsPage = settingsPage
             // Settings › Infrastructure reads again on Symphony's notices of infrastructure writes while it shows.
             settingsPage?.infrastructure?.listen(to: eventStream)
+            // So does the address, each step of a switch among them.
+            settingsPage?.address?.listen(to: eventStream)
             model.reposPage = reposPage
             if let claudeConnection { model.claudeConnection = claudeConnection }
             model.scope = OverviewScope.load(from: AppStores.current.defaults)

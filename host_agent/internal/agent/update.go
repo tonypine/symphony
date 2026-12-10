@@ -138,10 +138,13 @@ func (a *Agent) watchTrial(ctx context.Context) {
 }
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
-// (Runs.HoldForUpdate), or a run's command (Runs.Handle).
+// (Runs.HoldForUpdate), agent.address (MoveAddress), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
-	if command.Type == commandAgentUpdate {
+	switch command.Type {
+	case commandAgentUpdate:
 		return a.Update(ctx, command, a.runs.HoldForUpdate, a.runs.ReleaseUpdateHold)
+	case commandAgentAddress:
+		return a.MoveAddress(command)
 	}
 	return a.runs.Handle(ctx, command)
 }

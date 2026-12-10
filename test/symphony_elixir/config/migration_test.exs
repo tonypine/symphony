@@ -9,6 +9,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @qa_machine_note "v0.0.1.1223 removed `auto_review.worker_host` from your settings: QA runs on Symphony's hosts, so there is no QA machine to name"
   @android_note "v0.0.1.1223 removed `auto_review.android` from your settings: Android QA runs on a host's emulator, which the repo manifest's product names"
   @qa_host_tools_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.requires` from your settings: QA runs on a host, whose tools the repo manifest's toolchain names"
+  @relay_note "v0.0.1.1256 removed `github.webhooks.relay` from your settings: Symphony's address in Settings › Symphony decides where GitHub delivers"
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
   @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
   @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
@@ -302,12 +303,13 @@ defmodule SymphonyElixir.Config.MigrationTest do
   describe "a previous release's live file" do
     @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
 
-    test "loads once its coding phases, active states and old QA machine settings are removed, keeping phases.qa, the terminal states and the QA target" do
+    test "loads once its coding phases, active states, old QA machine settings and webhook relay are removed, keeping phases.qa, the terminal states and the QA target" do
       text = File.read!(@live)
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 7
+      assert length(notes) == 8
+      assert @relay_note in notes
       assert @active_states_note in notes
       assert @qa_machine_note in notes
       assert @android_note in notes
@@ -320,6 +322,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert Map.has_key?(document["auto_review"]["playbooks"], "macos_app")
       refute Map.has_key?(document["auto_review"]["playbooks"]["macos_app"], "build_timeout_ms")
       assert document["auto_review"]["playbooks"]["macos_app"]["window_width"] == 1440
+      assert document["github"]["webhooks"] == %{"secret" => "REDACTED", "enabled" => true}
       assert {:ok, _config} = SystemSchema.parse(document)
     end
   end
