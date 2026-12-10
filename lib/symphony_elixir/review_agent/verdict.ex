@@ -16,7 +16,12 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   (`SymphonyElixir.TicketEvents.VerdictFacts`).
   """
 
+  alias SymphonyElixir.{CheckType, TicketChecks}
+
   @tool_name "review_verdict"
+
+  # The check types QA proves after the review, so a review does not answer for them.
+  @qa_proved_types ["qa_step", "design_match"]
 
   @verdict_words %{
     "approve" => :approve,
@@ -50,6 +55,17 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     }
   }
 
+  @check_schema %{
+    "type" => "object",
+    "additionalProperties" => false,
+    "required" => ["id", "proved", "evidence"],
+    "properties" => %{
+      "id" => %{"type" => "string", "description" => "The check's id in the plan, e.g. c2."},
+      "proved" => %{"type" => "boolean", "description" => "Whether the change, its tests and the pull request's description prove the check."},
+      "evidence" => %{"type" => "string", "description" => "What proves it, or what is missing: the test, the lines or the part of the description you read."}
+    }
+  }
+
   @tool_spec %{
     "name" => @tool_name,
     "description" =>
@@ -63,6 +79,11 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
         "verdict" => %{"type" => "string", "enum" => ["approve", "request_changes", "block"]},
         "findings" => %{"type" => "array", "items" => @finding_schema, "description" => "Each problem, with the evidence that proves it."},
         "comments" => %{"type" => "array", "items" => %{"type" => "string"}, "description" => "Notes that are not findings."},
+        "checks" => %{
+          "type" => "array",
+          "items" => @check_schema,
+          "description" => "Each check of the ticket's plan, by its id, stated as proved or not. approve needs every check proved."
+        },
         "reason" => %{"type" => "string", "description" => "Why the change is blocked; required for block."},
         "unread_files" => %{
           "type" => "array",
@@ -87,11 +108,15 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   @doc """
   The `review_verdict` tool's call: reads `args` as a verdict and sends it to `sink`, the reviewer
   process (`{:review_verdict, result}`), which takes the last one a turn recorded. A verdict it
-  cannot read comes back as the error, so the model fixes it in the same turn.
+  cannot read comes back as the error, so the model fixes it in the same turn. `opts[:plan_checks]`
+  are the ids of the ticket's plan checks the verdict answers for (`plan_checks/1`, `from_map/2`).
   """
   @spec record(map(), pid() | nil) :: {:ok, map()} | {:error, term()}
-  def record(args, sink) when is_pid(sink) do
-    case from_map(args) do
+  def record(args, sink), do: record(args, sink, [])
+
+  @spec record(map(), pid() | nil, keyword()) :: {:ok, map()} | {:error, term()}
+  def record(args, sink, opts) when is_pid(sink) do
+    case from_map(args, opts) do
       {:ok, result} ->
         send(sink, {:review_verdict, result})
 
@@ -107,30 +132,58 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     end
   end
 
-  def record(_args, _sink), do: {:error, :review_verdict_unavailable}
+  def record(_args, _sink, _opts), do: {:error, :review_verdict_unavailable}
 
-  @doc "Reads a decoded verdict object into the reviewer's result."
+  @doc """
+  The ids of the checks of the ticket `issue_id`'s plan a review answers for: every check of the
+  current plan (`SymphonyElixir.TicketChecks`) but the ones a person waived and the ones QA proves
+  by walking the built app (`qa_step`, `design_match`: `SymphonyElixir.CheckType`). None for a
+  ticket that is not groomed.
+  """
+  @spec plan_checks(String.t() | nil) :: [String.t()]
+  def plan_checks(issue_id) when is_binary(issue_id) do
+    for %{id: id, state: state} = check <- TicketChecks.list(issue_id), state != :waived, CheckType.of(check) not in @qa_proved_types, do: id
+  end
+
+  def plan_checks(_issue_id), do: []
+
+  @doc """
+  Reads a decoded verdict object into the reviewer's result.
+
+  `opts[:plan_checks]` are the ids of the plan checks the review answers for (`plan_checks/1`). A
+  verdict's `checks` must name only those, and `approve` is refused while one of them is not stated
+  as proved (`{:unproved_checks, ids}`), so a review cannot approve past a check it did not prove.
+  """
   @spec from_map(term()) :: {:ok, map()} | {:error, term()}
-  def from_map(decoded) when is_map(decoded) do
+  def from_map(decoded), do: from_map(decoded, [])
+
+  @spec from_map(term(), keyword()) :: {:ok, map()} | {:error, term()}
+  def from_map(decoded, opts) when is_map(decoded) do
+    plan_checks = Keyword.get(opts, :plan_checks, [])
+
     with :ok <- known_fields(decoded, tool_arguments(), :unknown_field),
          {:ok, verdict} <- coerce_verdict(Map.get(decoded, "verdict")),
          {:ok, comments} <- coerce_comments(Map.get(decoded, "comments")),
          {:ok, findings} <- coerce_findings(Map.get(decoded, "findings")),
          {:ok, reason} <- coerce_reason(Map.get(decoded, "reason"), verdict),
          {:ok, unread_files} <- coerce_unread_files(Map.get(decoded, "unread_files")),
+         {:ok, checks} <- coerce_checks(Map.get(decoded, "checks")),
+         :ok <- known_checks(checks, plan_checks),
          result = %{
            verdict: verdict,
            comments: comments,
            findings: findings,
            reason: reason,
-           unread_files: unread_files
+           unread_files: unread_files,
+           checks: checks
          },
-         {:ok, result} <- validate_result(result) do
+         {:ok, result} <- validate_result(result),
+         :ok <- proved_checks(result, plan_checks) do
       {:ok, compact_result(result)}
     end
   end
 
-  def from_map(_decoded), do: {:error, :not_a_json_object}
+  def from_map(_decoded, _opts), do: {:error, :not_a_json_object}
 
   @doc "What was wrong with a verdict, in a sentence the model can act on."
   @spec describe_error(term()) :: String.t()
@@ -156,6 +209,18 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def describe_error(:invalid_finding_line_range), do: "each finding's `line_range` must be [start, end] with positive line numbers."
   def describe_error(:missing_block_reason), do: "a block needs a non-empty `reason`."
   def describe_error(:missing_request_changes_comments), do: "request_changes needs at least one finding or comment."
+
+  def describe_error(:invalid_checks),
+    do: "`checks` must be a list of objects, each with a plan check's `id`, `proved` (true or false) and a non-empty `evidence`."
+
+  def describe_error({:unknown_checks, ids}),
+    do: "`checks` names #{Enum.join(ids, ", ")}, which is not a check of the plan this review answers for; state only the checks the review's instructions name."
+
+  def describe_error({:unproved_checks, ids}),
+    do:
+      "approve needs every check of the plan stated as proved in `checks`, and #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"} not. " <>
+        "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."
+
   def describe_error(reason), do: "#{inspect(reason)}."
 
   defp coerce_verdict(verdict) when is_binary(verdict) do
@@ -192,6 +257,60 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   end
 
   defp coerce_unread_files(_files), do: {:error, :invalid_unread_files}
+
+  defp coerce_checks(nil), do: {:ok, []}
+
+  defp coerce_checks(checks) when is_list(checks) do
+    Enum.reduce_while(checks, {:ok, []}, fn check, {:ok, acc} ->
+      case coerce_check(check) do
+        {:ok, check} -> {:cont, {:ok, acc ++ [check]}}
+        :error -> {:halt, {:error, :invalid_checks}}
+      end
+    end)
+  end
+
+  defp coerce_checks(_checks), do: {:error, :invalid_checks}
+
+  defp coerce_check(%{"id" => id, "proved" => proved, "evidence" => evidence} = check) when is_boolean(proved) do
+    with :ok <- known_fields(check, Map.keys(@check_schema["properties"]), :error),
+         {:ok, id} <- required_string(id, :error),
+         {:ok, evidence} <- required_string(evidence, :error) do
+      {:ok, %{id: String.downcase(id), proved: proved, evidence: evidence}}
+    else
+      _invalid -> :error
+    end
+  end
+
+  defp coerce_check(_check), do: :error
+
+  # A check the plan does not hold is refused, as the plan's own tools refuse one, so nothing is
+  # stated proved that the plan does not ask for.
+  defp known_checks(checks, plan_checks) do
+    case checks |> Enum.map(& &1.id) |> Enum.reject(&(&1 in plan_checks)) |> Enum.uniq() do
+      [] -> :ok
+      unknown -> {:error, {:unknown_checks, unknown}}
+    end
+  end
+
+  defp proved_checks(%{verdict: :approve} = result, plan_checks) do
+    case unproved_checks(result, plan_checks) do
+      [] -> :ok
+      open -> {:error, {:unproved_checks, open}}
+    end
+  end
+
+  defp proved_checks(_result, _plan_checks), do: :ok
+
+  @doc """
+  The ids in `plan_checks` that `result`'s `checks` do not state as proved: one left out or stated
+  unproved. An approve needs none, whoever turns a verdict into one (the tool, the final message,
+  `SymphonyElixir.ReviewAgent.honour_decisions/3`). The last statement of a check counts.
+  """
+  @spec unproved_checks(map(), [String.t()]) :: [String.t()]
+  def unproved_checks(result, plan_checks) do
+    stated = result |> Map.get(:checks, []) |> Map.new(&{&1.id, &1.proved})
+    Enum.reject(plan_checks, &(Map.get(stated, &1) == true))
+  end
 
   defp coerce_findings(nil), do: {:ok, []}
 
@@ -311,6 +430,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     result
     |> drop_when(:reason, nil)
     |> drop_when(:unread_files, [])
+    |> drop_when(:checks, [])
   end
 
   defp drop_when(result, key, empty) do

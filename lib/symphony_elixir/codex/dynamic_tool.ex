@@ -778,7 +778,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
   defp execute_tool(@services_tool, context, args, opts), do: Services.read(context, args, opts)
-  defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
+  # The verdict answers for the checks of the session's ticket's plan: approve is refused while one is not proved.
+  defp execute_tool("review_verdict", context, args, opts),
+    do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(context_issue_id(context)))
+
+  defp context_issue_id(%{issue: %{id: id}}) when is_binary(id), do: id
+  defp context_issue_id(context), do: context.issue_id
 
   defp execute_authorized_tool(tool, context, args, opts) do
     case authorize_tool_scope(tool, opts) do

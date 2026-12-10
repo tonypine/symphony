@@ -24,7 +24,8 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
     compact(%{
       findings: result |> Map.get(:findings) |> list() |> Enum.map(&review_finding/1),
       comments: result |> Map.get(:comments) |> list() |> strings(),
-      unread_files: result |> Map.get(:unread_files) |> list() |> strings()
+      unread_files: result |> Map.get(:unread_files) |> list() |> strings(),
+      checks: result |> Map.get(:checks) |> list() |> Enum.filter(&is_map/1) |> Enum.map(&review_check/1)
     })
   end
 
@@ -76,6 +77,8 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
     |> Map.put(:since_last_review, mark(field(finding, :since_last_review)))
     |> compact()
   end
+
+  defp review_check(check), do: %{id: text(field(check, :id)), proved: field(check, :proved) == true, evidence: text(field(check, :evidence))}
 
   # The reviewer's range is a `{start, end}` pair; a stored one is a map, and a legacy one a list.
   defp line_range({start_line, end_line}), do: %{start: start_line, end: end_line}

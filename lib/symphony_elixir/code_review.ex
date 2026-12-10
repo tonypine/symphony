@@ -480,7 +480,7 @@ defmodule SymphonyElixir.CodeReview do
   defp evaluate(issue, workspace, opts, settings) do
     review_opts =
       opts
-      |> Keyword.take([:repo_key, :run_id, :reviewer_run_profile, :linear_comment_registry, :agent_tmp_dir, :on_message])
+      |> Keyword.take([:repo_key, :run_id, :reviewer_run_profile, :linear_comment_registry, :agent_tmp_dir, :on_message, :gh_runner])
       |> Keyword.put(:worker_host, Keyword.get(opts, :worker_host))
       |> Keyword.put(:escalation_rules, escalation_check(issue, workspace, opts, settings))
       |> maybe_put_base_branch(opts)

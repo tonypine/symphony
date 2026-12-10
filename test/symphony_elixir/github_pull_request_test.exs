@@ -1568,6 +1568,36 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     end
   end
 
+  describe "fetch_description/2" do
+    test "reads the pull request's number, url, title and description in one gh call" do
+      test_pid = self()
+      pr_url = "https://github.com/acme/app/pull/1236"
+
+      runner = fn args, _opts ->
+        send(test_pid, {:gh, args})
+        {Jason.encode!(%{"number" => 1236, "url" => pr_url, "title" => "SY-17: random failures", "body" => "## This PR\n\nWhy each was random."}), 0}
+      end
+
+      assert {:ok, %{number: 1236, url: ^pr_url, title: "SY-17: random failures", body: "## This PR\n\nWhy each was random."} = pr} =
+               PullRequest.fetch_description(pr_url, gh_runner: runner)
+
+      assert Map.keys(pr) |> Enum.sort() == [:body, :number, :title, :url]
+      assert_received {:gh, ["pr", "view", ^pr_url, "--json", "number,url,title,body"]}
+    end
+
+    test "a pull request GitHub doesn't have is not found, and a failed read is the error" do
+      pr_url = "https://github.com/acme/app/pull/9999"
+
+      answering = fn output, status ->
+        PullRequest.fetch_description(pr_url, gh_runner: fn _args, _opts -> {output, status} end)
+      end
+
+      assert {:error, :not_found} = answering.("GraphQL: Could not resolve to a PullRequest with the number of 9999.\n", 1)
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} = answering.("HTTP 502", 1)
+      assert {:ok, %{title: nil, body: nil, url: ^pr_url}} = answering.("{}", 0)
+    end
+  end
+
   describe "fetch_page/2" do
     test "reads the summary plus dates, changed files, commits and check counts in one gh call" do
       test_pid = self()
