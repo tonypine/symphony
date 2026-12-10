@@ -164,6 +164,53 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
   end
 
+  test "an agent step's transcript rides on its end: a step a turn retried keeps both turns' lines, the next step its own", context do
+    projects = Path.join(context.root, "claude-projects")
+    previous = Application.get_env(:symphony_elixir, :claude_projects_dir)
+    Application.put_env(:symphony_elixir, :claude_projects_dir, projects)
+    on_exit(fn -> if previous, do: Application.put_env(:symphony_elixir, :claude_projects_dir, previous), else: Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+
+    say = fn session, text ->
+      path = Path.join([projects, String.replace(session.workspace, ~r/[^A-Za-z0-9]/, "-"), "session-t.jsonl"])
+      File.mkdir_p!(Path.dirname(path))
+      entry = %{type: "assistant", timestamp: "2026-12-10T08:00:00.000Z", message: %{role: "assistant", content: [%{type: "text", text: text}]}}
+      File.write!(path, Jason.encode!(entry) <> "\n", [:append])
+    end
+
+    script = fn
+      "code", prompt, session, turn_options ->
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-t"})
+
+        if prompt =~ "Answer: Go on" do
+          say.(session, "Changing the README.")
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          say.(session, "Asking first.")
+          %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
+        end
+
+      step, _prompt, session, _turn_options ->
+        say.(session, "Handing off.")
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:question, _asked}, 5_000
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Go on", option: 1, label: "A"}})
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    kept =
+      for %{"type" => "step.transcript", "payload" => %{"step_id" => step}, "artifact" => data} <- ReportBuffer.journal(context.names.buffer),
+          do: {step, data |> Base.decode64!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!(&1)["text"])}
+
+    assert {"code", ["Asking first."]} in kept
+    assert {"code", ["Asking first.", "Changing the README."]} in kept
+    assert {"handoff", ["Handing off."]} in kept
+  end
+
   test "a steer that comes down the socket mid-turn opens the next agent turn's prompt, once", context do
     script = fn
       "code", _prompt, session, _turn_options ->

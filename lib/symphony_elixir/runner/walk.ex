@@ -495,6 +495,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case run_turn(step, carry, notes, context) do
       {:ok, context} ->
+        context = with_turn_lines(context, step)
         outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
         :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
         after_agent(outcome, steps, step, notes, context)
@@ -503,6 +504,15 @@ defmodule SymphonyElixir.Runner.Walk do
         tell_usage_limit(reason, context)
         {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
     end
+  end
+
+  # What the turn said joins its step's lines (a retry of the step adds to them), read from the
+  # session's transcript in the sandbox as the Mac reads its own (`AgentRunner`): the agent's
+  # `step.completed` carries them once the turn is over (`PhaseSteps.keep_agent_transcript/3`).
+  defp with_turn_lines(context, step) do
+    earlier = if Map.get(context, :transcript_step) == step.id, do: Map.get(context, :transcript_lines, []), else: []
+    {lines, offsets} = Transcript.read_session(context.workspace, context.session_id, Map.get(context, :transcript_offsets, %{}))
+    Map.merge(context, %{transcript_lines: earlier ++ lines, transcript_offsets: offsets, transcript_step: step.id})
   end
 
   @doc """
