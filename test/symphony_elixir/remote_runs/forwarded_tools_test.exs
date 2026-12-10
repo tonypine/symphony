@@ -272,6 +272,22 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     end
   end
 
+  test "a QA pass's tools keep the QA scope they have on the Mac: no pull request tool, the ticket's tools still", %{repo_key: repo_key} do
+    test_pid = self()
+    spec = RunStore.get_run_spec("run-1")
+    :ok = RunStore.put_run_spec("run-qa", %{spec | run_id: "run-qa", kind: "qa", repo: %{spec.repo | branch: "qa/SY-1"}})
+    gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "{}"} end
+
+    for {name, arguments} <- [{"github_merge_pull_request", %{}}, {"github_add_pr_comment", %{"body" => "x"}}] do
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-qa", name, arguments, gh_runner: gh_runner)
+      assert %{"error" => %{"code" => "tool_scope_rejected", "scope" => "qa", "tool" => ^name}} = output(result)
+    end
+
+    refute_received {:gh, _args}
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-qa", "ticket_repo", %{})
+    assert %{"key" => ^repo_key} = output(result)
+  end
+
   test "a pull request of a run whose branch Symphony has no clone of is refused, and nothing is opened" do
     test_pid = self()
     gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "https://github.com/acme/app/pull/8"} end

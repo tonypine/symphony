@@ -156,8 +156,10 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
     %{"content" => [%{"type" => "text", "text" => @failed_output}], "isError" => true}
   end
 
-  # The session a tool of this run would have on the Mac, from the spec alone. A remote run is of a
-  # coding kind (`SymphonyElixir.RemoteRuns.RunSpec`), whose session has no tool scope. A pull request
+  # The session a tool of this run would have on the Mac, from the spec alone. A coding run's session
+  # has no tool scope; a QA pass's (an epic review's pass too) has the QA scope it has on the Mac
+  # (`SymphonyElixir.QaAgent.Steps`): the QA tools and the ticket's, and the parent's documents to
+  # read (`linear_get_document`). A pull request
   # is opened from the run's branch (`current_branch`) into its ticket's repository's base, with
   # `gh` run in Symphony's clone of that repository (`cwd`, `SymphonyElixir.RemoteRuns.RepoClone`).
   defp session(run_id, %{ticket: ticket} = spec, repository) do
@@ -172,11 +174,14 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
       comment_registry: CommentRegistry.for_run(run_id),
       command_security: Map.put(security, :base_branch, Config.base_branch(ticket.repo_key)),
       cwd: repository && clone(ticket.repo_key),
-      tool_scope: nil,
+      tool_scope: tool_scope(spec),
       run_id: run_id,
       run_kind: spec |> Map.get(:kind, "implementation") |> to_string()
     ]
   end
+
+  defp tool_scope(%{kind: kind}) when kind in [:qa, "qa"], do: :qa
+  defp tool_scope(_spec), do: nil
 
   defp clone(repo_key) do
     case RepoClone.path(repo_key) do
