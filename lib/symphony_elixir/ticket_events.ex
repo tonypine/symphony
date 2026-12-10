@@ -279,7 +279,15 @@ defmodule SymphonyElixir.TicketEvents do
   with the next ones: a page never ends inside a group of events that share one `at`.
   """
   @spec query(String.t(), [query_opt()]) :: [Event.t()] | {:error, term()}
-  def query(issue_id, opts \\ []), do: issue_id |> RunStore.list_ticket_events([]) |> read(opts)
+  def query(issue_id, opts \\ []), do: issue_id |> RunStore.list_ticket_events(store_filter(opts)) |> read(opts)
+
+  # What the store can leave out before `read/2` sees the events: the other types and runs. An
+  # `open_findings` or `open_decisions` read judges what is open on every event of the ticket.
+  defp store_filter(opts) do
+    if Keyword.get(opts, :open_findings) == true or Keyword.get(opts, :open_decisions) == true,
+      do: [],
+      else: opts |> Keyword.take([:types, :run_id]) |> Enum.reject(&match?({_key, nil}, &1))
+  end
 
   @doc """
   The event stream of a subject that is not a ticket: Symphony itself (`:symphony`) or a repository

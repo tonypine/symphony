@@ -76,22 +76,23 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
 
   def state(conn, _params) do
     timeout = snapshot_timeout_ms()
-    json(conn, Presenter.state_payload(orchestrator(), timeout, stray_processes(), inbox(), setup(), github_updates()))
+    # One read of the config for the whole payload: it asks for the settings once per ticket.
+    json(conn, Config.pinned(fn -> Presenter.state_payload(orchestrator(), timeout, stray_processes(), inbox(), setup(), github_updates()) end))
   end
 
   @spec inbox(Conn.t(), map()) :: Conn.t()
   def inbox(conn, _params) do
-    json(conn, Presenter.inbox_payload(orchestrator(), snapshot_timeout_ms(), inbox()))
+    json(conn, Config.pinned(fn -> Presenter.inbox_payload(orchestrator(), snapshot_timeout_ms(), inbox()) end))
   end
 
   @spec initiatives(Conn.t(), map()) :: Conn.t()
   def initiatives(conn, _params) do
-    json(conn, Presenter.initiatives_payload(orchestrator(), snapshot_timeout_ms(), initiatives(), inbox()))
+    json(conn, Config.pinned(fn -> Presenter.initiatives_payload(orchestrator(), snapshot_timeout_ms(), initiatives(), inbox()) end))
   end
 
   @spec dispatch_order(Conn.t(), map()) :: Conn.t()
   def dispatch_order(conn, _params) do
-    json(conn, Presenter.dispatch_order_payload(orchestrator(), snapshot_timeout_ms()))
+    json(conn, Config.pinned(fn -> Presenter.dispatch_order_payload(orchestrator(), snapshot_timeout_ms()) end))
   end
 
   # The queue page (`offset`, `limit`) and the saved filter (`view=<id>`, or the inline filters of
@@ -102,7 +103,7 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
          {:ok, done} <- Home.RecentlyDone.page(params),
          {:ok, view, spec} <- Views.from_params(params) do
       query = Map.merge(page, %{done: done, view: view, filters: spec.filters})
-      ConditionalJSON.json(conn, Presenter.home_payload(orchestrator(), snapshot_timeout_ms(), query))
+      ConditionalJSON.json(conn, Config.pinned(fn -> Presenter.home_payload(orchestrator(), snapshot_timeout_ms(), query) end))
     else
       {:error, :not_found} -> error_response(conn, 404, "view_not_found", "No view has the id #{params["view"]}")
       {:error, {:invalid, message}} -> error_response(conn, 400, "invalid_query", message)
@@ -122,7 +123,7 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
 
   @spec issue(Conn.t(), map()) :: Conn.t()
   def issue(conn, %{"issue_identifier" => issue_identifier}) do
-    case Presenter.issue_payload(issue_identifier, orchestrator(), snapshot_timeout_ms()) do
+    case Config.pinned(fn -> Presenter.issue_payload(issue_identifier, orchestrator(), snapshot_timeout_ms()) end) do
       {:ok, payload} ->
         ConditionalJSON.json(conn, payload)
 

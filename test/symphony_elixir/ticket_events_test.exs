@@ -306,6 +306,24 @@ defmodule SymphonyElixir.TicketEventsTest do
       assert [^third] = TicketEvents.query(@issue_id, types: "phase.entered")
       assert [^second, ^third] = TicketEvents.query(@issue_id, run_id: "run-1")
       assert [^third] = TicketEvents.query(@issue_id, since: second.at)
+      assert [^second] = TicketEvents.query(@issue_id, types: ["note", "run.started"], run_id: "run-1")
+      assert [] = TicketEvents.query(@issue_id, types: [])
+      assert [] = TicketEvents.query(@issue_id, types: ["note"], run_id: "run-2")
+    end
+
+    test "a read by type or run takes only those rows out of the store, and judges what is open on all of them" do
+      {:ok, note} = TicketEvents.record(@repo_key, @issue_id, "note", %{text: "kept"}, run_id: "run-1")
+      {:ok, request} = TicketEvents.record(@repo_key, @issue_id, "decision.requested", %{question: "Ship?", options: ["yes", "no"]})
+
+      # A row of another type whose record cannot be read as an event: a read that took it out of
+      # the store would fail on it.
+      unreadable = {:symphony_run_store_ticket_events, @issue_id, @repo_key, @issue_id, "run-9", "workspace.removed", 99, :not_a_record}
+      {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write(unreadable) end)
+
+      assert [^note] = TicketEvents.query(@issue_id, types: ["note"])
+      assert [^note] = TicketEvents.query(@issue_id, run_id: "run-1")
+      assert [^request] = RunStore.list_ticket_events(@issue_id, types: "decision.requested")
+      assert {:error, _reason} = TicketEvents.query(@issue_id, types: ["note"], open_decisions: true)
     end
 
     test "pages by limit, never ending a page inside a group that shares one at" do

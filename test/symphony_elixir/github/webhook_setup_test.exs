@@ -953,6 +953,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     def get_github_updates(_key), do: nil
     def put_github_updates(_key, _value), do: {:error, :down}
     def list_ticket_states(_repo_key), do: []
+    def list_watched_ticket_states(_repo_key), do: []
   end
 
   test "a run store that can't keep the record is logged, and the section still answers", %{opts: opts} do

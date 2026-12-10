@@ -7,6 +7,7 @@ defmodule SymphonyElixir.Config do
 
   alias SymphonyElixir.AgentProviders
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Config.Parsed
   alias SymphonyElixir.Config.Runs
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema
@@ -53,30 +54,24 @@ defmodule SymphonyElixir.Config do
         }
 
   @spec settings() :: {:ok, Schema.t()} | {:error, term()}
-  def settings do
-    with {:ok, system_config} <- system(),
-         {:ok, repo} <- find_repo(system_config, nil),
-         {:ok, repo_workflow} <- load_repo_workflow(repo),
-         {:ok, settings} <- Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) do
-      {:ok, settings}
-    else
-      {:error, {:invalid_symphony_config, message}} ->
-        {:error, {:invalid_workflow_config, "symphony.yml: #{message}"}}
-
-      {:error, {:invalid_repo_workflow_config, message}} ->
-        {:error, {:invalid_workflow_config, "WORKFLOW.md: #{message}"}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def settings, do: Parsed.pin({:settings, nil}, fn -> read_settings(nil) end)
 
   @spec settings_for_repo(String.t() | nil) :: {:ok, Schema.t()} | {:error, term()}
-  def settings_for_repo(repo_key) do
-    with {:ok, system_config} <- system(),
+  def settings_for_repo(repo_key), do: Parsed.pin({:settings, repo_key}, fn -> read_settings(repo_key) end)
+
+  @doc """
+  Runs `work` on one read of the config: every settings read inside it, in this process, is
+  answered from the first one (`SymphonyElixir.Config.Parsed.pinned/1`). For work that only reads
+  and asks for the settings once per ticket, such as building one payload.
+  """
+  @spec pinned((-> result)) :: result when result: term()
+  def pinned(work) when is_function(work, 0), do: Parsed.pinned(work)
+
+  defp read_settings(repo_key) do
+    with {stamp, {:ok, system_config}} <- stamped_system(),
          {:ok, repo} <- find_repo(system_config, repo_key),
          {:ok, repo_workflow} <- load_repo_workflow(repo),
-         {:ok, settings} <- Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) do
+         {:ok, settings} <- parsed_settings(stamp, system_config, repo, repo_workflow) do
       {:ok, settings}
     else
       {:error, {:invalid_symphony_config, message}} ->
@@ -87,8 +82,14 @@ defmodule SymphonyElixir.Config do
 
       {:error, reason} ->
         {:error, reason}
+
+      {_stamp, {:error, reason}} ->
+        read_settings_error(reason)
     end
   end
+
+  defp read_settings_error({:invalid_symphony_config, message}), do: {:error, {:invalid_workflow_config, "symphony.yml: #{message}"}}
+  defp read_settings_error(reason), do: {:error, reason}
 
   @spec settings_for_repo!(String.t() | nil) :: Schema.t()
   def settings_for_repo!(repo_key) do
@@ -190,10 +191,24 @@ defmodule SymphonyElixir.Config do
   end
 
   @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
-  def system do
-    with {:ok, config} <- unwrap_cache_result(Cache.get()) do
-      parse_system(config)
+  def system, do: elem(stamped_system(), 1)
+
+  # The system config with the token of its parse (`Parsed.fetch/3`), nil when no file was read.
+  defp stamped_system, do: Parsed.pin(:system, &read_stamped_system/0)
+
+  defp read_stamped_system do
+    case unwrap_cache_result(Cache.get()) do
+      {:ok, config} -> Parsed.fetch(:system, config, fn -> parse_system(config) end)
+      {:error, reason} -> {nil, {:error, reason}}
     end
+  end
+
+  # The repo's settings, parsed once for each `symphony.yml` and workflow: the token of the system
+  # config's parse stands for the system config, so only the workflow's own config is compared.
+  defp parsed_settings(stamp, %SystemSchema{} = system_config, %SystemSchema.Repo{} = repo, repo_workflow) do
+    {stamp, repo_workflow.config}
+    |> then(&Parsed.fetch({:settings, repo.name}, &1, fn -> Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) end))
+    |> elem(1)
   end
 
   @doc """
