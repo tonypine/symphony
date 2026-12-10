@@ -26,8 +26,10 @@
 #      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
 #      download trusting that authority) as root, wait for its enrolment and capacity;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
-#      setup steps, agent turn, machine checks, pushed, PR opened, code review, merged, Done. A
-#      stage that does not come in time fails with its name and the ticket's events;
+#      setup steps, agent turn (the code step recorded), machine checks, pushed to the origin, PR
+#      opened, the handoff step passed. A stage that does not come in time fails with its name and
+#      the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
+#      own tests cover them, and the scripted model has no reviewer's replies;
 #   6. teardown: no sandbox container, network or volume left.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
@@ -258,15 +260,11 @@ YAML
   stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code")] | length > 0'
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
-  stage "code review run" '[.. | strings] | any(test("review"; "i"))'
-  stage "merged" '[.. | strings] | any(test("^merged$"; "i"))'
-  stage "Done" '.[0].ticket.phase? == "Done"'
+  stage "handoff passed" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "handoff" and .payload.outcome? == "passed")] | length > 0'
 
-  curl -fsS "$gh_url/pulls" | jq -e '.[0].merged == true' >/dev/null \
-    || { log "the GitHub stand-in holds no merged pull request"; exit 1; }
-  git --git-dir "$bare" show main:greet.sh | grep -q "changed by the scripted agent" \
-    || { log "main of the origin does not carry the agent's change"; exit 1; }
-  log "the ticket went from filed to Done"
+  git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
+    || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }
+  log "the ticket went from filed to an open pull request, run on the host"
 }
 
 [ $# -ge 1 ] || usage
