@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerTmpDirTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   defmodule TmpDirAgent do
     # Coding-agent stand-in: reports the session opts, writes a file to its `$TMPDIR` the way an
     # agent's command would, and waits for the test to end the turn.
@@ -71,7 +73,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     log =
       capture_log(fn ->
         send(pid, {:end_turn, {:error, :boom}})
-        assert {:raised, %RuntimeError{}} = Task.await(run, 5_000)
+        assert {:raised, %RunFailedError{}} = Task.await(run, 5_000)
       end)
 
     assert File.read!(Path.join(tmp_dir, "scratch.txt")) =~ "TP-3"

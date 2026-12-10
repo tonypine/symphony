@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.RunProfileDispatchTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.Codex.AppServer, as: CodexAppServer
   alias SymphonyElixir.Config.Runs.Run
 
@@ -415,7 +417,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       :ok = SymphonyElixir.TicketPullRequest.mark_finished(repo_key, pr_url, "closed")
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-qa-closed-fail") end)
 
-      assert_raise RuntimeError, ~r/closed_pull_request_hold_failed/, fn ->
+      assert_raise RunFailedError, ~r/closed_pull_request_hold_failed/, fn ->
         AgentRunner.run(on_ticket_record(run_issue), nil, tracker: FailingCommentTracker)
       end
 

@@ -5,6 +5,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   require Logger
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
   alias SymphonyElixir.Harnesses.{EventStream, Launcher}
 
@@ -116,7 +117,7 @@ defmodule SymphonyElixir.AgentRunner do
         run_in_repo(issue, codex_update_recipient, opts, repo_key)
 
       {:error, reason} ->
-        raise RuntimeError, "Agent run failed for #{issue_context(issue)}: #{inspect({:ticket_repo, reason})}"
+        raise RunFailedError.new(issue_context(issue), {:ticket_repo, reason})
     end
   end
 
@@ -189,7 +190,7 @@ defmodule SymphonyElixir.AgentRunner do
             exit({:linear_unavailable, reason})
 
           true ->
-            raise RuntimeError, "Agent run failed for #{issue_context(issue)}: #{inspect(reason)}"
+            raise RunFailedError.new(issue_context(issue), reason)
         end
     end
   end

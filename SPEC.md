@@ -1001,6 +1001,14 @@ Symphony's pause (which stops no dispatch) or the repository's (which holds that
 dispatch). No Linear comment or label shows it; the Inbox lists it with no ticket, and the
 operator's `decide` answers it by its `question_id` alone.
 
+A run that failed says why in one plain sentence of at most 140 characters, its `run.ended` exit
+`failed (<sentence>)` and its run record's `error` the sentence itself
+(`SymphonyElixir.RunEndReason`): "The runner on symphony-host stopped before it reported, with
+exit status 1." It holds no ids, no code terms and no JSON; a reason with no sentence of its own reads
+as a generic one. The raw reason stays in the log, and a host run's full error on its
+`run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write) say why
+Symphony ended a run its runner could not end and how that runner ended.
+
 A `run.ended` names the run's transcript: a copy kept in the artifact store (Section 4.1.12) as
 kind `transcript`, its id both in the event's `artifacts` and in `payload.transcript`. The
 transcript is the path the run reported, when it reported one; otherwise, for a Claude Code run on
@@ -6651,7 +6659,7 @@ Minimum endpoints:
           "issue_identifier": "MT-650",
           "attempt": 3,
           "due_at": "2026-02-24T20:16:00Z",
-          "error": "agent exited: turn timeout"
+          "error": "The agent's turn took longer than its time limit."
         }
       ],
       "finishing": {"slots": 0, "used": 0, "running": []},

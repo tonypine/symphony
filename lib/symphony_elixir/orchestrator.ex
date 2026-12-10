@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Orchestrator do
     ReleaseBuild,
     RetiredStates,
     RuleActions,
+    RunEndReason,
     RunKind,
     RunStore,
     Secret,
@@ -1250,7 +1251,7 @@ defmodule SymphonyElixir.Orchestrator do
   # A model API the agent couldn't reach is held as a usage limit is, `auto_pause` or not: no
   # attempt is counted, and the canary is the probe that tells when the API is back.
   defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {:model_api_unreachable, %{} = info} = reason) do
-    persist_run_completion(running_entry, "model_api_unreachable", "agent exited: #{agent_exit_reason_summary(reason)}")
+    persist_run_completion(running_entry, "model_api_unreachable", run_end_sentence(running_entry, reason))
     pause_for_usage_limit(state, issue_id, running_entry, session_id, info)
   end
 
@@ -1260,7 +1261,7 @@ defmodule SymphonyElixir.Orchestrator do
         handle_failed_agent_exit(state, issue_id, running_entry, session_id, reason)
 
       usage_limit_holds_run?(state, running_entry, info) ->
-        persist_run_completion(running_entry, "usage_limited", "agent exited: #{agent_exit_reason_summary(reason)}")
+        persist_run_completion(running_entry, "usage_limited", run_end_sentence(running_entry, reason))
         pause_for_usage_limit(state, issue_id, running_entry, session_id, info)
 
       true ->
@@ -1274,13 +1275,13 @@ defmodule SymphonyElixir.Orchestrator do
   # CI had a minute more to finish. The wait is bounded per commit (`SymphonyElixir.CiWait`): past
   # the limit the ticket is held instead.
   defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {:ci_pending, %{} = info} = reason) do
-    error = agent_exit_reason_summary(reason)
+    error = run_end_sentence(running_entry, reason)
     persist_run_completion(running_entry, "waiting_for_ci", error)
     repo_key = running_entry_repo_key(running_entry)
 
     case ci_wait(repo_key, issue_id, info) do
       :wait ->
-        Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} is #{error}; retrying after CI")
+        Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} is waiting for CI reason=#{inspect(reason)}; retrying after CI")
         retry_after_ci(state, issue_id, running_entry, repo_key, error)
 
       {:over, since} ->
@@ -1298,7 +1299,7 @@ defmodule SymphonyElixir.Orchestrator do
 
     case InstructionsHold.hold(repo_key, %{id: issue_id, identifier: running_entry.identifier}, behind) do
       :ok ->
-        persist_run_completion(running_entry, "waiting_for_update", agent_exit_reason_summary(reason))
+        persist_run_completion(running_entry, "waiting_for_update", run_end_sentence(running_entry, reason))
         Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} could not render its instructions on a build behind main; holding for the update")
         release_issue_claim(state, issue_id)
 
@@ -1358,7 +1359,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp handle_failed_agent_exit(%State{} = state, issue_id, running_entry, session_id, reason) do
-    error = "agent exited: #{agent_exit_reason_summary(reason)}"
+    error = run_end_sentence(running_entry, reason)
     persist_run_completion(running_entry, terminal_status_for_reason(reason), error)
 
     cond do
@@ -1595,63 +1596,25 @@ defmodule SymphonyElixir.Orchestrator do
     AgentRunner.run_profile(issue, Config.settings_for_repo!(repo_key), repo_key: repo_key).provider
   end
 
-  defp agent_exit_reason_summary({%RuntimeError{message: message}, _stacktrace}) when is_binary(message) do
-    strip_ansi(message)
+  # Why the run ended, in one plain sentence (`SymphonyElixir.RunEndReason`): the run record's
+  # error and its `run.ended` exit. A run on a host reads its host's name and its `run.finished`,
+  # which say where it ran and why Symphony ended it; the raw reason is in the run's log lines.
+  defp run_end_sentence(running_entry, reason) do
+    host_run = Map.get(running_entry, :host_run) || %{}
+    context = %{host_name: Map.get(host_run, :host_name)}
+
+    context =
+      if RunEndReason.host_run_end?(reason),
+        do: Map.put(context, :run_finished, run_finished_payload(running_entry)),
+        else: context
+
+    RunEndReason.describe(reason, context)
   end
 
-  defp agent_exit_reason_summary({:host_held_pull_request_run, {:host_held, hold}}) do
-    "held on its host: #{HostHold.describe(hold)}"
-  end
+  defp run_finished_payload(%{run_id: run_id, issue: %Issue{id: issue_id}}) when is_binary(run_id) and is_binary(issue_id),
+    do: issue_id |> run_events("run.finished", &(&1[:run_id] == run_id)) |> List.last()
 
-  defp agent_exit_reason_summary({:model_api_unreachable, info}) do
-    if UsageLimit.sign_in_failed?(info),
-      do: "the agent could not sign in (#{Map.get(info, :error)})",
-      else: "model API unreachable (#{Map.get(info, :error)})"
-  end
-
-  defp agent_exit_reason_summary({:instructions_behind, %{commit: commit} = behind}) do
-    "#{InstructionsHold.line(commit)} (#{Map.get(behind, :error) || "the instructions did not render"})"
-  end
-
-  defp agent_exit_reason_summary({:linear_unavailable, reason}) do
-    "waiting for Linear: #{inspect(reason)}"
-  end
-
-  defp agent_exit_reason_summary({:ci_pending, %{sha: sha, runs: runs}}) do
-    "waiting for CI on #{String.slice(sha, 0, 12)}: #{Enum.map_join(runs, ", ", &(&1.workflow_name || "a workflow"))} still running"
-  end
-
-  defp agent_exit_reason_summary({:setup_block, cause}) do
-    "setup block: #{SetupBlock.describe(cause)}"
-  end
-
-  defp agent_exit_reason_summary({:tool_failure_circuit_breaker, payload}) do
-    "tool failure circuit breaker tripped: #{tool_failure_circuit_breaker_summary(payload)}"
-  end
-
-  defp agent_exit_reason_summary({:port_exit, status, %{stderr: stderr}})
-       when is_integer(status) and is_binary(stderr) do
-    "port_exit #{status}; stderr: #{strip_ansi(stderr)}"
-  end
-
-  defp agent_exit_reason_summary({:exit_status, status, %{stderr: stderr}})
-       when is_integer(status) and is_binary(stderr) do
-    "exit_status #{status}; stderr: #{strip_ansi(stderr)}"
-  end
-
-  defp agent_exit_reason_summary({%{__exception__: true} = exception, _stacktrace}) do
-    exception
-    |> Exception.message()
-    |> strip_ansi()
-  end
-
-  defp agent_exit_reason_summary(reason) do
-    reason
-    |> inspect()
-    |> strip_ansi()
-  end
-
-  defp strip_ansi(text) when is_binary(text), do: String.replace(text, ~r/\x1b\[[0-9;]*m/, "")
+  defp run_finished_payload(_running_entry), do: nil
 
   defp terminal_tool_failure_circuit_breaker?({:tool_failure_circuit_breaker, _payload}), do: true
   defp terminal_tool_failure_circuit_breaker?(_reason), do: false
@@ -1733,16 +1696,6 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp tool_failure_circuit_breaker_details(_payload), do: "Failing signature: unknown"
-
-  defp tool_failure_circuit_breaker_summary(payload) when is_map(payload) do
-    signature = Map.get(payload, :signature) || Map.get(payload, "signature") || %{}
-    count = Map.get(payload, :count) || Map.get(payload, "count") || "unknown"
-    threshold = Map.get(payload, :threshold) || Map.get(payload, "threshold") || "unknown"
-
-    "#{tool_failure_signature_text(signature)} count=#{count} threshold=#{threshold}"
-  end
-
-  defp tool_failure_circuit_breaker_summary(_payload), do: "signature=unknown"
 
   defp tool_failure_signature_text(signature) when is_map(signature) do
     kind = Map.get(signature, :kind) || Map.get(signature, "kind") || "unknown"
@@ -3161,7 +3114,7 @@ defmodule SymphonyElixir.Orchestrator do
     Logger.warning("Issue stalled: issue_id=#{issue_id} issue_identifier=#{identifier} session_id=#{session_id} elapsed_ms=#{elapsed_ms}; restarting with backoff")
 
     next_attempt = next_retry_attempt_from_running(running_entry)
-    error = "stalled for #{elapsed_ms}ms without codex activity"
+    error = "The agent showed no activity for #{max(div(elapsed_ms, 60_000), 1)} minutes, so Symphony restarted it."
 
     state =
       terminate_running_issue(state, issue_id, status: "timeout", error: error)
@@ -6325,7 +6278,7 @@ defmodule SymphonyElixir.Orchestrator do
       run_number: started[:run_number],
       model: started[:model],
       effort: started[:effort],
-      exit: run_exit(reason, repo_key, issue_id, head),
+      exit: run_exit(reason, repo_key, issue_id, head, running_entry),
       head: head,
       unpushed_head: WorkspaceHead.unpushed_head(Map.get(running_entry, :workspace_path), Map.get(running_entry, :worker_host)),
       duration_ms: run_duration_ms(Map.get(running_entry, :started_at)),
@@ -6445,19 +6398,19 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp run_exit({:stopped, state_name}, _repo_key, _issue_id, _head), do: "stopped: its ticket moved to #{state_name}"
-  defp run_exit(:held, _repo_key, _issue_id, _head), do: "stopped: its ticket waits on a hold"
-  defp run_exit({:host_held, hold}, _repo_key, _issue_id, _head), do: "held: #{HostHold.describe(hold)}"
-  defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head), do: "usage limit"
-  defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head), do: "model API unreachable"
-  defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head), do: "waiting for CI"
-  defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head), do: TokenBudget.exit_text(tokens.total_tokens, limit)
+  defp run_exit({:stopped, state_name}, _repo_key, _issue_id, _head, _running_entry), do: "stopped: its ticket moved to #{state_name}"
+  defp run_exit(:held, _repo_key, _issue_id, _head, _running_entry), do: "stopped: its ticket waits on a hold"
+  defp run_exit({:host_held, hold}, _repo_key, _issue_id, _head, _running_entry), do: "held: #{HostHold.describe(hold)}"
+  defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head, _running_entry), do: "usage limit"
+  defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head, _running_entry), do: "model API unreachable"
+  defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head, _running_entry), do: "waiting for CI"
+  defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head, _running_entry), do: TokenBudget.exit_text(tokens.total_tokens, limit)
 
-  defp run_exit(reason, repo_key, issue_id, head) do
+  defp run_exit(reason, repo_key, issue_id, head, running_entry) do
     cond do
       is_binary(head) and Handoff.emitted?(repo_key, issue_id, head) -> "handoff"
       reason == :normal -> "ended normally"
-      true -> "failed (#{reason |> agent_exit_reason_summary() |> String.slice(0, 120)})"
+      true -> "failed (#{run_end_sentence(running_entry, reason)})"
     end
   end
 

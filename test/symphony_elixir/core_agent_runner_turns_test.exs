@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   defmodule TerminalGuardDependencyAudit do
     @spec audit(Path.t(), keyword()) :: {:ok, []} | {:hold, [map()]} | {:error, term()}
     def audit(workspace, _opts) do
@@ -489,7 +491,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       write_terminal_guard_workflow!(context.test_root)
       Application.put_env(:symphony_elixir, :terminal_guard_audit_result, {:error, :base_ref_unavailable})
 
-      assert_raise RuntimeError, ~r/dependency_audit_failed/, fn ->
+      assert_raise RunFailedError, ~r/dependency_audit_failed/, fn ->
         run_terminal_guard_issue(context.issue, context.workspace, "In Progress")
       end
     end
@@ -518,7 +520,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     run_mcp_restart_issue!(
       [{:ok, %{session_id: "sess-1"}}, {:error, {:turn_failed, "boom"}}],
       fn result ->
-        assert {:raise, %RuntimeError{message: message}} = result
+        assert {:raise, %RunFailedError{message: message}} = result
         assert message =~ "boom"
         refute_receive {:mcp_restart_start_session, 2, _workspace, _opts}, 50
       end

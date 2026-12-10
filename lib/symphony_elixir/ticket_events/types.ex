@@ -678,7 +678,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
     # sandbox went with its host (`SymphonyElixir.RemoteRuns.Report.lost/3`), and `start_refused`
     # marks a run lost because its host's agent declined its start for good. `usage_limit` is the
     # provider's limit (or the model API out of reach) a turn ended on
-    # (`SymphonyElixir.UsageLimit.to_report/1`).
+    # (`SymphonyElixir.UsageLimit.to_report/1`). `ended_because` says why Symphony ended a run its
+    # runner could not end, and `runner_status` how that runner's process ended when its host saw it
+    # end (`SymphonyElixir.RemoteRuns.Report.ended/4`): the run's end reads from them
+    # (`SymphonyElixir.RunEndReason`).
     "run.finished" => %{
       writers: [:machine],
       run_kinds: [],
@@ -690,7 +693,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
           workspace: @run_workspace,
           qa: @run_qa,
           usage_limit: :map,
-          start_refused: :boolean
+          start_refused: :boolean,
+          ended_because: {:enum, SymphonyElixir.RunEndReason.ended_because_values()},
+          runner_status: {:string, 100}
         ] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },

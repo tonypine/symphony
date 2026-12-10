@@ -188,12 +188,16 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   a runner's report applied at the same time never takes its place. A run whose spec is gone ended
   already (`{:error, :unknown_run}`, nothing recorded); a run with a spec that Symphony has no
   record of only has its spec forgotten. Option `start_refused`, as `lost/3`'s. Option
+  `ended_because` (one of `SymphonyElixir.RunEndReason.ended_because_values/0`) says why the run ended so, and
+  `runner_status` how its runner's process ended ("exit status 1"), when its host saw it. Option
   `wait_for_lock: false` takes the run's lock only if it is free now, and answers `{:error, :busy}`
   while a batch of the run's reports holds it, for a caller that must not wait on that batch.
   """
   @spec ended(String.t(), String.t(), String.t(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def ended(run_id, outcome, error, opts \\ []) when is_binary(run_id) and outcome in ~w(lost stopped) and is_binary(error) do
-    payload = if Keyword.get(opts, :start_refused) == true, do: %{"start_refused" => true}, else: %{}
+    payload =
+      %{"start_refused" => Keyword.get(opts, :start_refused) == true || nil, "ended_because" => Keyword.get(opts, :ended_because), "runner_status" => Keyword.get(opts, :runner_status)}
+      |> Map.reject(fn {_field, value} -> is_nil(value) end)
 
     end_run = fn ->
       case RunStore.get_run_spec(run_id) do
@@ -429,6 +433,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # learns from the agent (`ended/4`); a runner never had its start declined.
   defp check_writer(:runner, "run.finished", %{"start_refused" => _marker}),
     do: {:error, ["start_refused is Symphony's to record, never a runner's"]}
+
+  # Why Symphony ended a run its runner could not end is Symphony's, as `start_refused` is.
+  defp check_writer(:runner, "run.finished", %{"ended_because" => _kind}),
+    do: {:error, ["ended_because is Symphony's to record, never a runner's"]}
+
+  defp check_writer(:runner, "run.finished", %{"runner_status" => _status}),
+    do: {:error, ["runner_status is Symphony's to record, never a runner's"]}
 
   defp check_writer(_writer, _type, _payload), do: :ok
 
