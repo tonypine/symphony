@@ -1000,6 +1000,21 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       assert {:error, :gh_failed} =
                GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: gh_error_runner)
+
+      no_pr_runner = fn
+        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
+          {"no pull requests found for branch \"auto/ACME-3051\"", 1}
+      end
+
+      other_gh_failure_runner = fn
+        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts -> {"HTTP 502", 1}
+      end
+
+      assert {:ok, %{"pull_request" => nil, "message" => "No pull request for this branch yet."}} =
+               GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: no_pr_runner)
+
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} =
+               GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: other_gh_failure_runner)
     after
       File.rm_rf(workspace)
     end

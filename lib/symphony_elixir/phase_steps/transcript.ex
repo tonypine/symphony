@@ -23,6 +23,7 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   alias SymphonyElixir.Artifacts.Transcript, as: SessionFile
   alias SymphonyElixir.RunStore
+  alias SymphonyElixir.ToolErrorSentence
   alias SymphonyElixir.TicketEvents.Event
 
   @args_chars 300
@@ -36,7 +37,8 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   One line: its `kind` (`say`, `tool` or `result`), its `text` and when it happened (`at`, absent when
   the source gave no time). A tool call also names its tool (`tool`) and, when its input names one,
   its file (`file`). A result also says how long its tool took (`duration_ms`, read from the
-  transcript) and `failed: true` when the tool failed.
+  transcript) and `failed: true` when the tool failed, with why in one sentence (`reason`,
+  `SymphonyElixir.ToolErrorSentence`): the app shows the sentence and keeps the text behind it.
   """
   @type line :: %{
           required(:kind) => String.t(),
@@ -45,7 +47,8 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
           optional(:tool) => String.t(),
           optional(:file) => String.t(),
           optional(:duration_ms) => non_neg_integer(),
-          optional(:failed) => true
+          optional(:failed) => true,
+          optional(:reason) => String.t()
         }
 
   @typedoc "How far each session's transcript was read, in bytes, by session id."
@@ -100,17 +103,19 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   end
 
   defp block_lines("assistant", %{"type" => "tool_use", "name" => name, "input" => input} = block, open_tools, at) do
-    {[tool_line(name, tool_fields(input), at)], Map.put(open_tools, Map.get(block, "id"), at)}
+    {[tool_line(name, tool_fields(input), at)], Map.put(open_tools, Map.get(block, "id"), {at, name})}
   end
 
   defp block_lines("user", %{"type" => "tool_result"} = block, open_tools, at) do
-    {started, open_tools} = Map.pop(open_tools, Map.get(block, "tool_use_id"))
+    {{started, tool}, open_tools} = Map.pop(open_tools, Map.get(block, "tool_use_id"), {nil, nil})
+    failed = Map.get(block, "is_error") == true
 
     line =
-      "result"
-      |> line(block |> Map.get("content") |> result_text() |> result_summary(), at)
+      block
+      |> Map.get("content")
+      |> result_text()
+      |> result_line(tool, failed, at)
       |> put_present(:duration_ms, elapsed_ms(started, at))
-      |> put_present(:failed, if(Map.get(block, "is_error") == true, do: true))
 
     {[line], open_tools}
   end
@@ -118,6 +123,15 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   defp block_lines(_type, _block, open_tools, _at), do: {[], open_tools}
 
   defp line(kind, text, at), do: put_present(%{kind: kind, text: text}, :at, at)
+
+  # What came back: its first lines, and when the tool failed, why in one sentence (`reason`).
+  defp result_line(text, tool, failed, at) do
+    line = line("result", result_summary(text), at)
+    if failed, do: Map.merge(line, %{failed: true, reason: ToolErrorSentence.describe(tool, result_string(text))}), else: line
+  end
+
+  defp result_string(text) when is_binary(text), do: text
+  defp result_string(_other), do: nil
 
   # A note, whole: trimmed, its line breaks kept; one that says nothing is no line.
   defp say_lines(text, at) when is_binary(text) do
@@ -241,23 +255,28 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   defp last_step_event(_issue_id, _run_id), do: nil
 
-  defp recent_lines(stream, since), do: Enum.flat_map(stream, &stream_line(&1, since))
-
-  defp stream_line(%{timestamp: %DateTime{} = at} = update, since) do
-    if since && DateTime.compare(at, since) == :lt, do: [], else: stream_lines(update, DateTime.to_iso8601(at))
+  # The stream's lines, each result read with the tool called last before it, which names its reason.
+  defp recent_lines(stream, since) do
+    {lines, _tool} = Enum.flat_map_reduce(stream, nil, &stream_line(&1, &2, since))
+    lines
   end
 
-  defp stream_line(_update, _since), do: []
-
-  defp stream_lines(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}}, at), do: say_lines(text, at)
-
-  defp stream_lines(%{event: :tool_use, payload: %{params: %{tool: name} = params}}, at) when is_binary(name),
-    do: [tool_line(name, Map.take(params, [:summary, :file]), at)]
-
-  defp stream_lines(%{event: :tool_result, payload: %{params: %{text: text} = params}}, at) do
-    failed = if Map.get(params, :failed) == true, do: true
-    [put_present(line("result", result_summary(text), at), :failed, failed)]
+  defp stream_line(%{timestamp: %DateTime{} = at} = update, tool, since) do
+    if since && DateTime.compare(at, since) == :lt, do: {[], last_tool(update, tool)}, else: stream_lines(update, tool, DateTime.to_iso8601(at))
   end
 
-  defp stream_lines(_update, _at), do: []
+  defp stream_line(_update, tool, _since), do: {[], tool}
+
+  defp last_tool(%{event: :tool_use, payload: %{params: %{tool: name}}}, _tool) when is_binary(name), do: name
+  defp last_tool(_update, tool), do: tool
+
+  defp stream_lines(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}}, tool, at), do: {say_lines(text, at), tool}
+
+  defp stream_lines(%{event: :tool_use, payload: %{params: %{tool: name} = params}}, _tool, at) when is_binary(name),
+    do: {[tool_line(name, Map.take(params, [:summary, :file]), at)], name}
+
+  defp stream_lines(%{event: :tool_result, payload: %{params: %{text: text} = params}}, tool, at),
+    do: {[result_line(text, tool, Map.get(params, :failed) == true, at)], tool}
+
+  defp stream_lines(_update, tool, _at), do: {[], tool}
 end

@@ -17,6 +17,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
+  alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.ReviewAgent.Verdict
@@ -400,7 +401,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_pull_request",
-      "description" => "Read the pull request for the current workspace branch in the configured origin repo.",
+      "description" => "Read the pull request for the current workspace branch in the configured origin repo. A branch with no pull request yet answers `pull_request: null`.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{
@@ -2098,7 +2099,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => inspect(reason),
-        "message" => "Dynamic tool execution failed.",
+        "message" => ErrorSentence.describe(reason),
         "reason" => inspect(reason)
       }
     }

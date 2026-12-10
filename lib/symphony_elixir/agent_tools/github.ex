@@ -45,10 +45,26 @@ defmodule SymphonyElixir.AgentTools.GitHub do
           optional(atom()) => term()
         }
 
+  @no_pull_request_message "No pull request for this branch yet."
+
+  @doc """
+  The pull request of the session's branch. A branch with no pull request yet is no failure: the
+  answer says so (`"pull_request" => nil`), so an agent asking whether one exists reads its answer.
+  """
   @spec get_pull_request(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pull_request(context, opts \\ []) do
-    view_current_pull_request(context, opts)
+    case view_current_pull_request(context, opts) do
+      {:error, {:gh_failed, _args, _status, output}} = error ->
+        if no_pull_request?(output), do: {:ok, %{"pull_request" => nil, "message" => @no_pull_request_message}}, else: error
+
+      result ->
+        result
+    end
   end
+
+  # What `gh pr view` says of a branch with no pull request.
+  defp no_pull_request?(output) when is_binary(output), do: output =~ "no pull requests found"
+  defp no_pull_request?(_output), do: false
 
   @spec fetch_origin(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def fetch_origin(context, opts \\ []) do

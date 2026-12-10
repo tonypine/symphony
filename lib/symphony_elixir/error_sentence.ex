@@ -187,6 +187,11 @@ defmodule SymphonyElixir.ErrorSentence do
   defp sentence({:ci_pending, _info}, _context), do: "The run ended to wait for CI, which was still running."
   defp sentence({:instructions_behind, _behind}, _context), do: "The run's instructions need a newer Symphony build, so it waits for that build."
   defp sentence({:linear_unavailable, _reason}, _context), do: "Linear could not be reached."
+
+  defp sentence({:gh_failed, _args, _status, output}, _context) when is_binary(output) do
+    if output =~ "no pull requests found", do: "No pull request for this branch yet.", else: @sentences.gh_failed
+  end
+
   defp sentence({:state_not_found, state}, _context) when is_binary(state), do: "Linear has no state named “#{state}”."
 
   # A call to a Symphony process that was not running names the process.

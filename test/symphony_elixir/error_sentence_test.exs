@@ -161,6 +161,8 @@ defmodule SymphonyElixir.ErrorSentenceTest do
         {:missing_linear_api_token, "Symphony has no Linear API token."},
         {{:state_not_found, "In Progress"}, "Linear has no state named “In Progress”."},
         {{:gh_failed, 1, "boom"}, "A GitHub command failed."},
+        {{:gh_failed, ["pr", "view", "auto/SY-1"], 1, "no pull requests found for branch \"auto/SY-1\""}, "No pull request for this branch yet."},
+        {{:gh_failed, ["pr", "view"], 1, "HTTP 502"}, "A GitHub command failed."},
         {:rate_limited, "The rate limit was reached, so Symphony waits."},
         {:enospc, "The disk is full."},
         {%RuntimeError{message: "boom"}, "Symphony hit an error in its own code; its log has the details."}
