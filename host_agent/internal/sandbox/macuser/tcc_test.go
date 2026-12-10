@@ -141,6 +141,9 @@ func TestTheHostOffersTCCGrantsWhileItsTCCDatabaseIsWritable(t *testing.T) {
 // the TCC database, an unknown grant, or a runner whose identifier is not a runner's refuses or
 // fails the job.
 func TestADesktopJobGrantsItsRunnerWhileItsTestsRun(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/plutil"); err != nil {
+		t.Skip("plutil, which reads the runner's identifier, is macOS's")
+	}
 	f := newFixture(t)
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
 		t.Fatal(err)
