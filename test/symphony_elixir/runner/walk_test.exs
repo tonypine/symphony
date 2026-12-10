@@ -164,6 +164,74 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
   end
 
+  # SY-17: the agent ended its step paused on an id it made up, then asked the question. The walk
+  # waits on the question the runner saw it ask, so the answer Symphony sends under that id resumes it.
+  test "a step the agent ends paused on an id it made up before asking waits on the question it asked, whose answer resumes it", context do
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: Allow" do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"})
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          {:ok, %{}}
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", _session, _asking}, 5_000
+    assert_receive {:question, %{"step_id" => "code"}}, 5_000
+    refute Task.yield(task, 200)
+
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Allow", option: 1, label: "A"}})
+    assert_receive {:turn, "code", _session, prompt}, 5_000
+    assert prompt =~ "Answer: Allow"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    paused = for %{"type" => "step.completed", "payload" => %{"outcome" => "paused"} = payload} <- ReportBuffer.journal(context.names.buffer), do: payload["question_id"]
+    assert "q-1" in paused
+  end
+
+  test "a turn that asked a question and recorded no end pauses its step on that question, the runner recording the paused end", context do
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: Go on" do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          {:ok, %{}}
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:question, _asked}, 5_000
+    refute Task.yield(task, 200)
+
+    assert [%{"step_id" => "code", "question_id" => "q-1"}] =
+             for(%{"type" => "step.completed", "payload" => %{"outcome" => "paused"} = payload} <- ReportBuffer.journal(context.names.buffer), do: payload)
+
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Go on", option: 1, label: "A"}})
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
+  test "a step the agent ends paused with no question asked in its turn fails with the plain cause, never waiting", context do
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"}) end
+
+    assert {:failed, "code", reason} = run_walk(context, script)
+    assert reason =~ "paused on a question, but asked none in its turn"
+    refute_received {:question, _asked}
+  end
+
   test "an agent step's transcript rides on its end: a step a turn retried keeps both turns' lines, the next step its own", context do
     projects = Path.join(context.root, "claude-projects")
     previous = Application.get_env(:symphony_elixir, :claude_projects_dir)

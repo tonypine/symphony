@@ -494,11 +494,11 @@ defmodule SymphonyElixir.Runner.Walk do
     :ok = PhaseSteps.record_turn_started(step, context)
 
     case run_turn(step, carry, notes, context) do
-      {:ok, context} ->
+      {:ok, context, asked} ->
         context = with_turn_lines(context, step)
         outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
         :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
-        after_agent(outcome, steps, step, notes, context)
+        outcome |> paused_on(asked, step, context, started_at) |> after_agent(steps, step, notes, context)
 
       {:error, reason} ->
         tell_usage_limit(reason, context)
@@ -535,6 +535,33 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp with_qa_verdict(outcome, _context), do: outcome
 
+  # The question a step waits on is the one the runner saw the agent ask in the turn (`asked`, the
+  # question tool's results, oldest first), never an id the agent typed: the `question_id` of the
+  # agent's paused end only picks among them. A turn that asked one pauses its step on it, as on the
+  # Mac, recording the paused end when the agent's own does not name it; a paused end with no question
+  # asked fails the step, since no answer could ever come.
+  defp paused_on({:paused, _recorded}, [], step, _context, _started_at), do: {:unasked, step.id}
+
+  defp paused_on(outcome, [_ | _] = asked, step, context, started_at) do
+    question_id =
+      case outcome do
+        {:paused, recorded} -> if recorded in asked, do: recorded, else: List.last(asked)
+        _other -> List.last(asked)
+      end
+
+    if outcome != {:paused, question_id} do
+      duration_ms = DateTime.diff(DateTime.utc_now(), started_at, :millisecond)
+      :ok = PhaseSteps.record_turn_completed(step, context, %{outcome: "paused", question_id: question_id}, duration_ms)
+    end
+
+    {:paused, question_id}
+  end
+
+  defp paused_on(outcome, [], _step, _context, _started_at), do: outcome
+
+  defp after_agent({:unasked, _step_id}, _steps, step, _notes, _context),
+    do: {:failed, step.id, "The agent ended the #{step.title} step paused on a question, but asked none in its turn, so no answer could come."}
+
   defp after_agent({outcome, _reason}, steps, step, _notes, context) when outcome in [:passed, :skipped] do
     case PhaseSteps.next(steps, step, :passed) do
       {:ok, next_step} -> walk(steps, next_step, nil, %{}, context)
@@ -563,6 +590,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
   defp run_turn(step, carry, notes, context) do
     harness = context.harness
+    owner = self()
 
     session_options =
       Keyword.merge(
@@ -572,15 +600,14 @@ defmodule SymphonyElixir.Runner.Walk do
           ui_sessions: context[:ui_sessions],
           agent_socket: context.agent_socket,
           workspace: context.workspace,
-          run_services: Keyword.put(context.run_services, :on_asked, context.services_asked)
+          run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
+          on_question: &send(owner, {__MODULE__, :asked, &1})
         ),
         context.session_options
       )
 
     prompt =
       steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
-
-    owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       on_message = &on_message(&1, owner, context)
@@ -596,7 +623,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       try do
         with {:ok, _turn} <- harness.run_turn(session, prompt, issue, turn_options),
-             do: {:ok, %{context | session_id: last_session_id(context.session_id)}}
+             do: {:ok, %{context | session_id: last_session_id(context.session_id)}, asked_questions([])}
       after
         harness.stop_session(session)
       end
@@ -670,6 +697,15 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :session, session_id} -> last_session_id(session_id)
     after
       0 -> known
+    end
+  end
+
+  # The ids of the questions the agent asked in the turn that just ended, oldest first.
+  defp asked_questions(asked) do
+    receive do
+      {__MODULE__, :asked, question_id} -> asked_questions(asked ++ [question_id])
+    after
+      0 -> asked
     end
   end
 

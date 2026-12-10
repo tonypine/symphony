@@ -21,7 +21,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   the schema refuses (`invalid_payload`, naming the fields), a `finding.resolved` naming no finding
   of the ticket (`unknown_finding`) or one already resolved (`already_resolved`, naming the
   resolution), or carrying no head that fixes it (`no_head`), a `check.proved` naming no check of the
-  current plan (`unknown_check`, with the ids it `known`s), a proof naming a test the run's checkout
+  current plan (`unknown_check`, with the ids it `known`s), a `step.completed` `paused` on a
+  `question_id` that is not an open question this run asked (`unknown_question`), a proof naming a test the run's checkout
   lacks (`test_not_found`, a `check.proved` with `by: test` or an `evidence` whose `proof` has a
   `test`, looked up by `SymphonyElixir.QaPreCheck.missing_test/3`), a `parent` that is no event of the ticket (`unknown_parent`)
   and an artifact that is not a regular file under the workspace or the run's `$TMPDIR`
@@ -43,6 +44,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     PathSafety,
     PromptSafety,
     QaPreCheck,
+    Questions,
     RunStore,
     TicketChecks,
     TicketEvents,
@@ -282,6 +284,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          stored when is_list(stored) <- RunStore.list_ticket_events(ticket.issue_id, []),
          :ok <- finding(type, payload, stored, head),
          :ok <- check(type, payload, stored),
+         :ok <- paused_on(type, payload, ticket, context),
          :ok <- proof_test(type, payload, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
@@ -426,6 +429,30 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp check(_type, _payload, _stored), do: :ok
+
+  # A step ends `paused` only on a Question this run asked and that is still open: the run waits on
+  # that Question's answer, so an id the agent made up would wait for an answer that never comes (SY-17).
+  defp paused_on("step.completed" = type, %{outcome: "paused", question_id: id}, ticket, context) do
+    case Questions.find({:ticket, ticket.repo_key, ticket.issue_id}, id) do
+      %{state: :open, asked_by: %{kind: :run} = asked_by} = question ->
+        if Map.get(asked_by, :run_id) in [nil, Map.get(context, :run_id)], do: :ok, else: unknown_question(type, id, question)
+
+      question ->
+        unknown_question(type, id, question)
+    end
+  end
+
+  defp paused_on(_type, _payload, _ticket, _context), do: :ok
+
+  defp unknown_question(type, id, question) do
+    why = if question, do: "is not a question this run asked that is still open", else: "is not a question of this ticket"
+
+    refusal(
+      "unknown_question",
+      "#{inspect(id)} #{why}. Ask the question first with linear_request_human_action, then end the step `paused` with the `question_id` it returned.",
+      type
+    )
+  end
 
   defp proof_test("check.proved" = type, %{by: "test", test: test}, context), do: find_test(context, test, type)
   defp proof_test("evidence" = type, %{proof: %{test: test}}, context), do: find_test(context, test, type)

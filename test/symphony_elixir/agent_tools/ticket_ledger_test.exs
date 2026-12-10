@@ -3,7 +3,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.TicketLedger
-  alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Artifacts, Paths, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Types
@@ -325,6 +325,46 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       failed = %{"step_id" => "walk-1", "title" => "Walk step 1", "mode" => "delegated", "outcome" => "failed"}
       assert {false, %{"error" => %{"reason" => "invalid_payload"}}} = call("ticket_record", %{"type" => "step.completed", "payload" => failed}, session(ctx))
+    end
+
+    # SY-17: the agent ended its step paused on an id it made up, then asked; the run waited on the made-up id.
+    test "a step ends paused only on an open question this run asked: an id the agent made up, or another run's or an answered question, is refused", ctx do
+      ticket = {:ticket, @repo_key, @issue_id}
+      paused = fn id -> %{"step_id" => "fix", "title" => "Fix", "mode" => "delegated", "outcome" => "paused", "question_id" => id} end
+      record = fn id -> call("ticket_record", %{"type" => "step.completed", "payload" => paused.(id)}, session(ctx)) end
+
+      request = fn title ->
+        %{
+          title: title,
+          question: "Which layout should the settings page use: one column or two?",
+          why: "The ticket shows both layouts. Only you can say which one it wants.",
+          if_unanswered: "The ticket stays paused on its fix step.",
+          recommendation_reason: "One column matches the rest of the app.",
+          options: [%{label: "One column", effect: "The run builds one column.", recommended: true}, %{label: "Two columns", effect: "The run builds two columns."}]
+        }
+      end
+
+      assert {false, %{"error" => %{"reason" => "unknown_question", "message" => message}}} = record.("allow-backend-ci-edit")
+      assert message =~ "is not a question of this ticket"
+      assert message =~ "Ask the question first with linear_request_human_action"
+
+      {:ok, other_run} = Questions.ask(ticket, request.("Another run's question"), asked_by: %{kind: :run, name: "The run", run_id: "run-2"})
+      assert {false, %{"error" => %{"reason" => "unknown_question", "message" => message}}} = record.(other_run.id)
+      assert message =~ "is not a question this run asked that is still open"
+
+      {:ok, asked} = Questions.ask(ticket, request.("This run's question"), asked_by: %{kind: :run, name: "The run", run_id: "run-1"})
+      assert {true, %{"event" => %{"payload" => %{"question_id" => question_id}}}} = record.(asked.id)
+      assert question_id == asked.id
+
+      # A run on the Mac names no run on its questions.
+      {:ok, local} = Questions.ask(ticket, request.("A question of the run on the Mac"), asked_by: %{kind: :run, name: "The run"})
+      assert {true, _event} = record.(local.id)
+
+      {:ok, _answered} = Questions.answer(ticket, asked.id, "1")
+      assert {false, %{"error" => %{"reason" => "unknown_question"}}} = record.(asked.id)
+
+      {:ok, symphony} = Questions.ask(ticket, request.("Symphony's question"))
+      assert {false, %{"error" => %{"reason" => "unknown_question"}}} = record.(symphony.id)
     end
 
     test "a delegated step the agent records makes no Linear request", ctx do

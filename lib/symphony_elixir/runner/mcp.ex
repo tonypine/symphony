@@ -44,15 +44,17 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
-  `report_buffer`, and the folders a file may be attached from: the run's `workspace` and the
-  sandbox's `tmp_dir`.
+  `report_buffer`, the folders a file may be attached from (the run's `workspace` and the
+  sandbox's `tmp_dir`), and `on_question`, told the id of each question the agent asked that waits
+  for its answer.
   """
   @type forwarding :: %{
           required(:step_id) => String.t(),
           required(:run_api) => GenServer.server(),
           required(:report_buffer) => GenServer.server(),
           optional(:workspace) => Path.t() | nil,
-          optional(:tmp_dir) => Path.t() | nil
+          optional(:tmp_dir) => Path.t() | nil,
+          optional(:on_question) => (String.t() -> term()) | nil
         }
 
   @doc """
@@ -72,7 +74,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
-  sandbox's temp folder, `System.tmp_dir/0` by default) and `run_command` (runs a shell command as
+  sandbox's temp folder, `System.tmp_dir/0` by default), `on_question` (called with the id of each
+  question the agent asked that has no answer yet: the one its step pauses on) and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -82,7 +85,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       run_api: Keyword.get(options, :run_api, RunApiClient),
       report_buffer: Keyword.get(options, :report_buffer, ReportBuffer),
       workspace: Keyword.get(options, :workspace),
-      tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir()
+      tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
+      on_question: Keyword.get(options, :on_question)
     }
 
     [
@@ -194,6 +198,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   def forward_tool(@question_tool, arguments, forwarding) do
     case RunApiClient.ask_question(question(arguments, forwarding.step_id), forwarding.run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
+        on_question = Map.get(forwarding, :on_question)
+        if is_nil(asked["answer"]) and is_function(on_question, 1), do: on_question.(question_id)
         success(%{requested: true, question_id: question_id, answer: asked["answer"]})
 
       other ->

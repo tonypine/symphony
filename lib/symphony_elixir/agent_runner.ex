@@ -1324,7 +1324,6 @@ defmodule SymphonyElixir.AgentRunner do
     case step_outcome(walk.step, context, walk) do
       {:passed, answer} -> advance_walk(agent_module, app_session, run_context, issue, answer, turn, max_turns)
       {:returns_to, step_id} -> return_walk(agent_module, app_session, run_context, issue, step_id, turn, max_turns)
-      {:paused, question_id} -> pause_walk(agent_module, run_context, walk.step, question_id, turn, max_turns)
       {:retry, notes} -> retry_walk_step(agent_module, app_session, run_context, notes, turn, max_turns)
       {:fail, why} -> fail_walk_step(run_context, context, why)
     end
@@ -1340,7 +1339,9 @@ defmodule SymphonyElixir.AgentRunner do
     case PhaseSteps.agent_outcome(step, context, walk.started_at) do
       {outcome, _reason} when outcome in [:passed, :skipped] -> {:passed, nil}
       {:failed, returns_to} -> {:returns_to, returns_to}
-      {:paused, question_id} -> {:paused, question_id}
+      # A turn that asked a question pauses on it before this reads the turn (`continue_after_turn/7`):
+      # a paused end here names no question the run asked, so no answer would ever come.
+      {:paused, _question_id} -> {:fail, "The agent ended the #{step.title} step paused on a question, but asked none in its turn, so no answer could come."}
       :none when not is_map_key(walk.notes, :reminder) -> {:retry, %{reminder: true}}
       :none -> {:fail, "The agent ended two turns of the #{step.title} step without recording how it ended."}
     end

@@ -344,6 +344,29 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert step_events() |> Enum.map(& &1.run_id) |> Enum.uniq() == [@run_id]
   end
 
+  # SY-17: the agent ended its step paused on an id it made up, before asking anything. The run
+  # never waits on that id: with no question asked in the turn, the step fails with the plain cause.
+  test "a step the agent ends paused with no question asked in its turn fails, never waiting on the id it typed", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        run_id = Keyword.get(opts, :run_id)
+        payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: "allow-backend-ci-edit"}
+        {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, actor: {:agent, run_id, "implementation"}, run_id: run_id)
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    assert :ok = ctx |> start_run([], 5) |> Task.await(10_000)
+    refute_received {:run_step, @issue_id, {:answer_wanted, _runner, _step, _question_id}}
+    refute_received {:session_started, 2}
+
+    assert %{payload: %{step_id: "code", outcome: "failed", returns_to: "code", reason: reason}} = List.last(step_events())
+    assert reason =~ "paused on a question, but asked none in its turn"
+  end
+
   test "a protected-path request the agent asks mid-step resumes the step in a session that may write the path the answer unlocks", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
 
