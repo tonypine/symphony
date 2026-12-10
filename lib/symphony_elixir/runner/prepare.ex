@@ -254,6 +254,24 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   def in_runtimes(command, _toolchain), do: command
 
+  @typedoc "Runs a shell command as `SymphonyElixir.Workspace.run_step_command/5` does: command, directory, worker host, env, timeout."
+  @type step_command :: (String.t(), Path.t(), nil, map(), pos_integer() -> Runtimes.command_result())
+
+  @doc """
+  How every command the runner runs for the run runs, whoever asks for it (a machine step of the
+  walk, the agent's `run_tests` and `run_checks`): in its directory with the runtimes of the
+  manifest `toolchain` (`in_runtimes/2`), as the setup steps run theirs, and with the agent's
+  environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
+  by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
+  addresses reach it. Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  """
+  @spec command_runner(Toolchain.t() | nil, step_command()) :: SymphonyElixir.TestRunner.command_runner()
+  def command_runner(toolchain, run \\ &Workspace.run_step_command/5) do
+    fn command, directory, env, timeout_ms ->
+      run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms)
+    end
+  end
+
   @doc "The first toolchain of the manifest `document` a spec carries, nil when it has none or is not one."
   @spec toolchain(map() | nil) :: Toolchain.t() | nil
   def toolchain(document) when is_map(document) do

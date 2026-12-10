@@ -26,6 +26,11 @@ defmodule SymphonyElixir.Runner.ToolHomesTest do
     end
   end
 
+  test "names are the tools' variables" do
+    assert Enum.sort(ToolHomes.names()) == @home |> ToolHomes.env(nil) |> Map.keys() |> Enum.sort()
+    assert "MIX_HOME" in ToolHomes.names() and "PATH" in ToolHomes.names()
+  end
+
   test "the folders the tools install programs into lead the PATH" do
     assert ToolHomes.env(@home, "/usr/bin:/bin")["PATH"] ==
              "#{@home}/go/bin:#{@home}/.mix/escripts:#{@home}/.npm-global/bin:#{@home}/.gem/bin:/usr/bin:/bin"

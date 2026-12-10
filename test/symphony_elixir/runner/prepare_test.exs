@@ -308,6 +308,27 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Agent.get(ran, & &1) == []
   end
 
+  test "the run's command runner runs a command in its directory with the manifest's runtimes and its own env, as a setup step's" do
+    test = self()
+
+    run = fn command, directory, worker_host, env, timeout_ms ->
+      send(test, {:ran, command, directory, worker_host, env, timeout_ms})
+      {:ok, {"", 0}}
+    end
+
+    toolchain = Prepare.toolchain(manifest(install: [], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
+
+    assert Prepare.command_runner(toolchain, run).("mix test 'a b'", "/workspace/app", %{"A" => "1"}, 10) == {:ok, {"", 0}}
+    assert_received {:ran, "mise exec elixir@1.19 erlang@28 -- sh -c 'mix test '\\''a b'\\'''", "/workspace/app", nil, %{"A" => "1"}, 10}
+
+    assert Prepare.command_runner(nil, run).("make", "/workspace", %{}, 10) == {:ok, {"", 0}}
+    assert_received {:ran, "make", "/workspace", nil, %{}, 10}
+  end
+
+  test "with no runner given, the run's command runner runs the command with the agent's environment and its own env", %{root: root} do
+    assert {:ok, {"value", 0}} = Prepare.command_runner(nil).(~s(printf %s "$PREPARE_TEST_VARIABLE"), root, %{"PREPARE_TEST_VARIABLE" => "value"}, 10_000)
+  end
+
   test "the default workspace is in the home folder" do
     assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
   end

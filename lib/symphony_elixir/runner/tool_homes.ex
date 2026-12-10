@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Runner.ToolHomes do
   fail ("could not make directory … not owner"). mise sets such a variable only when it is unset,
   so the runner sets them all in its own environment at its start (`set/1`), before any setup step
   runs, and lets them through to every command and the agent (`SymphonyElixir.AgentEnv`): the
-  setup steps, the machine steps, `runtime_add`, and the agent's shell, whose env file runs
+  setup steps, the machine steps, `run_tests` and `run_checks`, `runtime_add`, a QA pass's app
+  commands (`SymphonyElixir.Runner.AppEnvironment`), and the agent's shell, whose env file runs
   `mise env` (`SymphonyElixir.Runner.Runtimes`).
 
   The folders are under the sandbox user's home, which a ticket's runs share, so what one run
@@ -54,6 +55,10 @@ defmodule SymphonyElixir.Runner.ToolHomes do
       "PATH" => Enum.join(bins ++ List.wrap(blank_to_nil(path)), ":")
     }
   end
+
+  @doc "The names of the tools' variables (`env/2`), PATH among them."
+  @spec names() :: [String.t()]
+  def names, do: "/" |> env(nil) |> Map.keys()
 
   @doc """
   Sets the tools' variables (`env/2`) in the runner's own environment, for the sandbox user whose

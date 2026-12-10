@@ -94,6 +94,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
     script = fn
       "code", prompt, session, turn_options ->
         if prompt =~ "Answer: Use A" do
+          # The repository's pre-push hook never runs at the handoff push: it would run with the runner's environment.
+          hook = Path.join(session.workspace, ".git/hooks/pre-push")
+          File.write!(hook, "#!/bin/sh\necho hook ran >&2\nexit 1\n")
+          File.chmod!(hook, 0o755)
           File.write!(Path.join(session.workspace, "README.md"), "changed\n")
           commit!(session.workspace, "change")
           record_step(session, "code", %{outcome: "passed"})
