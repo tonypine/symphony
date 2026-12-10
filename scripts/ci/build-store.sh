@@ -10,7 +10,9 @@
 #                                      $SYMPHONY_CI_WORK (default $SYMPHONY_CI_CACHE/work): its states
 #                                      hold absolute paths, so they can't move to another runner's.
 #                                      The first job of a runner ($RUNNER_NAME) to use a work area
-#                                      claims it (work/.owner); only its owner prunes it freely.
+#                                      claims it (work/.owner); only its owner prunes it freely, and a
+#                                      job of another runner in it fails at once (two runners sharing
+#                                      one active folder overwrite each other's builds).
 #   store/<kind>/<key>/                finished pieces, shared by the VM's runners, filed under a key
 #                                      made from the content of the paths that feed them, so a job
 #                                      that needs a piece some job already built takes it instead of
@@ -123,15 +125,29 @@ idle() { [ "$(age_seconds "$1")" -ge $((IN_USE_MINUTES * 60)) ]; }
 # Not used in STALE_HOURS: not worth keeping warm.
 stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 
-# Whether this job's runner owns the work area: a runner runs one job at a time, so nothing in its
-# own area is in use while its job prunes, and its prune needs no IN_USE_MINUTES wait there. The
-# first runner to prune or build in an area claims it (atomically: noclobber); an area claimed by
-# another runner, or a job with no RUNNER_NAME (a run by hand, the test's), keeps the wait.
-owns_work() {
+# Claims the work area for this job's runner, or fails the job when another runner owns it.
+# A runner runs one job at a time, so nothing in its own area is in use while its job prunes, and
+# its prune needs no IN_USE_MINUTES wait there. The first runner to build or prune in an area
+# claims it (atomically: noclobber), and every later job of it renews the claim (the file's time).
+# A job of another runner in an area whose owner had a job in the last STALE_HOURS means two
+# runners share it, which breaks both runners' builds, so the job stops here naming both. An owner
+# with no job for that long is gone (a runner removed or renamed): the area passes to this runner.
+# Exit 1, with nothing claimed, for a job with no RUNNER_NAME (a run by hand, the test's): it keeps the wait.
+claim_work() {
   [ -n "${RUNNER_NAME:-}" ] && [ -n "$WORK" ] || return 1
+  local owner_file="$WORK/.owner" owner
   mkdir -p "$WORK"
-  (set -C; echo "$RUNNER_NAME" > "$WORK/.owner") 2>/dev/null || true
-  [ "$(cat "$WORK/.owner" 2>/dev/null)" = "$RUNNER_NAME" ]
+  (set -C; echo "$RUNNER_NAME" > "$owner_file") 2>/dev/null || true
+  owner=$(cat "$owner_file" 2>/dev/null || true)
+  if [ "$owner" != "$RUNNER_NAME" ]; then
+    if stale "$owner_file"; then
+      note "work: $WORK belonged to runner $owner, which has had no job in $STALE_HOURS hours; it is $RUNNER_NAME's now"
+    else
+      echo "::error::Two runners share the work area $WORK: runner $owner owns it (its last job was $(( $(age_seconds "$owner_file") / 60 )) minutes ago) and runner $RUNNER_NAME's job uses it too. Give $RUNNER_NAME a work area of its own: SYMPHONY_CI_WORK in its .env." >&2
+      exit 3
+    fi
+  fi
+  echo "$RUNNER_NAME" > "$owner_file"   # renews the claim
 }
 
 # Removes a folder of the cache, with the active folder's .ref and .fresh beside it.
@@ -168,7 +184,7 @@ cmd_work() {
   base="$WORK/$(toolchain)"; active="$base/active/$flavour"
   own="$base/refs/$(safe_ref "$ref")/$flavour"; seed="$base/refs/main/$flavour"
   mkdir -p "$(dirname "$active")"
-  owns_work >/dev/null || true   # claims the area for this runner on its first job
+  claim_work || true   # claims the area for this runner, or stops a job of another runner
   touch "$base"   # a toolchain in use is never pruned
   # --fresh-once: from nothing, unless this job (run, attempt, job, commit) already emptied it and
   # has built in it since. A second build of the same commit in the same job, on top of that clean
@@ -209,9 +225,9 @@ cmd_work() {
 STAMP_PATHS="macos"
 cmd_stamp() {
   enabled || return 0
-  local mode hash stage path
+  local mode hash _stage path
   # shellcheck disable=SC2086
-  git -C "$REPO" ls-files -s -- $STAMP_PATHS | while read -r mode hash stage path; do
+  git -C "$REPO" ls-files -s -- $STAMP_PATHS | while read -r mode hash _stage path; do
     [ -f "$REPO/$path" ] || continue
     touch -t "$(date -r $((1500000000 + 0x${hash:0:7})) +%Y%m%d%H%M.%S)" "$REPO/$path"
   done
@@ -335,17 +351,14 @@ cmd_prune() {
     done < <(ls -1dt "$kind"*/ 2>/dev/null)
     for dir in "$kind".put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
   done
-  if owns_work; then prune_own_work; else prune_shared_work; fi
+  if claim_work; then prune_own_work; else prune_shared_work; fi
   prune_for_room
 }
 
-# A work area another runner may share (unclaimed, or claimed by another runner): only what no job
-# can still be using goes.
+# A prune outside a runner's job (no RUNNER_NAME): a runner's job may be using the area, so only
+# what no job can still be using goes.
 prune_shared_work() {
   local kind dir n
-  if [ -n "${RUNNER_NAME:-}" ] && [ -f "$WORK/.owner" ]; then
-    note "prune: $WORK belongs to runner $(cat "$WORK/.owner"), not $RUNNER_NAME; only its idle folders go"
-  fi
   for kind in "$WORK"/*/; do
     [ -d "$kind" ] || continue
     if [ "$(basename "$kind")" != "$(toolchain)" ]; then
@@ -410,7 +423,7 @@ prune_for_room() {
   short_of_room || return 0
   note "prune: $(gb "$(free_kb)") GB free, under the floor of $MIN_FREE_GB GB: dropping idle pieces and branch states, oldest first"
   local owned="" current dir
-  if owns_work; then owned=yes; fi
+  if claim_work; then owned=yes; fi
   current=$(safe_ref "${SYMPHONY_CI_REF:-main}")
   drop_oldest_first < <(
     for dir in "$ROOT"/store/*/*/; do
