@@ -49,6 +49,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
   alias SymphonyElixir.Infrastructure.{Address, AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
+  alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
     "host" => %{
@@ -194,7 +195,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec enrol_host(Conn.t(), map()) :: Conn.t()
   def enrol_host(conn, params) do
     with {:ok, token} <- field(params, "token"),
-         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, Map.take(params, ~w(name ingress_mode agent_version kind))) do
+         attrs = params |> Map.take(~w(name ingress_mode agent_version kind)) |> Map.put("reached_at", AgentCommandStreamController.reached_at(conn)),
+         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, attrs) do
       {:ok, %{host: Payload.host(host), agent_credential: credential}}
     end
     |> answer(conn)

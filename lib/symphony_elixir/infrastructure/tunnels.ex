@@ -18,13 +18,18 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   A restart of this process (it crashed) starts with no connector: the address's owner watches it
   and runs each connector again (`SymphonyElixir.Infrastructure.Address`).
+
+  Each running connector's process id is kept in `<state root>/tunnels/<tunnel id>.pid`. A
+  connector left running when Symphony itself stopped hard (the BEAM killed, the machine's power)
+  is stopped when this process starts, before any connector runs again: a pid file whose process
+  is still a `cloudflared tunnel` is that orphan. Every pid file is then removed.
   """
 
   use GenServer
 
   require Logger
 
-  alias SymphonyElixir.ProcessTree
+  alias SymphonyElixir.{Paths, ProcessTree}
 
   @min_backoff_ms 1_000
   @max_backoff_ms 300_000
@@ -32,8 +37,8 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   @tail_lines 20
 
   @doc """
-  Starts the connectors' owner. `opts`: `:name`, `:on_stop`, `:timer` (`fn ms, message -> ref end`)
-  and `:clock` (monotonic milliseconds), for tests.
+  Starts the connectors' owner. `opts`: `:name`, `:on_stop`, `:timer` (`fn ms, message -> ref end`),
+  `:clock` (monotonic milliseconds) and `:pid_dir` (where the pid files are), for tests.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -61,9 +66,12 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   def init(opts) do
     Process.flag(:trap_exit, true)
     me = self()
+    pid_dir = Keyword.get_lazy(opts, :pid_dir, fn -> Path.join(Paths.state_root(), "tunnels") end)
+    stop_orphans(pid_dir)
 
     {:ok,
      %{
+       pid_dir: pid_dir,
        on_stop: Keyword.get(opts, :on_stop, fn _tunnel_id, _sentence -> :ok end),
        timer: Keyword.get(opts, :timer, fn ms, message -> Process.send_after(me, message, ms) end),
        clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
@@ -79,6 +87,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
       {:ok, other} ->
         cancel(other)
+        drop_pid(state.pid_dir, tunnel_id)
         {:reply, :ok, start(%{state | tunnels: Map.delete(state.tunnels, tunnel_id)}, tunnel_id, new_tunnel(token, path))}
 
       :error ->
@@ -93,6 +102,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
       {tunnel, tunnels} ->
         cancel(tunnel)
+        drop_pid(state.pid_dir, tunnel_id)
         {:reply, :ok, %{state | tunnels: tunnels}}
     end
   end
@@ -132,7 +142,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.tunnels, fn {_id, tunnel} -> kill(tunnel) end)
+    Enum.each(state.tunnels, fn {id, tunnel} -> kill(tunnel) && drop_pid(state.pid_dir, id) end)
     :ok
   end
 
@@ -148,6 +158,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
     port = Port.open({:spawn_executable, tunnel.path}, options)
     os_pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
+    if is_integer(os_pid), do: keep_pid(state.pid_dir, tunnel_id, os_pid)
     Logger.info("address.tunnel_started tunnel_id=#{tunnel_id}")
     put_in(state.tunnels[tunnel_id], %{tunnel | port: port, os_pid: os_pid, began: state.clock.(), tail: []})
   rescue
@@ -156,7 +167,31 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
       stopped(state, tunnel_id, tunnel, nil)
   end
 
+  defp keep_pid(pid_dir, tunnel_id, os_pid) do
+    with :ok <- File.mkdir_p(pid_dir), do: File.write(pid_file(pid_dir, tunnel_id), Integer.to_string(os_pid))
+  end
+
+  defp drop_pid(pid_dir, tunnel_id), do: File.rm(pid_file(pid_dir, tunnel_id))
+  defp pid_file(pid_dir, tunnel_id), do: Path.join(pid_dir, tunnel_id <> ".pid")
+
+  # A pid file left behind names a connector Symphony didn't stop: stopped if its process is still
+  # a `cloudflared tunnel` (a pid the system gave another process since is left alone).
+  defp stop_orphans(pid_dir) do
+    for file <- Path.wildcard(Path.join(pid_dir, "*.pid")) do
+      with {:ok, text} <- File.read(file),
+           {os_pid, ""} <- Integer.parse(String.trim(text)),
+           {args, 0} <- System.cmd("ps", ["-p", Integer.to_string(os_pid), "-o", "args="], stderr_to_stdout: true),
+           true <- args =~ "cloudflared" and args =~ "tunnel" do
+        Logger.warning("address.tunnel_orphan_stopped os_pid=#{os_pid}")
+        System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end
+
+      File.rm(file)
+    end
+  end
+
   defp stopped(state, tunnel_id, tunnel, status) do
+    drop_pid(state.pid_dir, tunnel_id)
     ran_ms = if tunnel.began, do: state.clock.() - tunnel.began, else: 0
     failures = if ran_ms >= @stable_ms, do: 1, else: tunnel.failures + 1
     wait_ms = backoff_ms(failures)

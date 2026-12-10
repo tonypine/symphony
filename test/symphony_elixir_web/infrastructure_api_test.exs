@@ -64,8 +64,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
   end
 
-  defp control(path, body) do
-    build_conn()
+  defp control(path, body), do: control_on(build_conn(), path, body)
+
+  defp control_on(conn, path, body) do
+    conn
     |> put_req_header("authorization", "Bearer " <> control_token())
     |> put_req_header("content-type", "application/json")
     |> post("/api/v1/control/infrastructure" <> path, Jason.encode!(body))
@@ -200,6 +202,17 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   end
 
   describe "the control API" do
+    test "an enrolled host keeps the name and port it enrolled at, where Symphony's address moves it from" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+
+      %{"host" => %{"id" => id}} =
+        %{build_conn() | host: "192.168.1.20"}
+        |> control_on("/hosts/enrol", %{token: token, name: "lan-box", kind: "machine"})
+        |> json_response(200)
+
+      assert %{reached_at: "192.168.1.20"} = Store.read(fn -> Store.get(SymphonyElixir.Infrastructure.Host, id) end)
+    end
+
     test "the Director restarts or recreates a host VM through its machine; a host with none is refused" do
       %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
       %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})

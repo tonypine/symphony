@@ -58,6 +58,10 @@ class CloudflareStubTest(unittest.TestCase):
             with error:
                 return error.code, json.loads(error.read())
 
+    def call_stub(self, method, path):
+        with urllib.request.urlopen(urllib.request.Request(self.stub.url + path, data=b"", method=method)) as answer:
+            return json.loads(answer.read())
+
     def bring_up(self, name, service):
         """A tunnel with an ingress for `name` to `service`, and the CNAME pointing `name` at it."""
         _status, created = self.call("POST", "/accounts/a1/cfd_tunnel", {"name": "symphony-e2e", "config_src": "cloudflare"})
@@ -90,6 +94,12 @@ class CloudflareStubTest(unittest.TestCase):
             if self.cloudflare.dialled:
                 break
             threading.Event().wait(0.05)
+        self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}")[1]["result"]["status"], "healthy")
+        self.assertGreaterEqual(self.cloudflare.state()["dials"], 1)
+
+        # Dials are counted from a reset; the tunnel stays healthy.
+        self.assertEqual(self.call_stub("POST", "/_stub/reset_dials"), {"dials": 0})
+        self.assertEqual(self.cloudflare.state()["dials"], 0)
         self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}")[1]["result"]["status"], "healthy")
 
         self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}/connections")[0], 200)

@@ -1534,6 +1534,10 @@ defmodule SymphonyElixir.Infrastructure do
       agent_version: attr(attrs, :agent_version)
     }
 
+    # The name and port it enrolled at: where Symphony's address moves it from, until its command
+    # stream says otherwise (`SymphonyElixir.Infrastructure.Address`).
+    agent = if reached = attr(attrs, :reached_at), do: Map.put(agent, :reached_at, reached), else: agent
+
     case {Store.get(Host, owner_id), Store.get(ProviderAccount, owner_id)} do
       {%{} = host, _account} ->
         Store.update(Host, host.id, agent, now)

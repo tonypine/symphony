@@ -37,7 +37,8 @@
 #      app configuration at start only (ERL_AFLAGS), never through the API. Stages: the switch to
 #      one.e2e.test comes up and passes the check from outside; the host is pointed at it; the switch
 #      to two.e2e.test, kept waiting on DNS, is cut short by a Symphony restart and reads failed while
-#      one comes back; chosen again, it comes up, the host is moved there (its agent's url) and one is
+#      one comes back, its connector a fresh cloudflared that dialled again (the old one stopped, no
+#      orphan left); chosen again, it comes up, the host is moved there (its agent's url) and one is
 #      retired (no DNS record, the edge answers 404 there);
 #   7. teardown: no sandbox container, network or volume left.
 #
@@ -148,8 +149,10 @@ start_engine() {
   log "Symphony up at $engine"
 }
 
-# Every socket the cloudflared Symphony runs holds is on loopback: TUNNEL_EDGE kept it off
-# Cloudflare. Fails naming any other peer.
+# Every socket the cloudflared Symphony runs holds is on loopback: TUNNEL_EDGE kept its tunnel
+# connections off Cloudflare. Fails naming any other peer. Its one lookup of Cloudflare's feature
+# TXT record (cfd-features.argotunnel.com) goes through the system resolver (127.0.0.53), which
+# asks public DNS: a DNS query, no connection to Cloudflare.
 off_cloudflare() {
   pgrep -f 'cloudflared tunnel' >/dev/null || { log "no cloudflared runs"; exit 1; }
   peers="$(sudo ss -Htunap | grep '"cloudflared"' | awk '{print $6}' | grep -v -E '^(127\.[0-9.]+|\[::1\]|\[::ffff:127\.0\.0\.1\]|\*|0\.0\.0\.0|\[::\]):' || true)"
@@ -373,12 +376,18 @@ switch_address() {
   curl -fsS -X POST "$cloudflare/_stub/hold?name=two.e2e.test" >/dev/null
   control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"two\"}" >/dev/null
   address_stage "the switch to two.e2e.test waits for DNS" '.[0].pending.hostname == "two.e2e.test" and .[0].pending.step == "Waiting for DNS"'
+  old_connector="$(pgrep -f 'cloudflared tunnel' | sort | tr '\n' ' ')"
   kill "$(cat "$work/engine.pid")"
   for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
   log "Symphony stopped mid-switch"
+  curl -fsS -X POST "$cloudflare/_stub/reset_dials" >/dev/null
   start_engine
-  address_stage "after the restart the cut-short switch reads failed, one.e2e.test is back" \
-    '.[0].pending.hostname == "two.e2e.test" and .[0].pending.state == "failed" and (.[0].pending.reason | test("Restarted mid-switch")) and .[0].active.hostname == "one.e2e.test" and .[0].active.reason == null'
+  address_stage "after the restart the cut-short switch reads failed, one.e2e.test is back, its connector dialled again" \
+    '.[0].pending.hostname == "two.e2e.test" and .[0].pending.state == "failed" and (.[0].pending.reason | test("Restarted mid-switch")) and .[0].active.hostname == "one.e2e.test" and .[0].active.reason == null and .[0].active.checks.tunnel == true and .[1].dials > 0'
+  new_connector="$(pgrep -f 'cloudflared tunnel' | sort | tr '\n' ' ')"
+  [ "$(echo $new_connector | wc -w)" = 1 ] || { log "cloudflared processes after the restart: $new_connector"; exit 1; }
+  [ "$new_connector" != "$old_connector" ] || { log "the connector before the restart still runs: $old_connector"; exit 1; }
+  log "one fresh cloudflared runs ($new_connector, was $old_connector)"
 
   # Chosen again: up, the host moved, one.e2e.test retired.
   curl -fsS -X POST "$cloudflare/_stub/release?name=two.e2e.test" >/dev/null

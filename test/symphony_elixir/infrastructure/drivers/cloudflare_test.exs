@@ -87,6 +87,11 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
     answer(%{"/client/v4/user/tokens/verify" => verify, "/client/v4/zones" => {200, zones}, "/client/v4/zones/z1/dns_records" => refused, "/client/v4/zones/z2/dns_records" => refused})
     assert Cloudflare.check(input()) == {:refused, "The API token lacks DNS Edit on tp.dev.br, cycle.app."}
 
+    # Cloudflare's authentication error is a refusal whatever the status it comes with.
+    auth = {400, %{"success" => false, "errors" => [%{"code" => 10_000, "message" => "Authentication error"}]}}
+    answer(%{"/client/v4/user/tokens/verify" => verify, "/client/v4/zones" => {200, zones}, "/client/v4/accounts/a1/cfd_tunnel" => auth})
+    assert Cloudflare.check(input()) == {:refused, "The API token lacks Cloudflare Tunnel Edit on the account Tony."}
+
     nameless = put_in(zones, ["result"], [%{"id" => "z1", "name" => "tp.dev.br", "account" => %{"id" => "a9"}}])
     answer(%{"/client/v4/user/tokens/verify" => verify, "/client/v4/zones" => {200, nameless}, "/client/v4/accounts/a9/cfd_tunnel" => {401, %{}}})
     assert Cloudflare.check(input()) == {:refused, "The API token lacks Cloudflare Tunnel Edit on the account a9."}

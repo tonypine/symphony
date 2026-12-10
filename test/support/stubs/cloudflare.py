@@ -9,14 +9,17 @@
   tunnel, else NXDOMAIN, as public DNS would for Symphony's outside check.
 - The tunnel edge (`--tunnel-edge`, UDP and TCP): where cloudflared dials when started with `TUNNEL_EDGE` set to
   it. Nothing is answered; a datagram or a connection marks that cloudflared ran and dialled here, never
-  Cloudflare.
+  Cloudflare, and is counted (`dials`). cloudflared's tunnel protocol (its RPC over QUIC or HTTP/2, the edge
+  certificate it pins) is not stood in: the edge below passes requests to the service itself, not through
+  cloudflared, and the API's size and time limits are not enforced here (the driver's tests own those).
 - The edge (HTTPS on `--edge-port`, every address, under `--edge-cert`/`--edge-key`): a request whose Host is a
   name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
   the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
   edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`.
 
-`GET /_stub/state` answers the tunnels, records and whether a connector dialled; `POST /_stub/hold?name=N` has
-DNS answer NXDOMAIN for N until `POST /_stub/release?name=N`, so a test can keep a switch waiting.
+`GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
+last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
+`POST /_stub/release?name=N`, so a test can keep a switch waiting.
 
 Usage:
   sudo python3 -B test/support/stubs/cloudflare.py --zone e2e.test --address 10.1.0.4 --dns-port 15353 \\
@@ -58,11 +61,13 @@ class Cloudflare:
         self.records = {}
         self.held = set()
         self.dialled = False
+        self.dials = 0
         self.log = None
 
     def state(self):
         with self.lock:
-            return {"tunnels": self.tunnels, "records": self.records, "dialled": self.dialled, "held": sorted(self.held)}
+            return {"tunnels": self.tunnels, "records": self.records, "dialled": self.dialled, "dials": self.dials,
+                    "held": sorted(self.held)}
 
     def live_tunnel(self, name):
         """The tunnel a CNAME of `name` points at, while it exists; None otherwise."""
@@ -180,6 +185,10 @@ class Handler(StubHandler):
         cloudflare = self.server.cloudflare
         if self.route == "/_stub/state":
             return self.respond(200, cloudflare.state())
+        if self.route == "/_stub/reset_dials":
+            with cloudflare.lock:
+                cloudflare.dials = 0
+            return self.respond(200, {"dials": 0})
         if self.route in ("/_stub/hold", "/_stub/release"):
             with cloudflare.lock:
                 (cloudflare.held.add if self.route == "/_stub/hold" else cloudflare.held.discard)(query["name"])
@@ -226,6 +235,7 @@ def serve_tunnel_edge(cloudflare, host, port):
     def dialled():
         with cloudflare.lock:
             cloudflare.dialled = True
+            cloudflare.dials += 1
 
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind((host, port))

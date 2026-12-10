@@ -93,7 +93,11 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  # The permissions a switch needs, each probed with a write Cloudflare refuses as invalid.
+  # The permissions a switch needs, each probed with a write Cloudflare refuses as invalid. A token
+  # can't read its own permissions (that takes API Tokens Read, one more to grant), and a read
+  # proves only Read: an empty write is the one way to ask that changes nothing. Cloudflare checks
+  # the token before the body, so a refusal is its authentication error (code 10000 or 9109,
+  # status 401 or 403), and anything else (the invalid body's 400) means it would write.
   defp permitted(api_url, headers, zones) do
     accounts = zones |> Enum.map(& &1.account) |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1)) |> Enum.uniq_by(& &1["id"])
 
@@ -121,11 +125,17 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   defp probe(url, headers) do
     case Driver.request(method: :post, url: url, headers: headers, json: %{}) do
       {:ok, %{status: status}} when status in [401, 403] -> :refused
-      {:ok, %{status: status}} when status in 400..499 or status in 200..299 -> :permitted
+      {:ok, %{status: status, body: body}} when status in 400..499 or status in 200..299 -> refused_or_permitted(body)
       {:ok, %{status: status}} -> Driver.refusal(status, "API token")
       {:error, :unreachable} -> Driver.unreachable()
     end
   end
+
+  defp refused_or_permitted(%{"errors" => errors}) when is_list(errors) do
+    if Enum.any?(errors, &(is_map(&1) and &1["code"] in [10_000, 9_109])), do: :refused, else: :permitted
+  end
+
+  defp refused_or_permitted(_body), do: :permitted
 
   defp total_pages(%{"result_info" => %{"total_pages" => total}}) when is_integer(total), do: total
   defp total_pages(_body), do: 1

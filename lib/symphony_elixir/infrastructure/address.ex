@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
     (`SymphonyElixir.Infrastructure.Funnel`). Tailscale must run on this Mac, and Funnel serves
     ports 443, 8443 and 10000 only.
   - **Cloudflare**, a domain account: the name is a subdomain of a zone the account's token sees
-    (`symphony.tp.dev.br`). Symphony keeps one tunnel named `symphony` on the zone's account, its
+    (`symphony.tp.dev.br`). Symphony keeps one tunnel per Symphony (`symphony-<instance id>`) on the zone's account, its
     ingress kept by Cloudflare, sets a proxied CNAME from the name to it, and runs its connector
     (`SymphonyElixir.Infrastructure.Tunnels`), the tunnel's token kept in the secret store. The
     connector is the `cloudflared` Symphony pins and gets itself
@@ -153,6 +153,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @gone_ms 7 * 24 * 3_600_000
   @retry_ms 1_000
   @network_settle_ms 2_000
+  # The longest a switch waits for DNS caches to drop a name's old record: Cloudflare's "auto" TTL.
+  @resolvers_wait_s 300
   @network_interval_ms 30_000
   @max_retry_ms 300_000
   @delete_attempts 5
@@ -423,6 +425,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def init(opts) do
     tunnels_ref = watch(deps(opts).tunnels)
     state = %{opts: opts, task: nil, reached: last_reached(), retire_after_task: false, tunnels_ref: tunnels_ref}
+    state = Map.put(state, :waiting, nil)
     state = Map.merge(state, %{retries: 0, again: nil, network: nil, network_at: nil})
     if Keyword.get(opts, :boot, true), do: {:ok, state, {:continue, :boot}}, else: {:ok, state}
   end
@@ -440,6 +443,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @impl true
   def handle_call({:switch, _params}, _from, %{task: %Task{}} = state), do: {:reply, {:error, :switch_running}, state}
+  def handle_call({:switch, _params}, _from, %{waiting: {_id, _timer}} = state), do: {:reply, {:error, :switch_running}, state}
 
   def handle_call({:switch, params}, _from, state) do
     deps = deps(state.opts)
@@ -459,8 +463,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
     cond do
       host_moved(host_id, hostname) -> {:noreply, retire_when_free(state)}
-      # One waited for that came through Symphony's listener for hosts on its network stays there.
-      on_hosts_listener?(hostname, state) and waited_for_left?("hosts", host_id, nil) -> {:noreply, retire_when_free(state)}
+      # One waited for that came through Symphony's listener for hosts on its network stays there, and
+      # so does one whose address Symphony didn't know that comes back at no public name (the
+      # tailnet's, the listener's).
+      stays?(host_id, hostname, state) and waited_for_left?("hosts", host_id, nil) -> {:noreply, retire_when_free(state)}
       true -> {:noreply, tell_again(state, host_id, hostname)}
     end
   end
@@ -492,10 +498,26 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   @impl true
+  # A switch waiting for DNS caches: on a timer, the owner free meanwhile (a connector that stops is
+  # brought back), then finished in a task of its own.
+  def handle_info({ref, {:wait, address_id, ms}}, %{task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    timer = Process.send_after(self(), {:resolvers_forgot, address_id}, ms)
+    {:noreply, %{after_task(state) | waiting: {address_id, timer}}}
+  end
+
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
     {:noreply, state |> after_task() |> again(result)}
   end
+
+  def handle_info({:resolvers_forgot, address_id}, %{task: %Task{}} = state) do
+    timer = Process.send_after(self(), {:resolvers_forgot, address_id}, deps(state.opts).retry_ms)
+    {:noreply, %{state | waiting: {address_id, timer}}}
+  end
+
+  def handle_info({:resolvers_forgot, address_id}, state),
+    do: {:noreply, start_task(%{state | waiting: nil}, fn deps -> finish(address_id, deps) end)}
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
     Logger.error("address.switch_crashed reason=#{inspect(reason)}")
@@ -752,31 +774,48 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  @doc false
-  @spec run(String.t(), deps()) :: :ok | {:error, String.t()}
+  @doc """
+  Brings the address `address_id` up and checks it from outside, then activates it and moves its
+  consumers (`finish/2`), or answers `{:wait, address_id, ms}` when DNS caches must drop the name's
+  old record first: the owner waits `ms` on a timer, not in this task, then calls `finish/2`.
+  """
+  @spec run(String.t(), deps()) :: :ok | {:error, String.t()} | {:wait, String.t(), pos_integer()}
   def run(address_id, deps) do
     with {:ok, record} <- fetch(address_id),
          {:ok, record} <- record |> bring_up(deps) |> failed(record, deps),
          {:ok, record} <- record |> check(deps) |> failed(record, deps) do
-      record = record |> resolvers_forget(deps) |> activate()
+      case resolvers_wait_s(record) do
+        nil ->
+          finish(record.id, deps)
+
+        seconds ->
+          step(record, "Waiting #{seconds} s for DNS caches to drop the old record")
+          {:wait, record.id, seconds * 1_000}
+      end
+    end
+  end
+
+  @doc "The switch to `address_id`, up and checked: active, then its consumers moved."
+  @spec finish(String.t(), deps()) :: :ok | {:error, term()}
+  def finish(address_id, deps) do
+    with {:ok, record} <- fetch(address_id) do
+      record = activate(record)
       record |> move_consumers(deps) |> retire_when_moved(record, deps)
     end
   end
 
   # A name whose CNAME pointed elsewhere unproxied may still be answered so by a resolver that cached
-  # it (GitHub's, a host's): consumers move only once its TTL ran out (Cloudflare's "auto" is 300 s).
-  # A proxied one was already Cloudflare's addresses, which route by name, and a name new to DNS was
-  # cached by no one.
-  defp resolvers_forget(record, deps) do
+  # it (GitHub's, a host's): consumers move only once its TTL ran out (Cloudflare's "auto" is 300 s),
+  # at most `@resolvers_wait_s`. A proxied one was already Cloudflare's addresses, which route by
+  # name, and a name new to DNS was cached by no one.
+  defp resolvers_wait_s(record) do
     case (Map.get(record, :created) || %{})["dns_previous"] do
       %{"proxied" => false} = previous ->
-        seconds = if is_integer(previous["ttl"]) and previous["ttl"] > 1, do: previous["ttl"], else: 300
-        record = step(record, "Waiting #{seconds} s for DNS caches to drop the old record")
-        deps.sleep.(seconds * 1_000)
-        record
+        ttl = previous["ttl"]
+        if is_integer(ttl) and ttl > 1, do: min(ttl, @resolvers_wait_s), else: @resolvers_wait_s
 
       _proxied_or_new ->
-        record
+        nil
     end
   end
 
@@ -1091,17 +1130,18 @@ defmodule SymphonyElixir.Infrastructure.Address do
     hosts = Store.read(fn -> Enum.filter(Store.all(Host), & &1.agent_credential_hash) end)
     reached = deps.reached.()
     others = old_names(record)
-    on_others = Enum.filter(hosts, &(reached[&1.id] in others or (reached[&1.id] == nil and &1.machine_identity == nil)))
+    unknown = MapSet.new(for host <- hosts, unknown_address?(host, reached), do: host.id)
+    on_others = Enum.filter(hosts, &(reached[&1.id] in others or MapSet.member?(unknown, &1.id)))
     {gone, waiting} = Enum.split_with(on_others, &gone?(&1, deps))
     skipped = for host <- gone, do: %{"id" => host.id, "name" => host.name, "why" => "gone"}
-    waiting = for host <- waiting, do: %{"id" => host.id, "name" => host.name}
+    waiting = for host <- waiting, do: waiting_entry(host, MapSet.member?(unknown, host.id))
 
     cond do
       operator_url?() or hosts == [] ->
         %{"result" => "none"}
 
       waiting != [] ->
-        send_address(waiting, record, deps)
+        send_address(Enum.reject(waiting, & &1["unknown"]), record, deps)
         with_skipped(%{"result" => "moving", "waiting" => waiting}, skipped)
 
       true ->
@@ -1109,13 +1149,29 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
+  # A host Symphony keeps no address of (enrolled before addresses were kept, and not heard from
+  # since) is waited for but told nothing yet: where it comes back says whether it moves.
+  defp unknown_address?(host, reached), do: reached[host.id] == nil and host.machine_identity == nil
+
+  defp waiting_entry(host, false), do: %{"id" => host.id, "name" => host.name}
+  defp waiting_entry(host, true), do: %{"id" => host.id, "name" => host.name, "unknown" => true}
+
   defp with_skipped(entry, []), do: entry
   defp with_skipped(entry, skipped), do: Map.put(entry, "skipped", skipped)
 
-  defp on_hosts_listener?(hostname, state) do
+  defp stays?(host_id, hostname, state) do
     port = deps(state.opts).hosts_port.()
-    is_integer(port) and String.ends_with?(hostname, ":#{port}")
+    (is_integer(port) and String.ends_with?(hostname, ":#{port}")) or (unknown_waited?(host_id) and not public_name?(hostname))
   end
+
+  defp unknown_waited?(host_id) do
+    case active() do
+      %{consumers: %{"hosts" => %{"waiting" => waiting}}} -> Enum.any?(waiting, &(&1["id"] == host_id and &1["unknown"] == true))
+      _none -> false
+    end
+  end
+
+  defp public_name?(hostname), do: Enum.any?(records(), &(&1.state in ["active", "retiring"] and hostname in names(&1)))
 
   # The names of the other live addresses, the ones a host is moved off.
   defp old_names(record) do
@@ -1480,7 +1536,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # What a switch that kept no ids made is not known until Cloudflare is read.
   defp left_names(record) do
     created = presumed(record)
-    dns = if created["dns_record"] == true or is_binary(created["dns_previous"]), do: ["the DNS record of #{record.hostname}"], else: []
+    dns = if created["dns_record"] == true or created["dns_previous"] != nil, do: ["the DNS record of #{record.hostname}"], else: []
     tunnel = if created["tunnel"] == true, do: ["the tunnel"], else: []
     if dns ++ tunnel == [] and Map.get(record, :created) == nil, do: ["what the switch made"], else: dns ++ tunnel
   end
@@ -1510,7 +1566,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @doc """
   After a network change: each live address that said nothing was wrong and still answers from
-  outside is left as it is; any other is brought up again. `:again` when one didn't come back.
+  outside is left as it is; any other is brought up again, and a failed switch's leftovers are
+  deleted, as the retry the change cancelled would have. `:again` when one didn't come back.
   """
   @spec network_back(deps()) :: :ok | :again
   def network_back(deps) do
@@ -1521,7 +1578,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
           else: record |> come_back(deps) |> came_back(record, deps)
       end
 
-    if Enum.all?(up), do: :ok, else: :again
+    # The look takes the place of the retry it cancelled: a failed switch's leftovers are deleted too.
+    cleaned = for %{state: "failed", via: "cloudflare"} = record <- records(), leftovers?(record), do: clean_up(record, deps)
+    if Enum.all?(up ++ cleaned), do: :ok, else: :again
   end
 
   @doc """
@@ -1595,7 +1654,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # theirs again.
   defp resend_to_waiting_hosts(deps) do
     case active() do
-      %{consumers: %{"hosts" => %{"waiting" => [_ | _] = waiting}}} = active -> send_address(waiting, active, deps)
+      %{consumers: %{"hosts" => %{"waiting" => [_ | _] = waiting}}} = active -> send_address(Enum.reject(waiting, & &1["unknown"]), active, deps)
       _none -> :ok
     end
 

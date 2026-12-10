@@ -352,16 +352,22 @@ the Mac app reads the view again on each notice. Nothing polls.
   a sentence). The tunnel token is a secret (`provider_credential`, owned by the address) and reaches
   `cloudflared tunnel run` in `TUNNEL_TOKEN` only; `Tunnels` supervises it, restarting with backoff, keeps
   its last output lines, and tells `Address` when it stops, with its last error line, so the address says
-  so at once. `cloudflared` is Symphony's own: a pinned version per platform (`Cloudflared`: macOS and
+  so at once. Each connector's process id is kept in `<state>/tunnels/<tunnel>.pid`; one left running by a
+  Symphony that stopped hard is stopped when `Tunnels` starts, before any connector runs again (a pid
+  whose process is no longer a `cloudflared tunnel` is left alone). `cloudflared` is Symphony's own: a pinned version per platform (`Cloudflared`: macOS and
   Linux, arm64 and amd64) downloaded from Cloudflare's GitHub releases, checked against its SHA-256, kept
   in `<state>/tools/cloudflared-<version>/`. A tunnel is deleted after its connections are cleared. Adding
   a Cloudflare account checks the token may edit tunnels on each account and DNS on each zone (a write
-  Cloudflare refuses as invalid), naming what it lacks.
+  Cloudflare refuses as invalid; its authentication error, by status or code, is a lack), naming what it
+  lacks. A token can't read its own permissions without API Tokens Read, one more permission to grant,
+  and a read proves only Read: the empty write is the one question that changes nothing.
 - **End to end:** `scripts/ci/linux-host-e2e.sh` switches the address through Cloudflare with its API,
   DNS and edge stood in (`test/support/stubs/cloudflare.py`) and the real pinned `cloudflared`, kept off
   Cloudflare by `TUNNEL_EDGE`. The stand-in reaches Symphony only as app configuration at start
   (`:cloudflare` `api_url`; the outside check's `nameserver` and CA file), never through the API or the
-  app.
+  app. cloudflared's tunnel protocol is not stood in: the stand-in's edge passes requests to Symphony
+  itself, so the scenario proves cloudflared runs, dials and is run again after a restart, not that a
+  request crosses it; the API's size and time limits are the driver's tests'.
 - **The switch:** bring the new address up, each step named on its row (`step`), then check it from
   outside (`Reachability`: the name resolved at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36
   tries 5 s apart; a `degraded` tunnel passes when this does). A name whose CNAME pointed elsewhere
@@ -373,8 +379,10 @@ the Mac app reads the view again on each notice. Nothing polls.
   them), and the enrolled hosts move: each host whose command stream came through another of Symphony's
   public names (name and port) is sent `agent.address` with the new `/agent`; a host on Symphony's own
   listener on its network stays there. The name each host last connected at is kept on the host
-  (`reached_at`), so after a restart a host not heard from since is moved by it; a host Symphony keeps
-  none of (but this Mac's own machine) is waited for too. The agent stores it as its `config/url`, acks, and reconnects there
+  (`reached_at`, first the name and port it enrolled at), so after a restart a host not heard from since
+  is moved by it; a host Symphony keeps none of (enrolled before names were kept; but this Mac's own
+  machine) is waited for and told nothing until it connects: at an old public name it is moved, anywhere
+  else (the tailnet, the listener) it stays. The agent stores it as its `config/url`, acks, and reconnects there
   at once (`host_agent/internal/agent/address.go`); the `Host` header its stream comes with
   (`Address.host_reached/3`) confirms it. No host is left on a dead address, and none needs a hand: the
   old address stays up for every host still waiting. A host offline during the switch reconnects at the
@@ -398,10 +406,13 @@ the Mac app reads the view again on each notice. Nothing polls.
   there), or was moved by its API (GitHub's and Linear's hooks), so a cached answer for the old name still
   reaches Symphony. The new name was cached by no one when it is new to DNS, answers with Cloudflare's own
   addresses (which route by name) when it was already proxied, and is waited on for its TTL when it
-  pointed elsewhere unproxied, the one case a cached answer would send a consumer to the old target.
+  pointed elsewhere unproxied, the one case a cached answer would send a consumer to the old target. That
+  wait (the TTL, at most 5 minutes) is a timer of `Address`, not a sleeping task: the live address is
+  looked after meanwhile (a connector that stops, a network change), and no other switch starts.
 - **A network change is a trigger:** when this machine's network changes, Symphony looks at every live
   address at once: one that reports no failure and answers from outside is left as it is, any other is
-  brought back, and the retry's wait starts over. Changes within 2 s are one, and one look follows
+  brought back, a failed switch's leftovers are deleted (as the retry it replaces would have), and the
+  retry's wait starts over. Changes within 2 s are one, and one look follows
   another no sooner than 30 s after it, so a busy network never becomes a stream of Cloudflare writes.
   `NetworkWatch` reads the OS's monitor (`route -n monitor` on a Mac, so a Mac running Symphony without
   the app has it, `ip monitor address route` on Linux); on a Mac the app's `NWPathMonitor`

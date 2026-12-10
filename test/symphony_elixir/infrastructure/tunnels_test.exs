@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
 
   defp start(extra \\ []) do
     test = self()
+    extra = Keyword.put_new(extra, :pid_dir, Path.join(System.tmp_dir!(), "tunnels-pids-#{System.unique_integer([:positive])}"))
     name = Module.concat(__MODULE__, "T#{System.unique_integer([:positive])}")
 
     opts =
@@ -37,6 +38,44 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
   end
 
   defp wait_for(path), do: Enum.find_value(1..300, fn _ -> File.exists?(path) || (Process.sleep(10) && nil) end)
+
+  test "a connector's pid is kept while it runs; one left running by a Symphony that stopped hard is stopped at start", %{dir: dir, bin: bin} do
+    pids = Path.join(dir, "pids")
+    tunnels = start(pid_dir: pids)
+    :ok = Tunnels.run(tunnels, "t1", "tok", bin)
+    assert wait_for(Path.join(dir, "pid"))
+    Process.sleep(50)
+    os_pid = dir |> Path.join("pid") |> File.read!() |> String.trim()
+    assert File.read!(Path.join(pids, "t1.pid")) == os_pid
+    :ok = Tunnels.stop(tunnels, "t1")
+    refute File.exists?(Path.join(pids, "t1.pid"))
+
+    # An orphan: a `cloudflared tunnel` no Symphony owns, named by a pid file left behind; and a pid
+    # file whose process is something else now, left alone.
+    orphan_bin = Path.join(File.mkdir_p!(Path.join(dir, "old")) && Path.join(dir, "old"), "cloudflared")
+    File.write!(orphan_bin, "#!/bin/sh\nsleep 30\n")
+    File.chmod!(orphan_bin, 0o755)
+    orphan = Port.open({:spawn_executable, orphan_bin}, [:binary, args: ["tunnel", "--no-autoupdate", "run"]])
+    {:os_pid, orphan_pid} = Port.info(orphan, :os_pid)
+    File.write!(Path.join(pids, "old.pid"), Integer.to_string(orphan_pid))
+    other = Port.open({:spawn_executable, System.find_executable("sleep")}, [:binary, args: ["30"]])
+    {:os_pid, other_pid} = Port.info(other, :os_pid)
+    File.write!(Path.join(pids, "reused.pid"), Integer.to_string(other_pid))
+    File.write!(Path.join(pids, "junk.pid"), "not a pid")
+
+    _again = start(pid_dir: pids)
+    assert Enum.find_value(1..100, fn _ -> if alive?(orphan_pid), do: Process.sleep(10) && nil, else: true end)
+    assert alive?(other_pid)
+    assert Path.wildcard(Path.join(pids, "*.pid")) == []
+    System.cmd("kill", [Integer.to_string(other_pid)])
+  end
+
+  defp alive?(os_pid) do
+    case System.cmd("ps", ["-p", Integer.to_string(os_pid), "-o", "stat="], stderr_to_stdout: true) do
+      {stat, 0} -> not String.starts_with?(String.trim(stat), "Z")
+      _gone -> false
+    end
+  end
 
   test "a connector runs with its token in the environment, never on its command line", %{dir: dir, bin: bin} do
     tunnels = start()
@@ -127,7 +166,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
   test "by default a stop is told to no one and the start waits on a real timer", %{dir: dir, bin: bin} do
     File.write!(Path.join(dir, "exit"), "")
     name = Module.concat(__MODULE__, "Plain#{System.unique_integer([:positive])}")
-    start_supervised!({Tunnels, name: name}, id: name)
+    start_supervised!({Tunnels, name: name, pid_dir: Path.join(dir, "pids")}, id: name)
     :ok = Tunnels.run(name, "t1", "tok", bin)
     Process.sleep(200)
     assert Tunnels.running(name) == ["t1"]
