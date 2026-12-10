@@ -1215,7 +1215,8 @@ func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
 		t.Fatalf("no CA: %s", got)
 	}
 	d.CABundle = "/etc/symphony-agent/ca-bundle.pem"
-	want := "HEX_CACERTS_PATH=/etc/symphony-agent/ca-bundle.pem SSL_CERT_FILE=/etc/symphony-agent/ca-bundle.pem NODE_EXTRA_CA_CERTS=/etc/symphony-agent/ca-bundle.pem"
+	want := "HEX_CACERTS_PATH=/etc/symphony-agent/ca-bundle.pem SSL_CERT_FILE=/etc/symphony-agent/ca-bundle.pem NODE_EXTRA_CA_CERTS=/etc/symphony-agent/ca-bundle.pem" +
+		" GIT_SSL_CAINFO=/etc/symphony-agent/ca-bundle.pem"
 	if got := strings.Join(d.caBundleEnv(), " "); got != want {
 		t.Fatalf("a CA: %s", got)
 	}

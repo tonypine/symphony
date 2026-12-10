@@ -104,6 +104,7 @@ defmodule SymphonyElixir.AgentEnvTest do
         "LANG" => "en_US.UTF-8",
         "SSL_CERT_FILE" => "/custom/operator.pem",
         "HEX_CACERTS_PATH" => "/etc/ssl/cert.pem",
+        "GIT_SSL_CAINFO" => "/private/etc/symphony-agent/ca-bundle.pem",
         "MIX_HOME" => "/opt/mise/elixir/.mix",
         "MIX_ARCHIVES" => "/opt/mise/elixir/.mix/archives",
         "HEX_HOME" => "/opt/hex"
@@ -117,6 +118,7 @@ defmodule SymphonyElixir.AgentEnvTest do
       assert {~c"LANG", ~c"en_US.UTF-8"} in result
       assert {~c"SSL_CERT_FILE", ~c"/custom/operator.pem"} in result
       assert {~c"HEX_CACERTS_PATH", ~c"/etc/ssl/cert.pem"} in result
+      assert {~c"GIT_SSL_CAINFO", ~c"/private/etc/symphony-agent/ca-bundle.pem"} in result
       assert {~c"MIX_HOME", ~c"/opt/mise/elixir/.mix"} in result
       assert {~c"MIX_ARCHIVES", ~c"/opt/mise/elixir/.mix/archives"} in result
       assert {~c"HEX_HOME", ~c"/opt/hex"} in result
