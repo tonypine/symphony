@@ -1,0 +1,86 @@
+defmodule SymphonyElixir.PhaseSteps.StepSentence do
+  @moduledoc """
+  Why a machine step of the tests or the checks failed, in one sentence a person reads at a glance,
+  from what the runners read (`SymphonyElixir.TestRunner` and `SymphonyElixir.StaticChecks`
+  outcomes), never from the last line a command printed:
+
+    * failing tests: "1 test failed: test/a_test.exs:416", "3 tests failed: test/a_test.exs:4 and 2
+      more"; a failure whose command still passed (the runner ran it again, alone, and it passed)
+      adds ", passed when run alone";
+    * a coverage gap of what changed: "MainWorkflows is below 100% coverage (99.58%)";
+    * a runner that failed with no failing test: its name and what it says;
+    * static checks, by box: "3 files not formatted", "2 credo issues in lib/x.ex", "4 type
+      warnings", "1 generated file out of date"; a check that did not run says so.
+
+  Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
+  rides on the step as `reason_detail`, which the app shows when the step unfolds.
+  """
+
+  alias SymphonyElixir.PhaseSteps.StepAnswer
+
+  @coverage_line ~r/cover\.changed: (\S+) ([\d.]+)%, uncovered/
+
+  @doc "The sentence for a test tier's `outcome` (`t:SymphonyElixir.TestRunner.outcome/0`)."
+  @spec tests(map()) :: String.t() | nil
+  def tests(%{failures: [_ | _] = failures}) do
+    places = failures |> Enum.map(&(&1.location || &1.test)) |> Enum.uniq()
+    alone = if Enum.all?(failures, &Map.get(&1, :unsteady, false)), do: ", passed when run alone", else: ""
+    sentence("#{counted(length(failures), "test")} failed: #{hd(places)}#{more(places)}#{alone}")
+  end
+
+  def tests(%{errors: errors}) do
+    case Enum.find(errors, &(&1.ended == :failed)) || List.first(errors) do
+      nil -> nil
+      error -> coverage(error) || StepAnswer.reason("#{error.runner}: #{error.reason}")
+    end
+  end
+
+  # A coverage gap names its modules as `mix cover.changed` prints them.
+  defp coverage(error) do
+    case for(line <- error.lines, [_line, module, percent] <- [Regex.run(@coverage_line, line)], do: {module, percent}) do
+      [] -> nil
+      [{module, percent}] -> sentence("#{short(module)} is below 100% coverage (#{percent}%)")
+      [{module, _percent} | rest] -> sentence("#{short(module)} and #{counted(length(rest), "more module")} are below 100% coverage")
+    end
+  end
+
+  defp short(module), do: module |> String.split(".") |> List.last()
+
+  @doc "The sentence for a checks step's `outcomes` (`t:SymphonyElixir.StaticChecks.outcome/0`), box by box."
+  @spec checks([map()]) :: String.t() | nil
+  def checks(outcomes) do
+    case Enum.flat_map(outcomes, &box_sentence/1) do
+      [] -> outcomes |> Enum.flat_map(& &1.unrun) |> unrun()
+      said -> said |> Enum.join("; ") |> sentence()
+    end
+  end
+
+  defp unrun([]), do: nil
+  defp unrun([%{check: check, reason: reason} | _rest]), do: StepAnswer.reason("#{check} did not run: #{reason}")
+
+  defp box_sentence(%{findings: []}), do: []
+  defp box_sentence(%{box: :format, findings: findings}), do: ["#{counted(files(findings), "file")} not formatted"]
+  defp box_sentence(%{box: :generated, findings: findings}), do: ["#{counted(files(findings), "generated file")} out of date"]
+  defp box_sentence(%{box: :types, findings: findings}), do: ["#{counted(length(findings), "type warning")}#{in_file(findings)}"]
+
+  defp box_sentence(%{findings: findings}) do
+    for {check, found} <- Enum.group_by(findings, &(Map.get(&1, :check) || "lint")), do: "#{counted(length(found), "#{check} issue")}#{in_file(found)}"
+  end
+
+  defp files(findings), do: findings |> Enum.map(&(&1.file || &1.message)) |> Enum.uniq() |> length()
+
+  defp in_file(findings) do
+    case findings |> Enum.map(& &1.file) |> Enum.uniq() do
+      [file] when is_binary(file) -> " in #{file}"
+      _many -> ""
+    end
+  end
+
+  defp more([_one]), do: ""
+  defp more([_first | rest]), do: " and #{length(rest)} more"
+
+  defp counted(1, noun), do: "1 #{noun}"
+  defp counted(count, noun), do: "#{count} #{noun}s"
+
+  defp sentence(<<first::utf8, rest::binary>>), do: StepAnswer.reason(String.upcase(<<first::utf8>>) <> rest)
+end

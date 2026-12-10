@@ -221,8 +221,8 @@ private struct StepRow: View {
                     .padding(.vertical, DesignTokens.Space.s1)
             }
             if unfolded {
-                if step.answer != nil || step.hasLongReason {
-                    StepAnswerView(answer: step.answer ?? StepAnswer(), reason: step.hasLongReason ? step.reasonDetail : nil)
+                if step.answer != nil || step.hasLongReason || step.reasonOutput != nil {
+                    StepAnswerView(answer: step.answer ?? StepAnswer(), reason: step.hasLongReason ? step.reasonDetail : nil, output: step.reasonOutput)
                         .padding(.leading, Self.linesLeading)
                         .padding(.top, DesignTokens.Space.s1)
                 }

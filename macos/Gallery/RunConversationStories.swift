@@ -253,6 +253,32 @@ let conductorMidStepRun: RunGroupModel = {
     return run
 }()
 
+/// SY-17's failed tests step: its row reads what failed, from the runner's results, not the last line it printed; its
+/// report unfolds under it.
+let failedSentenceStepRun: RunGroupModel = {
+    var step = RunStep(
+        id: "tests_changed", stepID: "tests_changed", title: "Changed tests", state: .failed,
+        reason: "1 test failed: test/linear/audit_test.exs:416, passed when run alone", durationSeconds: 212
+    )
+    step.reasonDetail = step.reason
+    step.reasonOutput = """
+        412 passed, 1 failed, 0 skipped
+
+        Failed tests, read from the output above:
+        - test the audit keeps the actor's name (SymphonyElixir.Linear.AuditTest)
+            test/linear/audit_test.exs:416
+            Assertion with == failed
+            left:  nil
+            right: "Tony"
+        """
+    var coverage = RunStep(id: "coverage", stepID: "tests_wider", title: "Wider tests", state: .failed, reason: "MainWorkflows is below 100% coverage (99.58%)", durationSeconds: 340)
+    coverage.reasonDetail = coverage.reason
+    return RunGroupModel(
+        id: "run-17", title: "Rework run 2", state: .failed, word: "Failed", durationSeconds: 640, tokens: 910_000, model: "Claude Opus 5.5",
+        steps: [step, coverage]
+    )
+}()
+
 /// One component alone at the column's width.
 @MainActor
 private func alone(_ view: some View) -> AnyView {
@@ -288,6 +314,7 @@ let runConversationStories: [ComponentStory] = {
         story("review-finished-folded", height: 72) { runGroupStory(reviewStoryRun(running: false), unfolded: false) },
         story("run-blocked", height: 72) { runGroupStory(blockedStoryRun, unfolded: false) },
         story("step-blocked", height: 140) { runGroupStory(blockedStepStoryRun, unfolded: true) },
+        story("step-failed-sentence", height: 360) { runGroupStory(failedSentenceStepRun, unfolded: true, unfoldedSteps: ["tests_changed"]) },
         story("conductor-mid-step", height: 520) { runGroupStory(conductorMidStepRun, unfolded: true, unfoldedSteps: ["code"]) },
         story("conductor-steer-open", height: 220) {
             alone(ConductorRunNote(message: conductorMidStepRun.steps[1].facts.compactMap { fact -> ConductorMessage? in

@@ -278,12 +278,17 @@ defmodule SymphonyElixir.TestRunner do
             do: [runner_error(command, no_failing_test_reason(command, status), output, :failed)],
             else: []
 
-        %{results: {counts, failures, duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}
+        %{results: {counts, unsteady(failures, status), duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}
 
       :none ->
         unrun(command, "the tests did not run (exit status #{status})", output, :failed)
     end
   end
+
+  # A failure read from a command that still passed: the runner ran it again, alone, and it passed then
+  # (`mix cover.changed`). It stays a failure; it is marked `unsteady`, so its step says so.
+  defp unsteady(failures, 0), do: Enum.map(failures, &Map.put(&1, :unsteady, true))
+  defp unsteady(failures, _status), do: failures
 
   # A runner whose `coverage` is on also fails on a coverage gap of what changed: with every test
   # passed, that is what its exit status says.

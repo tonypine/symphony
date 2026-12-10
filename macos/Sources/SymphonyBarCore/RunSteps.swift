@@ -347,6 +347,10 @@ public struct RunStep: Equatable, Identifiable {
     /// Why the step failed, whole, as Symphony recorded it; the row shows it in one line and the opened step in full.
     public var reasonDetail: String?
 
+    /// What the failed step's runners reported, under its one-line reason: the failing tests, the findings. Raw, as
+    /// Symphony recorded it; shown when the step unfolds.
+    public var reasonOutput: String?
+
     /// The reason is longer than the row shows: more than a line's worth, or on several lines.
     public var hasLongReason: Bool { reasonDetail.map { $0.count > Self.rowReasonLimit || $0.contains("\n") } ?? false }
     static let rowReasonLimit = 80
@@ -360,7 +364,7 @@ public struct RunStep: Equatable, Identifiable {
 
     /// Whether the step has lines to unfold into: a transcript, or the run now's lines. The step the run now is on
     /// unfolds before its first line comes, so that line fades in where the person sees it.
-    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason || !facts.isEmpty }
+    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason || reasonOutput != nil || !facts.isEmpty }
 
     /// What the pointer shows on a step that can't unfold.
     public var cannotUnfoldReason: String? { canUnfold ? nil : Self.nothingYet }
@@ -866,7 +870,10 @@ public struct RunGroupModel: Equatable, Identifiable {
             (step.state, step.reason) = completion(event.payload)
             step.ranNothing = event.payload.outcome?.lowercased() == "empty"
             step.answer = event.payload.answer
-            if step.state == .failed { step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty }
+            if step.state == .failed {
+                step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty
+                step.reasonOutput = event.payload.reasonDetail?.trimmingWhitespace().nonEmpty
+            }
             if let ms = event.payload.durationMs {
                 step.durationSeconds = ms / 1_000
             } else if let begun = startedAt[index], let at {

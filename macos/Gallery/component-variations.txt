@@ -209,6 +209,7 @@ run-conversation-review-running
 run-conversation-run-blocked
 run-conversation-silent-stretch-working
 run-conversation-step-blocked
+run-conversation-step-failed-sentence
 save-bar-changes-not-saved
 save-bar-no-scope
 save-bar-nothing-changed

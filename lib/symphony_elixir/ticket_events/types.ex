@@ -893,6 +893,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           returns_to_title: {:string, 200},
           question_id: :string,
           reason: {:string, 300},
+          reason_detail: {:string, 4_000},
           duration_ms: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
           test_files: {:list, {:string, 500}, 100},
