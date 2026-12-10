@@ -100,8 +100,8 @@ defmodule SymphonyElixir.WorkspaceSync do
     git = Keyword.get(opts, :git, &git/2)
 
     with :ok <- local(opts),
-         {:ok, head} <- local_head(workspace),
          :ok <- reattach(issue, workspace, opts, git),
+         {:ok, head} <- local_head(workspace),
          :ok <- on_expected_branch(workspace, opts),
          {:ok, number} <- pr_number(issue, opts),
          {:ok, pr_head} <- fetch_pr_head(workspace, number, git) do
@@ -173,17 +173,29 @@ defmodule SymphonyElixir.WorkspaceSync do
   # A run on a host pushes the ticket's branch into the clone this workspace is a worktree of, and
   # detaches the workspace to move it (`SymphonyElixir.RemoteRuns.RepoClone.detach_workspaces/2`).
   # A workspace on no branch cannot push (a landing run's fix, a push of its own commits), so it is
-  # put back on its pull request's branch at the head it holds, its files untouched; the sync then
-  # moves it to the newest head as on any workspace. A branch git will not switch to (checked out
-  # elsewhere) leaves it detached.
+  # put back on its pull request's branch, never moving that branch back: at the branch's head when
+  # the workspace is behind it (git carries its files forward, or refuses), or with the branch
+  # brought up to the workspace's head when the branch is behind. A workspace apart from its branch,
+  # or one git will not switch (the branch checked out elsewhere, files in the way), stays on no
+  # branch; the sync then moves it to the newest head as on any workspace.
   defp reattach(issue, workspace, opts, git) do
-    with nil <- WorkspaceHead.branch(workspace, nil),
+    with true <- File.dir?(workspace),
+         nil <- WorkspaceHead.branch(workspace, nil),
          %{branch: branch} when is_binary(branch) and branch != "" <- TicketPullRequest.get(repo_key(issue, opts), issue.id),
-         {output, status} when status != 0 <- git.(["switch", "--quiet", "-C", branch], workspace) do
+         {:ok, switch} <- switch_args(branch, workspace, git),
+         {output, status} when status != 0 <- git.(["switch", "--quiet" | switch], workspace) do
       Logger.warning("#{issue.identifier}'s workspace stays on no branch: #{branch} could not be checked out: #{String.trim(output)}")
     end
 
     :ok
+  end
+
+  defp switch_args(branch, workspace, git) do
+    cond do
+      ancestor?("refs/heads/#{branch}", "HEAD", git, workspace) -> {:ok, ["-C", branch]}
+      ancestor?("HEAD", "refs/heads/#{branch}", git, workspace) -> {:ok, [branch]}
+      true -> :apart
+    end
   end
 
   defp on_expected_branch(workspace, opts) do
