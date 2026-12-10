@@ -21,8 +21,8 @@ defmodule SymphonyElixir.Pauses.Dependencies do
       from its record (`SymphonyElixir.TicketRecord`);
       its reason ("Waiting for TP-12 to finish: it fixes what stopped this ticket") clears once it is
       terminal, waiting as above for a fix to Symphony itself; one that ended other than Done
-      (Canceled) merged nothing, so it clears at once. The Director may also release it with
-      Unblock (`SymphonyElixir.Pauses.person_releasable?/1`). The fix-ticket pointer of the
+      (Canceled) merged nothing, so it clears at once. The Director may also release it with the
+      ticket page's Unblock (`SymphonyElixir.Pauses.person_releasable?/1`). The fix-ticket pointer of the
       self-heal bookkeeping goes with it; the failure signature stays, so a break that comes back
       after the repair is compared against the failure the repair was for.
     * A reason the retired hold on Linear's blocker links set (the rule "Blocked-by links") is

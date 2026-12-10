@@ -189,15 +189,6 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
       assert FromRecord.items([], %{}) == []
     end
 
-    test "a self-heal fix ticket's wait is listed: the Director may release it with Unblock" do
-      record = TicketState.new(@repo_key, "id-SHOP-9", %{})
-      fix = Map.merge(Pauses.ticket_reason(:fix_ticket, "SHOP-26"), %{set_by: %{kind: :rule, name: "Self-heal"}, set_at: nil, releasable: false})
-      blocker = Map.merge(Pauses.ticket_reason(:dependency, "SHOP-27"), %{set_by: %{kind: :run, name: "The run"}, set_at: nil, releasable: false})
-
-      assert Item.from_pause(record, %{reasons: [blocker]}) == nil
-      assert %{kind: :blocked, ask: "Waiting for SHOP-26 to finish: it fixes what stopped this ticket"} = Item.from_pause(record, %{reasons: [blocker, fix]})
-    end
-
     test "is nil without a pause or without a reason the Director may release; Unblock clears the one it names" do
       record = TicketState.new(@repo_key, "id-SHOP-9", %{})
       question = %{person_reason("Waiting on your answer", nil) | kind: :question, waits_on: %{question_id: "q"}, releasable: false}

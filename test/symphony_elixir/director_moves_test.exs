@@ -718,7 +718,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert [{"pause.cleared", %{by: %{kind: :person, name: "Director"}}}] = ticket_events("repo-director", "pr", "pause.cleared")
     end
 
-    test "lifts a self-heal fix ticket's hold: the Inbox's Unblock is the Director's way past it", %{opts: opts} do
+    test "lifts a self-heal fix ticket's hold: the ticket page's Unblock is the Director's way past it", %{opts: opts} do
       put_issues([%{pr("Code Review") | repo_key: "repo-director"}])
       {:ok, _pause} = Pauses.set({:ticket, "repo-director", "pr"}, Pauses.ticket_reason(:fix_ticket, "MOT-26"), set_by: Pauses.Dependencies.setter(:fix_ticket))
 
