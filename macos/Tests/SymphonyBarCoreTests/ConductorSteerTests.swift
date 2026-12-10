@@ -20,10 +20,16 @@ final class ConductorSteerTests: XCTestCase {
         let model = try model()
         let runs = model.items.compactMap(\.run)
         let run = try XCTUnwrap(runs.first { $0.id == "run-2" })
-        XCTAssertEqual(run.steers.map(\.text), ["The build fails the same way twice. Read its first error before you change the code again."])
-        XCTAssertEqual(run.steers.first?.id, "s2")
-        XCTAssertNotNil(run.steers.first?.at)
-        XCTAssertEqual(RunSteer.title, "Conductor steered")
+        // The run walks no steps: the steer stands in its conversation, once, a message of the Conductor's own.
+        let steers = run.facts.compactMap { fact -> ConductorMessage? in
+            if case let .conductor(message) = fact.kind { return message }
+            return nil
+        }
+        XCTAssertEqual(steers.map(\.steer), ["The build fails the same way twice. Read its first error before you change the code again."])
+        XCTAssertEqual(steers.first?.id, "s2")
+        XCTAssertNotNil(steers.first?.at)
+        XCTAssertEqual(steers.first?.watch?.action, "steered this run")
+        XCTAssertTrue(run.conductorMessages.isEmpty)
 
         let entries = model.items.filter { if case .entry = $0 { return true } else { return false } }
         XCTAssertTrue(entries.isEmpty, "the steer folds into its run's group")

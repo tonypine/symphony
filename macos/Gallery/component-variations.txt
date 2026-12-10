@@ -176,6 +176,8 @@ row-with-a-fix
 row-working-live
 run-conversation-action-rows
 run-conversation-action-rows-open
+run-conversation-conductor-mid-step
+run-conversation-conductor-steer-open
 run-conversation-fact-changes
 run-conversation-fact-evidence-counts
 run-conversation-fact-measures

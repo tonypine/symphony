@@ -516,8 +516,6 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The Conductor's turn (run kind `conductor`): the timeline folds it behind "Show all events", where its update
     /// stands on its own.
     public var isMechanical = false
-    /// The Conductor's guidance to the run while it ran (`conductor.steer`), oldest first.
-    public var steers: [RunSteer] = []
     /// What the Conductor said while it watched the run (`conductor.update` with a `watch` of this run), oldest first,
     /// each with the step it comes after.
     public var conductorMessages: [RunConductorMessage] = []
@@ -696,13 +694,49 @@ public struct RunGroupModel: Equatable, Identifiable {
         group.screenshots = outside
         group.facts = outsideFacts
         group.isMechanical = run.runKind == conductorKind
-        // The steer's delivery stays a row of its own, unless the Conductor's message right beside it says the same words.
-        let said = Set(conductorMessages.filter(\.actedOnRun).map(\.text))
-        group.steers = events.compactMap(RunSteer.init(event:)).filter { !said.contains($0.text) }
-        group.conductorMessages = conductorMessages.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
-            .map { RunConductorMessage(message: $0, afterStep: afterStep($0.at, steps: steps, spans: spans)) }
+        // The Conductor's words, each steer folded into the message that sent it, stand once in time order: inside
+        // the step that ran when it spoke, among the agent's lines; between the steps otherwise; in the conversation
+        // of a run that walks none.
+        var between: [ConductorMessage] = []
+        for message in Self.steered(conductorMessages, steers: events.compactMap(RunSteer.init(event:))) {
+            let fact = RunFact(id: message.id, date: message.at, kind: .conductor(message))
+            if steps.isEmpty {
+                group.facts.append(fact)
+            } else if let at = message.at, let index = steps.indices.last(where: { spans[$0]?.contains(at) == true }) {
+                group.steps[index].facts.append(fact)
+            } else {
+                between.append(message)
+            }
+        }
+        group.conductorMessages = between.map { RunConductorMessage(message: $0, afterStep: afterStep($0.at, steps: steps, spans: spans)) }
         return group
     }
+
+    /// `messages` with each of `steers` folded into the message that sent it: the newest that steered the run, written
+    /// at most `steerPairing` before the steer, and sent none yet. A steer that says the message's own words adds
+    /// nothing to it. A steer no message sent is a message of its own. Oldest first.
+    static func steered(_ messages: [ConductorMessage], steers: [RunSteer]) -> [ConductorMessage] {
+        var messages = messages
+        var sent: Set<Int> = []
+        for steer in steers.sorted(by: { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }) {
+            let at = steer.at ?? .distantFuture
+            let sender = messages.indices.filter { index in
+                guard messages[index].watch?.steered == true, !sent.contains(index), let written = messages[index].at else { return false }
+                return written <= at && at.timeIntervalSince(written) <= Self.steerPairing
+            }.max { (messages[$0].at ?? .distantPast) < (messages[$1].at ?? .distantPast) }
+            if let sender {
+                sent.insert(sender)
+                if steer.text != messages[sender].text { messages[sender].steer = steer.text }
+            } else {
+                sent.insert(messages.count)
+                messages.append(ConductorMessage(id: steer.id, at: steer.at, text: "", watch: ConductorWatch(steered: true), steer: steer.text))
+            }
+        }
+        return messages.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
+    }
+
+    /// How far apart a steer and the message that sent it can be recorded.
+    static let steerPairing: TimeInterval = 5 * 60
 
     /// A model Symphony names, not "none": a run with no model says nothing of it.
     static func namedModel(_ model: String) -> String? { model.lowercased() == "none" ? nil : model }
@@ -1035,15 +1069,11 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// The Conductor's guidance to a running run (`conductor.steer`): one entry inside the run's group, at its time,
-/// "Conductor steered" with the message.
+/// The Conductor's guidance to a running run (`conductor.steer`): folded into the Conductor's message that sent it.
 public struct RunSteer: Equatable, Identifiable {
     public var id: String
     public var at: Date?
     public var text: String
-
-    /// The entry's title.
-    public static let title = "Conductor steered"
 
     public init(id: String, at: Date?, text: String) {
         self.id = id

@@ -1270,8 +1270,11 @@ let timelineModelConductorJunction: TimelineModel = {
 /// The rework run with only what the Conductor sent it: the steer, whole, with its chip, or the quiet line.
 func conductorRun(steered: Bool) -> RunGroupModel {
     var run = timelineModelConductorWatch.run("run-2")!
-    run.conductorMessages = run.conductorMessages.filter { $0.message.actedOnRun == steered }
-    run.steers = []
+    func kept(_ message: ConductorMessage) -> Bool { message.actedOnRun == steered && message.id.hasPrefix("c") }
+    run.conductorMessages = run.conductorMessages.filter { kept($0.message) }
+    func keptFact(_ fact: RunFact) -> Bool { if case let .conductor(message) = fact.kind { kept(message) } else { true } }
+    run.facts = run.facts.filter(keptFact)
+    for index in run.steps.indices { run.steps[index].facts = run.steps[index].facts.filter(keptFact) }
     return run
 }
 

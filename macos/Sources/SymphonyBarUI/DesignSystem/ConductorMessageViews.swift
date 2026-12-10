@@ -268,17 +268,30 @@ struct ConductorReply: View {
 
 /// The Conductor inside a run's group. When it acted on the run (steered or stopped it) the message is drawn whole,
 /// under a line that says what it did and when it reaches the run; when it only watched, one quiet line.
-struct ConductorRunNote: View {
+public struct ConductorRunNote: View {
     let message: ConductorMessage
+    /// It tells its time; among a step's lines, whose minute line already does, it does not.
+    let showsTime: Bool
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    public init(message: ConductorMessage, open: Bool = false, showsTime: Bool = true) {
+        self.message = message
+        self.showsTime = showsTime
+        _open = State(initialValue: open)
+    }
+
+    public var body: some View {
         Group {
             if message.actedOnRun { acted } else { quiet }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(message.accessibilityLabel(time: message.at.map(Self.clock)))
+        .accessibilityAction(named: open ? "Fold" : "Unfold") { open.toggle() }
     }
 
+    /// Folded, the guidance it sent (else its words) on two lines at the regular size; unfolded, its words whole, then
+    /// the guidance as sent, attached under a hairline.
     private var acted: some View {
         HStack(alignment: .top, spacing: DesignTokens.Space.s2) {
             ConductorMark(size: .small)
@@ -300,11 +313,46 @@ struct ConductorRunNote: View {
                     time
                 }
                 .help(message.runTitle ?? "")
-                ConductorMarkupText(markup: message.markup, style: .readingCompact, blocks: message.blocks)
+                Button {
+                    withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { open.toggle() }
+                } label: {
+                    if open { whole } else { folded }
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.vertical, DesignTokens.Space.s1)
     }
+
+    private var folded: some View {
+        Text(message.gist)
+            .font(DesignTokens.TypeStyle.body.font)
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .lineLimit(Self.foldedLines)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
+    private var whole: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
+            if !message.text.isEmpty || !message.blocks.isEmpty {
+                ConductorMarkupText(markup: message.markup, style: .body, blocks: message.blocks)
+            }
+            if let steer = message.steer {
+                HStack(alignment: .top, spacing: DesignTokens.Space.s2) {
+                    HairlineDivider(.vertical)
+                    ConductorMarkupText(markup: ConductorMarkup(steer), style: .body)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// A folded message's lines.
+    static let foldedLines = 2
 
     private var quiet: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
@@ -323,7 +371,7 @@ struct ConductorRunNote: View {
     }
 
     @ViewBuilder private var time: some View {
-        if let at = message.at {
+        if showsTime, let at = message.at {
             Text(Self.clock(at))
                 .font(DesignTokens.TypeStyle.secondary.font)
                 .foregroundStyle(DesignTokens.TextColor.tertiary.color)
