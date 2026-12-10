@@ -24,13 +24,15 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     * `answered_questions`: the ticket's answered Questions, as the findings step reads them
       (`asked_at` and the options' labels), so it does not ask again what was answered;
     * `handoff_state`: the state a handoff moves the ticket to, which the plan's checks step names
-      when it asks to waive checks (`SymphonyElixir.ChecksHold.question/3`).
+      when it asks to waive checks (`SymphonyElixir.ChecksHold.question/3`);
+    * `pull_request`: the ticket's pull request as Symphony recorded it (`url`, `state`), nil when
+      it has none yet, which the agent is told up front (`SymphonyElixir.Runner.KnownFacts`).
 
   `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
   its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
   """
 
-  alias SymphonyElixir.{ChecksHold, Config, Questions, TransitionGuard}
+  alias SymphonyElixir.{ChecksHold, Config, Questions, TicketPullRequest, TransitionGuard}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.TicketEvents.Event
 
@@ -48,7 +50,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
           refused_checks_answer: :retry | :ask,
           artifact_max_bytes: pos_integer(),
           answered_questions: [%{asked_at: DateTime.t(), options: [%{label: String.t()}]}],
-          handoff_state: String.t() | nil
+          handoff_state: String.t() | nil,
+          pull_request: %{url: String.t(), state: String.t()} | nil
         }
 
   @doc "The context of a ticket with no past."
@@ -62,7 +65,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       refused_checks_answer: :retry,
       artifact_max_bytes: @default_artifact_max_bytes,
       answered_questions: [],
-      handoff_state: nil
+      handoff_state: nil,
+      pull_request: nil
     }
   end
 
@@ -87,7 +91,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind)),
       artifact_max_bytes: Config.artifact_max_bytes(),
       answered_questions: {:ticket, repo_key, issue_id} |> Questions.answered() |> Enum.map(&answered_question/1),
-      handoff_state: handoff_state(repo_key)
+      handoff_state: handoff_state(repo_key),
+      pull_request: pull_request(repo_key, issue_id)
     }
   end
 
@@ -133,7 +138,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       refused_checks_answer: if(Map.get(encoded, "refused_checks_answer") == "ask", do: :ask, else: :retry),
       artifact_max_bytes: Map.get(encoded, "artifact_max_bytes") || @default_artifact_max_bytes,
       answered_questions: encoded |> Map.get("answered_questions", []) |> Enum.map(&decode_answered_question/1),
-      handoff_state: Map.get(encoded, "handoff_state")
+      handoff_state: Map.get(encoded, "handoff_state"),
+      pull_request: encoded |> Map.get("pull_request") |> with_atom_keys()
     }
   end
 
@@ -194,6 +200,13 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   end
 
   # A repository Symphony cannot read the settings of names no state.
+  defp pull_request(repo_key, issue_id) do
+    case TicketPullRequest.get(repo_key, issue_id) do
+      %{pr_url: url, state: state} when is_binary(url) -> %{url: url, state: state}
+      _none -> nil
+    end
+  end
+
   defp handoff_state(repo_key) do
     case Config.settings_for_repo(repo_key) do
       {:ok, settings} -> TransitionGuard.target(:handoff, %{settings: settings})

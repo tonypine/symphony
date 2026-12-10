@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
 
@@ -567,7 +567,9 @@ defmodule SymphonyElixir.Runner.Walk do
         context.session_options
       )
 
-    prompt = steered(context) <> context.prompt <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+    prompt =
+      steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+
     owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
@@ -590,6 +592,10 @@ defmodule SymphonyElixir.Runner.Walk do
       end
     end
   end
+
+  # What Symphony already knows of the workspace, so the agent never probes for it.
+  defp known_facts(context),
+    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request])
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do
