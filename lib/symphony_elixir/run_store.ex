@@ -57,7 +57,8 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_environment_revisions,
     :symphony_infrastructure_host_manifests,
     :symphony_infrastructure_host_reports,
-    :symphony_infrastructure_secrets
+    :symphony_infrastructure_secrets,
+    :symphony_infrastructure_public_addresses
   ]
   @eval_log_attributes [:key, :repo_key, :eval_id, :outcome, :agent_kind, :issue_label, :date, :record]
   @eval_log_indexes [:repo_key, :outcome, :agent_kind, :issue_label, :date]
