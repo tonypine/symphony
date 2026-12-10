@@ -5371,8 +5371,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
-  parts first, each to `refs/symphony/parts/<branch>/<commit>` (made once, kept in Symphony's clone
-  alone, deleted once the branch reaches GitHub).
+  parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
+  clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
+  branch starts).
 
 Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
 a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's

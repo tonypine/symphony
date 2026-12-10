@@ -10,7 +10,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
-  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, Placement, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, GitEndpoint, Placement, RunSpec, RunToken}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
@@ -1289,7 +1289,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{repo: %{merge_base: false}, manifest: manifest} = RunStore.get_run_spec("pr-1")
       assert manifest == old_base_manifest.raw
 
+      # Parts of a push an earlier run on the branch left are gone when this one starts.
+      {_output, 0} = System.cmd("git", ["-C", clone, "update-ref", GitEndpoint.part_ref("qa/SY-1", head), head])
       assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: %{head: head}, branch: "qa/SY-1") == {:ok, "run-qa"}
+      assert {"", 0} = System.cmd("git", ["-C", clone, "for-each-ref", "refs/symphony/parts/"])
       assert %{repo: %{merge_base: false}, manifest: ^manifest} = RunStore.get_run_spec("run-qa")
     end
   end
@@ -1334,9 +1337,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert {:error, {:qa_head_unreachable, ^head, _output}} = kept_on_bad_branch
       assert RunStore.get_run_spec("run-2") == nil
 
-      # The run's end takes its branch out of the clone, which may be a person's own checkout.
+      # The run's end takes its branch out of the clone, which may be a person's own checkout, and the
+      # parts of a push it left.
+      {_output, 0} = System.cmd("git", ["-C", clone, "update-ref", GitEndpoint.part_ref("qa/SY-1", head), head])
       assert Dispatcher.finish("run-qa") == :ok
       assert {_missing, 128} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "refs/heads/qa/SY-1"], stderr_to_stdout: true)
+      assert {"", 0} = System.cmd("git", ["-C", clone, "for-each-ref", "refs/symphony/parts/"])
     end
 
     test "reads its pull request's head into the clone, where the guards before it run, and names a branch it cannot read",

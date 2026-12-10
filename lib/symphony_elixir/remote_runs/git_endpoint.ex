@@ -42,7 +42,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   report or the refusal. A push larger than one request comes in parts
   (`SymphonyElixir.Runner.Git.push_branch/4`), each to a part ref (`part_ref/2`) a run may only
   create, at its own commit; only the branch goes on to GitHub, and once it has, the parts are
-  deleted.
+  deleted. The parts of a run that failed or ended before are deleted at its end and when the next
+  run on the branch starts (`drop_parts/2`).
 
   A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
@@ -129,11 +130,22 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   @doc """
   The ref a part of a push larger than one request goes to (`SymphonyElixir.Runner.Git.push_branch/4`):
-  `refs/symphony/parts/<branch>/<commit>`. Only Symphony's clone holds it, never GitHub; a run may
+  `refs/symphony/parts/<branch, hex>/<commit>`. The branch is hex so that one branch's parts are never
+  under another's (`a`'s would hold `a/b`'s). Only Symphony's clone holds it, never GitHub; a run may
   only make one (each names its own commit), and they are deleted once the branch reaches GitHub.
   """
   @spec part_ref(String.t(), String.t()) :: String.t()
-  def part_ref(branch, commit), do: "#{@parts}#{branch}/#{commit}"
+  def part_ref(branch, commit), do: parts(branch) <> commit
+
+  defp parts(branch), do: @parts <> Base.encode16(branch, case: :lower) <> "/"
+
+  @doc "Deletes every part of a push to `branch` (`part_ref/2`) from the clone `clone`."
+  @spec drop_parts(Path.t(), String.t()) :: :ok
+  def drop_parts(clone, branch) do
+    {output, _status} = Workspace.safe_git(["for-each-ref", "--format=%(refname)", parts(branch)], cd: clone, stderr_to_stdout: true)
+    for ref <- String.split(output, "\n", trim: true), do: Workspace.safe_git(["update-ref", "-d", ref], cd: clone, stderr_to_stdout: true)
+    :ok
+  end
 
   defp part?(branch, {old, new, ref}), do: zero_id?(old) and ref == part_ref(branch, new)
 
@@ -302,7 +314,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # The parts of its own pushes too, so a push in parts sends each part's objects once.
   defp visible_refs(%{spec: %{repo: %{branch: branch}}, base_branch: base}) do
     shown = for name <- Enum.uniq([branch, base]), prefix <- ["refs/heads/", "refs/remotes/origin/"], do: {"transfer.hideRefs", "!" <> prefix <> name}
-    [{"transfer.hideRefs", "refs/"} | shown] ++ [{"transfer.hideRefs", "!" <> @parts <> branch <> "/"}]
+    [{"transfer.hideRefs", "refs/"} | shown] ++ [{"transfer.hideRefs", "!" <> parts(branch)}]
   end
 
   # A fetch's body may be gzipped; a push's is read as the bytes its commands were parsed from.
@@ -425,12 +437,6 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
         record(run, "git.push_failed", payload, {:error, "failed undone=#{undone} reason=#{error}"})
         {:refused, "#{ref} was not updated: " <> describe_refusal(reason)}
     end
-  end
-
-  defp drop_parts(clone, branch) do
-    {output, _status} = Workspace.safe_git(["for-each-ref", "--format=%(refname)", @parts <> branch <> "/"], cd: clone, stderr_to_stdout: true)
-    for ref <- String.split(output, "\n", trim: true), do: Workspace.safe_git(["update-ref", "-d", ref], cd: clone, stderr_to_stdout: true)
-    :ok
   end
 
   # The refusal as the ticket's timeline says it.

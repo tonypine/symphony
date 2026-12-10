@@ -284,10 +284,8 @@ defmodule SymphonyElixir.Application do
   end
 
   # Off in tests (`config/config.exs`): it would watch the network of the machine the tests run on.
-  # Off on a Mac too, where the app watches the network and tells Symphony.
   defp network_watch_child_spec do
-    if Application.get_env(:symphony_elixir, :network_watch, true) and :os.type() != {:unix, :darwin},
-      do: SymphonyElixir.Infrastructure.NetworkWatch
+    if Application.get_env(:symphony_elixir, :network_watch, true), do: SymphonyElixir.Infrastructure.NetworkWatch
   end
 
   # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its

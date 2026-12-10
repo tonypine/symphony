@@ -4,7 +4,8 @@ defmodule SymphonyElixir.FakeTailscale do
   Serve and Funnel configuration as `tailscale serve status --json` shows it, and `runner/1` answers
   `status --json`, `serve status --json`, `funnel --bg --yes --set-path P T` and
   `serve --bg --yes --set-path P T|off` as the real CLI changes it: `funnel` turns Funnel on for
-  the port, `serve` turns it off. A command with `--https=N` after `--yes` acts on port N, else on
+  the port, `serve P T` turns it off, `serve P off` removes a handler (an error when there is none)
+  and leaves Funnel on for the port's other handlers. A command with `--https=N` after `--yes` acts on port N, else on
   443. Every command is sent to the test that started it.
 
   `fail/2` makes the commands starting with given words answer an error with given output.
@@ -70,7 +71,13 @@ defmodule SymphonyElixir.FakeTailscale do
   defp run(state, _args), do: {{"unknown command", 1}, state}
 
   defp on_port(state, port, ["funnel", "--set-path", path, target]), do: change(state, port, &%{&1 | web: Map.put(&1.web, path, target), funnel: true})
-  defp on_port(state, port, ["serve", "--set-path", path, "off"]), do: change(state, port, &%{&1 | web: Map.delete(&1.web, path), funnel: false})
+  # Removing a handler leaves Funnel as it is on the port's other handlers; one that isn't there is an error.
+  defp on_port(state, port, ["serve", "--set-path", path, "off"]) do
+    if Map.has_key?((state.ports[port] || at_port()).web, path),
+      do: change(state, port, &%{&1 | web: Map.delete(&1.web, path), funnel: &1.funnel and map_size(&1.web) > 1}),
+      else: {{"error: handler does not exist", 1}, state}
+  end
+
   defp on_port(state, port, ["serve", "--set-path", path, target]), do: change(state, port, &%{&1 | web: Map.put(&1.web, path, target), funnel: false})
   defp on_port(state, _port, _args), do: {{"unknown command", 1}, state}
 

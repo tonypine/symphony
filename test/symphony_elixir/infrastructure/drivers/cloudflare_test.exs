@@ -283,8 +283,10 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       assert_received {:api, "GET", ^records, %{"name" => "s.tp.dev.br"}, nil, _auth}
       assert_received {:api, "POST", ^records, _query, %{"type" => "CNAME", "name" => "s.tp.dev.br", "content" => ^target, "proxied" => true}, _auth}
 
-      api(%{{"GET", records} => {200, [%{"id" => "r9", "type" => "CNAME", "content" => "old.example.com"}]}, {"PATCH", records <> "/r9"} => {200, %{"id" => "r9"}}})
-      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:ok, %{id: "r9", created: false, previous: "old.example.com"}}
+      found = %{"id" => "r9", "type" => "CNAME", "content" => "old.example.com", "proxied" => false, "comment" => "mine", "ttl" => 300}
+      api(%{{"GET", records} => {200, [found]}, {"PATCH", records <> "/r9"} => {200, %{"id" => "r9"}}})
+      previous = %{"content" => "old.example.com", "proxied" => false, "comment" => "mine", "ttl" => 300}
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:ok, %{id: "r9", created: false, previous: previous}}
       refute_received {:api, "POST", _path, _query, _body, _auth}
 
       api(%{{"GET", records} => {200, [%{"id" => "r9", "type" => "A"}]}})
@@ -310,8 +312,16 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       records = @api <> "/zones/z1/dns_records"
 
       api(%{{"PATCH", records <> "/r9"} => {200, %{"id" => "r9"}}})
+      # Exactly as found: not proxied, its comment and TTL.
+      previous = %{"content" => "old.example.com", "proxied" => false, "comment" => "mine", "ttl" => 300}
+      assert Cloudflare.restore_cname(input(), "z1", "r9", "s.tp.dev.br", previous) == :ok
+      assert_received {:api, "PATCH", _path, _query, body, _auth}
+      assert body == %{"type" => "CNAME", "name" => "s.tp.dev.br", "content" => "old.example.com", "proxied" => false, "comment" => "mine", "ttl" => 300}
+      # One with no comment has Symphony's cleared; one kept before more than the content was, its content.
+      assert Cloudflare.restore_cname(input(), "z1", "r9", "s.tp.dev.br", %{"content" => "a.example.com", "proxied" => true}) == :ok
+      assert_received {:api, "PATCH", _path, _query, %{"comment" => "", "proxied" => true}, _auth}
       assert Cloudflare.restore_cname(input(), "z1", "r9", "s.tp.dev.br", "old.example.com") == :ok
-      assert_received {:api, "PATCH", _path, _query, %{"type" => "CNAME", "name" => "s.tp.dev.br", "content" => "old.example.com"}, _auth}
+      assert_received {:api, "PATCH", _path, _query, %{"type" => "CNAME", "content" => "old.example.com"}, _auth}
       api(%{})
       assert Cloudflare.restore_cname(input(), "z1", "r9", "s.tp.dev.br", "old.example.com") == :ok
       api(%{{"PATCH", records <> "/r9"} => {403, nil}})

@@ -140,9 +140,11 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   defp to_symphony?(_handler, _port), do: false
 
   @doc """
-  Takes Funnel off `https_port`: removes each of `paths` Serve does not publish
-  (`AgentUrl.served_paths/0`, on 443 only) and has Serve publish its own paths to `port` again, which
-  keeps them on the tailnet only.
+  Takes Funnel off `https_port`: removes each of `paths` Serve has and does not publish
+  (`AgentUrl.served_paths/0`, on 443 only), and has Serve publish its own paths to `port` again, which
+  keeps them on the tailnet only. A wider mount to Symphony that holds one of `paths` (`/`, turned on
+  by hand and adopted) is never left public: Serve publishes it again to where it pointed, on the
+  tailnet only.
   """
   @spec down(pos_integer(), [String.t()], runner(), pos_integer()) :: :ok | {:error, String.t()}
   def down(port, paths, runner \\ cli_runner(), https_port \\ @https_port) do
@@ -150,9 +152,20 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
     on = https_flag(https_port)
 
     with {:ok, cli} <- cli(),
-         :ok <- each(paths -- served, &(["serve", "--bg", "--yes"] ++ on ++ ["--set-path", &1, "off"]), cli, runner) do
+         {:ok, dns} <- tailnet_name(cli, runner),
+         {:ok, config} <- config(cli, runner),
+         handlers = handlers(config, {dns, https_port}),
+         present = Enum.filter(paths -- served, &Map.has_key?(handlers, &1)),
+         :ok <- each(present, &(["serve", "--bg", "--yes"] ++ on ++ ["--set-path", &1, "off"]), cli, runner),
+         tailnet_only = fn {mount, to} -> ["serve", "--bg", "--yes"] ++ on ++ ["--set-path", mount, to] end,
+         :ok <- each(wider(handlers, port, paths), tailnet_only, cli, runner) do
       each(served, &["serve", "--bg", "--yes", "--set-path", &1, target(port, &1)], cli, runner)
     end
+  end
+
+  # The mounts to Symphony that hold one of `paths` without being one: `/` turned on by hand.
+  defp wider(handlers, port, paths) do
+    for {mount, %{"Proxy" => to} = handler} <- handlers, mount not in paths, Enum.any?(paths, &under?(&1, mount)), to_symphony?(handler, port), do: {mount, to}
   end
 
   # Routes on the port that are neither one of `paths` nor one Symphony has Serve publish

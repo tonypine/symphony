@@ -11,6 +11,8 @@
     "reason": null,
     "step": null,
     "left_behind": [],
+    "cleanup_error": null,
+    "cleanup_stopped": false,
     "checks": {
       "funnel": true,
       "reachable": true

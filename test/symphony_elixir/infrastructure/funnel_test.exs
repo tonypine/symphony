@@ -64,6 +64,21 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
     assert handlers["/run-api"] == "http://127.0.0.1:4000/run-api"
   end
 
+  test "down never leaves a wider mount to Symphony public: a Funnel of / turned on by hand goes back to the tailnet only", %{fake: fake, runner: runner} do
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:4000"])
+    # Another server's mount on the port is left as it is.
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/docs", "http://127.0.0.1:8090"])
+    assert FakeTailscale.funnel?(fake)
+
+    assert Funnel.down(4000, @paths, runner) == :ok
+    refute FakeTailscale.funnel?(fake)
+    handlers = FakeTailscale.handlers(fake)
+    assert handlers["/"] == "http://127.0.0.1:4000"
+    assert handlers["/docs"] == "http://127.0.0.1:8090"
+    # No path that wasn't there was asked to go.
+    refute_received {:tailscale, ["serve", "--bg", "--yes", "--set-path", "/api/v1/github/webhook", "off"]}
+  end
+
   test "on another port: --https says which, and down only removes Symphony's paths there", %{fake: fake, runner: runner} do
     assert Funnel.up(4000, @paths, runner, 8443) == {:ok, @dns}
     assert_received {:tailscale, ["funnel", "--bg", "--yes", "--https=8443", "--set-path", "/api/v1/github/webhook", _target]}

@@ -4,11 +4,12 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   address that couldn't come back is brought back at once, not at the end of its backoff: a change
   is a trigger, never a timer.
 
-  On Linux (a headless Symphony) it reads `ip monitor address route`, which prints a line for each
-  address or route added or removed; lines within `settle_ms` (2 seconds) of the last are one
-  change. When the command ends, it is started again after `settle_ms`. On a Mac nothing runs here:
-  the app watches the network itself (`NWPathMonitor`) and tells Symphony through the control API
-  (`POST /api/v1/control/infrastructure/network_changed`).
+  It reads the OS's own monitor: `ip monitor address route` on Linux, `route -n monitor` on a Mac
+  (so a Mac running Symphony without the app has it too), each printing lines for every address or
+  route added or removed; lines within `settle_ms` (2 seconds) of the last are one change. When the
+  command ends, it is started again after `settle_ms`. On a Mac the app tells Symphony too
+  (`NWPathMonitor`, `POST /api/v1/control/infrastructure/network_changed`): the address takes the two
+  as one change (`Address.network_changed/1`).
   """
 
   use GenServer
@@ -17,20 +18,25 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
 
   alias SymphonyElixir.Infrastructure.Address
 
-  @command {"ip", ["monitor", "address", "route"]}
+  @linux {"ip", ["monitor", "address", "route"]}
+  @mac {"route", ["-n", "monitor"]}
   @settle_ms 2_000
 
   @doc """
-  Starts the watch. `opts`: `:name`, `:command` (`{program, args}`, `ip monitor address route` by
-  default), `:notify` (called once per change, `Address.network_changed/0` by default) and
+  Starts the watch. `opts`: `:name`, `:command` (`{program, args}`, the OS's monitor by default:
+  `command/1`), `:notify` (called once per change, `Address.network_changed/0` by default) and
   `:settle_ms`. Ignored (`:ignore`) when the program isn't on this machine.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
+  @doc "The network monitor of the OS `os` (this one by default)."
+  @spec command({atom(), atom()}) :: {String.t(), [String.t()]}
+  def command(os \\ :os.type()), do: if(os == {:unix, :darwin}, do: @mac, else: @linux)
+
   @impl true
   def init(opts) do
-    {program, args} = Keyword.get(opts, :command, @command)
+    {program, args} = Keyword.get_lazy(opts, :command, fn -> command() end)
 
     case System.find_executable(program) do
       nil ->

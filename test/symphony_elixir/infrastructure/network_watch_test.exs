@@ -12,6 +12,12 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatchTest do
     {script, []}
   end
 
+  test "each OS's own monitor: route on a Mac, ip on Linux" do
+    assert NetworkWatch.command({:unix, :darwin}) == {"route", ["-n", "monitor"]}
+    assert NetworkWatch.command({:unix, :linux}) == {"ip", ["monitor", "address", "route"]}
+    assert NetworkWatch.command() in [{"route", ["-n", "monitor"]}, {"ip", ["monitor", "address", "route"]}]
+  end
+
   test "lines close together are one change; each change after a pause is another" do
     lines = Path.join(System.tmp_dir!(), "ip-lines-#{System.unique_integer([:positive])}")
     File.write!(lines, "")

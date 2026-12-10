@@ -46,7 +46,7 @@ final class SymphonyAddressTests: XCTestCase {
           "consumers":{"hosts":{"result":"moved","skipped":[{"id":"hst_1","name":"tp-linux","why":"gone"},
                                                           {"id":"hst_2","name":"tp-windows","why":"declined: unknown command"}]}}},
          "pending":{"id":"pad_2","via":"cloudflare","hostname":"s.tp.dev.br","state":"bringing_up","step":"Creating the tunnel",
-          "left_behind":[]}}
+          "left_behind":[],"cleanup_error":null,"cleanup_stopped":false}}
         """#
         let read = try XCTUnwrap(SymphonyAddressRead.decode(Data(json.utf8)))
         let pending = try XCTUnwrap(read.pending)
@@ -64,6 +64,17 @@ final class SymphonyAddressTests: XCTestCase {
         failed.leftBehind = ["the DNS record of s.tp.dev.br", "the tunnel"]
         XCTAssertEqual(
             SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected · Left the DNS record of s.tp.dev.br, the tunnel; Symphony deletes them"
+        )
+        failed.leftBehind = ["the tunnel"]
+        failed.cleanupError = "The API token may not delete the tunnel (403)."
+        XCTAssertEqual(
+            SymphonyAddressBlock.stateRow(failed).value,
+            "Tunnel not connected · Left the tunnel (The API token may not delete the tunnel (403)); Symphony deletes it"
+        )
+        failed.cleanupStopped = true
+        XCTAssertEqual(
+            SymphonyAddressBlock.stateRow(failed).value,
+            "Tunnel not connected · Couldn't delete the tunnel: The API token may not delete the tunnel (403); delete it in Cloudflare"
         )
         failed.step = "Cleaning up"
         XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected · Cleaning up")

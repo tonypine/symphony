@@ -75,7 +75,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   each id as Cloudflare answers it (`created` says what this switch made: the tunnel, the DNS record,
   or what a CNAME it changed pointed at). When it fails, it deletes what it made (stopping the
   connector, clearing the tunnel's connections, deleting it, deleting the DNS record or pointing it
-  back) and keeps what it couldn't delete in `left_behind`, which the address's row names. The
+  back) and keeps what it couldn't delete in `left_behind`, which the address's row names with
+  Cloudflare's answer (`cleanup_error`). What is already gone (a 404, a zone or account deleted)
+  counts as deleted. After 5 tries Symphony stops (`cleanup_stopped`) and the row says to delete it
+  in Cloudflare. The
   tunnel is `symphony-<instance>`, one per Symphony (`instance_id/0`, kept in its state folder), so
   two Symphonys on one Cloudflare account never change each other's tunnel.
 
@@ -84,7 +87,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   At start, and whenever something didn't come back, Symphony tries again on its own: after 1 s,
   the wait doubling up to 5 minutes, until every live address is up and every failed switch's
   leftovers are deleted (a switch from before Symphony kept ids is found by the comment on its DNS
-  record). Symphony has no network-change event to try again sooner. A Cloudflare address's
+  record). A change of this machine's network (`network_changed/1`) has Symphony look at once rather
+  than at the end of the wait, at most once every 30 s, and bring back only an address that isn't
+  up. A Cloudflare address's
   connector runs from the token in the secret store first, then its ingress is pointed at the port
   Symphony listens on. The `Tunnels` process is watched: when it restarts, each connector it ran is
   run again, and its addresses say so.
@@ -121,6 +126,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
     Entity,
     Funnel,
     Host,
+    HostsListener,
     Provider,
     ProviderAccount,
     PublicAddress,
@@ -146,8 +152,12 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # How long a host may be silent before it no longer holds an old address up: it is gone.
   @gone_ms 7 * 24 * 3_600_000
   @retry_ms 1_000
+  @network_settle_ms 2_000
+  @network_interval_ms 30_000
   @max_retry_ms 300_000
   @delete_attempts 5
+  # How many times Symphony tries to delete what a failed switch left, before it says so and stops.
+  @cleanup_tries 5
 
   @typedoc "An address as the read API shows it."
   @type view :: %{required(atom()) => term()}
@@ -164,7 +174,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   `instance` (`fn -> id end`, this Symphony's, which names its tunnel), `host_wait_ms` (how long the
   hosts have to connect at the new name before they are named, and how often they are looked at
   again), `gone_ms` (how long a host is silent before it no longer holds the old address up),
-  `update` (`fn host_id -> _ end`, which brings a host's agent up to date), `retry_ms` (the first wait before coming back again), `attempts`, `wait_ms` and
+  `update` (`fn host_id -> _ end`, which brings a host's agent up to date), `network_settle_ms` and
+  `network_interval_ms` (how network changes are grouped and spaced), `hosts_port` (`fn -> port | nil
+  end`, Symphony's listener for hosts on its network), `retry_ms` (the first wait before coming back again), `attempts`, `wait_ms` and
   `sleep`.
   """
   @type deps :: %{required(atom()) => term()}
@@ -269,6 +281,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
       reason: record.reason,
       step: Map.get(record, :step),
       left_behind: Map.get(record, :left_behind) || [],
+      cleanup_error: Map.get(record, :cleanup_error),
+      cleanup_stopped: (Map.get(record, :left_behind) || []) != [] and (Map.get(record, :cleanup_tries) || 0) >= @cleanup_tries,
       checks: record.checks || %{},
       consumers: record.consumers || %{},
       updated_at: record.updated_at
@@ -362,9 +376,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
     do: GenServer.cast(server, {:host_reached, host_id, hostname})
 
   @doc """
-  This machine's network changed (`SymphonyElixir.Infrastructure.NetworkWatch` on Linux, the Mac
-  app's network monitor through the control API): every address is brought back at once, and the
-  wait before a retry starts over.
+  This machine's network changed (`SymphonyElixir.Infrastructure.NetworkWatch`, and the Mac app's
+  network monitor through the control API, the same change twice): after 2 s, and no sooner than
+  30 s after the last look, each live address that isn't up is brought back (`network_back/1`), and
+  the wait before a retry starts over.
   """
   @spec network_changed(GenServer.server()) :: :ok
   def network_changed(server \\ __MODULE__), do: GenServer.cast(server, :network_changed)
@@ -407,8 +422,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @impl true
   def init(opts) do
     tunnels_ref = watch(deps(opts).tunnels)
-    state = %{opts: opts, task: nil, reached: %{}, retire_after_task: false, tunnels_ref: tunnels_ref}
-    state = Map.merge(state, %{retries: 0, again: nil})
+    state = %{opts: opts, task: nil, reached: last_reached(), retire_after_task: false, tunnels_ref: tunnels_ref}
+    state = Map.merge(state, %{retries: 0, again: nil, network: nil, network_at: nil})
     if Keyword.get(opts, :boot, true), do: {:ok, state, {:continue, :boot}}, else: {:ok, state}
   end
 
@@ -439,17 +454,27 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @impl true
   def handle_cast({:host_reached, host_id, hostname}, state) do
+    if state.reached[host_id] != hostname, do: keep_reached(host_id, hostname)
     state = put_in(state.reached[host_id], hostname)
 
-    if host_moved(host_id, hostname),
-      do: {:noreply, retire_when_free(state)},
-      else: {:noreply, tell_again(state, host_id, hostname)}
+    cond do
+      host_moved(host_id, hostname) -> {:noreply, retire_when_free(state)}
+      # One waited for that came through Symphony's listener for hosts on its network stays there.
+      on_hosts_listener?(hostname, state) and waited_for_left?("hosts", host_id, nil) -> {:noreply, retire_when_free(state)}
+      true -> {:noreply, tell_again(state, host_id, hostname)}
+    end
   end
 
-  def handle_cast(:network_changed, state) do
-    if state.again, do: Process.cancel_timer(state.again)
-    {:noreply, come_back_now(%{state | retries: 0, again: nil})}
+  # Changes close together are one (`network_settle_ms`), and one look follows another no sooner than
+  # `network_interval_ms`: a busy network (containers, VPNs) never becomes a stream of API calls.
+  def handle_cast(:network_changed, %{network: nil} = state) do
+    deps = deps(state.opts)
+    now = System.monotonic_time(:millisecond)
+    next = if state.network_at, do: state.network_at + deps.network_interval_ms - now, else: 0
+    {:noreply, %{state | network: Process.send_after(self(), :network_check, max(deps.network_settle_ms, next))}}
   end
+
+  def handle_cast(:network_changed, state), do: {:noreply, state}
 
   def handle_cast({:run_ended, run_id}, state) do
     if waited_for_left?("runs", run_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
@@ -501,6 +526,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   def handle_info(:come_back, state), do: {:noreply, come_back_now(%{state | again: nil})}
+
+  def handle_info(:network_check, %{task: %Task{}} = state),
+    do: {:noreply, %{state | network: Process.send_after(self(), :network_check, deps(state.opts).network_settle_ms)}}
+
+  def handle_info(:network_check, state) do
+    if state.again, do: Process.cancel_timer(state.again)
+    state = %{state | network: nil, network_at: System.monotonic_time(:millisecond), retries: 0, again: nil}
+    {:noreply, start_task(state, fn deps -> network_back(deps) end)}
+  end
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -559,6 +593,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
       gone_ms: Keyword.get(opts, :gone_ms, @gone_ms),
       update: Keyword.get(opts, :update, &AgentUpdate.after_report/1),
       retry_ms: Keyword.get(opts, :retry_ms, @retry_ms),
+      hosts_port: Keyword.get(opts, :hosts_port, &HostsListener.port/0),
+      network_settle_ms: Keyword.get(opts, :network_settle_ms, @network_settle_ms),
+      network_interval_ms: Keyword.get(opts, :network_interval_ms, @network_interval_ms),
       attempts: Keyword.get(opts, :attempts, @attempts),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
       sleep: Keyword.get(opts, :sleep, &Process.sleep/1),
@@ -566,7 +603,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
     }
   end
 
-  # The name each host's command stream last connected at, since the owner started.
+  # The name each host's command stream last connected at, kept on the host across restarts.
+  defp last_reached do
+    Store.read(fn -> for %{reached_at: reached} = host <- Store.all(Host), is_binary(reached), into: %{}, do: {host.id, reached} end)
+  end
+
+  defp keep_reached(host_id, hostname) do
+    {:ok, _host, []} =
+      Store.write(fn ->
+        case Store.update(Host, host_id, %{reached_at: hostname}, DateTime.utc_now()) do
+          {:ok, host} -> {:ok, host, []}
+          {:error, _not_found} -> {:ok, nil, []}
+        end
+      end)
+  end
+
   defp reached(server) do
     GenServer.call(server, :reached)
   catch
@@ -707,8 +758,25 @@ defmodule SymphonyElixir.Infrastructure.Address do
     with {:ok, record} <- fetch(address_id),
          {:ok, record} <- record |> bring_up(deps) |> failed(record, deps),
          {:ok, record} <- record |> check(deps) |> failed(record, deps) do
-      record = activate(record)
+      record = record |> resolvers_forget(deps) |> activate()
       record |> move_consumers(deps) |> retire_when_moved(record, deps)
+    end
+  end
+
+  # A name whose CNAME pointed elsewhere unproxied may still be answered so by a resolver that cached
+  # it (GitHub's, a host's): consumers move only once its TTL ran out (Cloudflare's "auto" is 300 s).
+  # A proxied one was already Cloudflare's addresses, which route by name, and a name new to DNS was
+  # cached by no one.
+  defp resolvers_forget(record, deps) do
+    case (Map.get(record, :created) || %{})["dns_previous"] do
+      %{"proxied" => false} = previous ->
+        seconds = if is_integer(previous["ttl"]) and previous["ttl"] > 1, do: previous["ttl"], else: 300
+        record = step(record, "Waiting #{seconds} s for DNS caches to drop the old record")
+        deps.sleep.(seconds * 1_000)
+        record
+
+      _proxied_or_new ->
+        record
     end
   end
 
@@ -765,10 +833,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
     Map.put(so_far, what, created or so_far[what] == true)
   end
 
-  # The first content a CNAME this switch changed had: a failure points it back there.
-  defp previous_cname(record, %{created: false, previous: previous}) when is_binary(previous) do
+  # A CNAME this switch changed, as it was first found: a failure puts it back so.
+  defp previous_cname(record, %{created: false, previous: %{"content" => content} = previous}) do
     created = Map.get(record, :created) || %{}
-    if previous == target(record.tunnel_id) or Map.has_key?(created, "dns_previous"), do: %{}, else: %{"dns_previous" => previous}
+    if content == target(record.tunnel_id) or Map.has_key?(created, "dns_previous"), do: %{}, else: %{"dns_previous" => previous}
   end
 
   defp previous_cname(_record, _cname), do: %{}
@@ -1017,12 +1085,13 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # agent channel, and are `moving` until each connects at the new address; the old address stays up
   # for them meanwhile. A host on Symphony's own listener on its network stays there. A host offline
   # now is waited for too: it comes back at the old address and is sent the new one then
-  # (`tell_again/3`). Only a host silent for `gone_ms` (7 days) isn't: it is named in `skipped`.
+  # (`tell_again/3`), and so is one Symphony has no address of (none kept since it enrolled), but this
+  # Mac's own machine. Only a host silent for `gone_ms` (7 days) isn't: it is named in `skipped`.
   defp move_hosts(record, deps) do
     hosts = Store.read(fn -> Enum.filter(Store.all(Host), & &1.agent_credential_hash) end)
     reached = deps.reached.()
     others = old_names(record)
-    on_others = Enum.filter(hosts, &(reached[&1.id] in others))
+    on_others = Enum.filter(hosts, &(reached[&1.id] in others or (reached[&1.id] == nil and &1.machine_identity == nil)))
     {gone, waiting} = Enum.split_with(on_others, &gone?(&1, deps))
     skipped = for host <- gone, do: %{"id" => host.id, "name" => host.name, "why" => "gone"}
     waiting = for host <- waiting, do: %{"id" => host.id, "name" => host.name}
@@ -1042,6 +1111,11 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp with_skipped(entry, []), do: entry
   defp with_skipped(entry, skipped), do: Map.put(entry, "skipped", skipped)
+
+  defp on_hosts_listener?(hostname, state) do
+    port = deps(state.opts).hosts_port.()
+    is_integer(port) and String.ends_with?(hostname, ":#{port}")
+  end
 
   # The names of the other live addresses, the ones a host is moved off.
   defp old_names(record) do
@@ -1289,52 +1363,79 @@ defmodule SymphonyElixir.Infrastructure.Address do
     cleaned(record, left)
   end
 
+  # The domain account removed from Symphony: what it held is out of reach, so nothing is left to
+  # delete. A token Symphony can't read is a failure like any other.
   defp clean_up(%{via: "cloudflare"} = record, deps) do
     case cloudflare_input(record.account_id) do
       {:ok, input} -> record |> found_leftovers(input) |> clean_found(input, deps)
-      {:error, _sentence} -> if is_map(Map.get(record, :created)), do: cleaned(record, left_names(record)), else: not_looked_into(record)
+      {:error, sentence} -> if account_gone?(record.account_id), do: cleaned(record, []), else: cleaned(record, Enum.map(left_names(record), &{&1, sentence}))
     end
   end
 
-  defp clean_found(%{created: %{}} = record, input, deps), do: cleaned(record, clean_dns(record, input) ++ clean_tunnel(record, input, deps))
-  defp clean_found(record, _input, _deps), do: not_looked_into(record)
+  defp account_gone?(account_id), do: Store.read(fn -> Store.get(DomainProviderAccount, account_id) end) == nil
 
-  # A switch from before ids were kept that couldn't be looked into is looked into next time.
-  defp not_looked_into(record) do
-    save(record, %{step: nil})
-    false
-  end
+  defp clean_found({:ok, record}, input, deps), do: cleaned(record, clean_dns(record, input) ++ clean_tunnel(record, input, deps))
+  defp clean_found({:error, record, sentence}, _input, _deps), do: cleaned(record, Enum.map(left_names(record), &{&1, sentence}))
 
+  # `left`: what is still there, each with Cloudflare's answer. Each try that leaves something counts;
+  # after `@cleanup_tries` Symphony stops and the row says so.
   defp cleaned(record, left) do
-    if record.tunnel_secret_id && "the tunnel" not in left do
+    names = Enum.map(left, &elem(&1, 0))
+
+    if record.tunnel_secret_id && "the tunnel" not in names do
       Vault.delete(record.tunnel_secret_id)
       {:ok, _none, _events} = Store.write(fn -> {:ok, nil, removed_token(record, DateTime.utc_now())} end)
     end
 
     created = if left == [], do: %{}, else: Map.get(record, :created)
-    secret = if "the tunnel" in left, do: record.tunnel_secret_id
-    payload = %{address_id: record.id, hostname: record.hostname, step: if(left == [], do: "Cleaned up", else: "Left behind: " <> Enum.join(left, ", "))}
-    changes = %{step: nil, left_behind: left, created: created, tunnel_secret_id: secret}
-    {:ok, _record} = update(record.id, changes, [{"infrastructure.address_step", payload}])
+    secret = if "the tunnel" in names, do: record.tunnel_secret_id
+    tries = if left == [], do: 0, else: (Map.get(record, :cleanup_tries) || 0) + 1
+    error = Enum.find_value(left, &elem(&1, 1))
+    step = cleanup_step(names, error, tries)
+    changes = %{step: nil, left_behind: names, created: created, tunnel_secret_id: secret}
+    changes = Map.merge(changes, %{cleanup_tries: tries, cleanup_error: error})
+    {:ok, _record} = update(record.id, changes, [{"infrastructure.address_step", %{address_id: record.id, hostname: record.hostname, step: step}}])
     left == []
   end
 
-  # A switch from before Symphony kept ids as it made them: its DNS record is found by the comment
-  # Symphony writes on it, and the tunnel by what that record points at.
+  defp cleanup_step([], _error, _tries), do: "Cleaned up"
+  defp cleanup_step(names, error, tries) when tries >= @cleanup_tries, do: "Gave up deleting #{Enum.join(names, ", ")}: #{error}"
+  defp cleanup_step(names, error, _tries), do: "Left behind: #{Enum.join(names, ", ")} (#{error})"
+
+  # What a switch made, as it kept it; a switch from before Symphony kept `created` made what it
+  # kept the ids of.
+  defp presumed(record) do
+    case Map.get(record, :created) do
+      %{} = created -> created
+      nil -> %{"dns_record" => is_binary(record.dns_record_id), "tunnel" => is_binary(record.tunnel_id)}
+    end
+  end
+
+  # A switch from before Symphony kept ids as it made them: the ids it kept are what it made; with
+  # none, its DNS record is found by the comment Symphony writes on it, and the tunnel by what that
+  # record points at. A zone or record gone means nothing is left.
   defp found_leftovers(record, input) do
-    if Map.get(record, :created) == nil and record.dns_record_id == nil, do: legacy_leftovers(record, input), else: record
+    cond do
+      is_map(Map.get(record, :created)) ->
+        {:ok, record}
+
+      is_binary(record.dns_record_id) or is_binary(record.tunnel_id) ->
+        {:ok, save(record, %{created: presumed(record)})}
+
+      true ->
+        legacy_leftovers(record, input)
+    end
   end
 
   defp legacy_leftovers(record, input) do
-    with {:ok, %{zone_id: zone_id, account_id: account_id}} <- Cloudflare.zone(input, record.zone),
+    with {:ok, %{zone_id: zone_id, account_id: account_id}} <- Cloudflare.find_zone(input, record.zone),
          {:ok, %{id: id, tunnel_id: tunnel_id}} <- Cloudflare.symphony_cname(input, zone_id, record.hostname) do
       created = %{"dns_record" => true, "tunnel" => true}
       found = %{zone_id: zone_id, cloudflare_account_id: account_id, dns_record_id: id, tunnel_id: tunnel_id}
-      save(record, Map.put(found, :created, created))
+      {:ok, save(record, Map.put(found, :created, created))}
     else
-      {:ok, nil} -> save(record, %{created: %{}})
-      # Cloudflare didn't answer: looked for again next time.
-      _refused -> record
+      {:ok, nil} -> {:ok, save(record, %{created: %{}})}
+      {:refused, sentence} -> {:error, record, sentence}
     end
   end
 
@@ -1344,11 +1445,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
     result =
       cond do
         created["dns_record"] == true -> delete_cname(record, input)
-        is_binary(created["dns_previous"]) -> restore_cname(record, input, created["dns_previous"])
+        created["dns_previous"] != nil -> restore_cname(record, input, created["dns_previous"])
         true -> :ok
       end
 
-    if result == :ok, do: [], else: ["the DNS record of #{record.hostname}"]
+    case result do
+      :ok -> []
+      {:error, sentence} -> [{"the DNS record of #{record.hostname}", sentence}]
+    end
   end
 
   defp restore_cname(record, input, previous),
@@ -1365,19 +1469,20 @@ defmodule SymphonyElixir.Infrastructure.Address do
         Tunnels.stop(deps.tunnels, record.tunnel_id)
         []
 
-      delete_tunnel(record, input, deps) == :ok ->
-        []
-
       true ->
-        ["the tunnel"]
+        case delete_tunnel(record, input, deps) do
+          :ok -> []
+          {:error, sentence} -> [{"the tunnel", sentence}]
+        end
     end
   end
 
+  # What a switch that kept no ids made is not known until Cloudflare is read.
   defp left_names(record) do
-    created = Map.get(record, :created) || %{}
+    created = presumed(record)
     dns = if created["dns_record"] == true or is_binary(created["dns_previous"]), do: ["the DNS record of #{record.hostname}"], else: []
     tunnel = if created["tunnel"] == true, do: ["the tunnel"], else: []
-    dns ++ tunnel
+    if dns ++ tunnel == [] and Map.get(record, :created) == nil, do: ["what the switch made"], else: dns ++ tunnel
   end
 
   defp tunnel_in_use?(record), do: Enum.any?(records(), &(&1.id != record.id and &1.tunnel_id == record.tunnel_id and &1.state in @live))
@@ -1404,6 +1509,22 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   @doc """
+  After a network change: each live address that said nothing was wrong and still answers from
+  outside is left as it is; any other is brought up again. `:again` when one didn't come back.
+  """
+  @spec network_back(deps()) :: :ok | :again
+  def network_back(deps) do
+    up =
+      for %{state: state} = record <- records(), state in ["active", "retiring"] do
+        if record.reason == nil and deps.reachable.(record.hostname) == :ok,
+          do: true,
+          else: record |> come_back(deps) |> came_back(record, deps)
+      end
+
+    if Enum.all?(up), do: :ok, else: :again
+  end
+
+  @doc """
   Brings every live address up again and deletes what failed switches left behind; `:again` when
   something didn't come back or couldn't be deleted, so the owner tries again after a wait.
   """
@@ -1418,7 +1539,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
     if Enum.all?(up ++ cleaned), do: :ok, else: :again
   end
 
-  defp leftovers?(record), do: (Map.get(record, :left_behind) || []) != [] or Map.get(record, :created) == nil
+  defp leftovers?(record) do
+    left? = (Map.get(record, :left_behind) || []) != [] or Map.get(record, :created) == nil
+    left? and (Map.get(record, :cleanup_tries) || 0) < @cleanup_tries
+  end
 
   # A run that ended while Symphony was down no longer holds the old address up.
   defp forget_ended_runs do

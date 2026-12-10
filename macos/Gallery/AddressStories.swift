@@ -27,11 +27,13 @@ private func funnelAddress(state: SymphonyAddress.State = .active, reason: Strin
 }
 
 private func tunnelAddress(
-    state: SymphonyAddress.State, checks: [String: Bool], reason: String? = nil, step: String? = nil, leftBehind: [String] = []
+    state: SymphonyAddress.State, checks: [String: Bool], reason: String? = nil, step: String? = nil, leftBehind: [String] = [],
+    cleanupError: String? = nil, cleanupStopped: Bool = false
 ) -> SymphonyAddress {
     SymphonyAddress(
         id: "pad_2", via: "cloudflare", accountID: addressCloudflare.accountID, hostname: "symphony.tp.dev.br", zone: "tp.dev.br",
-        subdomain: "symphony", state: state, reason: reason, step: step, leftBehind: leftBehind, checks: checks
+        subdomain: "symphony", state: state, reason: reason, step: step, leftBehind: leftBehind, cleanupError: cleanupError,
+        cleanupStopped: cleanupStopped, checks: checks
     )
 }
 
@@ -96,6 +98,20 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
                 read: SymphonyAddressRead(
                     active: funnelAddress(),
                     pending: tunnelAddress(state: .failed, checks: [:], reason: "Tunnel not connected", leftBehind: ["the tunnel"]),
+                    choices: addressChoices
+                ),
+                draft: cloudflareDraft
+            )
+        ),
+        (
+            "failed-cleanup-stopped",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(
+                    active: funnelAddress(),
+                    pending: tunnelAddress(
+                        state: .failed, checks: [:], reason: "Tunnel not connected", leftBehind: ["the tunnel"],
+                        cleanupError: "The API token may not delete the tunnel (403).", cleanupStopped: true
+                    ),
                     choices: addressChoices
                 ),
                 draft: cloudflareDraft

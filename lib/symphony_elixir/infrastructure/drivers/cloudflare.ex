@@ -135,9 +135,19 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   @doc "The zone named `name` that the token sees, with the id of the account that holds it."
   @spec zone(input(), String.t()) :: {:ok, %{zone_id: String.t(), account_id: String.t()}} | {:refused, String.t()}
   def zone(input, name) when is_binary(name) do
+    case find_zone(input, name) do
+      {:ok, nil} -> {:refused, "The API token sees no zone named #{name}."}
+      found -> found
+    end
+  end
+
+  @doc "`zone/2`, with nil when the token sees no zone of that name (deleted, or never there)."
+  @spec find_zone(input(), String.t()) ::
+          {:ok, %{zone_id: String.t(), account_id: String.t()} | nil} | {:refused, String.t()}
+  def find_zone(input, name) when is_binary(name) do
     case call(input, :get, "/zones", params: [name: name]) do
       {:ok, [%{"id" => zone_id, "account" => %{"id" => account_id}} | _rest]} -> {:ok, %{zone_id: zone_id, account_id: account_id}}
-      {:ok, list} when is_list(list) -> {:refused, "The API token sees no zone named #{name}."}
+      {:ok, list} when is_list(list) -> {:ok, nil}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the zone #{name}")
     end
@@ -216,12 +226,13 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   @doc """
   Points `name` at `target` with one proxied CNAME in the zone, and answers the record's id, whether
-  it made it (`created`) and what an updated one pointed at before (`previous`, nil for one made):
+  it made it (`created`) and what an updated one was before (`previous`, nil for one made: its
+  `content`, `proxied`, `comment` and `ttl` as found):
   the name's CNAME is updated, a new one is made only when the name has none, and a name holding
   another type of record is refused, since that record is a person's.
   """
   @spec ensure_cname(input(), String.t(), String.t(), String.t()) ::
-          {:ok, %{id: String.t(), created: boolean(), previous: String.t() | nil}} | {:refused, String.t()}
+          {:ok, %{id: String.t(), created: boolean(), previous: map() | nil}} | {:refused, String.t()}
   def ensure_cname(input, zone_id, name, target) do
     record = %{type: "CNAME", name: name, content: target, proxied: true, comment: @comment}
 
@@ -231,7 +242,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
       {:ok, [%{"type" => "CNAME", "id" => id} = found | _rest]} ->
         with {:ok, id} <- write_cname(input, :patch, "/zones/#{zone_id}/dns_records/#{id}", record),
-             do: {:ok, %{id: id, created: false, previous: found["content"]}}
+             do: {:ok, %{id: id, created: false, previous: Map.take(found, ["content", "proxied", "comment", "ttl"])}}
 
       {:ok, [%{"type" => type} | _rest]} ->
         {:refused, "#{name} already has a#{article(type)} #{type} record: remove it in Cloudflare, or choose another name."}
@@ -244,10 +255,20 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  @doc "Points the CNAME `record_id` back at `content`, what it pointed at before a switch changed it."
-  @spec restore_cname(input(), String.t(), String.t(), String.t(), String.t()) :: :ok | {:refused, String.t()}
-  def restore_cname(input, zone_id, record_id, name, content) do
-    case call(input, :patch, "/zones/#{zone_id}/dns_records/#{record_id}", json: %{type: "CNAME", name: name, content: content}) do
+  @doc """
+  Puts the CNAME `record_id` back as it was before a switch changed it: `previous` is what
+  `ensure_cname/4` found (`content`, `proxied`, `comment`, `ttl`; a record kept before those were
+  is its content alone). A comment it didn't have is cleared.
+  """
+  @spec restore_cname(input(), String.t(), String.t(), String.t(), map() | String.t()) :: :ok | {:refused, String.t()}
+  def restore_cname(input, zone_id, record_id, name, content) when is_binary(content),
+    do: restore_cname(input, zone_id, record_id, name, %{"content" => content})
+
+  def restore_cname(input, zone_id, record_id, name, previous) do
+    as_found = %{"comment" => previous["comment"] || ""} |> Map.merge(Map.take(previous, ["content", "proxied", "ttl"]))
+    body = Map.merge(%{"type" => "CNAME", "name" => name}, as_found)
+
+    case call(input, :patch, "/zones/#{zone_id}/dns_records/#{record_id}", json: body) do
       {:ok, _result} -> :ok
       {:error, 404} -> :ok
       {:error, status} -> refused(status, "put the DNS record of #{name} back")

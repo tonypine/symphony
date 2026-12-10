@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Infrastructure.PublicAddress do
   @impl true
   def fields do
     ~w(via account_id hostname zone subdomain zone_id cloudflare_account_id tunnel_id tunnel_secret_id dns_record_id
-       state reason checks consumers port step created left_behind paths)a
+       state reason checks consumers port step created left_behind cleanup_tries cleanup_error paths)a
   end
 
   @impl true

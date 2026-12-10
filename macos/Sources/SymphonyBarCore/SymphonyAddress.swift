@@ -57,14 +57,17 @@ public struct SymphonyAddress: Equatable, Identifiable {
     public var step: String?
     /// What a failed switch made and couldn't delete yet ("the tunnel"); Symphony deletes it later.
     public var leftBehind: [String]
+    /// Cloudflare's answer to the last try to delete `leftBehind`, and whether Symphony stopped trying (after 5 tries).
+    public var cleanupError: String?
+    public var cleanupStopped: Bool
     /// Each check from the last time Symphony checked it: `funnel`, `tunnel`, `dns`, `reachable`.
     public var checks: [String: Bool]
     public var consumers: [String: Consumer]
 
     public init(
         id: String, via: String, accountID: String? = nil, hostname: String, url: String? = nil, zone: String? = nil, subdomain: String? = nil,
-        state: State, reason: String? = nil, step: String? = nil, leftBehind: [String] = [], checks: [String: Bool] = [:],
-        consumers: [String: Consumer] = [:]
+        state: State, reason: String? = nil, step: String? = nil, leftBehind: [String] = [], cleanupError: String? = nil,
+        cleanupStopped: Bool = false, checks: [String: Bool] = [:], consumers: [String: Consumer] = [:]
     ) {
         self.id = id
         self.via = via
@@ -77,6 +80,8 @@ public struct SymphonyAddress: Equatable, Identifiable {
         self.reason = reason
         self.step = step
         self.leftBehind = leftBehind
+        self.cleanupError = cleanupError
+        self.cleanupStopped = cleanupStopped
         self.checks = checks
         self.consumers = consumers
     }
@@ -163,6 +168,8 @@ public struct SymphonyAddressRead: Equatable {
             let reason: String?
             let step: String?
             let leftBehind: [String]?
+            let cleanupError: String?
+            let cleanupStopped: Bool?
             let checks: [String: Bool]?
             let consumers: [String: Consumer]?
 
@@ -170,7 +177,8 @@ public struct SymphonyAddressRead: Equatable {
                 SymphonyAddress.State(rawValue: state).map { state in
                     SymphonyAddress(
                         id: id, via: via, accountID: accountId, hostname: hostname, url: url, zone: zone, subdomain: subdomain, state: state,
-                        reason: reason, step: step, leftBehind: leftBehind ?? [], checks: checks ?? [:],
+                        reason: reason, step: step, leftBehind: leftBehind ?? [], cleanupError: cleanupError,
+                        cleanupStopped: cleanupStopped ?? false, checks: checks ?? [:],
                         consumers: (consumers ?? [:]).mapValues {
                             SymphonyAddress.Consumer(
                                 result: $0.result, reason: $0.reason, waiting: ($0.waiting ?? []).map(\.name),
@@ -422,7 +430,14 @@ public struct SymphonyAddressBlock: Equatable {
         if let step = address.step { return "\(cause) · \(step)" }
         guard !address.leftBehind.isEmpty else { return cause }
         let left = address.leftBehind.joined(separator: ", ")
-        return "\(cause) · Left \(left); Symphony deletes \(address.leftBehind.count == 1 ? "it" : "them")"
+        let them = address.leftBehind.count == 1 ? "it" : "them"
+        // Cloudflare's answer is a sentence; inside the line it goes without its full stop.
+        let answer = address.cleanupError.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+        if address.cleanupStopped {
+            return "\(cause) · Couldn't delete \(left): \(answer ?? "Cloudflare refused"); delete \(them) in Cloudflare"
+        }
+        let because = answer.map { " (\($0))" } ?? ""
+        return "\(cause) · Left \(left)\(because); Symphony deletes \(them)"
     }
 
     /// The checks passed so far while it comes up, then what it waits for.

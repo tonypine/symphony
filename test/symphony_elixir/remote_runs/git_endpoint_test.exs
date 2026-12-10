@@ -223,6 +223,12 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert git!(work, ["for-each-ref", "refs/symphony-parts/"]) != ""
       assert git!(clone, ["for-each-ref", "refs/symphony/parts/"]) == ""
       assert [%{payload: %{head: head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
+
+      # Parts a run left are dropped by branch: another branch's, a/b's too, stay.
+      sha = rev!(clone, "refs/heads/#{@branch}")
+      for branch <- [@branch, @branch <> "/b"], do: git!(clone, ["update-ref", GitEndpoint.part_ref(branch, sha), sha])
+      assert GitEndpoint.drop_parts(clone, @branch) == :ok
+      assert git!(clone, ["for-each-ref", "--format=%(refname)", "refs/symphony/parts/"]) == GitEndpoint.part_ref(@branch <> "/b", sha) <> "\n"
       assert head == rev!(work, "HEAD")
 
       # A push that fits goes at once, in one request.
@@ -642,7 +648,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
 
     test "a part of a push is made once, under the run's branch, at its own commit" do
-      assert GitEndpoint.part_ref("sy-1", @new) == "refs/symphony/parts/sy-1/#{@new}"
+      assert GitEndpoint.part_ref("sy-1", @new) == "refs/symphony/parts/#{Base.encode16("sy-1", case: :lower)}/#{@new}"
+      # A branch's parts are never under another's: a/b's aren't a's.
+      parts_of_sy_1 = String.replace_suffix(GitEndpoint.part_ref("sy-1", @new), @new, "")
+      refute String.starts_with?(GitEndpoint.part_ref("sy-1/b", @new), parts_of_sy_1)
       assert GitEndpoint.check_push(@spec_map, [{@zero, @new, GitEndpoint.part_ref("sy-1", @new)}]) == :ok
       assert {:refused, _moved} = GitEndpoint.check_push(@spec_map, [{@new, @new, GitEndpoint.part_ref("sy-1", @new)}])
       another_commit = GitEndpoint.part_ref("sy-1", String.duplicate("b", 40))
