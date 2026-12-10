@@ -3957,8 +3957,17 @@ Rules:
   `Todo`, a dependency whose fix merged into Symphony itself also waits until the running app
   includes its merge commit. A block report with no open dependency records an access hold. Beside a dependency or fix-ticket hold, the ticket's pause has one `ticket`
   reason per ticket the hold waits on ("Waiting for TP-12 to finish"), set by the same writer
-  whoever paused it, and each poll clears the reason of a ticket the hold no longer waits on, so the
-  pause clears with the last. A block report's dependency hold names its blockers until the last is
+  whoever paused it. A reason clears the moment the ticket it waits on no longer holds it: the write
+  of that ticket's phase (a cancel, a merge, a move to Done) lifts the reasons that wait on it in the
+  same call, and a write of a ticket's stored dependencies (one removed) lifts its own, each through
+  the pause's one writer with its event; the poll also clears, for every paused ticket of the repo
+  whether the poll read it or not, any reason a failed write left, so the pause clears with the
+  last. A fix ticket that ended other than Done (Canceled, Duplicate) merged nothing: its reason
+  clears at once, never waiting for an app update. The Director MAY release a fix-ticket reason with
+  `Unblock` from the ticket page; it is not listed in the Inbox, which lists only what needs a
+  person. A person's `Start now` clears the holds it overrides before the run starts (a fix-ticket
+  or dependency reason, and any reason `Unblock` releases), each with its event; a wait on competing
+  PRs stays. A block report's dependency hold names its blockers until the last is
   terminal, but its pause drops each blocker's reason as soon as that one is terminal (keeping the
   ones the hold waits on for an app update), and a reason self-heal or a block report set that no
   hold names any more is cleared on the next poll, as is any reason the retired hold on the

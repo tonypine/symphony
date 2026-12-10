@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Inbox.Item do
   Linear comment for an answer.
   """
 
-  alias SymphonyElixir.{CiFix, Pauses, TicketState}
+  alias SymphonyElixir.{CiFix, TicketState}
   alias SymphonyElixir.MergeConfirmation
 
   @type kind :: :action | :clarify | :blocked | :waiting
@@ -91,7 +91,7 @@ defmodule SymphonyElixir.Inbox.Item do
   """
   @spec from_pause(TicketState.t(), map() | nil) :: t() | nil
   def from_pause(record, %{reasons: reasons}) do
-    case Enum.find(reasons, &Pauses.person_releasable?/1) do
+    case Enum.find(reasons, & &1.releasable) do
       %{} = reason ->
         record
         |> record_item(:blocked, reason.text, reason.set_at)

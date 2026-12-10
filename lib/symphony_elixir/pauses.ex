@@ -433,7 +433,9 @@ defmodule SymphonyElixir.Pauses do
   @doc """
   Whether a person's Unblock releases `reason`: one set releasable, or the wait on a self-heal fix
   ticket (`:fix_ticket`), which lifts on its own once the fix ticket ends and which the Director may
-  also release from the Inbox, so a self-heal hold is never one only a rule can end.
+  also release from the ticket page, so a self-heal hold is never one only a rule can end. The
+  Inbox lists only reasons set releasable (`SymphonyElixir.Inbox.Item.from_pause/2`): a self-heal
+  hold needs no person.
   """
   @spec person_releasable?(reason() | term()) :: boolean()
   def person_releasable?(%{releasable: true}), do: true

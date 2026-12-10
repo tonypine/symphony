@@ -49,7 +49,7 @@ defmodule SymphonyElixir.DirectorMoves do
     (`SymphonyElixir.IdlePark`) goes back to the phase it was parked from first, with its workspace
     and branch as they are, then its question is answered "Run it again", and it is dispatched at
     once. A wait on a self-heal fix ticket is released too (`SymphonyElixir.Pauses.person_releasable?/1`),
-    so the Inbox's Unblock is the Director's way past a self-heal hold; a wait on a blocker lifts on
+    so the ticket page's Unblock is the Director's way past a self-heal hold; a wait on a blocker lifts on
     its own and stays; a ticket with nothing to release is refused;
   - `:decide`: a ticket waiting on a decision request's Question (`SymphonyElixir.Questions.deciding/1`,
     or the open one `question_id` names) has the Director's answer written to that Question first
