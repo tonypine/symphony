@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-store-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 failures=0
+# A home of the test's own: prune reads ~/Library/Developer/Xcode/DerivedData and ~/runner*/.runner,
+# and must never touch the machine's.
+export HOME="$tmp/home"; mkdir -p "$HOME"
+unset RUNNER_WORKSPACE
 check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok [$1]"; return; fi
   echo "FAIL [$1]: wanted '$2', got '$3'"; failures=$((failures + 1))
@@ -168,14 +172,14 @@ roomy $(( $(used_kb) + 1024 ))
 check "when nothing idle is left, room fails" 1 "$($store room >/dev/null 2>&1; echo $?)"
 check "having kept what is in use and main's state" "p4 | main" "$(left)"
 check "and the active folder" yes "$([ -f "$(dirname "$rrefs")/active/release/state" ] && echo yes || echo no)"
-check "its error names the free space and the floor" yes "$(out=$($store room 2>/dev/null || true); echo "$out" | grep -q '::error::.*GB free.*under the 1 GB' && echo yes || echo no)"
+check "its error names the free space and the floor" yes "$(out=$($store room 2>/dev/null || true); grep -q '::error::.*GB free.*under the 1 GB' <<< "$out" && echo yes || echo no)"
 unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
 
 # A runner's own work area: the first runner to use it claims it, and only its own jobs prune it
 # without waiting, since a runner runs one job at a time. The other runner's area is never touched.
 export SYMPHONY_CI_CACHE="$tmp/own"
 # The machine's runners, each named in its folder's .runner, as the GitHub runner writes it.
-mkdir -p "$tmp/home/runner" "$tmp/home/runner-2"
+mkdir -p "$tmp/home/runner/_diag" "$tmp/home/runner-2/_diag"
 echo '{ "agentId": 1, "agentName": "ci-a", "poolId": 1 }' > "$tmp/home/runner/.runner"
 echo '{ "agentId": 2, "agentName": "ci-b", "poolId": 1 }' > "$tmp/home/runner-2/.runner"
 as() { local runner=$1; shift; HOME="${RUNNERS_HOME:-$tmp/home}" RUNNER_NAME="$runner" $store "$@"; }   # build-store.sh in a job of <runner>
@@ -200,7 +204,7 @@ listing() { echo "$(ls "$base/refs" | tr '\n' ' ')| $(ls "$base/active" | tr '\n
 # Another runner's job in it (its SYMPHONY_CI_WORK lost, say) stops at once, naming both runners.
 shared=$(SYMPHONY_CI_WORK="$own" as ci-b room 2>&1; echo "exit $?")
 check "a job of another runner in a claimed work area fails at once" "exit 3" "$(echo "$shared" | tail -1)"
-check "naming the area and both runners" yes "$(echo "$shared" | grep -q "::error::Two runners share the work area $own: runner ci-a owns it.*runner ci-b's job uses it too" && echo yes || echo no)"
+check "naming the area and both runners" yes "$(grep -q "::error::Two runners share the work area $own: runner ci-a owns it.*runner ci-b's job uses it too" <<< "$shared" && echo yes || echo no)"
 check "and so does its build" "exit 3" "$(SYMPHONY_CI_WORK="$own" as ci-b work pr-b release >/dev/null 2>&1; echo "exit $?")"
 check "never claiming the area" ci-a "$(cat "$own/.owner")"
 check "nor dropping anything in it" "main pr-cur pr-recent pr-stale | release release.ref sandbox sandbox.fresh sandbox.ref | 1" "$(listing)"
@@ -218,7 +222,7 @@ check "an area whose owner had no job for a day passes to the runner using it" "
 renamed="$SYMPHONY_CI_CACHE/work-renamed"; mkdir -p "$renamed"; echo ci-old > "$renamed/.owner"
 taken=$(SYMPHONY_CI_WORK="$renamed" as ci-b prune 2>&1; echo "exit $?")
 check "an area whose owner is no runner here passes to the runner using it" "exit 0 ci-b" "$(echo "$taken" | tail -1) $(cat "$renamed/.owner")"
-check "with a note naming the old owner" yes "$(echo "$taken" | grep -q "belonged to runner ci-old, which is no runner of this machine now" && echo yes || echo no)"
+check "with a note naming the old owner" yes "$(grep -q "belonged to runner ci-old, which is no runner of this machine now" <<< "$taken" && echo yes || echo no)"
 echo ci-a > "$renamed/.owner"
 check "while a live other runner's area still fails the job" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
 check "and so it does when no runner's file says which runners there are" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" RUNNERS_HOME="$tmp/no-runners" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
@@ -260,8 +264,65 @@ check "before a job builds, the oldest warm folder goes too, and room is met" "0
 roomy $(( $(used_kb) + 1024 ))
 check "when nothing more may go, room fails" 1 "$(SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1; echo $?)"
 check "having dropped every warm state, never a piece the other runner may use" "p2 | | " "$(warm)"
-check "its error names the sizes left" yes "$(out=$(SYMPHONY_CI_REF=pr-cur as ci-a room 2>/dev/null || true); echo "$out" | grep -q '::error::.*GB free.*under the 1 GB.*What is left: [0-9.]* GB .*/store' && echo yes || echo no)"
+check "its error names the sizes left" yes "$(out=$(SYMPHONY_CI_REF=pr-cur as ci-a room 2>/dev/null || true); grep -q '::error::.*GB free.*under the 1 GB.*What is left: [0-9.]* GB .*/store' <<< "$out" && echo yes || echo no)"
 unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
+
+# Room's second phase takes active folders by their .ref's time (what `work` writes), not the
+# folder's own: an active folder just built in goes after an older branch state.
+export SYMPHONY_CI_MIN_FREE_GB=1
+rm -rf "$SYMPHONY_CI_CACHE"; mkdir -p "$SYMPHONY_CI_CACHE"
+mb "$(as ci-a work main release --fresh 2>/dev/null)/state"; as ci-a save main release 2>/dev/null
+mb "$(as ci-a work pr-cur debug --fresh 2>/dev/null)/state"
+base=$(echo "$SYMPHONY_CI_CACHE"/work/*/)
+age "$base/active/debug" 36000; age "$base/active/debug.ref" 60; age "$base/refs/main" 18000
+age "$base/active/release" 600; age "$base/active/release.ref" 30000
+roomy $(( 1048576 + $(used_kb) - 1536 ))   # a megabyte and a half short: two of the three go
+SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1
+check "room's second phase drops active folders by their .ref's time, oldest first" "debug debug.fresh debug.ref | " "$(ls "$base/active" | tr '\n' ' ')| $(ls "$base/refs" | tr '\n' ' ')"
+unset SYMPHONY_CI_FREE_KB_COMMAND
+
+# Room's idle phase also drops Xcode's own DerivedData folders (an xcodebuild run without
+# -derivedDataPath) no build used in IN_USE_MINUTES, oldest first; any runner's, so never a used one.
+rm -rf "$SYMPHONY_CI_CACHE"; mkdir -p "$SYMPHONY_CI_CACHE"
+dd="$HOME/Library/Developer/Xcode/DerivedData"
+for project in Old-a Older-b Used-c; do mkdir -p "$dd/$project"; mb "$dd/$project/blob"; touch "$dd/$project/info.plist"; done
+age "$dd/Older-b" 36000; age "$dd/Older-b/info.plist" 36000; age "$dd/Old-a" 18000; age "$dd/Old-a/info.plist" 18000
+age "$dd/Used-c" 36000; age "$dd/Used-c/info.plist" 600   # a build rewrote its info.plist 10 minutes ago
+# A made-up disk that counts DerivedData too: half a megabyte short.
+export SYMPHONY_CI_FREE_KB_COMMAND="echo \$(( $(( 1048576 + $(used_kb) + $(du -sk "$dd" | awk '{ print $1 }') - 512 )) - \$(du -sk '$SYMPHONY_CI_CACHE' '$dd' | awk '{ s += \$1 } END { print s }') ))"
+$store prune 2>/dev/null
+check "short of room, the oldest idle DerivedData folder goes" "Old-a Used-c" "$(ls "$dd" | tr '\n' ' ' | sed 's/ $//')"
+export SYMPHONY_CI_FREE_KB_COMMAND="echo 0"
+$store prune 2>/dev/null
+check "never one a build used in the last 3 hours" "Used-c" "$(ls "$dd" | tr '\n' ' ' | sed 's/ $//')"
+unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
+
+# Every prune of a runner's job drops its own _diag logs not written in a day; never the other runner's.
+diag="$tmp/home/runner/_diag"; mkdir -p "$diag/pages" "$tmp/home/runner-2/_diag"
+touch "$diag/Worker_old.log" "$diag/pages/old.log" "$diag/Worker_new.log" "$tmp/home/runner-2/_diag/Worker_old.log"
+age "$diag/Worker_old.log" 90000; age "$diag/pages/old.log" 90000; age "$tmp/home/runner-2/_diag/Worker_old.log" 90000
+RUNNER_WORKSPACE="$tmp/home/runner/_work/symphony" as ci-a prune 2>/dev/null
+check "a runner's prune drops its own _diag logs older than a day" "Worker_new.log" "$(find "$diag" -type f -exec basename {} \; | tr '\n' ' ' | sed 's/ $//')"
+check "and never the other runner's" yes "$([ -f "$tmp/home/runner-2/_diag/Worker_old.log" ] && echo yes || echo no)"
+
+# The owner file is never seen half-written: two runners claiming one fresh area at once, one wins
+# and the other fails, every time; never both.
+both=0
+for n in 1 2 3 4 5 6 7 8 9 10; do
+  race="$tmp/race-$n"
+  SYMPHONY_CI_WORK="$race" as ci-a prune >/dev/null 2>&1 & first=$!
+  SYMPHONY_CI_WORK="$race" as ci-b prune >/dev/null 2>&1 & second=$!
+  a_exit=0; b_exit=0; wait "$first" || a_exit=$?; wait "$second" || b_exit=$?
+  if [ "$a_exit" = 0 ] && [ "$b_exit" = 0 ]; then both=$((both + 1)); fi
+  if [ "$a_exit" != 0 ] && [ "$b_exit" != 0 ]; then both=$((both + 100)); fi
+done
+check "two runners claiming one area at once: exactly one wins, ten times out of ten" 0 "$both"
+# An owner file with no name in it (one written by hand, say) is never a gone owner: the job stops.
+empty="$tmp/empty-owner"; mkdir -p "$empty"; : > "$empty/.owner"
+blank=$(SYMPHONY_CI_WORK="$empty" as ci-b prune 2>&1; echo "exit $?")
+check "an owner file with no name fails the job" "exit 3" "$(tail -1 <<< "$blank")"
+check "naming the file" yes "$(grep -q "::error::The work area $empty has an owner file with no runner name in it" <<< "$blank" && echo yes || echo no)"
+check "and claiming nothing" "" "$(cat "$empty/.owner")"
 
 # With no cache (GitHub's own runners) nothing is kept and nothing fails.
 unset SYMPHONY_CI_CACHE

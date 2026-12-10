@@ -43,9 +43,10 @@
 #                                               and trims this runner's own work area: states saves put
 #                                               aside, another Xcode's folders, and the branch states and
 #                                               active folders and another Xcode's folders not used in
-#                                               $SYMPHONY_CI_STALE_HOURS (24). While the disk has less than
-#                                               $SYMPHONY_CI_MIN_FREE_GB (20) free, it drops idle pieces and this
-#                                               runner's branch states, oldest first
+#                                               $SYMPHONY_CI_STALE_HOURS (24), and the runner's own _diag logs
+#                                               that old. While the disk has less than $SYMPHONY_CI_MIN_FREE_GB (20)
+#                                               free, it drops idle pieces, this runner's branch states and
+#                                               Xcode's own idle DerivedData folders, oldest first
 #   build-store.sh space [<path>...]            reports the disk's free space against that floor, and the
 #                                               size of the store, each runner's work area and each <path>
 #   build-store.sh room [<path>...]             prune, then, still under the floor, this runner's warm
@@ -130,29 +131,40 @@ stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 # Claims the work area for this job's runner, or fails the job when another runner owns it.
 # A runner runs one job at a time, so nothing in its own area is in use while its job prunes, and
 # its prune needs no IN_USE_MINUTES wait there. The first runner to build or prune in an area
-# claims it (atomically: noclobber), and every later job of it renews the claim (the file's time).
+# claims it, and every later job of it renews the claim (the file's time). The owner file is
+# always whole: written beside it, then linked in (the claim: fails when the file exists) or
+# renamed over it (the renewal), so a reader never sees it half-written.
 # A job of another runner in an area whose owner is alive means two runners share it, which breaks
 # both runners' builds, so the job stops here naming both. An owner is gone, and the area passes to
 # this runner, when no runner of this machine has its name (a runner renamed or removed: each
-# runner's ~/runner*/.runner names it) or it had no job in STALE_HOURS.
+# runner's ~/runner*/.runner names it) or it had no job in STALE_HOURS. An owner file with no name
+# in it is never a gone owner: the job stops, naming the file.
 # Exit 1, with nothing claimed, for a job with no RUNNER_NAME (a run by hand, the test's): it keeps the wait.
 claim_work() {
   [ -n "${RUNNER_NAME:-}" ] && [ -n "$WORK" ] || return 1
-  local owner_file="$WORK/.owner" owner
+  local owner_file="$WORK/.owner" owner tmp
   mkdir -p "$WORK"
-  (set -C; echo "$RUNNER_NAME" > "$owner_file") 2>/dev/null || true
+  tmp=$(mktemp "$WORK/.owner.XXXXXX")
+  echo "$RUNNER_NAME" > "$tmp"
+  if ln "$tmp" "$owner_file" 2>/dev/null; then rm -f "$tmp"; return 0; fi
   owner=$(cat "$owner_file" 2>/dev/null || true)
+  if [ -z "$owner" ]; then
+    rm -f "$tmp"
+    echo "::error::The work area $WORK has an owner file with no runner name in it ($owner_file), so runner $RUNNER_NAME can't tell whether another runner uses the area. Delete the file if only $RUNNER_NAME uses $WORK." >&2
+    exit 3
+  fi
   if [ "$owner" != "$RUNNER_NAME" ]; then
     if ! runner_here "$owner"; then
       note "work: $WORK belonged to runner $owner, which is no runner of this machine now; it is $RUNNER_NAME's now"
     elif stale "$owner_file"; then
       note "work: $WORK belonged to runner $owner, which has had no job in $STALE_HOURS hours; it is $RUNNER_NAME's now"
     else
+      rm -f "$tmp"
       echo "::error::Two runners share the work area $WORK: runner $owner owns it (its last job was $(( $(age_seconds "$owner_file") / 60 )) minutes ago) and runner $RUNNER_NAME's job uses it too. Give $RUNNER_NAME a work area of its own: SYMPHONY_CI_WORK in its .env." >&2
       exit 3
     fi
   fi
-  echo "$RUNNER_NAME" > "$owner_file"   # renews the claim
+  mv -f "$tmp" "$owner_file"   # renews the claim
 }
 
 # Whether a runner of this machine is named <name>: each runner's folder (~/runner, ~/runner-2)
@@ -377,7 +389,7 @@ cmd_prune() {
     for dir in "$kind".put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
     clear_leftovers "$kind"
   done
-  if claim_work; then prune_own_work; else prune_shared_work; fi
+  if claim_work; then prune_own_work; prune_runner_logs; else prune_shared_work; fi
   prune_for_room "${1:-}"
 }
 
@@ -433,6 +445,17 @@ prune_own_work() {
   done
 }
 
+# The runner's own diagnostic logs (<runner>/_diag: one Runner and one Worker log per job, and the
+# step logs' pages and blocks), which the runner never deletes: those not written in STALE_HOURS.
+# This runner's only (its folder is two up from RUNNER_WORKSPACE, <runner>/_work/<repo>).
+prune_runner_logs() {
+  [ -n "${RUNNER_WORKSPACE:-}" ] || return 0
+  local diag
+  diag="$(dirname "$(dirname "$RUNNER_WORKSPACE")")/_diag"
+  [ -d "$diag" ] || return 0
+  find "$diag" -type f -mmin +$((STALE_HOURS * 60)) -delete 2>/dev/null || true
+}
+
 # The free space, in KB, of the volume the cache is on. SYMPHONY_CI_FREE_KB_COMMAND replaces the
 # reading (the test's made-up disk, which frees what prune removes).
 free_kb() {
@@ -468,12 +491,24 @@ prune_for_room() {
       if [ -n "$owned" ] && [ "$(basename "$dir")" = "$current" ]; then continue; fi
       if [ -n "$owned" ] || idle "$dir"; then echo "$(stat -f %m "$dir") $dir"; fi
     done
+    # Xcode's own DerivedData, of an xcodebuild run without -derivedDataPath (ours put theirs in
+    # RUNNER_TEMP): any runner's, so only one no build used in IN_USE_MINUTES (each build rewrites
+    # its info.plist).
+    for dir in "$HOME"/Library/Developer/Xcode/DerivedData/*/; do
+      [ -d "$dir" ] || continue
+      if idle "$dir" && { [ ! -e "$dir/info.plist" ] || idle "$dir/info.plist"; }; then echo "$(stat -f %m "$dir") $dir"; fi
+    done
   ) && return 0
   if [ -n "$owned" ] && [ "$for_room" = --for-room ]; then
     note "prune: $(gb "$(free_kb)") GB free, still under the floor: dropping this runner's warm build states, oldest first"
     drop_oldest_first < <(
-      for dir in "$WORK/$(toolchain)"/refs/*/ "$WORK/$(toolchain)"/active/*/; do
+      for dir in "$WORK/$(toolchain)"/refs/*/; do
         if [ -d "$dir" ]; then echo "$(stat -f %m "$dir") $dir"; fi
+      done
+      # An active folder by its .ref's time: every `work` writes it, while the folder's own time
+      # moves only when an entry right in it changes.
+      for dir in "$WORK/$(toolchain)"/active/*/; do
+        if [ -d "$dir" ]; then echo "$(stat -f %m "${dir%/}.ref" 2>/dev/null || stat -f %m "$dir") $dir"; fi
       done
       for dir in "$WORK"/*/; do
         if [ -d "$dir" ] && [ "$(basename "$dir")" != "$(toolchain)" ]; then echo "$(stat -f %m "$dir") $dir"; fi
@@ -541,5 +576,5 @@ case "$command" in
   prune) cmd_prune;;
   space) cmd_space "$@";;
   room) cmd_room "$@";;
-  *) sed -n '2,59p' "$0" >&2; exit 2;;
+  *) sed -n '2,60p' "$0" >&2; exit 2;;
 esac
