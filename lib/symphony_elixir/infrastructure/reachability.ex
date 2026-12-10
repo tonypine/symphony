@@ -31,12 +31,12 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     end
   end
 
-  @doc "The IPv4 addresses public DNS (1.1.1.1) gives `hostname`, as strings."
-  @spec resolve(String.t()) :: [String.t()]
-  def resolve(hostname) do
+  @doc "The IPv4 addresses public DNS (1.1.1.1, or `nameserver`) gives `hostname`, as strings."
+  @spec resolve(String.t(), {:inet.ip_address(), :inet.port_number()}) :: [String.t()]
+  def resolve(hostname, nameserver \\ @nameserver) do
     hostname
     |> String.to_charlist()
-    |> :inet_res.lookup(:in, :a, nameservers: [@nameserver], timeout: @timeout_ms)
+    |> :inet_res.lookup(:in, :a, nameservers: [nameserver], timeout: @timeout_ms)
     |> Enum.map(&(&1 |> :inet.ntoa() |> to_string()))
   end
 

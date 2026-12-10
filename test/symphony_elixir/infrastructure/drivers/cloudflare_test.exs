@@ -108,4 +108,164 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
     assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
     assert_received :zones
   end
+
+  describe "the public address's tunnel and DNS record" do
+    # Answers each `{method, path}` from `answers` (`{status, body}`, the body's `result` wrapped as
+    # Cloudflare's API wraps it) and tells the test each request with its query and JSON body.
+    defp api(answers) do
+      test = self()
+
+      Req.Test.stub(Driver, fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        body = if raw == "", do: nil, else: Jason.decode!(raw)
+        send(test, {:api, conn.method, conn.request_path, conn.query_params, body, Plug.Conn.get_req_header(conn, "authorization")})
+
+        case Map.fetch(answers, {conn.method, conn.request_path}) do
+          {:ok, {status, result}} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+          :error -> conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"success" => false, "result" => nil})
+        end
+      end)
+    end
+
+    @api "/client/v4"
+
+    test "the zone and its account, found by name" do
+      api(%{{"GET", @api <> "/zones"} => {200, [%{"id" => "z1", "name" => "tp.dev.br", "account" => %{"id" => "a1"}}]}})
+      assert Cloudflare.zone(input(), "tp.dev.br") == {:ok, %{zone_id: "z1", account_id: "a1"}}
+      assert_received {:api, "GET", _path, %{"name" => "tp.dev.br"}, nil, ["Bearer " <> @token]}
+
+      api(%{{"GET", @api <> "/zones"} => {200, []}})
+      assert Cloudflare.zone(input(), "tp.dev.br") == {:refused, "The API token sees no zone named tp.dev.br."}
+
+      api(%{{"GET", @api <> "/zones"} => {200, %{"id" => "z1"}}})
+      assert Cloudflare.zone(input(), "tp.dev.br") == {:refused, "The provider's answer could not be read."}
+
+      api(%{{"GET", @api <> "/zones"} => {403, nil}})
+      assert Cloudflare.zone(input(), "tp.dev.br") == {:refused, "The API token may not read the zone tp.dev.br (403)."}
+    end
+
+    test "the tunnel is found by name, or created with its configuration kept by Cloudflare" do
+      tunnels = @api <> "/accounts/a1/cfd_tunnel"
+      api(%{{"GET", tunnels} => {200, [%{"id" => "t1", "name" => "symphony"}]}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:ok, "t1"}
+      assert_received {:api, "GET", ^tunnels, %{"name" => "symphony", "is_deleted" => "false"}, nil, _auth}
+
+      api(%{{"GET", tunnels} => {200, []}, {"POST", tunnels} => {200, %{"id" => "t2"}}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:ok, "t2"}
+      assert_received {:api, "POST", ^tunnels, _query, %{"name" => "symphony", "config_src" => "cloudflare"}, _auth}
+
+      api(%{{"GET", tunnels} => {200, []}, {"POST", tunnels} => {403, nil}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The API token may not create a tunnel (403)."}
+
+      api(%{{"GET", tunnels} => {200, []}, {"POST", tunnels} => {200, %{}}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The provider's answer could not be read."}
+
+      api(%{{"GET", tunnels} => {200, %{}}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The provider's answer could not be read."}
+
+      api(%{{"GET", tunnels} => {500, nil}})
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "Cloudflare answered with an error (500) when asked to read the account's tunnels."}
+    end
+
+    test "the tunnel's token, ingress, status and deletion" do
+      tunnel = @api <> "/accounts/a1/cfd_tunnel/t1"
+      rules = [%{"hostname" => "s.tp.dev.br", "service" => "http://127.0.0.1:4000"}, %{"service" => "http_status:404"}]
+
+      api(%{
+        {"GET", tunnel <> "/token"} => {200, "tok"},
+        {"PUT", tunnel <> "/configurations"} => {200, %{}},
+        {"GET", tunnel} => {200, %{"status" => "healthy"}},
+        {"DELETE", tunnel} => {200, %{}}
+      })
+
+      assert Cloudflare.tunnel_token(input(), "a1", "t1") == {:ok, "tok"}
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == :ok
+      assert_received {:api, "PUT", _path, _query, %{"config" => %{"ingress" => ^rules}}, _auth}
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:ok, "healthy"}
+      assert Cloudflare.delete_tunnel(input(), "a1", "t1") == :ok
+
+      api(%{{"GET", tunnel <> "/token"} => {200, ""}, {"GET", tunnel} => {200, %{}}})
+      assert Cloudflare.tunnel_token(input(), "a1", "t1") == {:refused, "The provider's answer could not be read."}
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider's answer could not be read."}
+      # A tunnel already gone is deleted.
+      assert Cloudflare.delete_tunnel(input(), "a1", "t1") == :ok
+
+      api(%{
+        {"GET", tunnel <> "/token"} => {401, nil},
+        {"PUT", tunnel <> "/configurations"} => {403, nil},
+        {"GET", tunnel} => {403, nil},
+        {"DELETE", tunnel} => {400, nil}
+      })
+
+      assert Cloudflare.tunnel_token(input(), "a1", "t1") == {:refused, "The API token may not read the tunnel's token (401)."}
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:refused, "The API token may not configure the tunnel (403)."}
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The API token may not read the tunnel (403)."}
+      assert Cloudflare.delete_tunnel(input(), "a1", "t1") == {:refused, "Cloudflare answered with an error (400) when asked to delete the tunnel."}
+
+      Req.Test.stub(Driver, &Req.Test.transport_error(&1, :timeout))
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider could not be reached."}
+
+      Req.Test.stub(Driver, &Req.Test.json(&1, %{"success" => true}))
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider's answer could not be read."}
+    end
+
+    test "one proxied CNAME: made when the name has none, updated when it has one, refused over another type" do
+      records = @api <> "/zones/z1/dns_records"
+      target = "t1.cfargotunnel.com"
+
+      api(%{{"GET", records} => {200, []}, {"POST", records} => {200, %{"id" => "r1"}}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:ok, "r1"}
+      assert_received {:api, "GET", ^records, %{"name" => "s.tp.dev.br"}, nil, _auth}
+      assert_received {:api, "POST", ^records, _query, %{"type" => "CNAME", "name" => "s.tp.dev.br", "content" => ^target, "proxied" => true}, _auth}
+
+      api(%{{"GET", records} => {200, [%{"id" => "r9", "type" => "CNAME"}]}, {"PATCH", records <> "/r9"} => {200, %{"id" => "r9"}}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:ok, "r9"}
+      refute_received {:api, "POST", _path, _query, _body, _auth}
+
+      api(%{{"GET", records} => {200, [%{"id" => "r9", "type" => "A"}]}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "s.tp.dev.br already has an A record: remove it in Cloudflare, or choose another name."}
+
+      api(%{{"GET", records} => {200, [%{"id" => "r9", "type" => "TXT"}]}})
+      assert {:refused, "s.tp.dev.br already has a TXT record" <> _rest} = Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target)
+
+      api(%{{"GET", records} => {200, %{}}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The provider's answer could not be read."}
+
+      api(%{{"GET", records} => {403, nil}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The API token may not read the DNS records of s.tp.dev.br (403)."}
+
+      api(%{{"GET", records} => {200, []}, {"POST", records} => {403, nil}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The API token may not set the DNS record of s.tp.dev.br (403)."}
+
+      api(%{{"GET", records} => {200, []}, {"POST", records} => {200, %{}}})
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The provider's answer could not be read."}
+    end
+
+    test "the CNAME is deleted only while it still points at the tunnel" do
+      record = @api <> "/zones/z1/dns_records/r1"
+      target = "t1.cfargotunnel.com"
+
+      api(%{{"GET", record} => {200, %{"content" => target}}, {"DELETE", record} => {200, %{}}})
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == :ok
+      assert_received {:api, "DELETE", ^record, _query, nil, _auth}
+
+      api(%{{"GET", record} => {200, %{"content" => "elsewhere.example.com"}}})
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == :ok
+      refute_received {:api, "DELETE", _path, _query, _body, _auth}
+
+      api(%{})
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == :ok
+
+      api(%{{"GET", record} => {200, %{"content" => target}}})
+      # Gone between the read and the delete.
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == :ok
+
+      api(%{{"GET", record} => {200, %{"content" => target}}, {"DELETE", record} => {403, nil}})
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == {:refused, "The API token may not delete the DNS record (403)."}
+
+      api(%{{"GET", record} => {403, nil}})
+      assert Cloudflare.delete_cname(input(), "z1", "r1", target) == {:refused, "The API token may not read the DNS record (403)."}
+    end
+  end
 end

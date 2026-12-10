@@ -1250,6 +1250,54 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [reason: :string, zones: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.address_chosen" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, via: {:enum, ~w(tailscale cloudflare)}, hostname: :string, account_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_checked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string, result: {:enum, ~w(ok failed)}],
+      optional: [checks: :map, reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string, reason: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_activated" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string],
+      optional: [previous_address_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_consumers_moved" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        address_id: :string,
+        hostname: :string,
+        github: {:enum, ~w(moved none failed)},
+        linear: {:enum, ~w(moved none failed)},
+        hosts: {:enum, ~w(moved none failed)}
+      ],
+      optional: [reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_retired" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.enrolment_token_minted" => %{
       writers: [:machine],
       run_kinds: [],

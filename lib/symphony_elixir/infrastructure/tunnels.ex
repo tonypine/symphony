@@ -59,11 +59,14 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
     end
   end
 
-  @doc "Installs `cloudflared` with Homebrew when it is missing; answers its path, or why it couldn't."
-  @spec install(runner()) :: {:ok, String.t()} | {:error, String.t()}
-  def install(runner \\ &run_command/2) do
+  @doc """
+  Installs `cloudflared` with Homebrew (the first of `brews` that exists) when it is missing;
+  answers its path, or why it couldn't.
+  """
+  @spec install(runner(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
+  def install(runner \\ &run_command/2, brews \\ @brew_paths) do
     case executable() do
-      nil -> brew_install(Enum.find(@brew_paths, &File.exists?/1), runner)
+      nil -> brew_install(Enum.find(brews, &File.exists?/1), runner)
       path -> {:ok, path}
     end
   end

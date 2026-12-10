@@ -31,8 +31,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
      connector settle; a check that fails marks it `failed` with why, and nothing moves;
   3. make it the `active` address, the old one `retiring`;
   4. move the consumers to it: GitHub's webhooks (`SymphonyElixir.GitHub.WebhookSetup.move_to/2`),
-     Linear's (`SymphonyElixir.Linear.WebhookAddress.move_to/2`), and the hosts, which read
-     `agent_url/0`;
+     Linear's (`SymphonyElixir.Linear.WebhookAddress.move_to/2`), and the hosts: the address's agent
+     channel becomes the `:host_agent` `url` that `SymphonyElixir.Infrastructure.AgentUrl` gives a
+     host at enrolment (`hand_to_hosts/1`), unless the operator set that address
+     (`SYMPHONY_AGENT_URL`);
   5. take the old address down, once every consumer moved: a consumer that didn't keeps it up, and
      choosing the address again retries.
 
@@ -49,7 +51,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   require Logger
 
-  alias SymphonyElixir.{HttpServer, Linear}
+  alias SymphonyElixir.{Config, HttpServer, Linear}
   alias SymphonyElixir.GitHub.WebhookSetup
   alias SymphonyElixir.Infrastructure
 
@@ -110,6 +112,27 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @doc "The agent channel at the active address (`<public_url>/agent`), or nil."
   @spec agent_url() :: String.t() | nil
   def agent_url, do: public_url() && public_url() <> "/agent"
+
+  @doc """
+  Makes `agent_url` (or nil) the address hosts enrol at: the `:host_agent` `url` key
+  `SymphonyElixir.Infrastructure.AgentUrl.resolve/0` reads first. A `url` the operator set
+  (`SYMPHONY_AGENT_URL`, or the configuration) is theirs and stays; one this module set is replaced
+  or, with nil, removed.
+  """
+  @spec hand_to_hosts(String.t() | nil) :: :ok
+  def hand_to_hosts(agent_url) do
+    config = Application.get_env(:symphony_elixir, :host_agent, [])
+    ours = Keyword.get(config, :url_from_address, false)
+
+    config =
+      cond do
+        is_binary(config[:url]) and config[:url] != "" and not ours -> config
+        is_binary(agent_url) -> config |> Keyword.put(:url, agent_url) |> Keyword.put(:url_from_address, true)
+        true -> Keyword.drop(config, [:url, :url_from_address])
+      end
+
+    Application.put_env(:symphony_elixir, :host_agent, config)
+  end
 
   @doc "The active address's record, or nil."
   @spec active() :: map() | nil
@@ -183,7 +206,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
         domain_providers = Map.new(Store.all(DomainProvider), &{&1.id, &1})
 
         networks = for account <- Store.all(ProviderAccount), match?(%{role: "network", driver: "tailscale"}, providers[account.provider_id]), do: {account, providers[account.provider_id]}
-        domains = for account <- Store.all(DomainProviderAccount), match?(%{driver: "cloudflare"}, domain_providers[account.domain_provider_id]), do: {account, domain_providers[account.domain_provider_id]}
+
+        domains =
+          for account <- Store.all(DomainProviderAccount), match?(%{driver: "cloudflare"}, domain_providers[account.domain_provider_id]), do: {account, domain_providers[account.domain_provider_id]}
+
         {networks, domains}
       end
       |> Store.read()
@@ -285,7 +311,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
     server = Keyword.get(opts, :name, __MODULE__)
 
     %{
-      port: Keyword.get(opts, :port, &HttpServer.bound_port/0),
+      port: Keyword.get(opts, :port, &listening_port/0),
       tailscale: Keyword.get(opts, :tailscale, &run_command/2),
       reachable: Keyword.get(opts, :reachable, &Reachability.check/1),
       tunnels: Keyword.get(opts, :tunnels, Tunnels),
@@ -299,6 +325,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
     }
   end
 
+  # The port Symphony listens on, else the one symphony.yml pins.
+  defp listening_port, do: HttpServer.bound_port() || Config.settings!().server.port
+
   defp run_command(cli, args), do: System.cmd(cli, args, stderr_to_stdout: true)
 
   # Step 0: the choice, checked and kept as `bringing_up`.
@@ -306,7 +335,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @doc false
   @spec choose(map(), deps()) :: {:ok, map()} | {:error, term()}
   def choose(params, deps) do
-    with {:ok, choice} <- parse(params, deps),
+    with :ok <- no_switch_running(),
+         {:ok, choice} <- parse(params, deps),
          {:ok, port} <- port(deps) do
       now = DateTime.utc_now()
 
@@ -318,6 +348,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
         error -> error
       end
     end
+  end
+
+  defp no_switch_running do
+    if Enum.any?(records(), &(&1.state == "bringing_up")), do: {:error, :switch_running}, else: :ok
   end
 
   defp keep_choice(choice, port, now) do
@@ -568,6 +602,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
         {:ok, active, [event("infrastructure.address_activated", payload, now)]}
       end)
 
+    hand_to_hosts("https://" <> active.hostname <> "/agent")
     active
   end
 
@@ -579,7 +614,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
     consumers = %{
       "github" => consumer_result(deps.github.(url)),
       "linear" => consumer_result(deps.linear.(url)),
-      # The hosts read the active address (`agent_url/0`), which step 3 changed.
+      # The hosts got the address in step 3 (`hand_to_hosts/1`).
       "hosts" => %{"result" => "moved"}
     }
 
@@ -620,9 +655,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
           {:ok, _retired, _events} =
             Store.write(fn ->
-              if old.tunnel_secret_id, do: :ok = Store.delete(Secret, old.tunnel_secret_id)
               {:ok, retired} = Store.update(PublicAddress, old.id, %{state: "retired", reason: nil, tunnel_secret_id: nil}, now)
-              {:ok, retired, [event("infrastructure.address_retired", %{address_id: old.id, hostname: old.hostname}, now)]}
+              {:ok, retired, removed_token(old, now) ++ [event("infrastructure.address_retired", %{address_id: old.id, hostname: old.hostname}, now)]}
             end)
 
           if old.tunnel_secret_id, do: Vault.delete(old.tunnel_secret_id)
@@ -634,6 +668,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
 
     :ok
+  end
+
+  # Inside the write: the tunnel's token goes from the secret store's index with its event.
+  defp removed_token(%{tunnel_secret_id: nil}, _now), do: []
+
+  defp removed_token(old, now) do
+    :ok = Store.delete(Secret, old.tunnel_secret_id)
+    [event("infrastructure.secret_removed", %{secret_id: old.tunnel_secret_id, name: "tunnel token of #{old.hostname}"}, now)]
   end
 
   defp take_down(%{via: "tailscale"} = old, deps), do: Funnel.down(old.port, @public_paths, deps.tailscale)
@@ -694,6 +736,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @spec boot(deps()) :: :ok
   def boot(deps) do
     fail_unfinished("Symphony restarted before the switch finished: choose the address again.", deps)
+
+    if active = active(), do: hand_to_hosts("https://" <> active.hostname <> "/agent")
 
     for %{state: state} = record <- records(), state in ["active", "retiring"] do
       case come_back(record, deps) do

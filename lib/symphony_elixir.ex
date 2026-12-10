@@ -142,6 +142,10 @@ defmodule SymphonyElixir.Application do
              SymphonyElixir.HttpServer,
              # After the HTTP server: Tailscale Serve publishes the paths hosts use to its port.
              SymphonyElixir.Infrastructure.AgentUrl,
+             # After the HTTP server and Serve's publish: the connectors of Symphony's public address,
+             # then the address, which brings its addresses up again at start.
+             {SymphonyElixir.Infrastructure.Tunnels, on_stop: &SymphonyElixir.Infrastructure.Address.tunnel_stopped/2},
+             SymphonyElixir.Infrastructure.Address,
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.
              this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.
