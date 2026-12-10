@@ -1,17 +1,17 @@
 // The Home queue's components (TP-1608), drawn from the approved prototype's sample tickets
-// (`docs/design/prototypes/home-queue/page.js`): the slot card now, waiting on the person, needing attention and empty;
-// the folded strip line; the checks bar; the token line; the slot count control; and the queue row at rest, hovered
-// and dragged. Drag and drop (TP-1610) adds the row left behind while it is dragged with the drop line in a gap, and
-// the slot card, the empty slot and the strip line as the target under a dragged row. Each story is a variation of its
-// own (`slot-card-now`). The slot count control is live: in the gallery
-// it steps between 1 and 6. Recently done (TP-1644) adds the done row with every cell, with the pull request and when,
-// with when alone, without an epic, with a long title and hovered, and the section's head with a count, without one, on
-// Week and folded; the head's range control and fold are live. Epics and dependencies (TP-1645) add the epic's queue row
-// closed, open with its sub-rows, with its done rows shown (its done count pressed) and with its done count hovered; the
-// sub-ticket's row with its elbow at rest and hovered; and the dependency marker in its two kinds, done and released.
-// The epic slot card (TP-1646) is drawn closed, with what is to come, with what is done, with both, and with its done
-// count hovered; its two lists open and close live in the gallery. A clickable title (TP-1647) adds the slot card with
-// its title under the pointer, underlined.
+// (`docs/design/prototypes/home-queue/page.js`): the slot card now, waiting on the person, needing attention, paused
+// and empty; the folded strip line; the checks bar; the token line; the slot count control; and the queue row at rest,
+// hovered and dragged. Drag and drop (TP-1610) adds the row left behind while it is dragged with the drop line in a
+// gap, and the slot card, the empty slot and the strip line as the target under a dragged row. Each story is a
+// variation of its own (`slot-card-now`). The slot count control is live: in the gallery it steps between 1 and 6.
+// Recently done (TP-1644) adds the done row with every cell, with the pull request and when, with when alone, without
+// an epic, with a long title and hovered, and the section's head with a count, without one, on Week and folded; the
+// head's range control and fold are live. Epics and dependencies (TP-1645) add the epic's queue row closed, open with
+// its sub-rows, with its done rows shown (its done count pressed) and with its done count hovered; the sub-ticket's row
+// with its elbow at rest and hovered; and the dependency marker in its two kinds, done and released. The epic slot card
+// (TP-1646) is drawn closed, with what is to come, with what is done, with both, and with its done count hovered; its
+// two lists open and close live in the gallery. A clickable title (TP-1647) adds the slot card with its title under the
+// pointer, underlined.
 import SwiftUI
 import SymphonyBarCore
 import SymphonyBarUI
@@ -73,6 +73,16 @@ let slotAttention = SlotCardModel(
     tokens: [TokenLine.Stage(name: "Coding", tokens: 4_200_000, series: .series1)], tokenTotal: 4_200_000, tokenCap: 100_000_000,
     plan: "An update waits, with dispatch on, for a moment with no agent run, and installs then. Nothing stops the factory to wait for it.",
     proved: 0, checks: 6, next: "The update installs in the first moment no run is working.", pullRequest: nil
+)
+
+/// SY-17 in Coding while its repository is paused: its run ended, no run works on it, and it reads paused, never working.
+let slotPaused = SlotCardModel(
+    identifier: "SY-17", title: "Run the Mac host's sandboxes on the trust store the release ships", status: .idle, stage: 0,
+    since: "4 h 9 min", word: "Paused",
+    sentence: "The repository is paused by you since 01:22: Mac host runs die at runner start until the CA trust store fix is live.",
+    tokens: [TokenLine.Stage(name: "Coding", tokens: 529_509, series: .series1)], tokenTotal: 529_509, tokenCap: 200_000_000,
+    plan: "The host's sandboxes trust the certificates the release ships, so a run on a Mac host starts its runner.",
+    proved: 0, checks: 4, next: "A run on a Mac host starts its runner.", pullRequest: nil, situationKind: .paused, stagePaused: true
 )
 
 @MainActor
@@ -432,6 +442,7 @@ let homeQueueStories: [ComponentStory] = {
         card("now") { slotCardStory(slotNow, slot: 1) },
         card("waiting-on-you") { slotCardStory(slotWaiting, slot: 2) },
         card("needs-attention") { slotCardStory(slotAttention, slot: 3) },
+        card("paused") { slotCardStory(slotPaused, slot: 1) },
         card("empty", height: 100) { slotCardStory(nil, slot: 4) },
         card("drop-target") { slotCardStory(slotNow, slot: 1, dropTarget: true) },
         // TP-1647: the title under the pointer, underlined in its own colour; the pointer there is the pointing hand.

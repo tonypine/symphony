@@ -185,4 +185,28 @@ defmodule SymphonyElixirWeb.LifecycleReadTest do
     assert %{"lifecycle" => %{"current" => "coding", "stages" => stages}} = read("MT-5")
     assert ["paused", "not_yet", "sent_back", "not_yet", "not_yet"] = Enum.map(stages, & &1["state"])
   end
+
+  test "a ticket its repository's pause keeps off every run reads its stage paused" do
+    :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: "repo-held", issue_identifier: "MT-6", phase: "In Progress"})
+    moved("repo-held", ~U[2026-10-30 10:00:00Z], "Todo", "In Progress")
+
+    skipped = %{
+      issue_id: "repo-held",
+      identifier: "MT-6",
+      repo_key: @repo,
+      state: "In Progress",
+      rule: :repository_pause,
+      reason: "the repository is paused by you since 2026-10-30 12:00 UTC: host runs die at runner start",
+      since: ~U[2026-10-30 12:00:00Z]
+    }
+
+    snapshot = %{running: [], retrying: [], rate_limits: nil, repositories: [], dispatch_skipped: [skipped]}
+    orchestrator = start_supervised!(%{id: RunningOrchestrator, start: {RunningOrchestrator, :start_link, [snapshot]}})
+
+    assert {:ok, %{situation: %{kind: "paused_by_rule", run: nil}, lifecycle: lifecycle}} =
+             SymphonyElixirWeb.Presenter.issue_payload("MT-6", orchestrator, 1_000)
+
+    assert lifecycle.current == "coding"
+    assert ["paused", "not_yet", "not_yet", "not_yet", "not_yet"] = Enum.map(lifecycle.stages, & &1.state)
+  end
 end

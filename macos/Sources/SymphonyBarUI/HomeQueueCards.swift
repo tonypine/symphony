@@ -16,11 +16,20 @@ public enum HomeQueueCards {
     /// The working stages' chart colours, as the ticket page's token bar draws them.
     static let series: [String: DesignTokens.ChartSeries] = ["coding": .series1, "code_review": .series2, "qa": .series3, "merging": .series4]
 
-    /// The card's state: waiting on the person, needing attention, or working.
+    /// The card's state, as its situation says it: waiting on the person, needing attention, working, or idle while a
+    /// pause or a wait keeps every run off it. Holding a slot is not working: with no situation, it works only while the
+    /// read says a run works on it.
     public static func status(_ ticket: HomeRead.SlotTicket) -> DesignTokens.Status {
         if ticket.waitsOnYou { return .you }
-        if ticket.situation?.kind.status == .problem { return .problem }
-        return .working
+        if let kind = ticket.situation?.kind { return kind.status }
+        return ticket.working ? .working : .idle
+    }
+
+    /// Whether the read holds the stage it is in paused.
+    static func stagePaused(_ ticket: HomeRead.SlotTicket) -> Bool {
+        let current = ticket.currentStage.flatMap { id in ticket.stages.first { $0.id == id } }
+            ?? ticket.stages.first { $0.state == "current" || $0.state == "paused" }
+        return current?.state == "paused"
     }
 
     /// The stage it is in, 0 (Coding) to 4 (Done): the read's current stage, else the stage marked current or paused.
@@ -40,7 +49,7 @@ public enum HomeQueueCards {
             since: since, word: ticket.situation?.word ?? ticket.phase ?? "In progress", sentence: ticket.situation?.cause ?? "",
             tokens: tokens, tokenTotal: ticket.tokens, tokenCap: ticket.tokenBudget, plan: ticket.plan ?? noPlan,
             proved: ticket.checks?.proved ?? 0, checks: ticket.checks?.total ?? 0, next: ticket.checks?.next,
-            pullRequest: ticket.pullRequest.flatMap(pullRequest)
+            pullRequest: ticket.pullRequest.flatMap(pullRequest), situationKind: ticket.situation?.kind, stagePaused: stagePaused(ticket)
         )
     }
 

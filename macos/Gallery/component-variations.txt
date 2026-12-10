@@ -258,6 +258,7 @@ slot-card-empty
 slot-card-empty-drop-target
 slot-card-needs-attention
 slot-card-now
+slot-card-paused
 slot-card-title-hovered
 slot-card-waiting-on-you
 slot-count-one-slot

@@ -504,13 +504,15 @@ defmodule SymphonyElixirWeb.Presenter do
   defp record_payload(payload, record, running?, snapshot) do
     repository_pause = if is_binary(payload.repo_key), do: repository_pause_reason(payload.repo_key), else: nil
     events = ticket_events(payload.issue_id)
+    record_or_ticket = record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}
+    situation = situation_payload(record_or_ticket, Situation.live_facts(snapshot), nil)
 
     payload
     |> Map.put(:ticket, ticket_payload(record))
     |> Map.put(:verdicts, verdicts_payload(record))
     |> Map.put(:watch, WatchPayload.watch(record))
-    |> Map.put(:situation, situation_payload(record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}, Situation.live_facts(snapshot), nil))
-    |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), paused?(record)))
+    |> Map.put(:situation, situation)
+    |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), Lifecycle.held?(record, situation)))
     |> Map.merge(Marks.read(record, events))
     |> Map.put(:brief, TicketBrief.read(events))
     |> Map.merge(plan_payload(events))
@@ -823,13 +825,15 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   defp watched_issue_payload(record, live, records, pauses, snapshot) do
+    situation = situation_payload(record, live, records)
+
     Map.merge(
       %{
         issue_id: record.issue_id,
         identifier: record.issue_identifier,
         repo_key: record.repo_key,
         watch: WatchPayload.watch(record),
-        situation: situation_payload(record, live, records),
+        situation: situation,
         pull_request: PullRequestPayload.read(record),
         moves:
           moves_payload(record, %{
@@ -843,12 +847,9 @@ defmodule SymphonyElixirWeb.Presenter do
             update_hold_cache: pauses.update_hold_cache
           })
       },
-      Lifecycle.read(record.issue_id, DateTime.utc_now(), running_entry(snapshot, record.issue_id), paused?(record))
+      Lifecycle.read(record.issue_id, DateTime.utc_now(), running_entry(snapshot, record.issue_id), Lifecycle.held?(record, situation))
     )
   end
-
-  # Whether a pause holds the ticket now (`pause_payload/1` reads it), which pauses its lifecycle's stage.
-  defp paused?(record), do: match?(%{pause: %{reasons: _}}, record)
 
   # The orchestrator's entry for the run working on ticket `issue_id` now, or nil.
   defp running_entry(snapshot, issue_id), do: snapshot |> Map.get(:running, []) |> Enum.find(&(Map.get(&1, :issue_id) == issue_id))
