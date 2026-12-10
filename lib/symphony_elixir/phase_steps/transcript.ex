@@ -55,6 +55,7 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
           optional(:phrase) => String.t(),
           optional(:symphony) => true,
           optional(:summary) => String.t(),
+          optional(:details) => [String.t()],
           optional(:duration_ms) => non_neg_integer(),
           optional(:failed) => true,
           optional(:reason) => String.t()
@@ -139,8 +140,11 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
     if failed,
       do: Map.merge(line, %{failed: true, reason: ToolErrorSentence.describe(tool, result_string(text))}),
-      else: put_present(line, :summary, ToolRows.summary(tool, result_string(text)))
+      else: line |> put_present(:summary, ToolRows.summary(tool, result_string(text))) |> put_details(ToolRows.details(tool, result_string(text)))
   end
+
+  defp put_details(line, []), do: line
+  defp put_details(line, details), do: Map.put(line, :details, details)
 
   defp result_string(text) when is_binary(text), do: text
   defp result_string(_other), do: nil

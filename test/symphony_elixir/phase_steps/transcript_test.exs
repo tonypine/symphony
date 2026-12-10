@@ -148,12 +148,20 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "b", name: "Bash", input: %{command: "which mix"}}]}},
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: "mcp__symphony__github_get_pull_request", input: %{}}]}},
           %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "g", is_error: true, content: [%{type: "text", text: no_pr}]}]}},
-          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1\nmix not found"}]}}
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1\nmix not found"}]}},
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "t", name: "mcp__symphony__run_tests", input: %{}}]}},
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "t", content: Jason.encode!(%{passed: 3, failed: 1, failures: [%{test: "test x"}]})}]}}
         ]
         |> Enum.map_join("\n", &Jason.encode!/1)
 
-      assert [_bash, _get, %{reason: "No pull request for this branch yet.", text: raw}, %{reason: "Exited with code 1.", text: "Exit code 1\nmix not found"}] =
-               Transcript.lines(text)
+      assert [
+               %{phrase: "Ran which mix"},
+               %{phrase: "Read the pull request", symphony: true},
+               %{reason: "No pull request for this branch yet.", text: raw},
+               %{reason: "Exited with code 1.", text: "Exit code 1\nmix not found"},
+               %{phrase: "Ran the tests", icon: "testtube.2"},
+               %{summary: "3 passed, 1 failed", details: ["test x"]}
+             ] = Transcript.lines(text)
 
       assert raw =~ "gh_failed"
     end

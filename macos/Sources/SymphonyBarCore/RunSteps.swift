@@ -27,11 +27,26 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
     public var tool: String?
     /// On a tool call, the file its input names (the file it reads, writes or edits).
     public var file: String?
+    /// On a tool call, its row's phrase, as Symphony designed it ("Read lib/app.ex", "Ran the tests"); nil on a line
+    /// saved before Symphony gave one.
+    public var phrase: String?
+    /// On a call to one of Symphony's own tools, its row's SF Symbol.
+    public var icon: String?
+    /// The call is to one of Symphony's own tools: its row reads as Symphony doing it.
+    public var symphony: Bool
+    /// On a result, what came back at a glance ("12 passed", "#1204 · open").
+    public var summary: String?
+    /// On a failed result, why, in one sentence ("No pull request for this branch yet.", "Exited with code 1.").
+    public var reason: String?
+    /// On a Symphony tool's result, what a person may unfold under its row, one line each (the tests that failed).
+    public var details: [String]
 
-    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed, tool, file }
+    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed, tool, file, phrase, icon, symphony, summary, reason, details }
 
     public init(
-        kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false, tool: String? = nil, file: String? = nil
+        kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false, tool: String? = nil, file: String? = nil,
+        phrase: String? = nil, icon: String? = nil, symphony: Bool = false, summary: String? = nil, reason: String? = nil,
+        details: [String] = []
     ) {
         self.kind = kind
         self.text = text
@@ -41,6 +56,12 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
         self.failed = failed
         self.tool = tool
         self.file = file
+        self.phrase = phrase
+        self.icon = icon
+        self.symphony = symphony
+        self.summary = summary
+        self.reason = reason
+        self.details = details
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +74,12 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
         failed = (try? container.decodeIfPresent(Bool.self, forKey: .failed)) == true
         tool = (try? container.decodeIfPresent(String.self, forKey: .tool))?.trimmingWhitespace().nonEmpty
         file = (try? container.decodeIfPresent(String.self, forKey: .file))?.trimmingWhitespace().nonEmpty
+        phrase = (try? container.decodeIfPresent(String.self, forKey: .phrase))?.trimmingWhitespace().nonEmpty
+        icon = (try? container.decodeIfPresent(String.self, forKey: .icon))?.trimmingWhitespace().nonEmpty
+        symphony = (try? container.decodeIfPresent(Bool.self, forKey: .symphony)) == true
+        summary = (try? container.decodeIfPresent(String.self, forKey: .summary))?.trimmingWhitespace().nonEmpty
+        reason = (try? container.decodeIfPresent(String.self, forKey: .reason))?.trimmingWhitespace().nonEmpty
+        details = (try? container.decodeIfPresent([String].self, forKey: .details)) ?? []
     }
 
     /// The lines of a `transcript` artifact: one JSON object a line. A line that isn't one, or of a kind the app

@@ -262,6 +262,33 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
 
   def summary(_name, _output), do: nil
 
+  @doc """
+  What Symphony's tool `tool` answered that a person may unfold under its row, one line each, read
+  from the answer's fields: the tests that failed, the checks' findings. Empty when there is none:
+  a Symphony tool's row never shows its raw answer.
+  """
+  @spec details(String.t() | nil, String.t() | nil) :: [String.t()]
+  def details("mcp__symphony__" <> name, output), do: details(name, output)
+
+  def details(name, output) when name in ["run_tests", "run_checks"] and is_binary(output) do
+    case Jason.decode(output) do
+      {:ok, %{} = fields} -> fields_details(name, fields)
+      _other -> []
+    end
+  end
+
+  def details(_name, _output), do: []
+
+  defp fields_details("run_tests", fields) do
+    failures = for %{"test" => test} <- List.wrap(fields["failures"]), is_binary(test), do: test
+    errors = for %{"reason" => reason} <- List.wrap(fields["errors"]), is_binary(reason), do: reason
+    failures ++ errors ++ List.wrap(fields["more_failures"])
+  end
+
+  defp fields_details("run_checks", fields) do
+    for %{"findings" => findings} <- List.wrap(fields["checks"]), finding <- List.wrap(findings), is_binary(finding), do: finding
+  end
+
   defp fields_summary("run_tests", %{"ran" => false}), do: "no test reached a result"
 
   defp fields_summary("run_tests", %{"passed" => passed, "failed" => failed}) when is_integer(passed) and is_integer(failed),

@@ -76,6 +76,18 @@ defmodule SymphonyElixir.PhaseSteps.ToolRowsTest do
     assert ToolRows.summary("Grep", "lib/a.ex:3: x") == nil
   end
 
+  test "what a person may unfold under a Symphony tool's row is read from its answer, never the raw answer" do
+    json = &Jason.encode!/1
+
+    assert ToolRows.details("mcp__symphony__run_tests", json.(%{"failures" => [%{"test" => "test a"}, %{"x" => 1}], "errors" => [%{"reason" => "compile"}], "more_failures" => "and 3 more"})) ==
+             ["test a", "compile", "and 3 more"]
+
+    assert ToolRows.details("run_checks", json.(%{"checks" => [%{"findings" => ["credo: lib/x.ex:3: long line"]}, %{"result" => "ok"}]})) == ["credo: lib/x.ex:3: long line"]
+    assert ToolRows.details("run_tests", json.(%{"passed" => 1})) == []
+    assert ToolRows.details("run_tests", "not json") == []
+    assert ToolRows.details("github_push_branch", json.(%{"branch" => "x"})) == []
+  end
+
   test "a summary is read from the fields of the tool's answer" do
     json = &Jason.encode!/1
 

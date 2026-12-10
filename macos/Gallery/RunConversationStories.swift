@@ -15,11 +15,27 @@ let runConversationStoryWidth: CGFloat = 640
 private func storyLine(_ kind: TranscriptLine.Kind, _ text: String, _ at: String, tool: String? = nil, file: String? = nil, failed: Bool = false, ms: Int? = nil)
     -> TranscriptLine
 {
-    TranscriptLine(kind: kind, text: text, at: "2026-11-24T" + at + "Z", durationMs: ms, failed: failed, tool: tool, file: file)
+    TranscriptLine(
+        kind: kind, text: text, at: "2026-11-24T" + at + "Z", durationMs: ms, failed: failed, tool: tool, file: file,
+        reason: failed ? "Exited with code 1." : nil
+    )
 }
 
+/// A call as Symphony gives it: its row's phrase as `ToolRows` designs it (`lib/symphony_elixir/phase_steps/tool_rows.ex`).
 private func storyCall(_ tool: String, _ summary: String, _ at: String, file: String? = nil) -> TranscriptLine {
-    storyLine(.tool, tool + ": " + summary, at, tool: tool, file: file)
+    var line = storyLine(.tool, tool + ": " + summary, at, tool: tool, file: file)
+    switch tool {
+    case "Read": line.phrase = "Read " + summary
+    case "Write": line.phrase = "Wrote " + summary
+    case "Edit": line.phrase = "Edited " + summary
+    case "Bash": line.phrase = "Ran " + summary.replacingOccurrences(of: "cd macos && ", with: "")
+    case "mcp__symphony__ticket_record":
+        line.phrase = "Recorded on the ticket"
+        line.icon = "list.bullet.rectangle"
+        line.symphony = true
+    default: break
+    }
+    return line
 }
 
 private let testsFile = "macos/Tests/SymphonyBarCoreTests/RecentlyDoneTests.swift"
@@ -151,6 +167,47 @@ func runConversationStory(_ lines: [TranscriptLine], live: Bool = false, open: I
     return AnyView(LiveConversation(entries: entries, folds: ConversationFolds(opened: opened, showsAll: showsAll)))
 }
 
+/// One action of each kind as its row: Symphony's tools and the agent's, passed and failed, reads grouped.
+let actionRowsStoryActions: [RunAction] = {
+    func call(_ tool: String, _ phrase: String, icon: String? = nil, symphony: Bool = false) -> TranscriptLine {
+        TranscriptLine(kind: .tool, text: tool, tool: tool, phrase: phrase, icon: icon, symphony: symphony)
+    }
+    func result(_ text: String, summary: String? = nil, reason: String? = nil) -> TranscriptLine {
+        TranscriptLine(kind: .result, text: text, failed: reason != nil, summary: summary, reason: reason)
+    }
+    let pullRequest = #"{"error": {"code": "{:gh_failed, [\"pr\", \"view\", \"auto/SY-11\"], 1, \"no pull requests found for branch \\\"auto/SY-11\\\"\"}", "message": "No pull request for this branch yet."}}"#
+    return [
+        RunAction(call: call("mcp__symphony__run_tests", "Ran the tests", icon: "testtube.2", symphony: true),
+                  result: result(#"{"passed": 12, "failed": 0, "skipped": 0}"#, summary: "12 passed")),
+        RunAction(call: call("mcp__symphony__run_tests", "Ran the tests", icon: "testtube.2", symphony: true),
+                  result: {
+                      var line = result(#"{"passed": 10, "failed": 2}"#, summary: "10 passed, 2 failed")
+                      line.details = ["test a branch with no PR reads as none", "test a push names its branch"]
+                      return line
+                  }()),
+        RunAction(call: call("mcp__symphony__github_get_pull_request", "Read the pull request", icon: "arrow.triangle.pull", symphony: true),
+                  result: result(pullRequest, reason: "No pull request for this branch yet.")),
+        RunAction(call: call("mcp__symphony__github_push_branch", "Pushed the branch", icon: "arrow.up.circle", symphony: true),
+                  result: result(#"{"branch": "auto/SY-11", "remote": "origin"}"#, summary: "auto/SY-11")),
+        RunAction(call: call("Read", "Read lib/symphony_elixir/error_sentence.ex"), result: result("defmodule SymphonyElixir.ErrorSentence do")),
+        RunAction(call: call("Read", "Read lib/symphony_elixir/tool_error_sentence.ex"), result: result("defmodule SymphonyElixir.ToolErrorSentence do")),
+        RunAction(call: call("Read", "Read test/symphony_elixir/error_sentence_test.exs"), result: result("defmodule SymphonyElixir.ErrorSentenceTest do")),
+        RunAction(call: call("Edit", "Edited lib/symphony_elixir/agent_tools/github.ex · +12 −3"), result: result("The file has been updated.")),
+        RunAction(call: call("Bash", "Check which runtimes are on the PATH"),
+                  result: result("Exit code 1\nmix not found\nelixir not found\n/usr/local/bin/mise", reason: "Exited with code 1.")),
+        RunAction(call: call("Bash", "Ran git status"), result: result("On branch auto/SY-11\nnothing to commit, working tree clean")),
+    ]
+}()
+
+@MainActor
+func actionRowsStory(open: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+        ForEach(Array(ActionRow.rows(actionRowsStoryActions).enumerated()), id: \.offset) { _, row in
+            ConversationActionRow(row: row, open: open)
+        }
+    }
+}
+
 /// One component alone at the column's width.
 @MainActor
 private func alone(_ view: some View) -> AnyView {
@@ -171,8 +228,11 @@ let runConversationStories: [ComponentStory] = {
         story("fold-line-folded", height: 32) { alone(ConversationFoldLine(gist: notes[0].gist, open: false)) },
         story("fold-line-chips", height: 32) { alone(ConversationFoldLine(gist: written.gist, open: false)) },
         story("fold-line-working", height: 32) { alone(ConversationFoldLine(gist: ActionGist(notes[3].actions), open: false, working: true)) },
-        story("failure-row", height: 120) { alone(ConversationFailureRow(action: failure.failure ?? RunAction(), repeats: 1)) },
-        story("failure-row-repeated", height: 120) { alone(ConversationFailureRow(action: failure.failure ?? RunAction(), repeats: 8)) },
+        story("failure-row", height: 32) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row)) },
+        story("failure-row-repeated", height: 32) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row, repeats: 8)) },
+        story("failure-row-open", height: 140) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row, open: true)) },
+        story("action-rows", height: 300) { alone(actionRowsStory(open: false)) },
+        story("action-rows-open", height: 560) { alone(actionRowsStory(open: true)) },
         story("minute-line", height: 24) { alone(ConversationMinuteLine(minute: "12:38")) },
         story("implementation", height: 520) { runConversationStory(implementationStoryLines) },
         story("implementation-group-open", height: 620) { runConversationStory(implementationStoryLines, open: 0) },

@@ -34,6 +34,105 @@ public struct RunAction: Equatable {
 
     /// How many lines of what came back a failure row shows.
     public static let shownLines = 4
+
+    /// Its one-line row: what was done, as Symphony phrased it, and what came back at a glance or why it failed.
+    public var row: ActionRow { ActionRow(self) }
+}
+
+/// An action as one line (`ConversationActionRow`): what was done, in words, never the tool's raw name or its JSON;
+/// what came back at a glance, or why it failed; the raw output only behind its disclosure.
+public struct ActionRow: Equatable {
+    /// Who did it: one of Symphony's own tools, or the agent through its harness.
+    public enum Actor: Equatable { case symphony, agent }
+
+    public var actor: Actor
+    /// The SF Symbol it shows: a Symphony tool's own, else one for its kind.
+    public var icon: String
+    /// "Ran the tests", "Read lib/app.ex", "Check the runtimes".
+    public var phrase: String
+    /// "12 passed" on success; why on a failure ("Exited with code 1.").
+    public var outcome: String?
+    public var failed: Bool
+    /// What the disclosure shows: what an agent's tool returned, whole; what a Symphony tool's answer names to unfold
+    /// (`TranscriptLine.details`). Empty when there is nothing, and the row does not unfold.
+    public var detail: String
+
+    public init(actor: Actor, icon: String, phrase: String, outcome: String? = nil, failed: Bool = false, detail: String = "") {
+        self.actor = actor
+        self.icon = icon
+        self.phrase = phrase
+        self.outcome = outcome
+        self.failed = failed
+        self.detail = detail
+    }
+
+    public init(_ action: RunAction) {
+        let call = action.call
+        actor = call?.symphony == true ? .symphony : .agent
+        icon = call?.icon ?? Self.icon(of: call?.tool)
+        phrase = call?.phrase ?? call.map(Self.fallbackPhrase) ?? Self.unknownPhrase
+        failed = action.failed
+        outcome = failed ? (action.result?.reason ?? Self.failedWords) : action.result?.summary
+        // A Symphony tool's row never shows its raw answer: only what its answer names to unfold.
+        detail = actor == .symphony ? (action.result?.details ?? []).joined(separator: "\n") : action.result?.text ?? ""
+    }
+
+    /// The line read as one string: "Ran the tests · 12 passed".
+    public var text: String { ([phrase] + [outcome.map(Self.clause)].compactMap { $0 }).joined(separator: " · ") }
+
+    /// An outcome as the clause after the phrase: its closing period dropped.
+    public static func clause(_ outcome: String) -> String {
+        outcome.hasSuffix(".") && !outcome.hasSuffix("..") ? String(outcome.dropLast()) : outcome
+    }
+
+    /// A call saved before Symphony phrased it: its arguments in short, never its tool's name.
+    static func fallbackPhrase(_ call: TranscriptLine) -> String {
+        call.body.trimmingWhitespace().nonEmpty ?? unknownPhrase
+    }
+
+    /// A harness tool's glyph, by its kind (`ActionGist.kind`).
+    static func icon(of tool: String?) -> String {
+        switch tool.map(ActionGist.kind) {
+        case ActionGist.write?, ActionGist.edit?: "pencil"
+        case ActionGist.read?: "doc.text"
+        case ActionGist.command?: "terminal"
+        case ActionGist.search?: "magnifyingglass"
+        default: "circle.dotted"
+        }
+    }
+
+    /// `actions` as rows, top to bottom: reads side by side that went through are one row ("Read 4 files"), and so
+    /// are searches ("Searched 3 times"), each phrase behind its disclosure.
+    public static func rows(_ actions: [RunAction]) -> [ActionRow] {
+        var rows: [ActionRow] = []
+        var group: (kind: String, rows: [ActionRow])?
+        func close() {
+            guard let open = group else { return }
+            rows.append(open.rows.count == 1 ? open.rows[0] : grouped(open.kind, open.rows))
+            group = nil
+        }
+        for action in actions {
+            let row = action.row
+            let kind = action.call?.tool.map(ActionGist.kind)
+            guard !row.failed, row.actor == .agent, let kind, kind == ActionGist.read || kind == ActionGist.search else {
+                close()
+                rows.append(row)
+                continue
+            }
+            if group?.kind != kind { close() }
+            group = (kind, (group?.rows ?? []) + [row])
+        }
+        close()
+        return rows
+    }
+
+    static func grouped(_ kind: String, _ rows: [ActionRow]) -> ActionRow {
+        let phrase = kind == ActionGist.read ? "Read " + ActionGist.counted(rows.count, "file") : "Searched \(rows.count) times"
+        return ActionRow(actor: .agent, icon: rows[0].icon, phrase: phrase, detail: rows.map(\.text).joined(separator: "\n"))
+    }
+
+    static let unknownPhrase = "Used a tool"
+    static let failedWords = "Failed."
 }
 
 /// What a group of actions did, in one line: "wrote RecentlyDone.swift, ran 2 commands". Built from each call's tool and
