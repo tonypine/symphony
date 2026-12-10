@@ -188,7 +188,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   a runner's report applied at the same time never takes its place. A run whose spec is gone ended
   already (`{:error, :unknown_run}`, nothing recorded); a run with a spec that Symphony has no
   record of only has its spec forgotten. Option `start_refused`, as `lost/3`'s. Option
-  `ended_because` (one of `SymphonyElixir.RunEndReason.ended_because_values/0`) says why the run ended so, and
+  `ended_because` (one of `SymphonyElixir.ErrorSentence.ended_because_values/0`) says why the run ended so, and
   `runner_status` how its runner's process ended ("exit status 1"), when its host saw it. Option
   `wait_for_lock: false` takes the run's lock only if it is free now, and answers `{:error, :busy}`
   while a batch of the run's reports holds it, for a caller that must not wait on that batch.

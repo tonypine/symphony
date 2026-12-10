@@ -223,6 +223,21 @@ final class TicketEventsTests: XCTestCase {
         XCTAssertEqual(TicketEventsPayload.exitState("handoff").0, .done)
     }
 
+    // A failed run's badge reads its outcome alone; why it ended is the exit's sentence, for the meta line.
+    func testARunsExitSplitsIntoItsOutcomeAndWhy() {
+        let sentence = "The agent showed no activity for 5 minutes, so Symphony restarted it."
+        XCTAssertEqual(TicketEventsPayload.exitState("failed (\(sentence))").1, "failed")
+        XCTAssertEqual(TicketEventsPayload.exitState("failed (\(sentence))").0, .failed)
+        XCTAssertEqual(TicketEventsPayload.exitReason("failed (\(sentence))"), sentence)
+        XCTAssertEqual(TicketEventsPayload.exitReason("failed (Its log (the run's) has the details.)"), "Its log (the run's) has the details.")
+        XCTAssertEqual(TicketEventsPayload.exitState("stopped: its ticket moved to Done").1, "stopped")
+        XCTAssertEqual(TicketEventsPayload.exitReason("stopped: its ticket moved to Done"), "its ticket moved to Done")
+        XCTAssertEqual(TicketEventsPayload.exitState("token budget spent (12k tokens of a 10k limit)").1, "token budget spent")
+        XCTAssertNil(TicketEventsPayload.exitReason("handoff"))
+        XCTAssertNil(TicketEventsPayload.exitReason("failed ( )"))
+        XCTAssertNil(TicketEventsPayload.exitReason(nil))
+    }
+
     // SY-3: a run that paused on a question is never drawn done: no green chip with a check beside "Paused".
     func testARunThatPausedOnAQuestionReadsStoppedNeverDone() {
         XCTAssertEqual(TicketEventsPayload.exitState("paused").0, .stopped)

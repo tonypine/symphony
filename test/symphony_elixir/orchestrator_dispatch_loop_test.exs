@@ -293,10 +293,10 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     test "a failure is recorded with its reason" do
       down(:DownFailed, :boom)
 
-      assert [%{run_id: "run-1", outcome: %{exit: "failed (The run stopped on an error Symphony has no words for yet; its log has the details.)", head: nil}}] =
+      assert [%{run_id: "run-1", outcome: %{exit: "failed (Symphony hit an error it has no words for yet; its log has the details.)", head: nil}}] =
                ticket_dispatches(@issue_id)
 
-      assert [{"run.ended", %{run_id: "run-1", exit: "failed (The run stopped on an error Symphony has no words for yet; its log has the details.)", counted: true} = payload}] =
+      assert [{"run.ended", %{run_id: "run-1", exit: "failed (Symphony hit an error it has no words for yet; its log has the details.)", counted: true} = payload}] =
                ticket_events(@repo_key, @issue_id, "run.ended")
 
       refute Map.has_key?(payload, :head)

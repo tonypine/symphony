@@ -95,7 +95,7 @@ defmodule SymphonyElixirWeb.ObservabilityWatchCheckTest do
     assert %{"error" => %{"code" => "watcher_not_running"}} = json_response(check("TP-1"), 503)
 
     start_supervised!({Watcher, fn -> {:error, :unauthorized} end})
-    assert %{"error" => %{"code" => "watch_check_failed", "message" => "The PR watcher could not read: :unauthorized"}} = json_response(check("TP-1"), 502)
+    assert %{"error" => %{"code" => "watch_check_failed", "message" => "The PR watcher could not read the pull request. Symphony's sign-in was refused."}} = json_response(check("TP-1"), 502)
     assert %{} = RunStore.get_ticket_state("issue-1")
   end
 

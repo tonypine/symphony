@@ -274,9 +274,9 @@ defmodule SymphonyElixir.TicketCreationTest do
         {Map.put(base, :ask, String.duplicate("a", TicketPlan.ask_max() + 1)), "ask is longer than #{TicketPlan.ask_max()} characters"},
         {Map.delete(base, :priority), "priority is required"},
         {Map.put(base, :priority, "soon"), ~s("soon" is not a Linear priority: use one of none, urgent, high, medium, low.)},
-        {Map.put(base, :parent, "TP-404"), ~s(Symphony doesn't track the parent "TP-404")},
-        {Map.put(base, :parent, 5), "Symphony doesn't track the parent 5"},
-        {Map.put(base, :depends_on, ["TP-20", "TP-405"]), ~s(Symphony doesn't track the dependency "TP-405")},
+        {Map.put(base, :parent, "TP-404"), "Symphony doesn't track the parent “TP-404”"},
+        {Map.put(base, :parent, 5), "Symphony doesn't track the parent “5”"},
+        {Map.put(base, :depends_on, ["TP-20", "TP-405"]), "Symphony doesn't track the dependency “TP-405”"},
         {Map.put(base, :depends_on, "TP-20"), "depends_on must be a list of tickets"},
         {Map.put(base, :after, "TP-406"), "Symphony doesn't track TP-406, so it can't place a ticket next to it"},
         {Map.merge(base, %{position: "top", after: "TP-20"}), "name one place: position (top or end), after or before"}
@@ -324,7 +324,7 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert reason =~ "TP"
       write_workflow_file!(path)
 
-      assert {:error, {:store, "Symphony couldn't store the ticket: :disk_full"}} = TicketCreation.create(params, store: RefusingStore, linear: :later)
+      assert {:error, {:store, "Symphony couldn't store the ticket. The disk is full."}} = TicketCreation.create(params, store: RefusingStore, linear: :later)
 
       conn = Plug.Conn.assign(build_conn(), :ticket_creation, store: RefusingStore, linear: :later)
 
@@ -684,12 +684,12 @@ defmodule SymphonyElixir.TicketCreationTest do
 
     test "a refusal writes nothing, and an unreadable ledger or a filed_from it can't record never fails the filing", %{repo_key: repo_key} do
       assert {:error, {:store, message}} = TicketCreation.file(filing(repo_key), store: RefusingStore)
-      assert message =~ "disk_full"
+      assert message =~ "The disk is full."
       assert counts(repo_key) == {0, 0, 0}
 
       # A prefix lookup that fails with a bare reason (settings that can't be read) is a plain error.
       unavailable = fn _repo, _opts -> {:error, :unavailable} end
-      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}: :unavailable"}}
+      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}. It is unavailable right now."}}
       assert counts(repo_key) == {0, 0, 0}
 
       bad = {%{from: "TP-1"}, [idempotency: 42]}

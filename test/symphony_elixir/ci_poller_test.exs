@@ -734,7 +734,7 @@ defmodule SymphonyElixir.CiPollerTest do
              CiPoller.poll_once(tracker: FakeTracker, github: FailingGitHub, now: now)
 
     refute_receive {:issue_state_update, _, _}
-    assert [%{status: "watching", error: ":rate_limited"}] = RunStore.list_ci_checks()
+    assert [%{status: "watching", error: "Symphony could not read the pull request's CI. The rate limit was reached, so Symphony waits."}] = RunStore.list_ci_checks()
   end
 
   test "the published status shows the PR watcher's GitHub delivery health beside the poller's own" do

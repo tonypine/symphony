@@ -156,7 +156,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
       capture_log(fn -> assert finish_unchanged_rework!() == :failed end)
 
       assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
-      assert error =~ "rework_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to its next state."
     end
   end
 
@@ -250,7 +250,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
       capture_log(fn -> assert finish_unchanged_rework!() == :failed end)
 
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "rework_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to its next state."
     end
   end
 

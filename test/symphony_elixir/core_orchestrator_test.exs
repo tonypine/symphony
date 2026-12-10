@@ -811,7 +811,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
                {:ok, [issue]}
              end)
 
-    assert %{attempt: 1, error: "an agent from a previous Symphony may still be running in the workspace"} =
+    assert %{attempt: 1, error: "An agent from a previous Symphony may still be running in the workspace."} =
              updated_state.retry_attempts[issue_id]
   end
 
@@ -1564,7 +1564,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "The run stopped on an error Symphony has no words for yet; its log has the details."} =
+    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 39_000, 40_500)
@@ -1743,7 +1743,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "The run stopped on an error Symphony has no words for yet; its log has the details."} =
+    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 9_000, 10_500)

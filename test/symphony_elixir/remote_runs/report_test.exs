@@ -417,6 +417,13 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
                ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
     end
 
+    test "validate/2 checks a runner's batch without applying it" do
+      assert {:ok, [_report]} = Report.validate(@run_id, [report(1)])
+      assert {:error, [%{seq: 1, reasons: [reason]}]} = Report.validate(@run_id, [report(1, "verdict.recorded", %{})])
+      assert reason =~ "is not one a runner may report"
+      assert events() == []
+    end
+
     test "the run id of a runner's event is the path's, whatever the body says" do
       assert Report.apply(@run_id, [report(1, "run.finished", %{"run_id" => "run-other", "outcome" => "passed"})]) == {:ok, 1}
       assert [%{payload: %{run_id: @run_id}}] = events(["run.finished"])

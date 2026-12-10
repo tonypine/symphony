@@ -1398,7 +1398,7 @@ defmodule SymphonyElixir.Infrastructure do
     case result do
       {:ok, found} -> checked |> Map.merge(%{credential_check: "ok", credential_check_reason: nil}) |> Map.merge(Map.take(found, [:zones]))
       {:refused, reason} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: reason})
-      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named #{inspect(name)}."})
+      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named “#{name}”."})
     end
   end
 

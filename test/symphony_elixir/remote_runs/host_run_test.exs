@@ -158,7 +158,12 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
 
       assert_receive {:host_dispatched, "run-host-ci", _ticket, :ci_fix, opts}
-      assert opts[:ci_failure] == %{commit_sha: "abc1234", pr_url: nil, failed_checks: [%{name: "tests", job_id: nil, error: ":no_job"}]}
+
+      assert opts[:ci_failure] == %{
+               commit_sha: "abc1234",
+               pr_url: nil,
+               failed_checks: [%{name: "tests", job_id: nil, error: "Symphony could not read the failed job from GitHub. The check has no job to read."}]
+             }
 
       :ok = HostRun.notify_end("run-host-ci", :decided)
       assert Task.await(task) == :ok

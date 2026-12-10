@@ -440,9 +440,9 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       refute_received {:read, _repo, "5", _opts}
       assert %{commit_sha: @head, pr_url: "https://github.com/acme/app/pull/7", failed_checks: [format, lint, dialyzer, audit]} = read
       assert format == %{name: "format", job_id: "4", job: %{failed_steps: ["Check formatting"], annotations: [], log: ""}}
-      assert lint.error == ":gh_down"
-      assert dialyzer.error == ":ci_only"
-      assert audit.error == ":no_job"
+      assert lint.error == "Symphony could not read the failed job from GitHub. GitHub could not be reached."
+      assert dialyzer.error == "Symphony could not read the failed job from GitHub. The check runs only in CI."
+      assert audit.error == "Symphony could not read the failed job from GitHub. The check has no job to read."
 
       carried = read |> Jason.encode!() |> Jason.decode!()
       context = Map.merge(context([], %{}), FailedCheck.host_context(carried))

@@ -226,7 +226,7 @@ defmodule SymphonyElixirWeb.ControlApiQueueTest do
         assert body(conn)["error"]["code"] == "invalid_request"
       end
 
-      assert body(post_slots(%{"count" => 7}, self(), file: file))["error"]["message"] == "7 is not a slot count: use a whole number from 1 to 6."
+      assert body(post_slots(%{"count" => 7}, self(), file: file))["error"]["message"] == "“7” is not a slot count: use a whole number from 1 to 6."
       assert File.read!(file) == before
     end
 
@@ -243,7 +243,7 @@ defmodule SymphonyElixirWeb.ControlApiQueueTest do
 
       missing = post_slots(%{"count" => 3}, self(), file: Path.join(tmp_dir, "missing.yml"))
       assert missing.status == 502
-      assert body(missing)["error"]["message"] =~ ":enoent"
+      assert body(missing)["error"]["message"] =~ "(A file or command Symphony needed is missing.)"
     end
 
     test "the new count reaches the orchestrator in the same call, and the reads show it", %{orchestrator: orchestrator} do

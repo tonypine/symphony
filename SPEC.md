@@ -1003,11 +1003,15 @@ operator's `decide` answers it by its `question_id` alone.
 
 A run that failed says why in one plain sentence of at most 140 characters, its `run.ended` exit
 `failed (<sentence>)` and its run record's `error` the sentence itself
-(`SymphonyElixir.RunEndReason`): "The runner on symphony-host stopped before it reported, with
+(`SymphonyElixir.ErrorSentence`): "The runner on symphony-host stopped before it reported, with
 exit status 1." It holds no ids, no code terms and no JSON; a reason with no sentence of its own reads
 as a generic one. The raw reason stays in the log, and a host run's full error on its
 `run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write) say why
-Symphony ended a run its runner could not end and how that runner ended.
+Symphony ended a run its runner could not end and how that runner ended. Every other error Symphony
+stores or shows (a retry's, a check's, a poller's, a Director move's or an API error's message)
+reads the same way: what failed, then why, each a plain sentence ("Symphony could not start the
+run. A GitHub command failed."). The Director's run badge reads the exit's outcome alone
+("Failed"), and the run's meta line its sentence.
 
 A `run.ended` names the run's transcript: a copy kept in the artifact store (Section 4.1.12) as
 kind `transcript`, its id both in the event's `artifacts` and in `payload.transcript`. The

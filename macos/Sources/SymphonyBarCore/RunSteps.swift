@@ -661,7 +661,9 @@ public struct RunGroupModel: Equatable, Identifiable {
             group.word = RunNow.settingUpWord
             group.setupLine = runNow.setupStep?.line
         }
+        // The badge reads the outcome alone; why the run ended goes on its meta line.
         group.endReason = ended?.payload.reason?.trimmingWhitespace().nonEmpty
+            ?? (live ? nil : TicketEventsPayload.exitReason(run.exit ?? ended?.payload.exit))
         group.endAnswer = ended?.payload.answer.flatMap { $0.entries.isEmpty ? nil : $0 }
         group.transcript = ended?.artifacts.first { $0.kind == "transcript" }?.sessionLines
         group.screenshots = outside

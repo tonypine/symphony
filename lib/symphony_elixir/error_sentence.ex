@@ -1,13 +1,14 @@
-defmodule SymphonyElixir.RunEndReason do
+defmodule SymphonyElixir.ErrorSentence do
   @moduledoc """
-  Why a run ended, in one plain sentence a person reads on the run's row: the run record's `error`
-  and the `failed (…)` of its `run.ended` exit (`SymphonyElixir.Orchestrator`).
+  An error Symphony stores or shows, in one plain sentence a person reads: why a run ended (the run
+  record's `error` and the `failed (…)` of its `run.ended` exit), why a retry waits, why a check or
+  a read failed (`SymphonyElixir.Orchestrator` and the pollers that store an error).
 
   The sentence names the reason and nothing else: no ticket or run ids, no Elixir terms, no JSON,
-  and never more than `max_length/0` characters. Each reason the code gives a run's end has its
-  sentence; a reason with none reads as `unknown_reason_sentence/0`. The raw reason stays in the log
-  lines that `SymphonyElixir.AgentRunner` and the orchestrator write for the run's end, and a host
-  run's full error stays on its `run.finished` event.
+  and never more than `max_length/0` characters. Each error shape the code gives has its sentence;
+  a tagged error whose tag has none reads as the error it wraps, and one with no known error inside
+  reads as `unknown_reason_sentence/0`. The raw error stays in the log line its caller writes, and a
+  host run's full error stays on its `run.finished` event.
 
   A run on a host reads where it ran from `context`: `host_name`, the host's name as a person reads
   it, and `run_finished`, the payload of the run's `run.finished` event, whose `ended_because` and
@@ -15,12 +16,14 @@ defmodule SymphonyElixir.RunEndReason do
   (`SymphonyElixir.RemoteRuns.Report.ended/4`).
   """
 
+  require Logger
+
   alias SymphonyElixir.AgentRunner.RunFailedError
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.{TokenBudget, UsageLimit}
 
   @max_length 140
-  @unknown_reason_sentence "The run stopped on an error Symphony has no words for yet; its log has the details."
+  @unknown_reason_sentence "Symphony hit an error it has no words for yet; its log has the details."
 
   # The errors a run's end names by their tag alone: an atom, or a tuple's first element.
   @sentences %{
@@ -31,15 +34,69 @@ defmodule SymphonyElixir.RunEndReason do
     turn_input_required: "The agent asked for input that no one can give during a run.",
     agent_command_not_found: "The agent's command is not installed where the run ran.",
     agent_command_start_failed: "The agent's command did not start.",
-    timeout: "The run took longer than its time limit.",
-    killed: "The run's process was killed.",
+    timeout: "It took longer than its time limit.",
+    killed: "Its process was killed.",
     workspace_hook_timeout: "A workspace hook took longer than its time limit.",
     workspace_hook_failed: "A workspace hook failed.",
     workspace_sync_failed: "Symphony could not bring the run's workspace up to date.",
     workspace_prepare_failed: "Symphony could not prepare the run's workspace.",
     workspace_outside_root: "The run's workspace is outside the workspace root, so Symphony refused it.",
-    dependency_audit_failed: "The dependency audit before the run failed."
+    dependency_audit_failed: "The dependency audit before the run failed.",
+    linear_rate_limited: "Linear's rate limit was reached, so Symphony waits for it.",
+    linear_graphql_errors: "Linear refused the request.",
+    linear_unknown_payload: "Linear answered with something Symphony could not read.",
+    missing_linear_api_token: "Symphony has no Linear API token.",
+    gh_failed: "A GitHub command failed.",
+    gh_unavailable: "GitHub could not be reached.",
+    invalid_pr_url: "The pull request's address is not one Symphony can read.",
+    no_url: "The ticket has no pull request.",
+    issue_update_failed: "Linear did not take the ticket's update.",
+    comment_create_failed: "Linear did not take the comment.",
+    port_pool_exhausted: "Every verification port is in use.",
+    eaddrinuse: "The port is already in use.",
+    econnrefused: "The connection was refused.",
+    enoent: "A file or command Symphony needed is missing.",
+    eacces: "Symphony was not allowed to use a file it needed.",
+    enospc: "The disk is full.",
+    noproc: "A part of Symphony the step needed was not running.",
+    closed: "The connection closed before an answer came.",
+    forbidden: "Symphony was not allowed to do it.",
+    unauthorized: "Symphony's sign-in was refused.",
+    not_found: "What it needed was not found.",
+    head_moved: "The branch moved on meanwhile.",
+    busy: "Something else was using it.",
+    conflict: "It conflicts with a change made meanwhile.",
+    unavailable: "It is unavailable right now.",
+    gh_down: "GitHub could not be reached.",
+    git_failed: "A git command failed.",
+    disk_full: "The disk is full.",
+    mnesia_down: "Symphony's store is not running.",
+    raised: "Symphony hit an error in its own code; its log has the details.",
+    state_failed: "Linear did not take the move.",
+    blank_answer: "The answer is empty.",
+    question_not_answered: "The question has no answer to undo.",
+    machine_handoff_failed: "Symphony could not move the ticket to its next state.",
+    rework_handoff_failed: "Symphony could not move the ticket to its next state.",
+    pushed_head_handoff_failed: "Symphony could not move the ticket to Code Review.",
+    pushed_pr_head_handoff_failed: "Symphony could not move the ticket to Code Review.",
+    green_fix_handoff_failed: "Symphony could not move the ticket back after its CI fix.",
+    checks_unproved: "Some of the plan's checks are not proved yet.",
+    qa_self_heal_failed: "Symphony could not file the fix ticket.",
+    ledger_backfill_pending: "The ticket history has not been carried over yet.",
+    no_job: "The check has no job to read.",
+    remote_cleanup_failed: "The cleanup on the host failed.",
+    cleanup_task_start_failed: "Symphony could not start the cleanup.",
+    qa_escalation_failed: "Symphony could not escalate the QA verdict.",
+    handoff_signal_missing: "The run did not say it was ready to hand off.",
+    ci_only: "The check runs only in CI.",
+    linear_unavailable: "Linear could not be reached.",
+    rate_limited: "The rate limit was reached, so Symphony waits.",
+    branch_checked_out: "The branch is checked out in another workspace."
   }
+
+  # Tags that wrap the error that made them: the wrapped error's sentence says more, when it has one.
+  @wrapping_tags ~w(machine_handoff_failed rework_handoff_failed pushed_head_handoff_failed pushed_pr_head_handoff_failed
+                    green_fix_handoff_failed qa_self_heal_failed qa_escalation_failed cleanup_task_start_failed)a
 
   # Why Symphony ended a host run its runner could not end, as its `run.finished` says.
   @ended_because_values ~w(start_declined runner_unreached runner_ended runner_gone run_missing host_silent reports_refused host_recreated)
@@ -72,6 +129,32 @@ defmodule SymphonyElixir.RunEndReason do
     reason |> unwrap() |> sentence(context) |> bound()
   end
 
+  @doc """
+  What failed, `failure` (a sentence of its own), then why, when `reason` has a sentence: "Symphony
+  could not start the run. A GitHub command failed." A reason with none adds that the log has the
+  details, and goes to the log raw. At most `max_length/0` characters.
+  """
+  @spec describe_failure(String.t(), term()) :: String.t()
+  def describe_failure(failure, reason) when is_binary(failure) do
+    case reason |> unwrap() |> sentence(%{}) do
+      @unknown_reason_sentence ->
+        Logger.warning("#{failure} reason=#{inspect(reason)}")
+        bound(failure <> " Its log has the details.")
+
+      why ->
+        bound(failure <> " " <> why)
+    end
+  end
+
+  @doc """
+  A value a person gave, quoted for a sentence: “SY-1”, “42”. A value that is not text or a number
+  reads as "that value".
+  """
+  @spec quote_value(term()) :: String.t()
+  def quote_value(value) when is_binary(value), do: "“#{String.slice(value, 0, 60)}”"
+  def quote_value(value) when is_number(value) or (is_atom(value) and not is_nil(value) and not is_boolean(value)), do: "“#{value}”"
+  def quote_value(_value), do: "that value"
+
   # A run's error reaches the orchestrator inside the exception that ended its task, or inside a
   # QA pass's or an epic review's own error.
   defp unwrap({%RunFailedError{reason: reason}, _stacktrace}), do: unwrap(reason)
@@ -103,6 +186,7 @@ defmodule SymphonyElixir.RunEndReason do
   defp sentence({:ci_pending, _info}, _context), do: "The run ended to wait for CI, which was still running."
   defp sentence({:instructions_behind, _behind}, _context), do: "The run's instructions need a newer Symphony build, so it waits for that build."
   defp sentence({:linear_unavailable, _reason}, _context), do: "Linear could not be reached."
+  defp sentence({:state_not_found, state}, _context) when is_binary(state), do: "Linear has no state named “#{state}”."
   defp sentence({:setup_block, {:verification_failed, cause}}, _context), do: dev_server(cause)
   defp sentence({:setup_block, _cause}, _context), do: dev_server(nil)
   defp sentence({:tool_failure_circuit_breaker, _payload}, _context), do: "The agent repeated a failing tool call until Symphony stopped it."
@@ -117,16 +201,44 @@ defmodule SymphonyElixir.RunEndReason do
   defp sentence({:ticket_repo, {:repo_not_configured, _repo_key}}, _context), do: "Its ticket's repository is not set up in Symphony."
   defp sentence({:ticket_repo, _reason}, _context), do: "Symphony could not tell which repository its ticket belongs to."
 
+  defp sentence({:linear_api_status, status, _body}, _context) when is_integer(status) and (status == 429 or status >= 500),
+    do: "Linear could not be reached."
+
+  defp sentence({:linear_api_status, status, _body}, _context) when is_integer(status), do: "Linear refused the request (HTTP status #{status})."
+  defp sentence({:linear_api_request, _reason}, _context), do: "Linear could not be reached."
+
   # A task that crashed on an exception of Symphony's own code, not on a run's error.
-  defp sentence({%{__exception__: true}, _stacktrace}, _context), do: "The run stopped on an error inside Symphony; its log has the details."
+  defp sentence({%{__exception__: true}, _stacktrace}, _context), do: "Symphony hit an error in its own code; its log has the details."
+  defp sentence(%{__exception__: true}, _context), do: "Symphony hit an error in its own code; its log has the details."
 
   defp sentence(reason, _context) when is_atom(reason), do: Map.get(@sentences, reason, @unknown_reason_sentence)
 
-  # The other errors are tagged tuples whose first element names them, whatever else they carry.
-  defp sentence(reason, _context) when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)),
-    do: Map.get(@sentences, elem(reason, 0), @unknown_reason_sentence)
+  # The other errors are tagged tuples whose first element names them, whatever else they carry; a
+  # tag with no sentence of its own reads as the known error it wraps, if any.
+  defp sentence(reason, context) when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)) do
+    tag = elem(reason, 0)
+
+    case Map.fetch(@sentences, tag) do
+      {:ok, sentence} when tag in @wrapping_tags -> wrapped(reason, context, sentence)
+      {:ok, sentence} -> sentence
+      :error -> wrapped(reason, context, @unknown_reason_sentence)
+    end
+  end
 
   defp sentence(_reason, _context), do: @unknown_reason_sentence
+
+  defp wrapped(reason, context, otherwise) do
+    reason
+    |> Tuple.to_list()
+    |> Enum.drop(1)
+    |> Enum.reverse()
+    |> Enum.find_value(otherwise, fn inner ->
+      if is_atom(inner) or is_tuple(inner), do: inner |> unwrap() |> sentence(context) |> known()
+    end)
+  end
+
+  defp known(@unknown_reason_sentence), do: nil
+  defp known(sentence), do: sentence
 
   # Why the verification dev server kept the run from setting up (`SymphonyElixir.SetupBlock`).
   defp dev_server({:dev_server_build_failed, 127}), do: "The verification dev server's build ran a command the sandbox does not have."

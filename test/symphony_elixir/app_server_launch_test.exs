@@ -773,7 +773,7 @@ defmodule SymphonyElixir.AppServerLaunchTest do
                       }},
                      500
 
-      assert audit_error =~ "git_failed"
+      assert audit_error == "The dependency audit failed. A git command failed."
     after
       File.rm_rf(test_root)
     end

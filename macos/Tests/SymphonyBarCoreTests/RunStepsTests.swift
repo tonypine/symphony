@@ -193,6 +193,19 @@ final class RunStepsTests: XCTestCase {
         XCTAssertNil(RunNow.decode(issue: Data(#"{"running":{"recent_lines":[]}}"#.utf8))?.runID)
     }
 
+    func testAFailedRunsBadgeIsItsOutcomeAndItsMetaLineSaysWhy() {
+        let sentence = "The agent's turn took longer than its time limit."
+        let run = TicketEventsPayload.Run(runID: "r", runKind: "implementation", runNumber: 1, status: "ended", exit: "failed (\(sentence))",
+                                          verdict: nil, startedAt: nil, endedAt: nil, head: nil, modelName: "Claude Opus 5.5")
+        let ended = TicketEventsPayload.Event(id: "1", seq: nil, at: "2026-10-07T10:10:00Z", type: "run.ended", runID: "r", parent: nil, actor: nil,
+                                              summary: nil, payload: .init(exit: "failed (\(sentence))"), artifacts: [])
+        let group = RunGroupModel.group(run, events: [ended], reference: reference)
+        XCTAssertEqual(group.state, .failed)
+        XCTAssertEqual(group.word, "Failed")
+        XCTAssertEqual(group.endReason, sentence)
+        XCTAssertEqual(group.meta, "Claude Opus 5.5 · \(sentence)")
+    }
+
     func testAStepARunEndedInFailedThereAndARepeatedStepIsNumbered() {
         func event(_ id: String, _ type: String, _ at: String, _ payload: TicketEventsPayload.Payload) -> TicketEventsPayload.Event {
             TicketEventsPayload.Event(id: id, seq: nil, at: at, type: type, runID: "r", parent: nil, actor: nil, summary: nil, payload: payload, artifacts: [])

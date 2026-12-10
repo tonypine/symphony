@@ -342,7 +342,7 @@ defmodule SymphonyElixir.QaVerificationTest do
       capture_log(fn -> assert :ok = run(workspace, qa_policy: NothingToVerifyPolicy, gh_runner: refused) end)
 
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "GitHub's diff of the pull request could not be read"
+      assert report =~ "Symphony could not read GitHub's diff of the pull request. A GitHub command failed."
       assert [%{outcome: "blocked", head_sha: ^head}] = verdicts()
       assert deciding() == nil
     end

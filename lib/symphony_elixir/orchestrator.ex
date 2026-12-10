@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Orchestrator do
     Config,
     Connected,
     DispatchLoop,
+    ErrorSentence,
     Handoff,
     Harnesses,
     IdlePark,
@@ -41,7 +42,6 @@ defmodule SymphonyElixir.Orchestrator do
     ReleaseBuild,
     RetiredStates,
     RuleActions,
-    RunEndReason,
     RunKind,
     RunStore,
     Secret,
@@ -120,6 +120,8 @@ defmodule SymphonyElixir.Orchestrator do
   # The dispatch-skipped reason of a ticket Linear created a moment ago (`Dispatch.Settle`).
   @settle_reason "waiting for its relations: Linear created it a moment ago"
   # A ticket's slot as the dispatch order and the log name it: there is one kind of slot.
+  # The error of a run Symphony stopped with no reason of its own.
+  @stopped_by_symphony "Symphony stopped the run."
   @slot_label "shared"
   @slots_full_reason "work slots full"
   # The reviewer state, as the fallback when a repo's settings are unavailable.
@@ -1596,7 +1598,7 @@ defmodule SymphonyElixir.Orchestrator do
     AgentRunner.run_profile(issue, Config.settings_for_repo!(repo_key), repo_key: repo_key).provider
   end
 
-  # Why the run ended, in one plain sentence (`SymphonyElixir.RunEndReason`): the run record's
+  # Why the run ended, in one plain sentence (`SymphonyElixir.ErrorSentence`): the run record's
   # error and its `run.ended` exit. A run on a host reads its host's name and its `run.finished`,
   # which say where it ran and why Symphony ended it; the raw reason is in the run's log lines.
   defp run_end_sentence(running_entry, reason) do
@@ -1604,11 +1606,11 @@ defmodule SymphonyElixir.Orchestrator do
     context = %{host_name: Map.get(host_run, :host_name)}
 
     context =
-      if RunEndReason.host_run_end?(reason),
+      if ErrorSentence.host_run_end?(reason),
         do: Map.put(context, :run_finished, run_finished_payload(running_entry)),
         else: context
 
-    RunEndReason.describe(reason, context)
+    ErrorSentence.describe(reason, context)
   end
 
   defp run_finished_payload(%{run_id: run_id, issue: %Issue{id: issue_id}}) when is_binary(run_id) and is_binary(issue_id),
@@ -3022,7 +3024,7 @@ defmodule SymphonyElixir.Orchestrator do
         persist_run_completion(
           running_entry,
           Keyword.get(opts, :status, "stopped"),
-          Keyword.get(opts, :error, "agent stopped by orchestrator")
+          Keyword.get(opts, :error, @stopped_by_symphony)
         )
 
         # The run's end is written, and no DOWN will report it: the PR watcher reads the ticket now,
@@ -3046,7 +3048,7 @@ defmodule SymphonyElixir.Orchestrator do
           run_after_run_cleanup(running_entry)
         end
 
-        Verification.release(Map.get(running_entry, :verification), Keyword.get(opts, :error, "agent stopped by orchestrator"))
+        Verification.release(Map.get(running_entry, :verification), Keyword.get(opts, :error, @stopped_by_symphony))
 
         worker_host = Map.get(running_entry, :worker_host)
 
@@ -3551,7 +3553,7 @@ defmodule SymphonyElixir.Orchestrator do
         Map.merge(metadata, %{
           identifier: issue.identifier,
           title: issue.title,
-          error: "quality gate task failed: #{inspect(reason)}"
+          error: ErrorSentence.describe_failure("Symphony could not finish its quality check before the run.", reason)
         })
       )
 
@@ -3907,7 +3909,12 @@ defmodule SymphonyElixir.Orchestrator do
     Logger.warning("Retry dispatch readiness failed for #{issue_context(issue)} reason=#{inspect(reason)}")
 
     state =
-      schedule_issue_retry(state, issue.id, attempt, Map.merge(metadata, %{identifier: issue.identifier, title: issue.title, error: "dispatch readiness failed: #{inspect(reason)}"}))
+      schedule_issue_retry(
+        state,
+        issue.id,
+        attempt,
+        Map.merge(metadata, %{identifier: issue.identifier, title: issue.title, error: ErrorSentence.describe_failure("Symphony could not check that the ticket was ready to run.", reason)})
+      )
 
     notify_dashboard()
     state
@@ -4954,7 +4961,8 @@ defmodule SymphonyElixir.Orchestrator do
     reason =
       cond do
         terminal_issue_state?(state_name, terminal_states) -> "#{state_name} is a terminal state"
-        not active_issue_state?(state_name, active_states) -> "#{inspect(state_name)} is not an active state"
+        not active_issue_state?(state_name, active_states) and is_binary(state_name) -> "#{state_name} is not an active state"
+        not active_issue_state?(state_name, active_states) -> "Its state is not an active one"
         true -> "Linear returned it without an id, identifier or title"
       end
 
@@ -5657,7 +5665,7 @@ defmodule SymphonyElixir.Orchestrator do
          reason when is_binary(reason) <- depends_on_reason(recorded, state.update_hold_cache) do
       Logger.info("Stopping the start of #{issue_context(recorded)}; a dependency reached it before its first turn: #{reason}")
       :ok = record_stopped_run_ended(state, running_entry, recorded.state)
-      terminate_running_issue(state, issue_id, status: "stopped", error: "blocked before its first turn")
+      terminate_running_issue(state, issue_id, status: "stopped", error: "The run stopped before its first turn: its ticket is blocked.")
     else
       _not_a_blocked_start -> state
     end
@@ -5769,7 +5777,7 @@ defmodule SymphonyElixir.Orchestrator do
         title: issue.title,
         worker_host: worker_host,
         repo_key: repo_key,
-        error: "retry issue refresh failed: #{inspect(reason)}"
+        error: ErrorSentence.describe_failure("Symphony could not read the ticket's record before its retry.", reason)
       }
 
       schedule_issue_retry(state, issue.id, retry_attempt(attempt) + 1, metadata)
@@ -5972,7 +5980,7 @@ defmodule SymphonyElixir.Orchestrator do
           repo_key: repo_key,
           identifier: issue.identifier,
           title: issue.title,
-          error: "verification port allocation exhausted",
+          error: "Every verification port is in use, so the run waits for one.",
           worker_host: worker_host
         })
 
@@ -5983,7 +5991,7 @@ defmodule SymphonyElixir.Orchestrator do
           repo_key: repo_key,
           identifier: issue.identifier,
           title: issue.title,
-          error: "verification port allocation failed: #{inspect(reason)}",
+          error: ErrorSentence.describe_failure("Symphony could not give the run a verification port.", reason),
           worker_host: worker_host
         })
     end
@@ -6087,7 +6095,7 @@ defmodule SymphonyElixir.Orchestrator do
           repo_key: repo_key,
           identifier: issue.identifier,
           title: issue.title,
-          error: "failed to spawn agent: #{inspect(reason)}",
+          error: ErrorSentence.describe_failure("Symphony could not start the run.", reason),
           worker_host: worker_host
         })
     end
@@ -6638,7 +6646,7 @@ defmodule SymphonyElixir.Orchestrator do
        issue_id,
        retry_attempt_after_refresh_failure(attempt, reason),
        metadata
-       |> Map.merge(%{error: "retry issue refresh failed: #{inspect(reason)}"})
+       |> Map.merge(%{error: ErrorSentence.describe_failure("Symphony could not read the ticket from Linear before its retry.", reason)})
        |> linear_wait_metadata(reason)
      )}
   end
@@ -7306,7 +7314,7 @@ defmodule SymphonyElixir.Orchestrator do
       limit = Config.settings!().execution.max_tokens_per_day
 
       emit_running_event(:budget_exceeded, running_entry, %{
-        reason: "daily token budget exhausted: daily_used=#{state_after_tokens.budget_daily_used} limit=#{limit}",
+        reason: "Symphony spent its daily token budget: #{TokenBudget.compact(state_after_tokens.budget_daily_used)} tokens of a #{TokenBudget.compact(limit)} limit.",
         issue_id: issue_id,
         tokens: %{total_tokens: state_after_tokens.budget_daily_used},
         metadata: %{source: "orchestrator", scope: "day", limit: limit}
@@ -7376,7 +7384,7 @@ defmodule SymphonyElixir.Orchestrator do
           Map.merge(metadata, %{
             identifier: issue.identifier,
             title: issue.title,
-            error: "an agent from a previous Symphony may still be running in the workspace"
+            error: "An agent from a previous Symphony may still be running in the workspace."
           })
         )
 
@@ -7870,7 +7878,7 @@ defmodule SymphonyElixir.Orchestrator do
     if Keyword.get(opts, :stop_agent_session, false) do
       stop_agent_session_for_stuck_issue(running_entry)
     else
-      start_stop_agent_session_cleanup(running_entry, Keyword.get(opts, :error, "agent stopped by orchestrator"))
+      start_stop_agent_session_cleanup(running_entry, Keyword.get(opts, :error, @stopped_by_symphony))
     end
   end
 
@@ -8012,7 +8020,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp record_stop_agent_session_cleanup_result({:error, reason}, repo_key, run_id, cleanup_context)
        when is_binary(repo_key) and is_binary(run_id) do
-    message = "#{cleanup_context}; stop_session cleanup failed: #{inspect(reason)}"
+    message = ErrorSentence.describe_failure("#{cleanup_context} Symphony could not close the agent's session.", reason)
     Logger.warning("Agent stop_session cleanup failed while stopping issue run_id=#{run_id} reason=#{inspect(reason)}")
 
     repo_key
@@ -9820,7 +9828,7 @@ defmodule SymphonyElixir.Orchestrator do
         state =
           terminate_running_issue(state, issue_id,
             status: "stopped",
-            error: "agent stopped by operator",
+            error: "You stopped the run.",
             track_completed_run: true
           )
           |> mark_operator_stop(issue_id, running_entry, repo_key)
@@ -10099,7 +10107,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
         |> terminate_running_issue(issue_id,
           status: "stopped",
-          error: "stopped: #{issue.identifier} took its slot",
+          error: "#{issue.identifier} took the run's slot.",
           track_completed_run: true
         )
         |> release_slot(issue_id, "#{issue.identifier} took its slot")
@@ -11988,17 +11996,19 @@ defmodule SymphonyElixir.Orchestrator do
           paused: paused?,
           reason:
             if(paused?,
-              do: "workspace free space below threshold host=#{host} free_bytes=#{free_bytes} min_free_bytes=#{min_free_bytes}"
+              do: "The workspace disk on #{host} has less free space than the minimum Symphony needs."
             )
         }
 
       {:error, reason} ->
+        Logger.debug("Workspace free-space check failed host=#{host} reason=#{inspect(reason)}")
+
         %{
           worker_host: host,
           free_bytes: nil,
           min_free_bytes: min_free_bytes,
           paused: true,
-          reason: "workspace free-space check failed host=#{host} reason=#{inspect(reason)}"
+          reason: ErrorSentence.describe_failure("Symphony could not check the free space on #{host}.", reason)
         }
     end
   end
@@ -12360,7 +12370,7 @@ defmodule SymphonyElixir.Orchestrator do
       log_issue_budget_exhausted(issue_id, running_entry, limit, total_tokens)
 
       emit_budget_exceeded(running_entry, %{
-        reason: "token budget exhausted: total_tokens=#{total_tokens} limit=#{limit}",
+        reason: ErrorSentence.describe({:budget_exhausted, %{limit: limit}}),
         tokens: run_tokens(running_entry),
         metadata: %{source: "orchestrator", scope: "issue", limit: limit}
       })
@@ -12373,7 +12383,7 @@ defmodule SymphonyElixir.Orchestrator do
       state
       |> terminate_running_issue(issue_id,
         status: "budget_exhausted",
-        error: "token budget exhausted: total_tokens=#{total_tokens} limit=#{limit}"
+        error: ErrorSentence.describe({:budget_exhausted, %{limit: limit}})
       )
       |> mark_budget_exhausted(issue_id)
       |> ask_spent_budget(running_repo_key(state, running_entry), issue_id, facts)

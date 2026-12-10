@@ -176,7 +176,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     assert Map.new(state.dispatch_skipped, fn {issue_id, entry} -> {issue_id, entry.reason} end) == %{
              "unassigned" => "not assigned to this Symphony's worker",
              "done" => "Done is a terminal state",
-             "backlog" => "\"Backlog\" is not an active state",
+             "backlog" => "Backlog is not an active state",
              "untitled" => "Linear returned it without an id, identifier or title",
              "blocked" => "Waiting for MT-7 to finish",
              "skipped-decision" => "Waiting for your answer: Which reading is right?",

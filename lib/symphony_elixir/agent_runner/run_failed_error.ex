@@ -2,7 +2,7 @@ defmodule SymphonyElixir.AgentRunner.RunFailedError do
   @moduledoc """
   An agent run that failed: what `SymphonyElixir.AgentRunner.run/3` raises on a run's error it does
   not hand back as an exit of its own. `reason` is the run's error as the code gave it, which the
-  orchestrator turns into the run's end in words (`SymphonyElixir.RunEndReason.describe/2`);
+  orchestrator turns into the run's end in words (`SymphonyElixir.ErrorSentence.describe/2`);
   `message` is the log's line, with the ticket's ids and the raw error.
   """
 

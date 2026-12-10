@@ -274,7 +274,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
                DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(Keyword.put(opts, :orchestrator, orchestrator)))
 
       assert message ==
-               "MOT-40 was not restarted: GitHub refused to close #{@restart_pr_url} (:forbidden); " <>
+               "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony was not allowed to do it.; " <>
                  "its run was ended, so it stays stopped until you restart or unblock it"
 
       assert_received {:stop_running, "pr"}
@@ -321,7 +321,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: GitHub refused to close #{@restart_pr_url} (:forbidden)"
+      assert message == "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony was not allowed to do it."
       refute_received {:memory_tracker_state_update, _id, _state}
       refute_received {:memory_tracker_comment, _id, _body}
       refute_received {:remove_workspaces, _identifier}
@@ -335,7 +335,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: couldn't remove the workspace of MOT-40 ({:error, :busy})"
+      assert message == "MOT-40 was not restarted: Symphony could not remove the workspace of MOT-40. Something else was using it."
       refute_received {:memory_tracker_state_update, _id, _state}
     end
 
@@ -383,7 +383,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:error, {:partial, message}} = DirectorMoves.move(:backlog, "MOT-40", %{note: "No"}, opts)
 
       assert message ==
-               "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move (:state_failed); Symphony moves it in Linear again on its own"
+               "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move; Symphony moves it in Linear again on its own. Linear did not take the move."
 
       assert_received {:memory_tracker_comment, "pr", "Moved to Backlog by the Director:\n\nNo"}
 
@@ -726,7 +726,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       stop("repo-director")
       release = fn _ticket, _held -> {:error, :boom} end
 
-      assert {:error, {:store, "couldn't lift the pause on MOT-40: :boom"}} = DirectorMoves.move(:unblock, "MOT-40", %{}, Keyword.put(opts, :release, release))
+      assert {:error, {:store, "Symphony could not lift the pause on MOT-40. Its log has the details."}} = DirectorMoves.move(:unblock, "MOT-40", %{}, Keyword.put(opts, :release, release))
       assert Pauses.stopped?({:ticket, "repo-director", "pr"})
     end
 
@@ -1036,7 +1036,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       # Someone reopened it meanwhile: there is no answer to take back.
       {:ok, _reopened} = Questions.reopen(ticket, id)
-      assert {:error, {:store, "couldn't reopen the question on MOT-40: {:question_not_answered, :open}"}} = DirectorMoves.undo("MOT-40", opts)
+      assert {:error, {:store, "Symphony could not reopen the question on MOT-40. The question has no answer to undo."}} = DirectorMoves.undo("MOT-40", opts)
     end
   end
 
@@ -1661,7 +1661,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert DirectorMoves.move(:backlog, "MOT-40", %{}, opts) == {:error, :issue_not_found}
 
-      assert {:error, {:store, "couldn't read MOT-40's record: :mnesia_down"}} =
+      assert {:error, {:store, "Symphony could not read MOT-40's record. Symphony's store is not running."}} =
                DirectorMoves.move(:backlog, "MOT-40", %{}, Keyword.put(opts, :store, UnreadableStore))
 
       refute_received {:memory_tracker_state_update, _id, _state}
@@ -1955,7 +1955,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:conflict, "MOT-40 has no question q-none"}} = DirectorMoves.answer_held_question("MOT-40", "q-none", "1", opts)
       assert {:error, {:store, message}} = DirectorMoves.answer_held_question("MOT-40", question.id, "  ", opts)
-      assert message =~ "couldn't answer the question on MOT-40: :blank_answer"
+      assert message == "Symphony could not answer the question on MOT-40. The answer is empty."
 
       assert {:ok, _result} = DirectorMoves.answer_held_question("MOT-40", question.id, "Keep it paused", opts)
 

@@ -261,7 +261,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert log =~ "Async Linear task retry_refresh exited before replying: :killed"
     state = get_orchestrator_state(pid)
-    assert %{attempt: 2, error: "retry issue refresh failed: {:task_exit, :killed}"} = state.retry_attempts[issue.id]
+    assert %{attempt: 2, error: "Symphony could not read the ticket from Linear before its retry. Its process was killed."} = state.retry_attempts[issue.id]
     assert MapSet.member?(state.claimed, issue.id)
     Process.cancel_timer(state.retry_attempts[issue.id].timer_ref)
 
@@ -2166,7 +2166,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     run_record = wait_for_run_record(&(&1.run_id == run_id))
     assert run_record.status == "budget_exhausted"
-    assert run_record.error =~ "token budget exhausted"
+    assert run_record.error =~ "The run spent its token budget"
 
     assert run_record.tokens == %{
              input_tokens: 7,
@@ -2277,7 +2277,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
               snapshot.running == [] and get_in(snapshot, [:workspace_lifecycle, :quota_paused]) == true
             end)
 
-          assert snapshot.workspace_lifecycle.quota_reason =~ "workspace free space below threshold"
+          assert snapshot.workspace_lifecycle.quota_reason =~ "has less free space than the minimum Symphony needs"
           assert snapshot.workspace_lifecycle.min_free_bytes == 9_000_000_000_000_000
 
           # The startup lifecycle check can mark the quota paused before the poll
@@ -3198,7 +3198,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert File.read!(uncommitted) == "work in progress\n"
     assert SymphonyElixir.TicketEvents.query(issue.id, types: ["workspace.removed"]) == []
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
 
     assert {:ok, %{stopped: false, issue_id: "MT-STOP"}} =
@@ -3249,7 +3249,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     send(cleanup_pid, :release_slow_stop_session)
     assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, 5_000
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
   end
 
@@ -3364,13 +3364,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert %{status: "stopped", error: error} =
              wait_for_run_record(fn
                %{run_id: ^run_id, error: error} when is_binary(error) ->
-                 String.contains?(error, "stop_session cleanup failed")
+                 String.contains?(error, "Symphony could not close the agent's session.")
 
                _record ->
                  false
              end)
 
-    assert error =~ ":remote_cleanup_failed"
+    assert error =~ "Symphony could not close the agent's session. The cleanup on the host failed."
   end
 
   test "stop_running records stop_session cleanup start failures in run history" do
@@ -3420,13 +3420,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert %{status: "stopped", error: error} =
              wait_for_run_record(fn
                %{run_id: ^run_id, error: error} when is_binary(error) ->
-                 String.contains?(error, "cleanup_task_start_failed")
+                 String.contains?(error, "Symphony could not start the cleanup.")
 
                _record ->
                  false
              end)
 
-    assert error =~ ":task_supervisor_unavailable"
+    assert error =~ "Symphony could not start the cleanup."
   end
 
   test "stop_running succeeds before agent session metadata arrives" do
@@ -3468,7 +3468,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     refute_receive :agent_stop_session_called, 50
     assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
   end
 

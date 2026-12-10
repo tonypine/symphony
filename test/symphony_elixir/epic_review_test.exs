@@ -1262,7 +1262,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: red_gh(overrides)) end)
 
       assert [ci] = created_subissues()
-      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log: `{:gh_failed"
+      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. A GitHub command failed.\n"
       assert log =~ "Epic review could not read the failed log of run 501"
     end
 

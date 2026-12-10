@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Pauses.Backfill do
 
   require Logger
 
-  alias SymphonyElixir.{Pauses, Questions, RunStore, TicketState}
+  alias SymphonyElixir.{ErrorSentence, Pauses, Questions, RunStore, TicketState}
   alias SymphonyElixir.TicketEvents.Backfill, as: LedgerBackfill
 
   @symphony_marker "pause_backfill_symphony_v1"
@@ -253,7 +253,7 @@ defmodule SymphonyElixir.Pauses.Backfill do
   defp pause_symphony(_row, _now), do: {:ok, 0}
 
   defp remember({:ok, summary}, _now), do: put_summary({:ok, summary}, summary)
-  defp remember({:error, reason} = error, now), do: put_summary(error, %{at: now, error: inspect(reason)})
+  defp remember({:error, reason} = error, now), do: put_summary(error, %{at: now, error: ErrorSentence.describe_failure("Symphony could not carry the old pauses over.", reason)})
 
   defp put_summary(result, summary) do
     :persistent_term.put(@summary_key, summary)
