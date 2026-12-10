@@ -423,6 +423,9 @@ defmodule SymphonyElixir.Linear.AuditTest do
         Client.fetch_issue_states_by_ids_for_test([filed_id], read_with(%{"issues" => %{"nodes" => []}}))
       end)
 
+      # The entries are written by the audit writer: the summary reads them once it has written them.
+      :ok = Writer.flush()
+
       summary = json_response(get(build_conn(), "/api/v1/audit/linear/summary?run_id=#{ctx.run_id}&since=#{URI.encode_www_form(ctx.since)}"), 200)
 
       assert %{"total" => 2, "reads" => 2, "filed" => %{"total" => 2}, "ingest" => %{"total" => 0}} = summary["requests"]

@@ -8,6 +8,10 @@ defmodule SymphonyElixir.AuditLog.Writer do
   stalled the orchestrator, and with it the state API, for as long as the lock and the disk took.
   When the writer isn't running (a one-shot command), events are written in the caller. When it
   stops, it writes the events still queued for it first.
+
+  An event is written to the audit directory that was current when it was recorded
+  (`AuditLog.audit_dir/0`, read in the caller), not when the writer gets to it: a change of
+  directory never sends the events still queued into the new one.
   """
 
   # Long enough to write a backlog queued behind a slow lock or disk before the application stops.
@@ -80,27 +84,29 @@ defmodule SymphonyElixir.AuditLog.Writer do
   end
 
   defp write(server, write) do
+    write = {write, dir: AuditLog.audit_dir()}
+
     case GenServer.whereis(server) do
       nil -> perform(write)
       pid -> GenServer.cast(pid, {:write, write})
     end
   end
 
-  defp perform({:agent_update, entry, update, token_delta}) do
-    record_agent_update_fun().(entry, update, token_delta) |> log_error("record agent update")
+  defp perform({{:agent_update, entry, update, token_delta}, opts}) do
+    record_agent_update_fun().(entry, update, token_delta, opts) |> log_error("record agent update")
   end
 
-  defp perform({:event, attrs}) do
-    attrs |> AuditLog.record() |> log_error("record #{Map.get(attrs, :event_type)}")
+  defp perform({{:event, attrs}, opts}) do
+    attrs |> AuditLog.record(opts) |> log_error("record #{Map.get(attrs, :event_type)}")
   end
 
-  defp perform({:pr_opened, entry, pr_url}) do
-    entry |> AuditLog.record_pr_opened(pr_url) |> log_error("record pr_opened")
+  defp perform({{:pr_opened, entry, pr_url}, opts}) do
+    entry |> AuditLog.record_pr_opened(pr_url, opts) |> log_error("record pr_opened")
   end
 
   # Tests stand in a slow write here.
   defp record_agent_update_fun,
-    do: Application.get_env(:symphony_elixir, :audit_log_writer_record_agent_update, &AuditLog.record_agent_update/3)
+    do: Application.get_env(:symphony_elixir, :audit_log_writer_record_agent_update, &AuditLog.record_agent_update/4)
 
   defp log_error(:ok, _action), do: :ok
 

@@ -97,12 +97,12 @@ defmodule SymphonyElixir.AuditLog do
     )
   end
 
-  @spec record_agent_update(map(), map(), map()) :: :ok | {:error, term()}
-  def record_agent_update(running_entry, update, token_delta)
+  @spec record_agent_update(map(), map(), map(), keyword()) :: :ok | {:error, term()}
+  def record_agent_update(running_entry, update, token_delta, opts \\ [])
       when is_map(running_entry) and is_map(update) and is_map(token_delta) do
     running_entry
     |> audit_events_from_update(update, token_delta)
-    |> record_many()
+    |> record_many(opts)
   end
 
   @spec record_pr_opened(map(), String.t(), keyword()) :: :ok | {:error, term()}
@@ -341,9 +341,9 @@ defmodule SymphonyElixir.AuditLog do
       {:error, {:audit_log_write_failed, {kind, reason}}}
   end
 
-  defp record_many(events) when is_list(events) do
+  defp record_many(events, opts) when is_list(events) do
     Enum.reduce_while(events, :ok, fn event, :ok ->
-      case record(event) do
+      case record(event, opts) do
         :ok ->
           {:cont, :ok}
 
