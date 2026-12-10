@@ -117,7 +117,7 @@ defmodule SymphonyElixir.AgentRunner do
         run_in_repo(issue, codex_update_recipient, opts, repo_key)
 
       {:error, reason} ->
-        raise RunFailedError.new(issue_context(issue), {:ticket_repo, reason})
+        raise RunFailedError, issue_context: issue_context(issue), reason: {:ticket_repo, reason}
     end
   end
 
@@ -190,7 +190,7 @@ defmodule SymphonyElixir.AgentRunner do
             exit({:linear_unavailable, reason})
 
           true ->
-            raise RunFailedError.new(issue_context(issue), reason)
+            raise RunFailedError, issue_context: issue_context(issue), reason: reason
         end
     end
   end

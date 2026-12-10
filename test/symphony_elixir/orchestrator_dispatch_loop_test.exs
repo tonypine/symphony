@@ -310,7 +310,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       :ok = RunStore.put_run(run)
 
       reason = {:host_run_ended, "lost", finished.error}
-      failure = RunFailedError.new("issue_id=#{@issue_id} issue_identifier=#{@identifier}", reason)
+      failure = RunFailedError.exception(issue_context: "issue_id=#{@issue_id} issue_identifier=#{@identifier}", reason: reason)
       pid = start_orchestrator(:DownHostRunLost)
       log = send_down(pid, "run-1", "In Progress", {failure, []}, host_run: %{host_id: "host-1", host_name: "symphony-host"})
 

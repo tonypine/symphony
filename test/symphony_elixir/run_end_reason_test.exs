@@ -50,12 +50,13 @@ defmodule SymphonyElixir.RunEndReasonTest do
 
     test "the reason inside the runner's exception, a QA pass's error and a held pull request run" do
       reason = {:host_run_ended, "lost", "The runner of run 01M9 on host symphony-host ended (exit status 1)"}
-      wrapped = {RunFailedError.new("issue_id=01M9 issue_identifier=SY-17", reason), []}
+      wrapped = {RunFailedError.exception(issue_context: "issue_id=01M9 issue_identifier=SY-17", reason: reason), []}
       context = Map.put(@host, :run_finished, %{"ended_because" => "runner_ended", "runner_status" => "exit status 1"})
 
       assert RunEndReason.host_run_end?(wrapped)
       assert RunEndReason.describe(wrapped, context) == "The runner on symphony-host stopped before it reported, with exit status 1."
-      assert RunEndReason.describe(RunFailedError.new("issue_id=x", {:host_run_failed, reason}), context) =~ "stopped before it reported"
+      qa_failure = RunFailedError.exception(issue_context: "issue_id=x", reason: {:host_run_failed, reason})
+      assert RunEndReason.describe(qa_failure, context) =~ "stopped before it reported"
       refute RunEndReason.host_run_end?(:killed)
 
       assert RunEndReason.describe({:host_held_pull_request_run, {:host_held, :no_free_slot}}) == "The run is held: every host that takes its runs is full."
@@ -135,6 +136,12 @@ defmodule SymphonyElixir.RunEndReasonTest do
     one_word = String.duplicate("x", 300)
     cut = RunEndReason.describe({:host_run_ended, "failed", nil}, %{host_name: one_word})
     assert cut == "The run failed on…"
+  end
+
+  test "a run's failure keeps its reason as data, and the log's line with its ticket and raw term as its message" do
+    error = assert_raise RunFailedError, fn -> raise RunFailedError, issue_context: "issue_id=1 issue_identifier=SY-1", reason: {:turn_failed, :x} end
+    assert error.reason == {:turn_failed, :x}
+    assert Exception.message(error) == "Agent run failed for issue_id=1 issue_identifier=SY-1: {:turn_failed, :x}"
   end
 
   test "the end kinds a host run's run.finished takes" do

@@ -1697,7 +1697,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
-    failure = RunFailedError.new("issue_id=#{issue_id} issue_identifier=MT-EXCEPTION", {:workspace_sync_failed, :diverged})
+    failure = RunFailedError.exception(issue_context: "issue_id=#{issue_id} issue_identifier=MT-EXCEPTION", reason: {:workspace_sync_failed, :diverged})
     reason = {failure, [{SymphonyElixir.AgentRunner, :run, 3, []}]}
 
     send(pid, {:DOWN, ref, :process, self(), reason})
