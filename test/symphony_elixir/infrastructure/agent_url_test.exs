@@ -21,6 +21,32 @@ defmodule SymphonyElixir.Infrastructure.AgentUrlTest do
     assert AgentUrl.resolve(fn _cli, _args -> flunk("asked Tailscale") end) == "https://mac.example/agent"
   end
 
+  test "SYMPHONY_AGENT_URL configures the address, with /agent added once, and keeps the rest" do
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
+
+    assert AgentUrl.set_url_from_env("https://ci.example:8443/") == :ok
+    config = Application.get_env(:symphony_elixir, :host_agent)
+    assert {config[:url], config[:tailscale_cli]} == {"https://ci.example:8443/agent", "/nonexistent/tailscale"}
+    assert AgentUrl.resolve(fn _cli, _args -> flunk("asked Tailscale") end) == "https://ci.example:8443/agent"
+
+    assert AgentUrl.set_url_from_env("http://127.0.0.1:4000/agent") == :ok
+    assert AgentUrl.resolve() == "http://127.0.0.1:4000/agent"
+    assert {:skipped, _configured} = AgentUrl.publish(4000, fn _cli, _args -> flunk("asked Tailscale") end)
+  end
+
+  test "SYMPHONY_AGENT_URL unset or blank changes nothing; not an address is refused, naming it" do
+    Application.put_env(:symphony_elixir, :host_agent, url: "https://mac.example/agent")
+
+    assert AgentUrl.set_url_from_env(nil) == :ok
+    # Read from the process environment, where tests set no SYMPHONY_AGENT_URL.
+    assert AgentUrl.set_url_from_env() == :ok
+    assert AgentUrl.set_url_from_env("  ") == :ok
+    assert {:error, message} = AgentUrl.set_url_from_env("ci.example")
+    assert message =~ "SYMPHONY_AGENT_URL"
+    assert {:error, _message} = AgentUrl.set_url_from_env("ftp://ci.example")
+    assert Application.get_env(:symphony_elixir, :host_agent) == [url: "https://mac.example/agent"]
+  end
+
   test "else the tailnet name of this machine, without its trailing dot", %{cli: cli} do
     Application.put_env(:symphony_elixir, :host_agent, url: "", tailscale_cli: cli)
     test = self()
@@ -42,6 +68,16 @@ defmodule SymphonyElixir.Infrastructure.AgentUrlTest do
     assert AgentUrl.resolve(fn _cli, _args -> {"stopped", 1} end) == nil
     assert AgentUrl.resolve(fn _cli, _args -> status("") end) == nil
     assert AgentUrl.resolve(fn _cli, _args -> {"not json", 0} end) == nil
+  end
+
+  test "else Symphony's own HTTPS listener's address, with Tailscale missing or naming none", %{cli: cli} do
+    own = fn -> "https://192.168.1.5:4443/agent" end
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
+    assert AgentUrl.resolve(fn _cli, _args -> flunk("ran a missing CLI") end, own) == "https://192.168.1.5:4443/agent"
+
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+    assert AgentUrl.resolve(fn _cli, _args -> {"stopped", 1} end, own) == "https://192.168.1.5:4443/agent"
+    assert AgentUrl.resolve(fn _cli, _args -> status("mac.ts.net.") end, own) == "https://mac.ts.net/agent"
   end
 
   test "the default runner is System.cmd", %{tmp_dir: tmp_dir} do

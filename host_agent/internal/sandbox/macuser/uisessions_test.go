@@ -120,7 +120,7 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	// The desktop user holds the sandbox's home while the pass runs, opened before its adapter, so
 	// the adapter reads the builds the run made there.
 	home := resolve(f.driver.home(ticket))
-	opened, launched := slices.Index(f.argv(t), "chmod +a "+desktopOpen+" "+home), slices.Index(f.argv(t), want)
+	opened, launched := slices.Index(f.argv(t), "chmod +a "+f.driver.desktopOpen()+" "+home), slices.Index(f.argv(t), want)
 	if opened < 0 || opened > launched {
 		t.Fatalf("the home was not opened before the adapter:\n%s", strings.Join(f.argv(t), "\n"))
 	}
@@ -172,7 +172,7 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	// Removing the sandbox removes its sessions' evidence; the pass's end closed the home.
 	connection.Close()
 	deadline := time.Now().Add(5 * time.Second)
-	for !contains(f.argv(t), "chmod -a "+desktopOpen+" "+home) {
+	for !contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the home stayed open after the pass ended:\n%s", strings.Join(f.argv(t), "\n"))
 		}

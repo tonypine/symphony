@@ -180,6 +180,22 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "carries Anthropic's configured endpoint for a run on Anthropic, and none for a run on another provider" do
+      providers = %{anthropic: %{base_url: "http://127.0.0.1:8099"}}
+      write_workflow_file!(Workflow.workflow_file_path(), execution_providers: providers)
+
+      for {provider, run_id, base_url} <- [{"anthropic", "run-host-endpoint", "http://127.0.0.1:8099"}, {"openrouter", "run-host-or", nil}] do
+        profile = %{kind: :implementation, harness: "claude", provider: provider, model: "m", effort: nil}
+        task = Task.async(fn -> HostRun.run(@issue, nil, run_opts(run_id, run_profile: profile, settings: Config.settings!())) end)
+
+        assert_receive {:host_dispatched, ^run_id, _ticket, :implementation, opts}
+        assert opts[:agent][:base_url] == base_url
+
+        :ok = HostRun.notify_end(run_id, :decided)
+        assert Task.await(task) == :ok
+      end
+    end
+
     test "of a pull request names the pull request as its subject and works on its head branch, with no plan and no message" do
       pr_context = %{number: 7, url: "https://github.com/acme/web/pull/7", title: "Fix it", body: "", state: "OPEN", head_ref: "fix-it", base_ref: "main", intent: nil}
       issue = %Issue{id: "pr:default:7", identifier: "PR-7", title: "Fix it", state: "In Progress", run_kind: :pr, pr_context: pr_context}

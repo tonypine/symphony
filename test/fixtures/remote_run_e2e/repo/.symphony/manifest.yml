@@ -1,0 +1,15 @@
+# The fixture repository's manifest (schema v6): a shell project with one test file and no runtime,
+# so a remote run of it needs only the run image's base tools.
+version: 6
+status: mapped
+facts_hash: 0123456789abcdef
+products: []
+toolchain:
+  host: linux
+  tests:
+    - name: shell tests
+      test_files: ["test/*_test.sh"]
+      run: sh test/greet_test.sh
+      related: sh test/greet_test.sh
+      tool: other
+      source: "README.md"

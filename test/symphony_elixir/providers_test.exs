@@ -68,6 +68,13 @@ defmodule SymphonyElixir.ProvidersTest do
              } = entry(Providers.list(facts()), "anthropic")
     end
 
+    test "a provider's endpoint is listed, nil for its own" do
+      list = Providers.list(%{base_urls: %{"anthropic" => "https://llm-gateway.example.com"}})
+
+      assert %{base_url: "https://llm-gateway.example.com"} = entry(list, "anthropic")
+      assert %{base_url: nil} = entry(list, "openai")
+    end
+
     test "a provider whose usage Symphony reads takes its reserve, and a headroom hold puts it at the reserve" do
       list = Providers.list(%{reserves: %{"anthropic" => 0.9, "openai" => 0.5}, usage_limits: [%{provider: "anthropic", phase: :headroom}]})
 

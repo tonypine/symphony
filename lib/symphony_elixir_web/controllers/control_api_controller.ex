@@ -73,6 +73,14 @@ defmodule SymphonyElixirWeb.ControlApiController do
   422 `invalid_request`, and a file Symphony can't change is 502 `config_error`; either leaves the
   file as it is.
 
+  `providers/:provider/base_url` (with `base_url`, an `http://` or `https://` address, or null for
+  claude's own) sets the endpoint claude reaches Anthropic at
+  (`execution.providers.anthropic.base_url`, `ANTHROPIC_BASE_URL` in its runs) in Symphony's own
+  `symphony.yml` (`SymphonyElixir.ProviderBaseUrls`), for Factory › Providers when the app names
+  no `symphony.yml` of its own. The answer is the provider with its `base_url`. Another provider, a
+  missing `base_url` or one that is not such an address is 422 `invalid_request`, and a file
+  Symphony can't change is 502 `config_error`; either leaves the file as it is.
+
   `tickets` creates a ticket in Symphony's record (`SymphonyElixir.TicketCreation`): `repo`,
   `title`, `ask` and `priority`, and optionally `parent`, `depends_on` (a list) and one place in the
   queue (`position`, `after` or `before`). It answers 201 with the new ticket's `issue_identifier`
@@ -189,6 +197,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     DirectorQueue,
     DirectorRulings,
     ErrorSentence,
+    ProviderBaseUrls,
     ProviderReserves
   }
 
@@ -553,6 +562,18 @@ defmodule SymphonyElixirWeb.ControlApiController do
       json(conn, payload)
     else
       :error -> error_response(conn, 422, "invalid_request", "Setting a reserve needs percent: a whole percent from 1 to 100, or null for none.")
+      {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
+      {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
+    end
+  end
+
+  @spec provider_base_url(Conn.t(), map()) :: Conn.t()
+  def provider_base_url(conn, %{"provider" => provider} = params) do
+    with {:ok, url} <- Map.fetch(params, "base_url"),
+         {:ok, payload} <- ProviderBaseUrls.set(provider, url, Map.get(conn.assigns, :provider_base_urls, [])) do
+      json(conn, payload)
+    else
+      :error -> error_response(conn, 422, "invalid_request", "Setting an endpoint needs base_url: an http:// or https:// address, or null for claude's own.")
       {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
       {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
     end

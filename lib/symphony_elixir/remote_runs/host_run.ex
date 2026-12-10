@@ -65,6 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.FailedCheck
   alias SymphonyElixir.RemoteRuns.{Dispatcher, RunnerLoss, SetupSteps}
@@ -118,7 +119,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     prompt = Keyword.get_lazy(opts, :host_prompt, fn -> prompt(issue, Keyword.put(opts, :messages, messages)) end)
 
     dispatch_opts =
-      [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile), credentials: [Infrastructure.claude_credential_name()]] ++
+      [run_id: run_id, prompt: prompt, phase: issue.state, agent: agent(run_profile, Keyword.get_lazy(opts, :settings, &Config.settings!/0)), credentials: [Infrastructure.claude_credential_name()]] ++
         subject_opts(issue, opts) ++ qa_opts(opts) ++ failure_opts(issue, opts)
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
@@ -376,7 +377,16 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   end
 
   # The runner starts its agent as the kind's `runs.<kind>` entry says: harness, model and effort.
-  defp agent(run_profile), do: Map.take(run_profile, [:harness, :model, :effort])
+  # The run's harness, model and effort, and the endpoint Claude Code reaches Anthropic at
+  # (`execution.providers.anthropic.base_url`) for a run on Anthropic's own provider.
+  defp agent(run_profile, settings) do
+    agent = Map.take(run_profile, [:harness, :model, :effort])
+
+    case Map.get(run_profile, :provider) in [nil, "anthropic"] && Execution.base_url(settings.execution, "anthropic") do
+      url when is_binary(url) -> Map.put(agent, :base_url, url)
+      _none -> agent
+    end
+  end
 
   # The prompt is rendered with the run's own settings: its harness, its command and their defaults.
   # It is the first turn's prompt of a coding run on this Mac (`step_runner: false`): the runner adds

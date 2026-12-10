@@ -29,6 +29,9 @@ public struct ProvidersPageActions {
     public var removeKey: (String) -> Void
     /// "Stop new runs at" on a provider: its id and the share in whole percent, nil for no reserve.
     public var setReserve: (String, Int?) -> Void
+    /// The Director types in "Model endpoint" (the provider's id and the text), and Save.
+    public var editEndpoint: (String, String) -> Void
+    public var saveEndpoint: (String) -> Void
     /// Connect or Reconnect Claude, the code typed during its login, Finish, Cancel, and Disconnect once confirmed.
     public var connectClaude: () -> Void
     public var editClaudeCode: (String) -> Void
@@ -42,8 +45,11 @@ public struct ProvidersPageActions {
         setEnabled: @escaping (String, Bool) -> Void = { _, _ in }, removeKey: @escaping (String) -> Void = { _ in },
         setReserve: @escaping (String, Int?) -> Void = { _, _ in }, connectClaude: @escaping () -> Void = {},
         editClaudeCode: @escaping (String) -> Void = { _ in }, finishClaudeLogin: @escaping () -> Void = {},
-        cancelClaudeLogin: @escaping () -> Void = {}, disconnectClaude: @escaping () -> Void = {}
+        cancelClaudeLogin: @escaping () -> Void = {}, disconnectClaude: @escaping () -> Void = {},
+        editEndpoint: @escaping (String, String) -> Void = { _, _ in }, saveEndpoint: @escaping (String) -> Void = { _ in }
     ) {
+        self.editEndpoint = editEndpoint
+        self.saveEndpoint = saveEndpoint
         self.select = select
         self.send = send
         self.editKey = editKey
@@ -161,6 +167,9 @@ struct ProviderDetailView: View {
             if let key = detail.key {
                 ProviderKeyBlock(id: detail.id, name: detail.name, key: key, actions: actions)
             }
+            if let endpoint = detail.endpoint {
+                ProviderEndpointBlock(id: detail.id, name: detail.name, endpoint: endpoint, actions: actions)
+            }
             if !detail.usage.isEmpty || detail.reserve != nil {
                 TitledPanel(title: ProvidersPage.usageTitle, spacing: tokens.meterGap) {
                     ForEach(detail.usage) { meter in
@@ -254,6 +263,38 @@ struct ProviderKeyBlock: View {
                 ProgressView().controlSize(.small)
             } else if let result = key.result {
                 ProviderSituationLine(state: ProvidersPage.state(result), oneLine: true)
+            }
+        }
+    }
+}
+
+/// Anthropic's Model endpoint block: the address claude reaches it at (`ANTHROPIC_BASE_URL` in its runs), empty for
+/// Claude's own, and Save while the field differs from the endpoint in force, on one line; the spinner while it saves.
+struct ProviderEndpointBlock: View {
+    let id: String
+    let name: String
+    let endpoint: ProvidersPage.EndpointField
+    let actions: ProvidersPageActions
+
+    var body: some View {
+        let tokens = DesignTokens.ProvidersPage.self
+        TitledPanel(title: ProvidersPage.endpointTitle, spacing: tokens.meterGap) {
+            HStack(spacing: DesignTokens.Space.s3) {
+                DirectorTextField(
+                    nil, text: Binding(get: { endpoint.text }, set: { actions.editEndpoint(id, $0) }),
+                    placeholder: ProvidersPage.endpointPlaceholder, size: tokens.control, mono: true,
+                    onSubmit: { if endpoint.canSave { actions.saveEndpoint(id) } }
+                )
+                .accessibilityLabel("\(ProvidersPage.endpointTitle), \(name)")
+                .qaName("providers-endpoint")
+                if endpoint.saving {
+                    ProgressView().controlSize(.small)
+                } else if endpoint.canSave {
+                    Button(ProvidersPage.endpointSaveTitle) { actions.saveEndpoint(id) }
+                        .directorButton(.primary, size: tokens.control)
+                        .fixedSize()
+                        .qaName("providers-endpoint-save")
+                }
             }
         }
     }

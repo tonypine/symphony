@@ -17,7 +17,8 @@ extension SymphonyWindowModel {
         ProvidersPage(
             providers: overviewState?.snapshot.providers, now: overviewState?.generatedAt ?? Date(), keys: providerKeys,
             keyEditor: providerKeyEditor, savedReserves: savedProviderReserves, savingReserve: savingProviderReserve,
-            claude: claudeConnection.row
+            claude: claudeConnection.row, endpointDrafts: providerEndpointDrafts, savedEndpoints: savedProviderEndpoints,
+            savingEndpoint: savingProviderEndpoint
         )
     }
 
@@ -34,7 +35,9 @@ extension SymphonyWindowModel {
             editClaudeCode: { [weak self] code in self?.claudeConnection.editCode(code) },
             finishClaudeLogin: { [weak self] in Task { await self?.claudeConnection.finish() } },
             cancelClaudeLogin: { [weak self] in self?.claudeConnection.cancelLogin() },
-            disconnectClaude: { [weak self] in Task { await self?.claudeConnection.disconnect() } }
+            disconnectClaude: { [weak self] in Task { await self?.claudeConnection.disconnect() } },
+            editEndpoint: { [weak self] id, text in self?.providerEndpointDrafts[id] = text },
+            saveEndpoint: { [weak self] in self?.saveProviderEndpoint($0) }
         )
     }
 
@@ -55,6 +58,31 @@ extension SymphonyWindowModel {
                 SymphonyRunner.showAlert(title: ProvidersPage.reserveRefusedTitle, body: message)
             }
         }
+    }
+
+    /// "Model endpoint" Save: with a symphony.yml named in Settings, writes the endpoint there once `symphony check` passes;
+    /// with none, sends it to the connected Symphony, which writes its own. A refused save keeps the text typed and says why.
+    func saveProviderEndpoint(_ id: String) {
+        guard savingProviderEndpoint == nil, let text = providerEndpointDrafts[id] else { return }
+        savingProviderEndpoint = id
+        let file = runsFile, check = onCheckConfig, control = onControl
+        Task {
+            defer { savingProviderEndpoint = nil }
+            switch await ProviderBaseURLSave.save(text, of: id, file: file, checkingWith: check, send: control) {
+            case .saved(let url):
+                savedProviderEndpoints[id] = .some(url)
+                providerEndpointDrafts[id] = nil
+                if file == nil { client.refresh() }
+            case .refused(let message):
+                SymphonyRunner.showAlert(title: ProvidersPage.endpointRefusedTitle, body: message)
+            }
+        }
+    }
+
+    /// Drops each saved endpoint Symphony's state now says too.
+    func settleProviderEndpoints(_ providers: [StateSnapshot.Provider]?) {
+        let settled = ProvidersPage.settledEndpoints(savedProviderEndpoints, providers: providers)
+        if settled != savedProviderEndpoints { savedProviderEndpoints = settled }
     }
 
     /// Drops each saved reserve Symphony's state now says too, so the page reads Symphony's word again.
@@ -135,7 +163,10 @@ struct ProvidersContent: View {
             ProvidersPageView(
                 page: page, selection: model.providerSelection, actions: model.providersActions, sending: model.controlInFlight != nil
             )
-            .onChange(of: model.overviewState?.snapshot.providers) { _, providers in model.settleProviderReserves(providers) }
+            .onChange(of: model.overviewState?.snapshot.providers) { _, providers in
+                model.settleProviderReserves(providers)
+                model.settleProviderEndpoints(providers)
+            }
             .task { await claude.read() }
         }
     }

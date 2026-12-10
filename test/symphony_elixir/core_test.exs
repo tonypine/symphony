@@ -634,6 +634,14 @@ defmodule SymphonyElixir.CoreTest do
     assert index.(SymphonyElixir.Orchestrator) > index.({SymphonyElixir.QaSeed, dir: "/tmp/qa-seed"})
   end
 
+  test "application stores a headless Symphony's Claude token after the run store and before the orchestrator" do
+    children = SymphonyElixir.Application.child_specs_for_runtime(%{})
+    index = &Enum.find_index(children, fn child -> child == &1 end)
+
+    assert index.(SymphonyElixir.Infrastructure.ClaudeTokenFromEnv) > index.(SymphonyElixir.RunStore)
+    assert index.(SymphonyElixir.Infrastructure.ClaudeTokenFromEnv) < index.(SymphonyElixir.Orchestrator)
+  end
+
   test "application starts the runner build before the orchestrator, and not in tests" do
     refute SymphonyElixir.Infrastructure.RunnerBuild in SymphonyElixir.Application.child_specs_for_runtime(%{})
 

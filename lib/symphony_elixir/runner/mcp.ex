@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.AgentTools.CodeStep`) read: the `manifest`, the ticket's `repo_key`, the
   `base_branch`, the `report_buffer` they record to and `secrets`, which reads a secret the manifest
   names from the runner's environment (`secret_reader/1`). The harness launches with the runner's
-  own `settings` (`harness_settings/0`), never Symphony's config, which the sandbox does not have,
+  own `settings` (`harness_settings/1`), never Symphony's config, which the sandbox does not have,
   with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
   environment as it starts. `run_tests` and `run_checks` run their commands with the manifest's
   runtimes and the agent's environment, as the walk's machine steps do (`test_command_runner` and
@@ -96,7 +96,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
       report_buffer: forwarding.report_buffer,
       secrets: secret_reader(spec),
-      settings: harness_settings(),
+      settings: harness_settings(spec),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
@@ -141,11 +141,21 @@ defmodule SymphonyElixir.Runner.Mcp do
   The settings a harness session launches with in the runner: Claude Code (`claude` on the
   sandbox's PATH), asking no permission, as a run on the Mac does, with the defaults for everything
   else. The sandbox the host provides is the agent's sandbox, so no workspace root or Mac sandbox
-  setting applies.
+  setting applies. The endpoint the spec's `agent` names (`base_url`, Symphony's
+  `execution.providers.anthropic.base_url`) is Anthropic's here too, so Claude Code starts with it
+  as `ANTHROPIC_BASE_URL`.
   """
-  @spec harness_settings() :: Schema.t()
-  def harness_settings do
-    {:ok, settings} = Schema.parse(%{"execution" => %{"harnesses" => %{"claude" => %{"command" => "claude --dangerously-skip-permissions --verbose"}}}})
+  @spec harness_settings(map()) :: Schema.t()
+  def harness_settings(spec) do
+    execution = %{"harnesses" => %{"claude" => %{"command" => "claude --dangerously-skip-permissions --verbose"}}}
+
+    execution =
+      case get_in(spec, ["agent", "base_url"]) do
+        url when is_binary(url) and url != "" -> Map.put(execution, "providers", %{"anthropic" => %{"base_url" => url}})
+        _none -> execution
+      end
+
+    {:ok, settings} = Schema.parse(%{"execution" => execution})
     settings
   end
 

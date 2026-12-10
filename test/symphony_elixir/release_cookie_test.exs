@@ -48,6 +48,24 @@ defmodule SymphonyElixir.ReleaseCookieTest do
     assert File.exists?(Path.join(state_root, "erlang_cookie"))
   end
 
+  test "release env defaults the state root as SymphonyElixir.Paths does on this machine", %{tmp: tmp} do
+    home = Path.join(tmp, "home")
+    xdg_data = Path.join(tmp, "xdg-data")
+
+    assert {:ok, _result} = source_env(["start"], env: [{"HOME", home}, {"XDG_DATA_HOME", nil}])
+    assert {:ok, _result} = source_env(["start"], env: [{"HOME", home}, {"XDG_DATA_HOME", xdg_data}])
+
+    case :os.type() do
+      {:unix, :darwin} ->
+        assert File.exists?(Path.join([home, "Library", "Application Support", "symphony", "release", "erlang_cookie"]))
+        refute File.exists?(xdg_data)
+
+      _other ->
+        assert File.exists?(Path.join([home, ".local", "share", "symphony", "release", "erlang_cookie"]))
+        assert File.exists?(Path.join([xdg_data, "symphony", "release", "erlang_cookie"]))
+    end
+  end
+
   test "release env refuses the legacy static cookie from env" do
     assert {:error, %{stderr: stderr}} = source_env(["start"], env: [{"SYMPHONY_COOKIE", "symphony"}])
 

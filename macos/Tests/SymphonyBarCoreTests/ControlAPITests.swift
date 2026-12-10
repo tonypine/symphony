@@ -362,6 +362,32 @@ final class ControlAPITests: XCTestCase {
         )
     }
 
+    /// "Model endpoint" with no symphony.yml named posts the address, or an explicit null for Claude's own, to the
+    /// provider's base_url path, and names what failed when Symphony refuses or is too old to know the route.
+    func testProviderBaseURLRequestsAndResponses() throws {
+        let set = ControlAPI.request(.providerBaseURL("anthropic", name: "Anthropic", url: "http://127.0.0.1:8099"), base: base, token: "secret")
+        XCTAssertEqual(set.httpMethod, "POST")
+        XCTAssertEqual(set.url?.absoluteString, "http://127.0.0.1:4010/api/v1/control/providers/anthropic/base_url")
+        let setBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(set.httpBody)) as? [String: Any])
+        XCTAssertEqual(setBody["base_url"] as? String, "http://127.0.0.1:8099")
+        let none = ControlAPI.request(.providerBaseURL("anthropic", name: "Anthropic", url: nil), base: base, token: "secret")
+        XCTAssertEqual(String(data: try XCTUnwrap(none.httpBody), encoding: .utf8), #"{"base_url":null}"#)
+        XCTAssertNil(ControlAction.providerBaseURL("anthropic", name: "Anthropic", url: nil).moveIdentifier)
+
+        let action = ControlAction.providerBaseURL("anthropic", name: "Anthropic", url: "http://127.0.0.1:8099")
+        XCTAssertEqual(ControlAPI.result(action, statusCode: 200, data: Data(#"{"base_url":"http://127.0.0.1:8099"}"#.utf8)), .done)
+        XCTAssertEqual(
+            ControlAPI.result(action, statusCode: 422, data: Data(#"{"error":{"code":"invalid_request","message":"not an endpoint"}}"#.utf8)),
+            .failed("Couldn't point Anthropic at http://127.0.0.1:8099: not an endpoint (HTTP 422)")
+        )
+        XCTAssertEqual(
+            ControlAPI.result(.providerBaseURL("anthropic", name: "Anthropic", url: nil), statusCode: 404, data: Data("Not Found".utf8)),
+            .failed(
+                "Couldn't point Anthropic back at its own endpoint: this Symphony is older than the app and can't take an endpoint from it. Name its symphony.yml in Settings to change the endpoint there."
+            )
+        )
+    }
+
     /// "Stop new runs at" with no symphony.yml named (TP-1719) posts the percent, or an explicit null for none, to the
     /// provider's reserve path, and names what failed when Symphony refuses or is too old to know the route.
     func testProviderReserveRequestsAndResponses() throws {
