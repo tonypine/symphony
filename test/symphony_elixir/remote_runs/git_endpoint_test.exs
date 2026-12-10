@@ -269,7 +269,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
 
     test "while GitHub takes the push, the client hears a keep-alive; the answer still comes, accepted or refused", %{root: root, url: url, token: token, clone: clone} do
       previous = Application.get_env(:symphony_elixir, :run_api_keep_alive_ms)
-      Application.put_env(:symphony_elixir, :run_api_keep_alive_ms, 20)
+      # 1 ms: git's own answer, after it takes the pack, is waited on with keep-alives too.
+      Application.put_env(:symphony_elixir, :run_api_keep_alive_ms, 1)
 
       on_exit(fn ->
         if previous,
@@ -279,7 +280,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
 
       test_pid = self()
 
-      # GitHub takes ten keep-alives' time.
+      # GitHub takes many keep-alives' time.
       Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
         ["push" | _rest] = args, opts ->
           Process.sleep(200)
