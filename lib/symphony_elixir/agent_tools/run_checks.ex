@@ -7,7 +7,10 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   its output adapters read them). A session with no manifest is refused. Each box's `result` is
   `ok`, `findings`, `empty` (nothing in the manifest for the files, never a pass) or `not_run`
   (its checks checked nothing: the host lacks the tool, the time ran out), with `not_run` listing
-  why for each check that did not run.
+  why for each check that did not run. When no box has an entry for the changed files, the answer
+  says what the tool looked for (`looked_for`: the changed files and the manifest's fast entries
+  with their globs) and what entry would run, and names `manifest_check`
+  (`SymphonyElixir.AgentTools.ManifestCheck`).
 
   It takes no argument. The files are the ones the step list gives its own steps
   (`SymphonyElixir.PhaseSteps.changes/1`): what the workspace changed against the merge-base with
@@ -28,6 +31,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
 
   @calls_per_round 3
   @finding_limit 30
+  @files_shown 20
   @boxes [:format, :lint, :types]
 
   @type error :: {:run_checks, %{String.t() => String.t()}}
@@ -62,11 +66,30 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
       outcomes = Enum.map(@boxes, &StaticChecks.run(toolchain, &1, files, check_options))
 
       if Enum.all?(outcomes, & &1.empty?) do
-        {:ok, %{"formatted" => [], "checks" => [], "message" => "The manifest has no fast format, lint or types check for the files this run changed: nothing ran."}}
+        {:ok, Map.merge(%{"formatted" => [], "checks" => []}, nothing_ran(toolchain, files))}
       else
         {:ok, response(outcomes, @calls_per_round - calls - 1, record(outcomes, ticket, context, workspace))}
       end
     end
+  end
+
+  # Nothing applied: what the tool looked for, what the manifest has for it, and the entry that would run.
+  defp nothing_ran(toolchain, files) do
+    {shown, rest} = Enum.split(files, @files_shown)
+
+    %{
+      "message" =>
+        "The manifest has no fast format, lint or types check for the files this run changed: nothing ran. " <>
+          "run_checks looked in the manifest this run started with for `toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast` " <>
+          "whose `files` (default every file) or `when` globs match a changed file. " <>
+          "An entry such as `{name, check, fix, files: [<glob of the changed files>], cost: fast}` in one of those boxes would run. " <>
+          "Call manifest_check to see the entries Symphony reads from the workspace's manifest, and its format.",
+      "looked_for" => %{
+        "changed_files" => shown,
+        "more_changed_files" => length(rest),
+        "fast_entries" => for(box <- @boxes, entry <- Map.fetch!(toolchain, box), entry["cost"] == "fast", do: entry |> Map.take(~w(name files when hosts dir)) |> Map.put("box", Atom.to_string(box)))
+      }
+    }
   end
 
   # The tool runs the commands on Symphony's host: a workspace on an SSH worker is not there.
@@ -87,8 +110,15 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
 
   defp toolchain(context) do
     case Map.get(context, :manifest) do
-      %RepoManifest{toolchains: [toolchain | _rest]} -> {:ok, toolchain}
-      _none -> refusal("no_manifest", "This run has no repository manifest with a toolchain (.symphony/manifest.yml): run_checks runs the checks it names.")
+      %RepoManifest{toolchains: [toolchain | _rest]} ->
+        {:ok, toolchain}
+
+      _none ->
+        refusal(
+          "no_manifest",
+          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): run_checks runs the checks it names. " <>
+            "Call manifest_check to check the workspace's manifest and read its format."
+        )
     end
   end
 

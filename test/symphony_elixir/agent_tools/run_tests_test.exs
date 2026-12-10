@@ -179,10 +179,25 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "is not a file in the workspace"
     assert {"invalid_files", _message} = refused.(%{"files" => ["test"]}, session(ctx))
     assert {"invalid_files", _message} = refused.(%{"files" => ["test/a_test.exs:4"]}, session(ctx))
-    assert {"invalid_files", ~s("lib/app.ex" is not a test file of any test runner in the repository's manifest.)} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+    assert {"invalid_files", message} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+    assert message =~ ~s("lib/app.ex" is not a test file of any test runner in the repository's manifest.)
+    assert message =~ "a `toolchain.tests` entry whose `test_files` globs match the file"
+
+    assert message =~
+             "The manifest's runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+
+    assert message =~ "Call manifest_check"
+
+    no_runners = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}]}
+    assert {"invalid_files", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: no_runners))
+    assert message =~ "The manifest's runners: none (`toolchain.tests` is empty)."
+
     assert {"no_test_runner", message} = refused.(%{"files" => ["macos/Tests/AppTests.swift"]}, session(ctx))
     assert message =~ "No test runner of the repository's manifest runs macos/Tests/AppTests.swift on this host."
-    assert {"no_manifest", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: nil))
+    assert message =~ "runs on a linux host (`hosts`)"
+    assert message =~ "swift tests takes macos/Tests/**/*.swift, hosts macos"
+    assert {"no_manifest", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: nil))
+    assert message =~ "Call manifest_check"
 
     assert {"unsupported_for_ssh_worker", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, command_security: %{worker_host: "w1"}))
     assert {"no_workspace", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, workspace: nil))

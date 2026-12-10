@@ -10,3 +10,4 @@
 {%- else %}- Before you push, run `run_checks`. Commit the files it formatted and fix the
   findings it returns. It runs at most 3 times in the run.
 {%- endif %}
+- To check the repository manifest or read its format, call `manifest_check`.

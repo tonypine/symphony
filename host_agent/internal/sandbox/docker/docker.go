@@ -94,6 +94,7 @@ type Driver struct {
 // The sandbox's side of its mounts.
 const (
 	workDir        = "/work"
+	tmpDir         = "/tmp"
 	controlDir     = "/run/symphony"
 	controlSocket  = "control.sock"
 	cacheDir       = "/cache"
@@ -345,6 +346,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args = append(args,
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
+		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
+		// $TMPDIR for where it may write the files it attaches to the ticket.
+		"-e", "TMPDIR="+tmpDir,
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
 	_, err := run(ctx, nil, nil, args...)
 	return err

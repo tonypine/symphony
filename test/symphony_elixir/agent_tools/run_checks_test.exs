@@ -172,6 +172,19 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert {true, %{"formatted" => [], "checks" => [], "message" => message} = result} = call(session(ctx))
     assert message =~ "nothing ran"
+    assert message =~ "`toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast`"
+    assert message =~ "Call manifest_check"
+
+    assert result["looked_for"] == %{
+             "changed_files" => ["README.md"],
+             "more_changed_files" => 0,
+             "fast_entries" => [
+               %{"box" => "format", "name" => "mix format", "files" => ["**/*.ex"]},
+               %{"box" => "lint", "name" => "credo", "files" => ["lib/**/*.ex"]},
+               %{"box" => "types", "name" => "compile", "files" => ["lib/**/*.ex"]}
+             ]
+           }
+
     refute Map.has_key?(result, "recorded")
     assert ran() == []
 
@@ -205,6 +218,8 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert refused.(session(ctx, command_security: %{worker_host: "w1"})) == "unsupported_for_ssh_worker"
     assert refused.(session(ctx, workspace: nil)) == "no_workspace"
     assert refused.(session(ctx, manifest: nil)) == "no_manifest"
+    assert {false, %{"error" => %{"message" => message}}} = call(session(ctx, manifest: nil))
+    assert message =~ "Call manifest_check"
     assert refused.(session(ctx, manifest: %RepoManifest{version: 6, toolchains: []})) == "no_manifest"
     assert {:error, {:run_checks, %{"reason" => "no_workspace"}}} = RunChecks.run(%{})
 
