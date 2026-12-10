@@ -32,7 +32,8 @@
 #   build-store.sh save <ref> <flavour>         files the active folder's state under the branch (whole:
 #                                               copied beside it, then swapped in)
 #   build-store.sh stamp                        gives the sources content-made times (after checkout)
-#   build-store.sh get <kind> <key> <dest> [--clean]   copies the piece to <dest>; exit 1 on a miss.
+#   build-store.sh get <kind> <key> <dest> [--clean]   copies the piece to <dest>; exit 1 on a miss (or a
+#                                               piece with no `done` file: one not wholly written).
 #                                               --clean takes only a piece from a clean build
 #   build-store.sh put <kind> <key> <src> <clean|incremental>
 #   build-store.sh app <dest> [--clean]         the executable at <dest>: from the store, else built
@@ -302,7 +303,9 @@ cmd_get() {
   local kind=${1:?kind} key=${2:?key} dest=${3:?dest} only=${4:-}
   enabled || return 1
   local entry="$ROOT/store/$kind/$key"
-  [ -e "$entry/payload" ] || return 1
+  # A piece is whole once its `done` file is there: `put` writes it last, before it renames the
+  # piece into place.
+  [ -e "$entry/payload" ] && [ -f "$entry/done" ] || return 1
   if [ "$only" = "--clean" ] && [ "$(cat "$entry/mode" 2>/dev/null)" != clean ]; then
     note "get: $kind/$key is from an incremental build; a clean one is wanted"
     return 1
@@ -329,7 +332,12 @@ cmd_put() {
   copy "$src" "$tmp/payload"
   echo "$mode" > "$tmp/mode"
   git -C "$REPO" rev-parse HEAD > "$tmp/commit" 2>/dev/null || true
-  rm -rf "$entry"; mv "$tmp" "$entry"
+  touch "$tmp/done"
+  # The piece it replaces leaves its place by a rename before the new one is renamed in, and is
+  # deleted only then (drop), so a job stopped at any point never leaves part of a piece at the key.
+  drop "$entry"
+  if [ -e "$entry" ]; then rm -rf "$tmp"; note "put: $kind/$key was filed by another job meanwhile; kept"; return 0; fi
+  mv "$tmp" "$entry"
   note "put: $kind/$key ($mode)"
 }
 
@@ -398,9 +406,12 @@ dedicated_folder() { # <folder> <names>
   for entry in "$folder"/* "$folder"/.[!.]*; do
     [ -e "$entry" ] || continue
     name=$(basename "$entry")
-    matches_any "$name" "$names" || refuse "$folder holds $name, which is not the build cache's, and has no $MARKER file"
+    matches_any "$name" "$names $FINDER_NAMES" || refuse "$folder holds $name, which is not the build cache's, and has no $MARKER file"
   done
-  touch "$folder/$MARKER"
+  if ! touch "$folder/$MARKER" 2>/dev/null; then
+    echo "::error::build-store: could not write $folder/$MARKER (the disk is full, or the folder is not writable), so nothing was pruned. Free space on the runner's disk outside the build cache, or make the folder writable." >&2
+    exit 5
+  fi
 }
 # Whether <name> matches one of the space-separated glob <patterns>. In a subshell with globbing
 # off, so the patterns are never matched against the current folder; no here-string, which needs
@@ -419,6 +430,8 @@ refuse() {
   echo "::error::build-store: refusing to prune: $*. SYMPHONY_CI_CACHE and SYMPHONY_CI_WORK must name folders of the build cache's own." >&2
   exit 4
 }
+# What Finder writes into any folder it shows: never a reason to refuse one, and never deleted.
+FINDER_NAMES='.DS_Store ._* .localized .fseventsd .Spotlight-V100 .Trashes .TemporaryItems'
 CACHE_NAMES='store work work-* .owner .owner.* .dropping.*'
 WORK_NAMES='Xcode-* unknown .owner .owner.* .dropping.*'
 
@@ -435,7 +448,7 @@ cmd_prune() {
     # newest first; `get` touches a piece, so one in use stays
     while IFS= read -r dir; do
       n=$((n + 1))
-      if [ "$n" -gt "$KEEP_PIECES" ] && idle "$dir"; then note "prune: $dir"; rm -rf "$dir"; fi
+      if [ "$n" -gt "$KEEP_PIECES" ] && idle "$dir"; then note "prune: $dir"; drop "$dir"; fi
     done < <(ls -1dt "$kind"*/ 2>/dev/null)
     for dir in "$kind".put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
     clear_leftovers "$kind"
@@ -451,14 +464,14 @@ prune_shared_work() {
   for kind in "$WORK"/*/; do
     if [ ! -d "$kind" ] || ! is_toolchain_folder "$kind"; then continue; fi
     if [ "$(basename "$kind")" != "$(toolchain)" ]; then
-      if idle "$kind"; then note "prune: $kind (another Xcode)"; rm -rf "$kind"; fi
+      if idle "$kind"; then note "prune: $kind (another Xcode)"; drop "$kind"; fi
       continue
     fi
     n=0
     while IFS= read -r dir; do
       [ "$(basename "$dir")" = main ] && continue
       n=$((n + 1))
-      if [ "$n" -gt "$KEEP_REFS" ] && idle "$dir"; then note "prune: $dir"; rm -rf "$dir"; fi
+      if [ "$n" -gt "$KEEP_REFS" ] && idle "$dir"; then note "prune: $dir"; drop "$dir"; fi
     done < <(ls -1dt "$kind"refs/*/ 2>/dev/null)
     for dir in "$kind"refs/*/.save.* "$kind"old/*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
   done
@@ -623,5 +636,5 @@ case "$command" in
   prune) cmd_prune;;
   space) cmd_space "$@";;
   room) cmd_room "$@";;
-  *) sed -n '2,60p' "$0" >&2; exit 2;;
+  *) sed -n '2,63p' "$0" >&2; exit 2;;
 esac

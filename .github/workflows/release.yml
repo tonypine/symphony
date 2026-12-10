@@ -161,6 +161,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in macos-checks.yml: this runner's build cache is pruned down to its free-space floor
+      # first, and the job stops here, naming the free space and what fills the disk, when the
+      # floor is still not met. The build cache's folders are named by the pinned Xcode, which
+      # only this step selects (the adapters build with the runner's own).
+      - name: Make room on the disk
+        run: |
+          runner_work=$(dirname "$RUNNER_WORKSPACE")
+          developer_dir=$(sh scripts/ci/xcode-developer-dir.sh)
+          DEVELOPER_DIR="$developer_dir" bash scripts/ci/build-store.sh room "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
+
       - name: Build the darwin/arm64 artifacts
         env:
           ADAPTERS: ${{ needs.adapter-trees.outputs.adapters }}

@@ -64,6 +64,30 @@ check "and an incremental one never replaces a clean one" two "$($store get app 
 mkdir "$tmp/dir"; echo in > "$tmp/dir/f"; $store put server k2 "$tmp/dir" incremental 2>/dev/null
 check "a folder is a piece too" in "$($store get server k2 "$tmp/outdir" 2>/dev/null && cat "$tmp/outdir/f")"
 
+# A piece is taken only whole: a put stopped before its piece was in place, a piece at its key
+# with no `done` file (one not wholly written), and a delete stopped half-way all read as a miss.
+pieces="$SYMPHONY_CI_CACHE/store/server"
+mkdir -p "$pieces/.put.cut"; echo half > "$pieces/.put.cut/payload"
+check "a put stopped before its piece was in place leaves a miss" miss "$($store get server cut "$tmp/o1" 2>/dev/null && echo hit || echo miss)"
+mkdir -p "$pieces/nodone"; echo half > "$pieces/nodone/payload"; echo clean > "$pieces/nodone/mode"
+check "a piece with no done file is a miss" miss "$($store get server nodone "$tmp/o2" 2>/dev/null && echo hit || echo miss)"
+# A put over a piece it can't wholly delete (a file it can't remove) still files the new one whole.
+mkdir -p "$tmp/dir2/locked"; echo two > "$tmp/dir2/f"; $store put server k3 "$tmp/dir" incremental 2>/dev/null
+mkdir -p "$pieces/k3/payload/locked"; touch "$pieces/k3/payload/locked/x"; chmod 555 "$pieces/k3/payload/locked"
+$store put server k3 "$tmp/dir2" incremental 2>/dev/null
+check "a put whose old piece can't be wholly deleted still files the new one whole" two "$($store get server k3 "$tmp/o3" 2>/dev/null && cat "$tmp/o3/f")"
+chmod -R u+w "$pieces"; rm -rf "$pieces"/.dropping.*
+# A prune whose delete of a piece stops half-way leaves no part of it at its key.
+mkdir -p "$pieces/k2/payload/locked"; touch "$pieces/k2/payload/locked/x"; chmod 555 "$pieces/k2/payload/locked"
+SYMPHONY_CI_KEEP_PIECES=0 SYMPHONY_CI_IN_USE_MINUTES=0 $store prune 2>/dev/null
+check "a delete of a piece stopped half-way leaves a miss, not part of the piece" miss "$($store get server k2 "$tmp/o4" 2>/dev/null && echo hit || echo miss)"
+chmod -R u+w "$pieces"
+SYMPHONY_CI_IN_USE_MINUTES=0 $store prune 2>/dev/null
+check "and the next prune clears what is left of it" no "$(leftovers=("$pieces"/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
+check "as it clears a stopped put's folder" no "$([ -d "$pieces/.put.cut" ] && echo yes || echo no)"
+# The pieces those checks used up are filed again for the checks below.
+$store put app k1 "$tmp/piece" clean 2>/dev/null; $store put server k2 "$tmp/dir" incremental 2>/dev/null
+
 # Working folders: one active place, each branch's state beside it.
 main=$($store work main release --fresh 2>/dev/null); echo main-state > "$main/state"; $store save main release 2>/dev/null
 a=$($store work pr-a release 2>/dev/null)
@@ -337,6 +361,17 @@ check "and a folder holding what is not the cache's" 4 "$(HOME="$tmp/home" SYMPH
 check "having deleted nothing" "$before" "$(snapshot)"
 check "naming why" yes "$(grep -q "::error::build-store: refusing to prune: $fake_home holds" <<< "$(HOME="$tmp/home" SYMPHONY_CI_CACHE="$fake_home" $store prune 2>&1)" && echo yes || echo no)"
 check "the cache's own folders get the marker" yes "$([ -f "$tmp/cache/.symphony-build-store" ] && [ -f "$tmp/cache/work/.symphony-build-store" ] && echo yes || echo no)"
+check "and a work area holding what is not the cache's" 4 "$(SYMPHONY_CI_CACHE="$tmp/cache" SYMPHONY_CI_WORK="$fake_home" $store prune >/dev/null 2>&1; echo $?)"
+check "still having deleted nothing" "$before" "$(snapshot)"
+# What Finder writes into a folder it shows is no reason to refuse it.
+finder="$tmp/finder-cache"; mkdir -p "$finder/store" "$finder/work"; touch "$finder/.DS_Store" "$finder/._store" "$finder/work/.DS_Store"
+check "Finder's files are no reason to refuse a cache" "0 yes" "$(SYMPHONY_CI_CACHE="$finder" $store prune >/dev/null 2>&1; echo "$? $([ -f "$finder/.DS_Store" ] && echo yes || echo no)")"
+# The first marker it can't write (a full disk, a read-only folder) fails with the cause.
+unmarked="$tmp/unmarked"; mkdir -p "$unmarked/store"; chmod 555 "$unmarked"
+marker_out=$(SYMPHONY_CI_CACHE="$unmarked" $store prune 2>&1; echo "exit $?")
+chmod 755 "$unmarked"
+check "a marker it can't write fails the prune" "exit 5" "$(tail -1 <<< "$marker_out")"
+check "naming the file and the cause" yes "$(grep -q "::error::build-store: could not write $unmarked/.symphony-build-store (the disk is full" <<< "$marker_out" && echo yes || echo no)"
 check "a cache folder not made yet prunes nothing and fails nothing" 0 "$(SYMPHONY_CI_CACHE="$tmp/not-yet" $store prune >/dev/null 2>&1; echo $?)"
 
 # With no cache (GitHub's own runners) nothing is kept and nothing fails.
