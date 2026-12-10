@@ -805,6 +805,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
   test "move_to has nothing to move while updates are off, were never turned on here, or connect no repository", %{opts: opts} do
     assert WebhookSetup.move_to(@address, opts) == :none
+    assert WebhookSetup.move_to(@address) == :none
 
     :ok = LineEditor.write(Workflow.symphony_file_path(), [{["github", "webhooks", "enabled"], "true"}])
     Cache.clear()

@@ -147,7 +147,14 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     secret = ctx.secret.()
     address = ctx.address.()
 
-    %{ctx | settings: fn -> settings end, repos: fn -> repos end, port: fn -> port end, secret: fn -> secret end, address: fn -> address end}
+    %{
+      ctx
+      | settings: fn -> settings end,
+        repos: fn -> repos end,
+        port: fn -> port end,
+        secret: fn -> secret end,
+        address: fn -> address end
+    }
   end
 
   defp section_unavailable(reason) do
@@ -226,15 +233,20 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   @spec move_to(String.t(), keyword()) :: :ok | :none | {:error, String.t()}
   def move_to(base_url, opts \\ []) do
     ctx = context(opts)
-    record = load(ctx)
-    repos = connected(record, ctx)
+    if ctx.settings.().github.webhooks.enabled, do: move_connected(base_url, load(ctx), ctx), else: :none
+  end
 
-    if ctx.settings.().github.webhooks.enabled and record.turned_on_at != nil and repos != [] do
-      failures = for repo <- repos, {:error, failure} <- [record_step(ctx, "repo:" <> repo.key, move_repo(repo, base_url, record, ctx))], do: failure
-      record_step(ctx, "relay", :ok)
-      moved(failures, ctx)
-    else
-      :none
+  defp move_connected(_base_url, %{turned_on_at: nil}, _ctx), do: :none
+
+  defp move_connected(base_url, record, ctx) do
+    case connected(record, ctx) do
+      [] ->
+        :none
+
+      repos ->
+        failures = for repo <- repos, {:error, failure} <- [record_step(ctx, "repo:" <> repo.key, move_repo(repo, base_url, record, ctx))], do: failure
+        record_step(ctx, "relay", :ok)
+        moved(failures, ctx)
     end
   end
 
@@ -242,13 +254,14 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   defp moved([failure | _rest], _ctx), do: {:error, failure.detail}
 
   defp move_repo(repo, base_url, record, ctx) do
-    with {:ok, _secret} <- secret!(ctx) do
-      case Map.get(record.hooks, repo.key) do
-        %{id: id} -> with {:ok, _output} <- patch_hook(repo, id, base_url, ctx) |> move_failure(:patch, repo), do: :ok
-        nil -> forward_to_hook(repo, base_url, ctx)
-      end
-    end
+    with {:ok, _secret} <- secret!(ctx), do: move_hook(Map.get(record.hooks, repo.key), repo, base_url, ctx)
   end
+
+  defp move_hook(%{id: id}, repo, base_url, ctx) do
+    with {:ok, _output} <- patch_hook(repo, id, base_url, ctx) |> move_failure(:patch, repo), do: :ok
+  end
+
+  defp move_hook(nil, repo, base_url, ctx), do: forward_to_hook(repo, base_url, ctx)
 
   # At an address the repository step checks the hook, never the relay, so the relay stops first;
   # a repository GitHub refuses a hook falls back to polling until its step runs again.
