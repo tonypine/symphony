@@ -43,6 +43,7 @@ defmodule SymphonyElixir.DirectorBlockers do
 
   alias SymphonyElixir.{AuditLog, Config, Orchestrator, RunStore, TicketMoves, TicketSignals, TicketState}
   alias SymphonyElixir.Dispatch.Queue
+  alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @director {:person, "the Director"}
@@ -191,6 +192,8 @@ defmodule SymphonyElixir.DirectorBlockers do
 
     case result do
       :ok ->
+        # A removed dependency ends the wait a run's block report put on it, in this call.
+        if action == :remove, do: Dependencies.lift_ticket(ticket.issue_id)
         :ok
 
       {:error, :dependency_cycle} ->

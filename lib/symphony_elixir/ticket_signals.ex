@@ -30,7 +30,7 @@ defmodule SymphonyElixir.TicketSignals do
   require Logger
 
   alias SymphonyElixir.{Config, Orchestrator, Questions, RunStore, TicketEvents, TicketState}
-  alias SymphonyElixir.Pauses.Projector
+  alias SymphonyElixir.Pauses.{Dependencies, Projector}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @phase_signals ["claim", "ci fix return", "rework answered", "review verdict", "merge settled", "restart"]
@@ -97,7 +97,9 @@ defmodule SymphonyElixir.TicketSignals do
   (`announce_parent/1`). A phase
   written is announced as a change of the record's `phase`
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so the PR watcher
-  re-decides the ticket at once. A record already in `phase` only takes the
+  re-decides the ticket at once, and the waits other tickets' pauses hold on it are lifted in the
+  same call once it no longer holds them (`SymphonyElixir.Pauses.Dependencies.lift_waiting_on/2`: a
+  cancel, a merge, a Done). A record already in `phase` only takes the
   ownership, keeping when its phase was written, and is announced as nothing new. Best-effort like every
   recording here: a store failure is logged and swallowed. No-ops without a repo key, an issue id or
   a phase.
@@ -702,6 +704,8 @@ defmodule SymphonyElixir.TicketSignals do
       :ok ->
         :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:phase])
         :ok = announce_parent(issue_id)
+        _lifted = Dependencies.lift_waiting_on(issue_id)
+        :ok
 
       unchanged when unchanged in [:unchanged, :owned] ->
         :ok
