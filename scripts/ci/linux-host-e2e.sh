@@ -148,6 +148,15 @@ start_engine() {
   log "Symphony up at $engine"
 }
 
+# Every socket the cloudflared Symphony runs holds is on loopback: TUNNEL_EDGE kept it off
+# Cloudflare. Fails naming any other peer.
+off_cloudflare() {
+  pgrep -f 'cloudflared tunnel' >/dev/null || { log "no cloudflared runs"; exit 1; }
+  peers="$(sudo ss -Htunap | grep '"cloudflared"' | awk '{print $6}' | grep -v -E '^(127\.[0-9.]+|\[::1\]|\[::ffff:127\.0\.0\.1\]|\*|0\.0\.0\.0|\[::\]):' || true)"
+  [ -z "$peers" ] || { log "cloudflared reached beyond this machine: $peers"; exit 1; }
+  log "cloudflared holds loopback sockets only"
+}
+
 # The host agent, as root, on /etc/symphony-agent.
 start_agent() {
   sudo sh -c "/usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1 & echo \$! >'$work/agent.pid'"
@@ -349,6 +358,7 @@ switch_address() {
   control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"one\"}" >/dev/null
   address_stage "one.e2e.test up, checked from outside" '.[0].active.hostname == "one.e2e.test" and .[0].active.checks.reachable == true'
   address_stage "cloudflared dialled the stand-in edge, not Cloudflare" '.[1].dialled == true'
+  off_cloudflare
 
   # The host as one enrolled while one.e2e.test was the address: its agent channel there.
   sudo kill "$(cat "$work/agent.pid")"
@@ -381,6 +391,7 @@ switch_address() {
     || { log "the host never reached two.e2e.test"; exit 1; }
   status="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$tls/ca.pem" https://one.e2e.test/api/v1/health)"
   [ "$status" = 404 ] || { log "one.e2e.test answers $status after it was retired"; exit 1; }
+  off_cloudflare
   log "the address moved to two.e2e.test through a restart; the host followed; one.e2e.test is gone"
 }
 
