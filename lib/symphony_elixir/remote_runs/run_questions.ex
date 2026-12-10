@@ -83,6 +83,35 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   def send_answer(_question), do: :not_remote
 
   @doc """
+  Tells the runner of the remote run that takes the answers to `question`, reopened (the Director's
+  Undo), that its answer was taken back (`SymphonyElixir.RemoteRuns.Control.send_taken_back/3`): its
+  next turn is told to stop work depending on it, and its step waits for the new answer. Sends nothing
+  for a question no remote run waits on (`:not_remote`), while the ticket's Conductor holds its
+  answers (`:held`, `release/1` sends it), or to a run whose spec names no host (`{:error, :no_host}`).
+  """
+  @spec send_taken_back(map()) :: :ok | :held | :not_remote | {:error, :no_host}
+  def send_taken_back(%{id: id, step: step, asked_by: %{run_id: asker}, taken_back: [_ | _]} = question) when is_binary(step) and is_binary(asker) do
+    case answering_run(question) do
+      {run_id, %{host_id: host_id, ticket: ticket}} when is_binary(host_id) ->
+        if held?(ticket), do: :held, else: send_back(host_id, run_id, question)
+
+      {run_id, %{ticket: ticket}} ->
+        Logger.warning("remote_runs.taken_back_unsent issue_id=#{Map.get(ticket, :issue_id)} run_id=#{run_id} question_id=#{id} reason=:no_host")
+        {:error, :no_host}
+
+      nil ->
+        :not_remote
+    end
+  end
+
+  def send_taken_back(_question), do: :not_remote
+
+  defp send_back(host_id, run_id, question) do
+    {:ok, _command_id} = Control.send_taken_back(host_id, run_id, question)
+    :ok
+  end
+
+  @doc """
   Tells the runner of the remote run that takes the answers to `question` (`answering_run/1`: the run
   that asked it at a step, else the one that went on from that step), now withdrawn, that it ended,
   down its host's command stream (`SymphonyElixir.RemoteRuns.Control.send_question_ended/4`): the
@@ -121,7 +150,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   @doc """
   Sends the answers `ticket`'s runs on hosts still wait for, once the Conductor no longer reads
   them (`send_answer/1`): each answered question a run asked at a step whose host's agent has not
-  acked it. Always `:ok`.
+  acked it, and each answer taken back since (`send_taken_back/1`). Always `:ok`.
   """
   @spec release(Questions.ticket()) :: :ok
   def release({:ticket, _repo_key, _issue_id} = ticket) do
@@ -130,6 +159,12 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
         {run_id, _spec} <- List.wrap(answering_run(question)),
         Control.delivery_id(question) not in List.wrap(delivered(run_id)),
         do: send_answer(question)
+
+    for %{step: step, asked_by: %{run_id: asked_by}, taken_back: [_ | _]} = question <- Questions.open(ticket),
+        is_binary(step) and is_binary(asked_by),
+        {run_id, _spec} <- List.wrap(answering_run(question)),
+        Control.back_delivery_id(question) not in List.wrap(delivered(run_id)),
+        do: send_taken_back(question)
 
     :ok
   end

@@ -411,14 +411,19 @@ defmodule SymphonyElixir.Questions do
   @doc """
   Reopens the question `id` on `ticket` that a person answered: the answer is taken back (the
   Director's Undo), the question is open again with `reopened_at` stamped, and the ticket pauses on
-  it again. Records `question.reopened`. A question not answered is refused.
+  it again. Records `question.reopened`. A question not answered is refused. A remote run that
+  waits on it is told its answer was taken back
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_taken_back/1`); a run on this Mac reads it at its
+  next turn.
   """
   @spec reopen(subject(), String.t(), [end_opt()]) :: {:ok, question()} | {:error, term()}
   def reopen(subject, id, opts \\ []) do
     with {:ok, subject} <- subject(subject),
          {:ok, by} <- actor(Keyword.get(opts, :by, @director)),
-         {:ok, at} <- at(opts) do
-      update(subject, at, &reopened(subject, &1, &2, id, by, at))
+         {:ok, at} <- at(opts),
+         {:ok, question} <- update(subject, at, &reopened(subject, &1, &2, id, by, at)) do
+      RunQuestions.send_taken_back(question)
+      {:ok, question}
     end
   end
 

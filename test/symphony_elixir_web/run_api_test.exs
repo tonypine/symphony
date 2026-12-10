@@ -442,6 +442,32 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert RunQuestions.held?(%{}) == false
     end
 
+    test "an Undo while the ticket's Conductor reads the answer is held from the run until that turn ended", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+
+      {:ok, reopened} = Questions.reopen(ticket, question_id)
+      assert RunQuestions.send_taken_back(reopened) == :held
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+
+      {:ok, _pause} = Pauses.clear_reasons(ticket, &Message.reading_reason?/1, by: %{kind: :symphony, name: "Symphony"})
+      assert RunQuestions.release(ticket) == :ok
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", delivery_id: ^back, answer: %{taken_back: true}}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+
+      # A run whose spec names no host is gone with its runner: logged, nothing sent.
+      :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
+      log = capture_log(fn -> assert RunQuestions.send_taken_back(reopened) == {:error, :no_host} end)
+      assert log =~ "remote_runs.taken_back_unsent issue_id=#{@issue_id} run_id=run-1 question_id=#{question_id} reason=:no_host"
+    end
+
     test "a move during the Conductor's turn on an answer sends the held answer down to the run", ctx do
       %{token: token, repo_key: repo_key, host_id: host_id} = ctx
       ticket = {:ticket, repo_key, @issue_id}
@@ -498,6 +524,9 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
 
       {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{id: notice, type: "answer", delivery_id: ^back, answer: %{taken_back: true}}}
+      assert {:ok, %{id: ^notice}} = Control.acknowledge(host_id, notice)
       {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
       delivery_id = "#{question_id}:1"
       assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id} = sent_again}
@@ -555,6 +584,16 @@ defmodule SymphonyElixirWeb.RunApiTest do
       {:ok, _event} = took.("run-2", delivery_id, "rework")
       assert Control.corrections(record, "rework") == []
       assert Control.corrections(%{repo_key: nil}, "rework") == []
+
+      # Taken back again with none given yet: the next run is owed the notice, until a turn took it.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:3:back"
+
+      assert [%{question_id: ^question_id, delivery_id: ^back, was: "Run both for a week", taken_back: true}] =
+               Control.corrections(record, "rework")
+
+      {:ok, _event} = TicketEvents.record(repo_key, @issue_id, "question.answer_corrected", %{question_id: question_id, delivery_id: back, run_id: "run-3"}, run_id: "run-3")
+      assert Control.corrections(record, "rework") == []
     end
 
     test "an answer to a question a lost run asked goes to the run that went on from its step and waits for it",
@@ -806,6 +845,45 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "not protected: lib/parser.ex"
+    end
+
+    test "an answer taken back with none given yet is told to the run, live and at each connect, and its grant is withdrawn until a new answer gives it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      issue = %{id: @issue_id, identifier: "SY-1"}
+      {:ok, []} = Control.connect(host_id, nil)
+      [run_both, replace] = question_body()["options"]
+      options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: ^question_id}}
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(issue)
+
+      # The Director's Undo, and no new answer: the run is told, with the grant gone.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: ^back, answer: notice}}
+      assert %{taken_back: true, was: "Run both for a week", question_id: ^question_id, path_unlocks: []} = notice
+      assert PathUnlock.grants(issue) == []
+
+      # Not acked: the host's next connect sends it again; acked, never again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", delivery_id: ^back}}
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, %{delivery_id: ^back}}
+
+      # A new answer gives the grant again.
+      {:ok, _answered} = Questions.answer(ticket, question_id, "1")
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: delivery, answer: answer}}
+      assert [%{path: ".github/workflows/ci.yml"}] = answer.path_unlocks
+      assert delivery == "#{question_id}:1"
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(issue)
+
+      # A question no remote run waits on sends nothing.
+      assert RunQuestions.send_taken_back(%{id: "q", asked_by: %{kind: :symphony}}) == :not_remote
     end
 
     test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do

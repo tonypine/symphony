@@ -279,8 +279,18 @@ YAML
   stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
   stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
   stage "its question to the Director" '[.. | objects | select(.type? == "question.asked")] | length > 0'
-  grep -q '"reply": 1, "last_tool_error": true' "$work/logs/model-requests.jsonl" \
-    || { log "STAGE FAILED: the protected edit refused (the Write of .github/workflows/greet.yml was not refused)"; exit 1; }
+  # Refused by the deny rule for the path (the tool result says a permission denied it), not by any
+  # other error, and the file is not in the run's workspace.
+  requests="python3 -I $repo/scripts/ci/host-e2e/model_requests.py"
+  $requests clean "$work/logs/model-requests.jsonl" \
+    || { log "STAGE FAILED: the scripted model failed a request (a {{cwd}} with no working directory)"; exit 1; }
+  $requests refused "$work/logs/model-requests.jsonl" 1 \
+    || { log "STAGE FAILED: the protected edit refused (the Write of .github/workflows/greet.yml was not denied by its permission rule)"; exit 1; }
+  sandbox="$(sudo docker ps --filter label=symphony.ticket --format '{{.Names}}' | head -1)"
+  cwd="$(jq -r 'select(.reply == 1) | .cwd // empty' "$work/logs/model-requests.jsonl" | head -1)"
+  [ -n "$sandbox" ] && [ -n "$cwd" ] && ! sudo docker exec "$sandbox" test -e "$cwd/.github/workflows/greet.yml" \
+    || { log "STAGE FAILED: the protected edit refused (.github/workflows/greet.yml is in the workspace, or no sandbox or working directory to look in)"; exit 1; }
+  log "stage passed: the protected edit refused"
   stage "the step paused on its question" \
     '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "paused")] | length > 0'
   question_id="$(ticket_events | jq -r '[.. | objects | select(.type? == "question.asked") | .payload.question_id] | first')"
@@ -311,6 +321,8 @@ YAML
   stage "the next turn opened with the changed answer" \
     "[.. | objects | select(.type? == \"question.answer_corrected\" and .payload.delivery_id? == \"$question_id:1\")] | length > 0"
   stage "handoff passed" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "handoff" and .payload.outcome? == "passed")] | length > 0'
+  $requests clean "$work/logs/model-requests.jsonl" \
+    || { log "the scripted model failed a request (a {{cwd}} with no working directory)"; exit 1; }
 
   git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
     || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }

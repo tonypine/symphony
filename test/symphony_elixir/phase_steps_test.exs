@@ -1371,6 +1371,35 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
     end
 
+    test "a turn told an answer was taken back with none given yet stops what depends on it, and its step waits on the question", ctx do
+      owed = [
+        %{"question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1:back", "was" => "Use A", "taken_back" => true},
+        %{question: "Which colour?", question_id: "q-2", delivery_id: "q-2:1", was: "Blue", text: "Green", label: "Green"}
+      ]
+
+      section = PhaseSteps.corrections_section(owed)
+      assert section =~ "Redo what depended on the earlier answer"
+      assert section =~ "Question: Which colour?\n\nAnswer: Green\n\nAnswer taken back: Blue"
+      assert section =~ "The person took back an answer this run may have gone on from, and gave no new one yet"
+      assert section =~ "Question: Which layout?\n\nAnswer taken back: Use A"
+      assert PhaseSteps.taken_back_questions(owed) == ["q-1"]
+      assert PhaseSteps.corrections_section([]) == ""
+
+      # The run's own taken answers that were taken back since: the question it took, open again.
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      {:ok, question} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run", run_id: context.run_id})
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      :ok = PhaseSteps.record_taken(context, "implementation", [{question.id, question.id}, {question.id, "#{question.id}:1:back"}])
+      assert [%{payload: %{delivery_id: taken}}] = events("question.answer_delivered")
+      assert taken == question.id
+      assert PhaseSteps.taken_back_questions_of_run(context) == []
+      {:ok, _reopened} = Questions.reopen(ticket, question.id)
+      assert PhaseSteps.taken_back_questions_of_run(context) == [question.id]
+      assert PhaseSteps.taken_back_questions_of_run(%{context | run_id: "run-other"}) == []
+      assert PhaseSteps.taken_back_questions_of_run(%{context | run_id: nil}) == []
+    end
+
     test "the step a run walks is the one its newest step event started, none once it ended" do
       assert PhaseSteps.walking_step(@issue_id, "run-1") == nil
       assert PhaseSteps.walking_step(@issue_id, nil) == nil

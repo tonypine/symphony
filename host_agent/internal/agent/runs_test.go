@@ -633,6 +633,19 @@ func TestAnAnswerOlderThanOneDeliveredForItsQuestionIsDropped(t *testing.T) {
 	if deliverySeq("q-1", "q-1:x") != -1 {
 		t.Fatal("a delivery id with no number is ordered")
 	}
+
+	// The notice that the first answer was taken back sits between it and the answer given after.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	back := command(t, map[string]any{"id": 6, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:1:back", "answer": map[string]any{"taken_back": true}})
+	for _, answer := range []commands.Command{back, first, changed} {
+		if err := runs.Handle(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(driver.delivered) != 2 || string(driver.delivered[0].Answer) != `{"taken_back":true}` || string(driver.delivered[1].Answer) != `{"text":"no"}` {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
 }
 
 func TestAQuestionEndedReachesTheRunnerWithWhy(t *testing.T) {

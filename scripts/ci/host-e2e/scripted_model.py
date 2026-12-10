@@ -54,15 +54,26 @@ def is_side_request(request):
     return not request.get("tools")
 
 
-def last_tool_error(request):
-    """Whether the last tool result in a request's conversation is an error (a refused tool call)."""
-    results = [
+def tool_results(request):
+    """The tool results in a request's conversation, oldest first."""
+    return [
         block
         for message in request.get("messages", [])
         if message.get("role") == "user" and isinstance(message.get("content"), list)
         for block in message["content"]
         if isinstance(block, dict) and block.get("type") == "tool_result"
     ]
+
+
+def last_tool_result(request):
+    """The text of the last tool result in a request's conversation (at most 300 characters), or None."""
+    results = tool_results(request)
+    return " ".join(text for text in texts(results[-1].get("content")) if text)[:300] if results else None
+
+
+def last_tool_error(request):
+    """Whether the last tool result in a request's conversation is an error (a refused tool call)."""
+    results = tool_results(request)
     return bool(results) and bool(results[-1].get("is_error"))
 
 
@@ -87,9 +98,17 @@ def working_directory(request):
     return None
 
 
+class UnresolvedCwd(Exception):
+    """A tool's input names `{{cwd}}` and no request named the agent's working directory."""
+
+
 def with_cwd(value, cwd):
-    """`value` (a tool's input) with `{{cwd}}` in its strings made the working directory."""
+    """`value` (a tool's input) with `{{cwd}}` in its strings made the working directory. With no
+    working directory known it raises UnresolvedCwd: a path left as `{{cwd}}/...` is relative, and
+    the agent would write it somewhere no stage looks."""
     if isinstance(value, str):
+        if "{{cwd}}" in value and not cwd:
+            raise UnresolvedCwd(value)
         return value.replace("{{cwd}}", cwd) if cwd else value
     if isinstance(value, dict):
         return {key: with_cwd(item, cwd) for key, item in value.items()}
@@ -223,7 +242,13 @@ def make_handler(script, log_path, signals=None):
                 self.record({"method": "POST", "path": path})
                 self.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": path}})
                 return
-            blocks, index = content_for(request, script)
+            try:
+                blocks, index = content_for(request, script)
+            except UnresolvedCwd as unresolved:
+                # Loud: the job's stages fail on an "error" line in the requests log.
+                self.record({"method": "POST", "path": path, "error": f"no working directory for {{{{cwd}}}} in {unresolved}"})
+                self.send_json(500, {"type": "error", "error": {"type": "api_error", "message": "scripted model: no working directory"}})
+                return
             self.record({
                 "method": "POST",
                 "path": path,
@@ -232,6 +257,7 @@ def make_handler(script, log_path, signals=None):
                 "reply": index,
                 "last_tool_error": last_tool_error(request),
                 "cwd": working_directory(request),
+                "last_tool_result": last_tool_result(request),
             })
             blocks = hold(blocks, signals or ".")
             if not request.get("stream"):

@@ -61,6 +61,36 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     assert Answers.corrections(server) == []
   end
 
+  test "an answer taken back with none given yet drops the one kept, and is owed to the next turn when the walk went on from it", %{server: server} do
+    # Kept and not taken: a wait blocks again until the new answer.
+    Answers.deliver("q-9", %{"question_id" => "q-9", "delivery_id" => "q-9", "text" => "yes"}, server)
+    Answers.deliver("q-9", %{"question_id" => "q-9", "delivery_id" => "q-9:1:back", "taken_back" => true}, server)
+    assert Answers.await("q-9", server: server, timeout: 50) == {:error, :timeout}
+    assert Answers.corrections(server) == []
+    # The first answer, come late, stays dropped; the new one is kept.
+    Answers.deliver("q-9", %{"question_id" => "q-9", "delivery_id" => "q-9", "text" => "yes"}, server)
+    assert Answers.await("q-9", server: server, timeout: 50) == {:error, :timeout}
+    Answers.deliver("q-9", %{"question_id" => "q-9", "delivery_id" => "q-9:1", "text" => "no"}, server)
+    assert {:ok, %{"text" => "no"}} = Answers.await("q-9", server: server)
+
+    # Taken: the notice is owed to the walk's next turn.
+    taken = %{"question_id" => "q-10", "delivery_id" => "q-10", "text" => "yes"}
+    Answers.deliver("q-10", taken, server)
+    {:ok, ^taken} = Answers.await("q-10", server: server)
+    notice = %{"question_id" => "q-10", "delivery_id" => "q-10:1:back", "taken_back" => true}
+    Answers.deliver("q-10", notice, server)
+    assert Answers.corrections(server) == [notice]
+    # The new answer, before the next turn took the notice, replaces it.
+    given = %{"question_id" => "q-10", "delivery_id" => "q-10:1", "text" => "no", "was" => "yes"}
+    Answers.deliver("q-10", given, server)
+    assert Answers.corrections(server) == [given]
+
+    # A delivery id that names no order is read as the first.
+    Answers.deliver("q-11", %{"question_id" => "q-11", "delivery_id" => "q-11:a:back", "taken_back" => true}, server)
+    Answers.deliver("q-11", %{"question_id" => "q-11", "delivery_id" => "q-11:a:b:c", "text" => "odd"}, server)
+    assert {:ok, %{"text" => "odd"}} = Answers.await("q-11", server: server)
+  end
+
   test "a wait with a timeout gives up", %{server: server} do
     assert Answers.await("q-4", server: server, timeout: 20) == {:error, :timeout}
   end

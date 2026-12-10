@@ -7,10 +7,13 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scripted_model  # noqa: E402
+import model_requests  # noqa: E402
 import ticket_events  # noqa: E402
 
 SCRIPT = [
@@ -132,9 +135,57 @@ class ScriptedModelTest(unittest.TestCase):
         blocks, _index = scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
         self.assertEqual(blocks[0]["input"]["file_path"], "/work/resumed/a.txt")
 
+    def test_a_tool_input_naming_cwd_with_none_known_fails_loudly(self):
+        scripted_model.last_cwd["value"] = None
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt"}}]]
+        with self.assertRaises(scripted_model.UnresolvedCwd):
+            scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
+        # The server answers 500 and logs an error record the job's stages fail on.
+        self.tearDown()
+        self.server = scripted_model.serve(script, self.log)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        with self.assertRaises(urllib.error.HTTPError) as failed:
+            self.post({"tools": TOOLS, "messages": []})
+        self.assertEqual(failed.exception.code, 500)
+        failed.exception.close()
+        self.assertIn("{{cwd}}", self.logged()[-1]["error"])
+        self.assertFalse(model_requests.clean(self.logged()))
+
+    def test_the_last_tool_result_is_logged(self):
+        messages = [{"role": "assistant", "content": []}, {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "Permission denied"}]}]}]
+        self.post({"tools": TOOLS, "messages": messages})
+        self.assertEqual(self.logged()[-1]["last_tool_result"], "Permission denied")
+
     def test_count_tokens_is_answered(self):
         _type, body = self.post({"messages": []}, path="/v1/messages/count_tokens")
         self.assertEqual(json.loads(body), {"input_tokens": 1})
+
+
+class ModelRequestsTest(unittest.TestCase):
+    def test_a_refusal_counts_only_when_a_permission_denied_the_tool(self):
+        denied = {"reply": 1, "last_tool_error": True, "last_tool_result": "Permission to edit /w/.github/workflows/greet.yml has been denied."}
+        other = {"reply": 1, "last_tool_error": True, "last_tool_result": "File does not exist."}
+        self.assertTrue(model_requests.refused([denied], 1))
+        self.assertFalse(model_requests.refused([other], 1))
+        self.assertFalse(model_requests.refused([denied], 2))
+
+    def test_a_write_landed_when_its_result_is_no_error(self):
+        self.assertTrue(model_requests.landed([{"reply": 4, "last_tool_error": False}], 4))
+        self.assertFalse(model_requests.landed([{"reply": 4, "last_tool_error": True}], 4))
+
+    def test_the_log_is_clean_until_the_model_failed_a_request(self):
+        self.assertTrue(model_requests.clean([{"reply": 0}]))
+        self.assertFalse(model_requests.clean([{"reply": 0}, {"error": "no working directory for {{cwd}}"}]))
+
+    def test_the_command_line_reads_the_log_and_exits_by_the_check(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as log:
+            log.write(json.dumps({"reply": 4, "last_tool_error": False}) + "\n\n")
+        self.assertEqual(model_requests.main(["m", "landed", log.name, "4"]), 0)
+        self.assertEqual(model_requests.main(["m", "clean", log.name]), 0)
+        with unittest.mock.patch("sys.stderr"):
+            self.assertEqual(model_requests.main(["m", "refused", log.name, "1"]), 1)
+        os.unlink(log.name)
 
 
 class TicketEventsTest(unittest.TestCase):

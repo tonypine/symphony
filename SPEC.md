@@ -3496,8 +3496,16 @@ another Question of the same pause is taken as it stands. An answer changed afte
 from it opens the run's next agent turn as a correction, recorded on the ticket
 (`question.answer_corrected`) once that turn's session started with it; a run that ended before
 taking it leaves it to the ticket's next run of the same kind (the coding kinds are one), whose first
-turn opens with it unless it resumes on that answer. On this Mac the same holds, through the same
-record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
+turn opens with it unless it resumes on that answer. An answer the walk went on from that Undo takes
+back, with none given yet, is told the same way: the run's next agent turn opens saying the answer
+was taken back (stop the work that depends on it), and the step then pauses again on the reopened
+Question until the new answer resumes it, which opens with what to redo. On a host the notice goes
+down as an answer delivery (`<question>:<N>:back`, ordered between the answer it takes back and the
+next one, so a late one is dropped; sent again at each connect until acked), and the notice is no
+answer the run took. The grant of a protected path the taken-back answer gave is withdrawn at once:
+the ticket's grants, the push gate and the run's next turn (each reads them as it starts) leave it
+out while its Question is open again, until a new answer gives it. On this Mac the same holds,
+through the same record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
 entry on the step waiting for the `answer` (`question_id`), with no session, and with neither
 watchdog's clock; the ticket keeps its slot, since it waits on the person. The ticket's pause is the Question's own `question` reason, so the
 Director shows it waiting on the person and the Inbox lists the Question. The answer is the
@@ -7760,7 +7768,7 @@ Minimum endpoints:
     undoable whether or not it moved the ticket: `undo` reopens the Question (`question.reopened`),
     which pauses the ticket on it again, and the replies before the reopen no longer count; the
     Decisions entry of the answer taken back stays, but the PR watcher no longer reads it as an
-    answer.
+    answer, and the protected paths it unlocked are no grant while the Question is open again.
   - A `decide` with no `issue_identifier` and a `question_id` answers the open question asked on
     Symphony itself or on a repository with that id: the first pick's answer is written to it
     (`question.answered` on the subject's own stream), its pause reason clears and the Inbox row

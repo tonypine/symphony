@@ -17,6 +17,12 @@ defmodule SymphonyElixir.Runner.Answers do
   with it and takes it once its session started (`took_corrections/2`). A correction to an answer
   the walk takes again before that turn (`current/2`: it waited on another question of the same
   pause meanwhile) is no correction: the walk goes on from the answer as it stands.
+
+  An answer the Director took back with none given yet comes as a notice (`"taken_back" => true`):
+  the answer kept is dropped, so a wait on the question blocks again until the new one comes, and
+  when the walk went on from it the notice is owed to its next turn as a correction. Deliveries are
+  ordered by their `delivery_id` (`<question>`, `<question>:N:back`, `<question>:N`, ...): one older
+  than the newest delivered for its question, come late down the host's stream, is dropped.
   """
 
   use GenServer
@@ -64,7 +70,7 @@ defmodule SymphonyElixir.Runner.Answers do
   def current(answers, server \\ __MODULE__) when is_list(answers), do: GenServer.call(server, {:current, answers})
 
   @impl true
-  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: []}}
+  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: [], newest: %{}}}
 
   @impl true
   def handle_call({:await, question_id}, from, state) do
@@ -75,9 +81,14 @@ defmodule SymphonyElixir.Runner.Answers do
   end
 
   def handle_call({:deliver, question_id, answer}, _from, state) do
-    if older?(answer, Map.get(state.answers, question_id)) or older?(answer, Map.get(state.taken, question_id)),
-      do: {:reply, :ok, state},
-      else: keep(question_id, answer, state)
+    rank = rank(answer)
+
+    cond do
+      rank == :unordered -> keep(question_id, answer, state)
+      rank < Map.get(state.newest, question_id, -1) -> {:reply, :ok, state}
+      taken_back?(answer) -> {:reply, :ok, taken_back(%{state | newest: Map.put(state.newest, question_id, rank)}, question_id, answer)}
+      true -> keep(question_id, answer, %{state | newest: Map.put(state.newest, question_id, rank)})
+    end
   end
 
   def handle_call({:took, answers}, _from, state) do
@@ -103,24 +114,49 @@ defmodule SymphonyElixir.Runner.Answers do
     state =
       cond do
         waiting != [] -> take(state, question_id, answer)
-        changed?(Map.get(state.taken, question_id), answer) -> %{take(state, question_id, answer) | corrections: state.corrections ++ [answer]}
+        changed?(Map.get(state.taken, question_id), answer) -> %{take(state, question_id, answer) | corrections: owe(state.corrections, question_id, answer)}
         true -> state
       end
 
     {:reply, :ok, state}
   end
 
-  # Each answer comes down the host's stream on its own, so one the person changed since can come
-  # after its replacement: an answer given before the one kept (fewer taken back, by its
-  # `delivery_id`, "<question>" then "<question>:N") is dropped.
-  defp older?(%{"delivery_id" => delivered}, %{"delivery_id" => kept}) when is_binary(delivered) and is_binary(kept),
-    do: delivery_seq(delivered) < delivery_seq(kept)
+  # The answer kept is gone: a wait blocks until the new one. A walk that went on from it is told at
+  # its next turn.
+  defp taken_back(state, question_id, notice) do
+    state = %{state | answers: Map.delete(state.answers, question_id)}
 
-  defp older?(_answer, _kept), do: false
-
-  defp delivery_seq(delivery_id) do
-    with [_question, n] <- String.split(delivery_id, ":", parts: 2), {seq, ""} <- Integer.parse(n), do: seq, else: (_first -> 0)
+    if Map.has_key?(state.taken, question_id),
+      do: %{take(state, question_id, notice) | corrections: owe(state.corrections, question_id, notice)},
+      else: state
   end
+
+  # The newest change to a question replaces one its next turn has not taken yet: a notice that the
+  # answer was taken back, then the new answer, opens the turn with the new answer alone.
+  defp owe(corrections, question_id, change), do: Enum.reject(corrections, &(is_map(&1) and &1["question_id"] == question_id)) ++ [change]
+
+  defp taken_back?(answer), do: is_map(answer) and Map.get(answer, "taken_back") == true
+
+  # Each delivery comes down the host's stream on its own, so one the person changed since can come
+  # after its replacement. Its order, by `delivery_id`: "<question>" 0, "<question>:N:back" 2N-1,
+  # "<question>:N" 2N; a delivery with no such id (a withdrawal, or none) is never dropped.
+  defp rank(%{"delivery_id" => delivery_id}) when is_binary(delivery_id) do
+    case String.split(delivery_id, ":") do
+      [_question] -> 0
+      [_question, n] -> 2 * count(n)
+      [_question, n, "back"] -> max(2 * count(n) - 1, 0)
+      _odd -> 0
+    end
+  end
+
+  defp count(n) do
+    case Integer.parse(n) do
+      {count, ""} -> count
+      _odd -> 0
+    end
+  end
+
+  defp rank(_answer), do: :unordered
 
   defp question_id(%{"question_id" => id}), do: id
   defp question_id(_answer), do: nil

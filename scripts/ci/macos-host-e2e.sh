@@ -294,7 +294,12 @@ PLIST
   stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
     "python3 -I $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
-  stage "the protected edit refused" "grep -q '\"reply\": 1, \"last_tool_error\": true' $work/logs/model-requests.jsonl"
+  # Refused by the deny rule for the path (the tool result says a permission denied it), not by any
+  # other error, and the file is not in the run's workspace.
+  requests="python3 -I $repo/scripts/ci/host-e2e/model_requests.py"
+  stage "the protected edit refused" "$requests refused $work/logs/model-requests.jsonl 1 2>/dev/null"
+  $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
+  ! sudo test -e "$sandbox_home/workspace/.github/workflows/greet.yml" || fail "the refused .github/workflows/greet.yml is in the workspace"
   stage "the step paused on its question" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
@@ -315,6 +320,9 @@ PLIST
   touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
   stage "run_tests ran" "grep -q '\"assistant_messages\": 6' $work/logs/model-requests.jsonl"
+  # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.
+  stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
+  $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
   stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"

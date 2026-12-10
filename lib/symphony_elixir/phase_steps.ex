@@ -1003,17 +1003,39 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The section that opens a turn with the answers the person changed after the run went on from
   them (an Undo and a new answer, `SymphonyElixir.Runner.Answers.take_corrections/1`): each
-  question, the answer taken back (`was`) and the new one, and what to do about it. Empty for none.
+  question, the answer taken back (`was`) and the new one, and what to do about it; and with the
+  ones they took back and gave none for yet (`taken_back: true`): the run stops what depends on
+  them, and its step waits for the new answer. Empty for none.
   """
-  @type changed_answer :: %{
-          question: String.t(),
-          was: String.t() | nil,
-          answer: %{text: String.t(), label: String.t() | nil}
-        }
+  @type changed_answer ::
+          %{question: String.t(), was: String.t() | nil, answer: %{text: String.t(), label: String.t() | nil}}
+          | %{question: String.t(), was: String.t() | nil, taken_back: true}
   @spec correction_section([changed_answer()]) :: String.t()
-  def correction_section([]), do: ""
-
   def correction_section(corrections) when is_list(corrections) do
+    {taken_back, changed} = Enum.split_with(corrections, &Map.get(&1, :taken_back))
+    changed_section(changed) <> taken_back_section(taken_back)
+  end
+
+  defp taken_back_section([]), do: ""
+
+  defp taken_back_section(taken_back) do
+    text = Enum.map_join(taken_back, "\n\n", &"Question: #{&1.question}\n\nAnswer taken back: #{&1.was || "(not kept)"}")
+
+    Enum.join(
+      [
+        "The person took back an answer this run may have gone on from, and gave no new one yet. Stop any work that depends on it " <>
+          "and undo what it made you change; do not act on it again. End this turn: the step waits for the person's new answer. " <>
+          "The question and the answer taken back, verbatim:",
+        "",
+        PromptSafety.linear_block(text, "taken_back_answer", @prompt_output_bytes * 8)
+      ],
+      "\n"
+    ) <> "\n\n"
+  end
+
+  defp changed_section([]), do: ""
+
+  defp changed_section(corrections) do
     text = Enum.map_join(corrections, "\n\n", &(answered(&1) <> "\n\nAnswer taken back: #{&1.was || "(not kept)"}"))
 
     Enum.join(
@@ -1074,9 +1096,36 @@ defmodule SymphonyElixir.PhaseSteps do
   @spec corrections_section([map()]) :: String.t()
   def corrections_section(owed) do
     owed
-    |> Enum.map(&%{question: field(&1, :question), was: field(&1, :was), answer: %{text: field(&1, :text) || "", label: field(&1, :label)}})
+    |> Enum.map(&section_entry/1)
     |> correction_section()
   end
+
+  defp section_entry(owed) do
+    entry = %{question: field(owed, :question), was: field(owed, :was)}
+
+    if field(owed, :taken_back),
+      do: Map.put(entry, :taken_back, true),
+      else: Map.put(entry, :answer, %{text: field(owed, :text) || "", label: field(owed, :label)})
+  end
+
+  @doc """
+  The questions on `context`'s ticket whose answer the run of `context` took (`record_taken/3`) and
+  a person took back since (Undo), with none given yet: open again, oldest first. Its step waits on
+  them, and the new answer reaches it as a changed answer.
+  """
+  @spec taken_back_questions_of_run(context()) :: [String.t()]
+  def taken_back_questions_of_run(%{run_id: run_id} = context) when is_binary(run_id) do
+    events = with {:error, _reason} <- TicketEvents.query(context.issue_id, types: ["question.answer_delivered"], limit: :all), do: []
+    taken = MapSet.new(for %{payload: %{run_id: ^run_id, question_id: id}} <- events, do: id)
+
+    for %{taken_back: [_ | _], id: id} <- Questions.open({:ticket, context.repo_key, context.issue_id}), MapSet.member?(taken, id), do: id
+  end
+
+  def taken_back_questions_of_run(_context), do: []
+
+  @doc "The questions in `owed` (as `owed_corrections/2` gives them) whose answer was taken back with none given yet: the step waits on them."
+  @spec taken_back_questions([map()]) :: [String.t()]
+  def taken_back_questions(owed), do: for(entry <- owed, field(entry, :taken_back), do: field(entry, :question_id))
 
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
@@ -1087,7 +1136,8 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @spec record_taken(ticket_reader(), String.t() | nil, [{String.t(), String.t()}]) :: :ok
   def record_taken(context, kind, taken) do
-    for {question_id, delivery_id} <- taken do
+    # The notice of an answer taken back is no answer the run goes on from.
+    for {question_id, delivery_id} <- taken, not String.ends_with?(delivery_id || "", ":back") do
       payload = Map.reject(%{question_id: question_id, delivery_id: delivery_id, run_id: context.run_id, kind: kind}, fn {_key, value} -> is_nil(value) end)
       :ok = sink(context).record_event(context, "question.answer_delivered", payload, [])
     end

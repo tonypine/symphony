@@ -994,6 +994,7 @@ defmodule SymphonyElixir.AgentRunner do
 
         run_context =
           run_context
+          |> Map.put(:taken_back, PhaseSteps.taken_back_questions(owed))
           |> remember_turn_session(turn_session)
           |> remember_background_wait(issue, turn_session)
 
@@ -1280,9 +1281,13 @@ defmodule SymphonyElixir.AgentRunner do
 
   # A walk's agent turn that asked a person through the question tool ends its step `paused` on the
   # Question before anything else reads the turn: the run waits for the answer instead of ending.
+  # So does a turn told an answer was taken back with none given yet: the step waits for the new one.
   defp continue_after_turn(issue, opts, %{walk: %{step: step} = walk} = run_context, agent_module, app_session, turn, max_turns)
        when step.mode != "machine" do
-    case PhaseSteps.asked_questions(step_context(run_context), walk.started_at) do
+    {taken_back, run_context} = Map.pop(run_context, :taken_back, [])
+    context = step_context(run_context)
+
+    case Enum.uniq(PhaseSteps.asked_questions(context, walk.started_at) ++ taken_back ++ PhaseSteps.taken_back_questions_of_run(context)) do
       [] ->
         continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns)
 
@@ -1483,9 +1488,15 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   # The run took the answers it resumes its step on, recorded as a run on a host's are once its host
-  # acks them: a change to one after this is owed to the run as a correction.
-  defp took_answers(%{opts: opts} = run_context, questions),
-    do: PhaseSteps.record_taken(step_context(run_context), run_kind(opts), Enum.map(questions, &{&1.id, Control.delivery_id(&1)}))
+  # acks them: a change to one after this is owed to the run as a correction. One given again after
+  # the person took back the answer this run went on from is owed as that correction instead, so
+  # the resumed turn opens with what to redo.
+  defp took_answers(%{opts: opts} = run_context, questions) do
+    context = step_context(run_context)
+    owed = context |> PhaseSteps.owed_corrections(run_kind(opts)) |> MapSet.new(& &1.question_id)
+    taken = for question <- questions, not MapSet.member?(owed, question.id), do: {question.id, Control.delivery_id(question)}
+    PhaseSteps.record_taken(context, run_kind(opts), taken)
+  end
 
   # The changed answers a walking run's next turn opens with (`PhaseSteps.owed_corrections/2`).
   defp owed_corrections(%{walk: %{}, opts: opts} = run_context), do: PhaseSteps.owed_corrections(step_context(run_context), run_kind(opts))

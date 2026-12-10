@@ -48,6 +48,19 @@ defmodule SymphonyElixir.RemoteRuns.Control do
           was: String.t() | nil
         }
 
+  @typedoc """
+  The notice that a person took back an answer the run may have gone on from and gave none yet
+  (`taken_back_of/1`): the question, the answer taken back (`was`) and `taken_back: true`. Its
+  delivery (`back_delivery_id/1`) comes after the taken-back answer's and before the next one's.
+  """
+  @type taken_back :: %{
+          question: String.t() | nil,
+          question_id: String.t(),
+          delivery_id: String.t(),
+          was: String.t() | nil,
+          taken_back: true
+        }
+
   @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
   @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
 
@@ -73,6 +86,37 @@ defmodule SymphonyElixir.RemoteRuns.Control do
       _none -> []
     end
   end
+
+  @doc """
+  Sends run `run_id`'s runner on `host_id` the notice that the answer to its reopened `question` was
+  taken back (`taken_back_of/1`), as an `answer` named by its delivery (`back_delivery_id/1`), with
+  the ticket's grants as they stand now: the one the answer gave is gone until a new answer gives it.
+  """
+  @spec send_taken_back(String.t(), String.t(), map()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send_taken_back(host_id, run_id, %{id: question_id} = question) when is_binary(host_id) and is_binary(question_id) do
+    notice = Map.put(taken_back_of(question), :path_unlocks, path_unlocks(run_id))
+    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, delivery_id: back_delivery_id(question), answer: notice})
+  end
+
+  @doc "The notice a run gets that the answer to `question`, reopened (Undo), was taken back."
+  @spec taken_back_of(map()) :: taken_back()
+  def taken_back_of(question) do
+    %{
+      question: Map.get(question, :question),
+      question_id: question.id,
+      delivery_id: back_delivery_id(question),
+      was: question |> Map.get(:taken_back) |> List.wrap() |> List.last(),
+      taken_back: true
+    }
+  end
+
+  @doc """
+  The delivery of the notice that `question`'s answer was taken back: `<id>:<N>:back`, N the answers
+  taken back so far. It sorts after the answer it takes back (`<id>`, or `<id>:<N-1>`) and before the
+  next one (`<id>:<N>`), so a runner that gets them out of order keeps the newest.
+  """
+  @spec back_delivery_id(map()) :: String.t()
+  def back_delivery_id(%{id: id} = question), do: "#{id}:#{length(Map.get(question, :taken_back) || [])}:back"
 
   @doc """
   The delivery of `question`'s answer: its id for its first answer, and the id with the number of
@@ -196,18 +240,24 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     corrected = for %{type: "question.answer_corrected", payload: %{delivery_id: id}} <- events, do: id
     taken = for %{type: "question.answer_delivered", payload: payload} <- events, do: {payload.question_id, Map.get(payload, :delivery_id) || payload.question_id, Map.get(payload, :kind)}
 
-    answered = Questions.answered({:ticket, repo_key, issue_id})
+    ticket = {:ticket, repo_key, issue_id}
 
-    for %{step: step, asked_by: %{run_id: run_id}, taken_back: [_ | _]} = question <- answered,
+    # An answer taken back and given again is owed as it stands; one taken back with none given yet,
+    # as the notice that it was (`taken_back_of/1`).
+    owed = Enum.map(Questions.answered(ticket), &{&1, delivery_id(&1)}) ++ Enum.map(Questions.open(ticket), &{&1, back_delivery_id(&1)})
+
+    for {%{step: step, asked_by: %{run_id: run_id}, taken_back: [_ | _]} = question, current} <- owed,
         is_binary(step) and is_binary(run_id),
-        current = delivery_id(question),
         current not in corrected,
         not Enum.any?(taken, &match?({_question_id, ^current, _kind}, &1)),
         Enum.any?(taken, fn {question_id, delivery, taker} -> question_id == question.id and delivery != current and family(taker) == family(kind) end),
-        do: answer_of(question)
+        do: owed_of(question)
   end
 
   def corrections(_ticket, _kind), do: []
+
+  defp owed_of(%{state: :open} = question), do: taken_back_of(question)
+  defp owed_of(question), do: answer_of(question)
 
   # The coding kinds are one family; a taker no kind was recorded for is a run on a host, a coding run.
   @coding_kinds Enum.map(RunKind.coding_kinds(), &Atom.to_string/1)
@@ -356,6 +406,14 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     end
 
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} = spec <- specs,
+        not RunQuestions.held?(ticket),
+        delivered = answers_delivered(run_store, run_id),
+        question <- ticket |> ticket_of() |> Questions.open() |> Enum.filter(&(taken_back?(&1) and waits_on?(spec, &1))),
+        back_delivery_id(question) not in delivered do
+      {:ok, _id} = send_taken_back(host_id, run_id, question)
+    end
+
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} = spec <- specs,
         delivered = answers_delivered(run_store, run_id),
         question <- ticket |> ticket_of() |> Questions.withdrawn() |> Enum.filter(&waits_on?(spec, &1)),
         Questions.ends_run?(question),
@@ -390,6 +448,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     do: Enum.any?(answers, &(Map.get(&1, :question_id) == question.id and Map.get(&1, :delivery_id) == delivery_id(question)))
 
   defp resumed_with?(_spec, _question), do: false
+
+  # An open question whose answer a person took back (Undo) and gave none yet.
+  defp taken_back?(question), do: match?([_ | _], Map.get(question, :taken_back))
 
   defp asked_at_step?(question, run_id), do: is_binary(question.step) and match?(%{run_id: ^run_id}, question.asked_by)
 

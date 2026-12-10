@@ -643,8 +643,9 @@ defmodule SymphonyElixir.Runner.Walk do
       issue = %{id: context.issue_id, identifier: context.identifier}
 
       try do
+        # A turn told an answer was taken back pauses its step on that question, as on one it asked.
         with {:ok, _turn} <- harness.run_turn(session, prompt, issue, turn_options),
-             do: {:ok, %{context | session_id: last_session_id(context.session_id)}, asked_questions([])}
+             do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
       after
         harness.stop_session(session)
       end
@@ -661,6 +662,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp correction_section(step, corrections), do: corrections |> Enum.map(&correction(step, &1)) |> PhaseSteps.correction_section()
 
+  defp correction(_step, %{"taken_back" => true} = notice), do: %{question: notice["question"], was: notice["was"], taken_back: true}
   defp correction(step, answer), do: Map.put(resume_note(step, answer), :was, Map.get(answer, "was"))
 
   # The turn's session started with `corrections`: each is recorded on the ticket as taken
@@ -819,7 +821,8 @@ defmodule SymphonyElixir.Runner.Walk do
   # The walk went on from `answers`: Symphony records that the run took each
   # (`question.answer_delivered`), so a later change to one is owed as a correction.
   defp record_taken(context, answers) do
-    for %{"question_id" => question_id} = answer <- answers do
+    # The notice of an answer taken back is no answer the walk goes on from.
+    for %{"question_id" => question_id} = answer <- answers, answer["taken_back"] != true do
       payload = %{question_id: question_id, delivery_id: Map.get(answer, "delivery_id") || question_id, kind: context.spec["kind"]}
       :ok = context.sink.record_event(context, "question.answer_delivered", Map.reject(payload, &is_nil(elem(&1, 1))), [])
     end

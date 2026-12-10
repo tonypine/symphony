@@ -613,7 +613,8 @@ func (r *Runs) drop(delivery, runID, why string) error {
 }
 
 // deliverySeq is the order of a delivery of question's answer: 0 for the first ("<question>"),
-// N for the one given after N were taken back ("<question>:N"); -1 for another question's.
+// 2N-1 for the notice that the Nth answer was taken back ("<question>:N:back"), 2N for the answer
+// given after N were taken back ("<question>:N"); -1 for another question's, or one it cannot read.
 func deliverySeq(question, delivery string) int {
 	if delivery == question {
 		return 0
@@ -622,11 +623,15 @@ func deliverySeq(question, delivery string) int {
 	if !ok {
 		return -1
 	}
+	rest, back := strings.CutSuffix(rest, ":back")
 	n, err := strconv.Atoi(rest)
 	if err != nil {
 		return -1
 	}
-	return n
+	if back {
+		return 2*n - 1
+	}
+	return 2 * n
 }
 
 // newerAnswered reports whether an answer to question given after delivery reached its runner.

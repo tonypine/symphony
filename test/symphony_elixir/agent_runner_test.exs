@@ -936,6 +936,45 @@ defmodule SymphonyElixir.AgentRunnerTest do
     :ok
   end
 
+  test "an answer taken back with none given yet pauses the step on its question as the turn ends; the new answer resumes it with what to redo", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
+
+      2, _prompt, _opts ->
+        # The person takes the answer back while the resumed turn works, and gives none yet; the turn records nothing.
+        [question] = Questions.answered(@ticket)
+        {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+        {:ok, %{}}
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 8)
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, question_id}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The step waits on the reopened question again, with no session.
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^question_id}}, 5_000
+    assert %{payload: %{outcome: "paused", question_id: ^question_id}} = List.last(step_events())
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "2")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The new answer resumes it, opening with what to redo: the answer the run went on from was taken back.
+    assert_receive {:turn, 3, _session, resumed}, 5_000
+    assert resumed =~ "Redo what depended on the earlier answer"
+    assert resumed =~ "Answer taken back: 1"
+    assert resumed =~ "Picked: Two columns"
+
+    assert [%{payload: %{delivery_id: corrected}}] = recorded("question.answer_corrected")
+    assert corrected == "#{question_id}:1"
+    Task.shutdown(task, :brutal_kill)
+  end
+
   test "a question answered before the turn that asked it ended resumes the step at once on that answer", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
 

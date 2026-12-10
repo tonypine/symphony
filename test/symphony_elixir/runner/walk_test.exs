@@ -1133,6 +1133,56 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert kind == context.spec["kind"]
   end
 
+  test "an answer taken back with none given yet opens the next turn, which pauses the step on the question until the new answer", context do
+    first = %{"text" => "Use A", "option" => 1, "label" => "A", "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1"}
+    resume = %{"entry_step" => "code", "answers" => [first], "awaiting" => [], "session_id" => nil}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+    notice = %{"question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1:back", "was" => "Use A", "taken_back" => true}
+    changed = Map.merge(first, %{"text" => "Use B", "option" => 2, "label" => "B", "delivery_id" => "q-1:1", "was" => "Use A"})
+    test = self()
+
+    script = fn "code", prompt, session, _turn_options ->
+      send(test, {:turn_prompt, prompt})
+
+      cond do
+        prompt =~ "Answer: Use B" ->
+          record_step(session, "code", %{outcome: "passed"})
+
+        prompt =~ "The person took back an answer" ->
+          # The agent stops and ends the turn; the step waits for the new answer, which then comes.
+          send(test, :told)
+          {:ok, %{}}
+
+        true ->
+          # The person takes the answer back while the turn works, and gives none yet; the turn ends unrecorded.
+          :ok = Answers.deliver("q-1", notice, context.names.answers)
+          {:ok, %{}}
+      end
+    end
+
+    task = Task.async(fn -> run_walk(%{context | spec: spec}, script) end)
+    assert_receive :told, 5_000
+    assert_receive {:turn_prompt, _resumed}
+    assert_receive {:turn_prompt, told}
+    assert told =~ "Stop any work that depends on it"
+    assert told =~ "Question: Which layout?\n\nAnswer taken back: Use A"
+    refute told =~ "Redo what depended on the earlier answer"
+
+    SymphonyElixir.TestSupport.eventually(fn ->
+      Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "step.completed", "payload" => %{"outcome" => "paused", "question_id" => "q-1"}}, &1))
+    end)
+
+    :ok = Answers.deliver("q-1", changed, context.names.answers)
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    assert_received {:turn_prompt, resumed_again}
+    assert resumed_again =~ "Answer: Use B"
+
+    journal = ReportBuffer.journal(context.names.buffer)
+    assert [%{"delivery_id" => "q-1:1:back"}] = for(%{"type" => "question.answer_corrected", "payload" => payload} <- journal, do: payload)
+    # The notice is no answer the walk took; the resumed one and the new one are.
+    assert ["q-1", "q-1:1"] = for(%{"type" => "question.answer_delivered", "payload" => payload} <- journal, do: payload["delivery_id"])
+  end
+
   test "a changed answer a run before this one never took opens its first turn", context do
     changed = %{"text" => "Use B", "label" => "B", "option" => 2, "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1", "was" => nil}
     spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("corrections", [changed])
