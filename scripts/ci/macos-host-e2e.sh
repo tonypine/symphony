@@ -275,10 +275,13 @@ PLIST
   stage "its Seatbelt profile" "sudo find /var/run/symphony -name '*.sb' | grep -q ."
   sudo find /var/run/symphony -name '*.sb' -exec cp {} "$work/logs/" \; 2>/dev/null || true
   stage "its egress proxy listens" "sudo lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
-  stage "prepare ran: runtimes and xcodegen" "sudo grep -q 'xcodegen generate' $agent_log || curl -fsS $engine/api/v1/$ticket | grep -q '\"prepare\"'"
+  events="$engine/api/v1/repos/$repo_key/tickets/$ticket/events"
+  stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
+    "curl -fsS $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
-  stage "run_tests ran" "grep -q run_tests $work/logs/model-requests.jsonl"
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 2' $work/logs/model-requests.jsonl"
+  stage "the code step passed" "curl -fsS $events | grep -q '\"step_id\": *\"code\"'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
 
