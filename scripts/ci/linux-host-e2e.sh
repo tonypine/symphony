@@ -284,7 +284,8 @@ YAML
     '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "paused")] | length > 0'
   question_id="$(ticket_events | jq -r '[.. | objects | select(.type? == "question.asked") | .payload.question_id] | first')"
   decide() {
-    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null \
+      || { log "STAGE FAILED: the Director's answer was refused"; exit 1; }
   }
   decide ""
   stage "the run took the answer" \
@@ -295,7 +296,7 @@ YAML
   [ -f "$work/signals/waiting-answer-changed" ] || { log "STAGE FAILED: the resumed turn reached the model"; exit 1; }
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null \
     || { log "STAGE FAILED: Undo of the answer within its window"; ticket_events >&2; exit 1; }
-  decide ',\"text\":\"Allow it, and name the job greet.\"'
+  decide ',"text":"Allow it, and name the job greet."'
   log "stage: the host agent delivered the changed answer to the runner"
   for _ in $(seq "$stage_timeout"); do sudo grep -q "answer $question_id:1 delivered to run" /var/log/symphony-agent.log && break; sleep 1; done
   sudo grep -q "answer $question_id:1 delivered to run" /var/log/symphony-agent.log \

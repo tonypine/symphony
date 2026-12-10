@@ -297,13 +297,13 @@ PLIST
   stage "the step paused on its question" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
   question_id="$(curl -fsS "$events" | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
-    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"
   }
   decide ""
   stage "the run took the answer" "curl -fsS $events | grep -q '\"question.answer_delivered\"'"
   stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
-  decide ',\"text\":\"Allow it, and name the job greet.\"'
+  decide ',"text":"Allow it, and name the job greet."'
   stage "the host agent delivered the changed answer to the runner" "sudo grep -q 'answer $question_id:1 delivered to run' $agent_log"
   touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
