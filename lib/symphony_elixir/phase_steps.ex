@@ -100,6 +100,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, Workspace}
+  alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.StepList.Step, as: ListStep
 
   @output_max_bytes 512 * 1024
@@ -1023,6 +1024,24 @@ defmodule SymphonyElixir.PhaseSteps do
       ],
       "\n"
     ) <> "\n\n"
+  end
+
+  @doc """
+  The changed answers the ticket of `context` owes its runs
+  (`SymphonyElixir.RemoteRuns.Control.corrections/1`), taken by the run of `context` for its next
+  turn: each recorded on the ticket as taken (`question.answer_corrected`, as a run on a host
+  records it), and the turn's opening section (`correction_section/1`), empty for none.
+  """
+  @spec take_corrections(ticket_reader()) :: String.t()
+  def take_corrections(context) do
+    owed = Control.corrections(%{repo_key: context.repo_key, issue_id: context.issue_id})
+
+    for %{question_id: question_id, delivery_id: delivery_id} <- owed do
+      payload = %{question_id: question_id, delivery_id: delivery_id, run_id: context.run_id}
+      :ok = sink(context).record_event(context, "question.answer_corrected", payload, [])
+    end
+
+    owed |> Enum.map(&%{question: &1.question, was: &1.was, answer: %{text: &1.text, label: &1.label}}) |> correction_section()
   end
 
   defp answered(%{question: question, answer: %{text: words} = answer} = asked) do

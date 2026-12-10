@@ -44,6 +44,7 @@ defmodule SymphonyElixir.AgentRunner do
     PrWatch,
     QaVerification,
     Questions,
+    RemoteRuns.Control,
     RemoteRuns.HostRun,
     RunClaim,
     RunEnd,
@@ -1439,6 +1440,7 @@ defmodule SymphonyElixir.AgentRunner do
 
     with :answered <- await_answers(run_context, step, question_ids),
          {:ok, questions} <- resumable(run_context, question_ids) do
+      took_answers(run_context, questions)
       resume_walk(agent_module, run_context, step, resumed_on(step, questions), turn_number, max_turns)
     else
       {:error, {:orchestrator_down, _reason}} = error ->
@@ -1458,6 +1460,7 @@ defmodule SymphonyElixir.AgentRunner do
 
     with :answered <- await_answers(run_context, step, open),
          {:ok, answered} <- resumable(run_context, ids) do
+      took_answers(run_context, answered)
       resume_walk(agent_module, run_context, step, resumed_on(step, answered), 0, max_turns)
     else
       {:error, {:orchestrator_down, _reason}} = error ->
@@ -1467,6 +1470,14 @@ defmodule SymphonyElixir.AgentRunner do
         Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
         :ok
     end
+  end
+
+  # The run took the answers it resumes its step on, recorded as a run on a host's are once its host
+  # acks them: a change to one after this is owed to the run as a correction.
+  defp took_answers(%{issue: issue, opts: opts}, questions) do
+    ticket = %{repo_key: run_repo_key(issue, opts), issue_id: issue.id}
+    run_id = Keyword.get(opts, :run_id) || "unknown"
+    Enum.each(questions, &Control.record_answer_reached(ticket, run_id, &1.id, Control.delivery_id(&1)))
   end
 
   # A machine step resumes on its one question; an agent step on all of them.
@@ -1680,8 +1691,10 @@ defmodule SymphonyElixir.AgentRunner do
 
     case run_context do
       %{walk: %{step: step, carry: carry} = walk} ->
-        notes = Map.merge(walk.notes, %{answers: walk.answers, answer_path: PhaseSteps.answer_path(step, step_context(run_context))})
-        prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+        context = step_context(run_context)
+        notes = Map.merge(walk.notes, %{answers: walk.answers, answer_path: PhaseSteps.answer_path(step, context)})
+        # An answer the person changed after the run went on from it opens the turn (shared with runs on hosts).
+        PhaseSteps.take_corrections(context) <> prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
 
       _one_session ->
         prompt

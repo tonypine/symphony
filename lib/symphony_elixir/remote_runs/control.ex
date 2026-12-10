@@ -181,10 +181,24 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   end
 
   @doc """
+  Records on `ticket` (`repo_key`, `issue_id`) that answer `delivery_id` (`delivery_id/1`) to
+  question `question_id` reached run `run_id` (`question.answer_delivered`): its host's agent acked
+  it, or a run on this Mac resumed its step on it. A later change to the answer is then owed as a
+  correction (`corrections/1`).
+  """
+  @spec record_answer_reached(map(), String.t(), String.t(), String.t()) :: :ok
+  def record_answer_reached(%{repo_key: repo_key, issue_id: issue_id}, run_id, question_id, delivery_id) do
+    payload = %{question_id: question_id, run_id: run_id, delivery_id: delivery_id}
+    read("the record of answer #{delivery_id} reaching run #{run_id}", fn -> TicketEvents.record(repo_key, issue_id, "question.answer_delivered", payload, run_id: run_id) end)
+    :ok
+  end
+
+  @doc """
   The changed answers `ticket` (a run spec's ticket) owes its next run: each question a run asked at
   a step whose earlier answer reached a run (`question.answer_delivered`), taken back and given again
-  since (`delivery_id/1`), that no run's agent took yet (`question.answer_corrected`). The run's
-  agent opens its first turn with them and redoes what depended on the earlier answers.
+  since (`delivery_id/1`), that no run's agent took yet (`question.answer_corrected`). A run's agent
+  opens its next turn with them (`SymphonyElixir.PhaseSteps.take_corrections/1` on this Mac, the
+  run spec's `corrections` on a host) and redoes what depended on the earlier answers.
   """
   @spec corrections(map()) :: [answer()]
   def corrections(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id) do
@@ -271,10 +285,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     delivery_id = Map.get(command, :delivery_id) || question_id
     :ok = RunStore.put_answer_delivered(run_id, delivery_id)
 
-    with %{ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id) do
-      payload = %{question_id: question_id, run_id: run_id, delivery_id: delivery_id}
-      read("the record of answer #{delivery_id} reaching run #{run_id}", fn -> TicketEvents.record(repo_key, issue_id, "question.answer_delivered", payload, run_id: run_id) end)
-    end
+    with %{ticket: ticket} <- RunStore.get_run_spec(run_id),
+         do: record_answer_reached(ticket, run_id, question_id, delivery_id)
 
     :ok
   end

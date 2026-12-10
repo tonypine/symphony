@@ -378,6 +378,62 @@ defmodule SymphonyElixir.AgentRunnerTest do
     Task.shutdown(task, :brutal_kill)
   end
 
+  test "an answer changed after the step resumed on it opens the next turn as a correction, recorded on the ticket, and only once", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    test = self()
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, _opts ->
+        {:ok, _question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: @run_id}, step: "code", request: true)
+
+      2, _prompt, _opts ->
+        # The person takes the answer back and gives another while the resumed turn works; it records nothing.
+        [question] = Questions.answered(@ticket)
+        {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+        {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+        send(test, :changed)
+        {:ok, %{}}
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 6)
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, question_id}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    refute resumed =~ "The person changed an answer"
+    assert_receive :changed, 5_000
+    assert_receive {:turn, 3, _session, corrected}, 5_000
+    assert corrected =~ "Redo what depended on the earlier answer"
+    assert corrected =~ "Picked: Two columns"
+    assert corrected =~ "Answer taken back: 1"
+
+    corrections = RunStore.list_ticket_events(@issue_id, types: ["question.answer_corrected"])
+    assert [%{run_id: @run_id, payload: %{question_id: ^question_id, delivery_id: delivery_id}}] = corrections
+    assert delivery_id == "#{question_id}:1"
+    delivered = RunStore.list_ticket_events(@issue_id, types: ["question.answer_delivered"])
+    assert [%{payload: %{run_id: @run_id, delivery_id: ^question_id}}] = delivered
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "an answer changed after a run that is gone resumed on it opens the next run's first turn", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, step: "code", request: true)
+    {:ok, _answered} = Questions.answer(@ticket, question.id, "1")
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "question.answer_delivered", %{question_id: question.id, run_id: "run-gone", delivery_id: question.id}, run_id: "run-gone")
+    {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+    {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+
+    task = start_run(ctx, [], 5)
+    assert_receive {:turn, 1, 1, first}, 5_000
+    assert first =~ "Redo what depended on the earlier answer"
+    assert [%{run_id: @run_id}] = RunStore.list_ticket_events(@issue_id, types: ["question.answer_corrected"])
+    Task.shutdown(task, :brutal_kill)
+  end
+
   # SY-17: the agent ended its step paused on an id it made up, before asking anything. The run
   # never waits on that id: with no question asked in the turn, the step fails with the plain cause.
   test "a step the agent ends paused with no question asked in its turn fails, never waiting on the id it typed", ctx do
