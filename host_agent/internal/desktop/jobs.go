@@ -33,13 +33,25 @@ type Result struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 }
 
-// Job is a command as the host runs it: already wrapped to run as the desktop user under the
-// sandbox's profile (sandbox/macuser), in Dir, with Env as its whole environment.
+// Job is a command as the host runs it: already wrapped to run as the desktop user
+// (sandbox/macuser), in Dir, with Env as its whole environment.
 type Job struct {
 	Argv    []string
 	Dir     string
 	Env     []string
 	Timeout time.Duration
+	// Build, when set, runs first, in Dir with BuildEnv, before the job waits for the desktop lock:
+	// the part of the job that needs no desktop (a window test's build), so it never holds the lock
+	// while it builds. Its output comes back before the command's. A build that fails or runs past
+	// the timeout is the job's result, and the command does not run; the command gets what is left
+	// of the timeout.
+	Build    []string
+	BuildEnv []string
+	// Built, when set, runs once the build succeeded, before the job waits for the lock, and
+	// answers the command in Argv's place (Argv with what only the build made: a window test's run
+	// file). Its error ends the job, failed (status 1) with the error at the end of its output: the
+	// build passed and made nothing to run.
+	Built func(argv []string) ([]string, error)
 	// Open, when set, runs once the job holds the desktop lock, before the command: it opens what
 	// the job may reach (the sandbox's home, to the desktop user) and answers how to close it
 	// again, which runs when the command has ended, before the lock is given back. A job it fails
@@ -70,11 +82,36 @@ type Jobs struct {
 	MaxOutput int
 }
 
-// Run waits for the desktop lock until ctx ends, then runs job holding it, at most its timeout:
-// past it the job's process group is stopped. An error says the job did not run.
+// Run runs job's build, if any, then waits for the desktop lock until ctx ends and runs job's
+// command holding it. Build and command together run at most the job's timeout (the wait for the
+// lock aside): past it the running one's process group is stopped. An error says the job did not
+// run.
 func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 	if len(job.Argv) == 0 {
 		return Result{}, errors.New("a desktop job needs a command")
+	}
+	timeout := job.Timeout
+	if most := j.maxTimeout(); timeout <= 0 || timeout > most {
+		timeout = most
+	}
+	output := &tail{most: j.maxOutput()}
+	if len(job.Build) > 0 {
+		started := time.Now()
+		result, err := run(ctx, job.Build, job.Dir, job.BuildEnv, timeout, output)
+		if err != nil || result.Status != 0 {
+			return result, err
+		}
+		if timeout -= time.Since(started); timeout <= 0 {
+			return Result{Output: output.String(), Status: timedOutStatus, TimedOut: true}, nil
+		}
+	}
+	if job.Built != nil {
+		argv, err := job.Built(job.Argv)
+		if err != nil {
+			fmt.Fprintf(output, "\nthe build made nothing to run: %v\n", err)
+			return Result{Output: output.String(), Status: 1}, nil
+		}
+		job.Argv = argv
 	}
 	release, err := j.Lock.Take(ctx)
 	if err != nil {
@@ -88,16 +125,16 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		}
 		defer close()
 	}
+	return run(ctx, job.Argv, job.Dir, job.Env, timeout, output)
+}
 
-	timeout := job.Timeout
-	if most := j.maxTimeout(); timeout <= 0 || timeout > most {
-		timeout = most
-	}
+// run runs argv in dir with env, at most timeout, its output into output, and answers its result
+// (124 past its timeout, 128 + the signal when one ended it). An error says it did not run.
+func run(ctx context.Context, argv []string, dir string, env []string, timeout time.Duration, output *tail) (Result, error) {
 	runContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	command := exec.CommandContext(runContext, job.Argv[0], job.Argv[1:]...)
-	command.Dir, command.Env = job.Dir, job.Env
-	output := &tail{most: j.maxOutput()}
+	command := exec.CommandContext(runContext, argv[0], argv[1:]...)
+	command.Dir, command.Env = dir, env
 	command.Stdout, command.Stderr = output, output
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// The KILL waits for the grace, and is not sent once Wait returned: the group's number may be
@@ -119,7 +156,7 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 	if err := command.Start(); err != nil {
 		return Result{}, fmt.Errorf("the desktop job did not start: %w", err)
 	}
-	err = command.Wait()
+	err := command.Wait()
 	close(waited)
 	result := Result{Output: output.String()}
 	var exit *exec.ExitError

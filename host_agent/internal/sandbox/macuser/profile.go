@@ -70,11 +70,11 @@ var runnerServices = []string{
 	"com.apple.sysmond",
 }
 
-// desktopServices are what a desktop job reaches besides: the simulators, the test manager that
-// launches a UI test's runner and the app under test (outside the job's profile), the file type
-// map xcodebuild reads (lsd.mapdb: read only; opening and launching go through
-// launchservicesd and lsd.modifydb, still denied), file events, and the power assertion
-// xcodebuild takes so the Mac does not sleep during a test.
+// desktopServices are what a desktop job's build (xcodebuild build-for-testing) reaches besides:
+// the simulators and the test manager (destinations), the file type map xcodebuild reads
+// (lsd.mapdb: read only; opening and launching go through launchservicesd and lsd.modifydb, still
+// denied), file events, and the power assertion xcodebuild takes. The job's tests run outside any
+// profile (windowTest): xcodebuild launches the test runner through LaunchServices.
 var desktopServices = []string{
 	"com.apple.CoreSimulator.CoreSimulatorService",
 	"com.apple.testmanagerd",

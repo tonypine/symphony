@@ -3,9 +3,10 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   A remote run's end-to-end suites that need the desktop, on a macOS host
   (`SymphonyElixir.PhaseSteps.EndToEndTests`): the sandbox cannot reach the desktop, so each
   product's suite (`products[].e2e` with `needs: [desktop]`) runs as a desktop job of the host agent,
-  which runs it as the desktop user `symphony-desktop` (and refuses while anyone else is at the
-  desktop), under the sandbox's profile, while it holds the host's desktop lock (the one a QA pass
-  on that host takes too).
+  which builds it (`xcodebuild build-for-testing`) as the sandbox's user under the sandbox's
+  profile, then runs its tests (`xcodebuild test-without-building`) as the desktop user
+  `symphony-desktop` (and refuses while anyone else is at the desktop) while it holds the host's
+  desktop lock (the one a QA pass on that host takes too).
 
   The runner knows a suite must run this way by its manifest's `needs`, in the End-to-end tests
   step (`SymphonyElixir.Config.Schema.Phases.e2e_tests_command/0`), on a macOS host whose agent

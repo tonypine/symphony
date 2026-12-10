@@ -117,6 +117,20 @@ launchctl)
     done
     exit 0 ;;
   esac
+  case "$*" in *" build-for-testing "*)
+    # A desktop job's build: it makes a run file named for its scheme in its derived data.
+    derived=""; scheme=""; previous=""
+    for argument; do
+      [ "$previous" = -derivedDataPath ] && derived="$argument"
+      [ "$previous" = -scheme ] && scheme="$argument"
+      previous="$argument"
+    done
+    [ -f "$state/build-fails" ] && { echo "build failed"; exit 65; }
+    mkdir -p "$derived/Build/Products" && [ ! -e "$state/no-run" ] && touch "$derived/Build/Products/${scheme:-W}_macosx27.0-arm64.xctestrun"
+    env | sort > "$state/build-env"
+    echo "desktop build: $*"
+    exit 0 ;;
+  esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -696,8 +710,8 @@ func TestRemoveCancelsTheRunnerAndDeletesTheUserAndItsHome(t *testing.T) {
 	address := "127.0.0.1:" + strings.TrimSpace(string(port))
 	lines := listen(t, f)
 	// A desktop job's profile goes with it; other tickets' profiles, whose names start alike, stay.
-	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb")
-	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-symphony-desktop.sb")}
+	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
+	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-build.sb")}
 	for _, path := range append([]string{desktopProfile}, others...) {
 		if err := os.WriteFile(path, []byte("(version 1)"), 0o644); err != nil {
 			t.Fatal(err)
@@ -798,17 +812,22 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	job := func(argv string) string { return `{"argv":` + argv + `,"cwd":"` + macos + `","timeout":60}` }
 	status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-only-testing:W/QaKeyTests"]`))
 	state := filepath.Join(resolve(home), ".symphony-desktop")
-	want := "desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.SandboxExec + " -f " +
-		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb") + " /usr/bin/xcodebuild test" +
-		" -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages" +
-		" -packageCachePath " + state + "/PackageCache -project UITests/W.xcodeproj -scheme W -only-testing:W/QaKeyTests\n"
+	folders := " -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages" +
+		" -packageCachePath " + state + "/PackageCache"
+	buildProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
+	// The build as the sandbox's user under its profile, then the tests on the run file it made as
+	// symphony-desktop, under no profile.
+	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.SandboxExec + " -f " + buildProfile +
+		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W\n" +
+		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/bin/xcodebuild test-without-building" + folders +
+		" -only-testing:W/QaKeyTests -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
 	// Nothing of the desktop user's home is read or written (derived data and packages are the
 	// sandbox's own), no other loopback port than the sandbox's proxy, and the simulators' and test
 	// manager's services besides the runner's.
-	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb"))
+	profile, err := os.ReadFile(buildProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,30 +849,63 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			t.Fatalf("%s in\n%s", refused, profile)
 		}
 	}
-	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
-	// A HOME the profile allows, the one Foundation takes; a TMPDIR the desktop user reaches while
-	// the job runs; the roots by file and the loopback straight, as the runner's.
-	for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=symphony-desktop", "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
-		"TMPDIR=" + filepath.Join(filepath.Dir(state), ".tmp"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
-		if !strings.Contains(string(env), want+"\n") {
-			t.Fatalf("no %s in env %s", want, env)
+	// A HOME the profile allows, the one Foundation takes; a TMPDIR beside it, both made with the
+	// home; the roots by file and the loopback straight, as the runner's. The build's user is the
+	// sandbox's, the tests' symphony-desktop.
+	for file, user := range map[string]string{"build-env": "symphony-run-formbricks-SY-1", "env": "symphony-desktop"} {
+		env, _ := os.ReadFile(filepath.Join(f.state, file))
+		for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=" + user, "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
+			"TMPDIR=" + filepath.Join(state, "tmp"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
+			if !strings.Contains(string(env), want+"\n") {
+				t.Fatalf("no %s in %s %s", want, file, env)
+			}
+		}
+	}
+	for _, dir := range []string{"home", "tmp"} {
+		if info, err := os.Stat(filepath.Join(state, dir)); err != nil || !info.IsDir() {
+			t.Fatalf("no %s folder: %v", dir, err)
 		}
 	}
 	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
-	// test passes; the project by a path from the job's folder or from the root.
-	for argv, ran := range map[string]string{
-		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
-			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
-			project + " -scheme W -destination platform=macOS -quiet",
-		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
-			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
-			"UITests/W.xcodeproj -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -configuration Debug",
+	// test passes, each to the part that takes it; the project by a path from the job's folder or
+	// from the root; the run file of the scheme and test plan.
+	products := filepath.Join(state, "DerivedData", "Build", "Products")
+	_ = os.WriteFile(filepath.Join(products, "W_Plan_macosx27.0-arm64.xctestrun"), nil, 0o644)
+	for argv, ran := range map[string][2]string{
+		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: {
+			"build-for-testing" + folders + " -project " + project + " -scheme W -destination platform=macOS -quiet",
+			"test-without-building" + folders + " -destination platform=macOS -quiet -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan",
+			"test-without-building" + folders + " -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: {
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug",
+			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -xctestrun " + products + "/W_"},
 	} {
 		status, result := post(job(argv))
-		if status != http.StatusOK || !strings.HasSuffix(result.Output, ".sb "+ran+"\n") {
+		lines := strings.Split(strings.TrimSuffix(result.Output, "\n"), "\n")
+		if status != http.StatusOK || len(lines) != 2 || !strings.HasSuffix(lines[0], ".sb /usr/bin/xcodebuild "+ran[0]) ||
+			!strings.Contains(lines[1], " -- /usr/bin/xcodebuild "+ran[1]) {
 			t.Fatalf("%s: %d %+v\nwant %s", argv, status, result, ran)
 		}
 	}
+	// A build that fails is the job's result; one that made no run file of the scheme fails it too.
+	_ = os.WriteFile(filepath.Join(f.state, "build-fails"), nil, 0o644)
+	if status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W"]`)); status != http.StatusOK || result.Status != 65 || result.Output != "build failed\n" {
+		t.Fatalf("%d %+v", status, result)
+	}
+	_ = os.Remove(filepath.Join(f.state, "build-fails"))
+	_ = os.RemoveAll(products)
+	_ = os.MkdirAll(products, 0o755)
+	_ = os.Symlink(filepath.Join(f.driver.HomeRoot, "admin.xctestrun"), filepath.Join(products, "Out_x.xctestrun"))
+	_ = os.WriteFile(filepath.Join(f.state, "no-run"), nil, 0o644)
+	for _, scheme := range []string{"Out", "W"} {
+		status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","` + scheme + `"]`))
+		if status != http.StatusOK || result.Status != 1 || !strings.Contains(result.Output, "the build made nothing to run") {
+			t.Fatalf("%s: %d %+v", scheme, status, result)
+		}
+	}
+
 	// No shell or interpreter, no other tool or xcodebuild action, no project outside the sandbox's
 	// repo (by its path, by climbing out of the folder, or by a link in the home), no workspace or
 	// prebuilt test run in its place, no option a window test does not pass, and no line that sets
@@ -970,13 +1022,16 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "open")
 		case line == "chmod -a "+desktopOpen+" "+home:
 			order = append(order, "close")
+		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
+			order = append(order, "build")
 		case strings.HasPrefix(line, "launchctl asuser"):
 			order = append(order, "job")
 		case strings.HasPrefix(line, "chmod"):
 			t.Fatalf("another grant: %q", line)
 		}
 	}
-	if strings.Join(order, " ") != "open job close" {
+	// The build runs before the home is opened: the desktop user never holds it while it builds.
+	if strings.Join(order, " ") != "build open job close" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 
