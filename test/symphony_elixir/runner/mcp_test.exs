@@ -357,6 +357,42 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"artifacts" => nil}}
     end
 
+    test "files that together fill one request through Cloudflare are sent; a byte more is refused before anything is sent", context do
+      sized = fn name, size ->
+        path = Path.join(context.sandbox_tmp, name)
+        {:ok, file} = :file.open(path, [:write])
+        {:ok, _position} = :file.position(file, size)
+        :ok = :file.truncate(file)
+        :ok = :file.close(file)
+        path
+      end
+
+      # 93 MB as base64: the most one call carries beside its envelope (`TransferLimits`). The
+      # Run API here takes a body of any size, as the real one's route for this tool does.
+      test = self()
+
+      adapter = fn request ->
+        send(test, {:sent, request.url.path, IO.iodata_length(request.body)})
+        {request, Req.Response.new(status: 200, body: %{"content" => [%{"type" => "text", "text" => "{}"}], "isError" => false})}
+      end
+
+      client = :"#{context.client}_large"
+      options = [name: client, buffer: context.buffer, api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end, on_stop: fn _reason -> :ok end]
+      start_supervised!({RunApiClient, options ++ [req_options: [adapter: adapter]]}, id: client)
+      forwarding = %{step_id: "code", run_api: client, report_buffer: context.buffer, workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp}
+
+      fitting = for index <- 1..3, do: sized.("part-#{index}.bin", 23_250_000)
+      assert %{"success" => true} = Mcp.forward_tool("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => fitting}, forwarding)
+      assert_receive {:sent, "/run-api/run-1/tools/ticket_record", bytes}
+      assert bytes > 93_000_000 and bytes < 95_000_000
+
+      over = fitting ++ [sized.("one-more.bin", 1)]
+      assert %{"success" => false, "output" => output} = attach(context, over)
+      assert %{"error" => %{"message" => message}} = Jason.decode!(output)
+      assert message =~ "together they are 93 MB as sent, more than the 93 MB one call carries; attach them over several calls"
+      refute_receive {:request, _method, _path, _body}
+    end
+
     test "a session's forwarding knows the run's workspace and the sandbox's temp folder", context do
       forwarding = start_client(context, fn "POST", "/run-api/run-1/tools/ticket_record", body -> {200, %{"content" => [%{"type" => "text", "text" => Jason.encode!(body)}], "isError" => false}} end)
       folders = [workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp]

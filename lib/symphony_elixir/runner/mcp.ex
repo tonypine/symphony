@@ -31,6 +31,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{PathSafety, RepoManifest, Workspace}
+  alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
@@ -202,8 +203,10 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   def forward_tool(@ledger_tool, %{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
-    case artifact_files(paths, forwarding) do
-      {:ok, files} -> forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+    with {:ok, files} <- artifact_files(paths, forwarding),
+         :ok <- one_request(files, paths) do
+      forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+    else
       {:error, path, why} -> artifact_refusal(path, why)
     end
   end
@@ -236,6 +239,16 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   defp artifact_files(paths, _forwarding), do: {:error, paths, "artifacts must be a list of file paths"}
+
+  # The files go in one request, which stays under Cloudflare's 100 MB (`TransferLimits`).
+  defp one_request(files, paths) do
+    encoded = files |> Enum.map(&byte_size(&1["bytes"])) |> Enum.sum()
+    most = TransferLimits.body_max_bytes() - TransferLimits.envelope_bytes()
+
+    if encoded <= most,
+      do: :ok,
+      else: {:error, paths, "together they are #{div(encoded, 1_000_000)} MB as sent, more than the #{div(most, 1_000_000)} MB one call carries; attach them over several calls"}
+  end
 
   defp artifact_file(path, workspace, roots) when is_binary(path) and path != "" do
     expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)

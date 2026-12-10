@@ -441,7 +441,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def handle_cast({:host_reached, host_id, hostname}, state) do
     state = put_in(state.reached[host_id], hostname)
 
-    if host_moved(host_id, hostname), do: {:noreply, retire_when_free(state)}, else: {:noreply, tell_again(state, host_id, hostname)}
+    if host_moved(host_id, hostname),
+      do: {:noreply, retire_when_free(state)},
+      else: {:noreply, tell_again(state, host_id, hostname)}
   end
 
   def handle_cast(:network_changed, state) do

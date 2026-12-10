@@ -92,6 +92,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.Infrastructure.CommandStream,
           # The remote runs whose reports Symphony could not store, and since when, in memory.
           SymphonyElixir.RemoteRuns.RefusedReports,
+          # The forwarded tool calls of remote runs that outlast one request, in memory.
+          SymphonyElixir.RemoteRuns.ToolCalls,
           # Why the last attempt to make each repository's clone failed, in memory.
           SymphonyElixir.RemoteRuns.CloneFailures,
           # The pairing codes not yet used and the addresses that sent wrong ones, in memory.

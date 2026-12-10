@@ -5356,7 +5356,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST tools/<name>`: a tool that needs Symphony's state or credentials (Linear, GitHub reads and
   comments, the ticket's ledger and repository), run on the run's own ticket with any argument
   that names another ticket, repository or branch dropped. A tool that reads or writes the
-  workspace is not forwarded; the runner answers it in the sandbox.
+  workspace is not forwarded; the runner answers it in the sandbox. A call still running after 60
+  seconds answers `202` with its `call_id`, and `GET tool_calls/<call_id>` waits for it as long again,
+  until its result.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against the test runs of its own reports and its
@@ -5368,7 +5370,16 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
-  pushes the branch on to GitHub and opens the pull request.
+  pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
+  parts first, each to `refs/symphony/parts/<branch>/<commit>` (made once, kept in Symphony's clone
+  alone, deleted once the branch reaches GitHub).
+
+Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
+a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's
+files and each push at most 95 MB) and an answer that starts within 100 seconds (a forwarded tool
+answers `202` after 60 s, a push sends git's empty side-band keep-alive every 20 s while GitHub takes
+it, a fetch git's own every 5 s, the command stream an event every 15 s). The list is kept in
+`SymphonyElixir.RemoteRuns.TransferLimits`.
 
 #### 10.0.2 The coding runs' step list
 

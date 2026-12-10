@@ -35,6 +35,15 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   never from a file in the clone: the run's `fast_checks` step, and its `types` step when the spec
   has one, passed (`step.completed`) at the head being pushed.
 
+  Each answer stays within Cloudflare's limits (`SymphonyElixir.RemoteRuns.TransferLimits`): a
+  fetch sends git's own keep-alive every 5 s (`uploadpack.keepAlive`); a push to a client reading a
+  side band (every git asks for one) answers at once and sends an empty side-band packet every
+  `TransferLimits.keep_alive_ms/0` while git takes the pack and GitHub takes the branch, then git's
+  report or the refusal. A push larger than one request comes in parts
+  (`SymphonyElixir.Runner.Git.push_branch/4`), each to a part ref (`part_ref/2`) a run may only
+  create, at its own commit; only the branch goes on to GitHub, and once it has, the parts are
+  deleted.
+
   A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
   only, where a client may ask only for what was advertised.
@@ -50,7 +59,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   alias Plug.Conn
   alias SymphonyElixir.AgentTools.GitHub
   alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
-  alias SymphonyElixir.RemoteRuns.RepoClone
+  alias SymphonyElixir.RemoteRuns.{RepoClone, TransferLimits}
 
   @services ~w(git-upload-pack git-receive-pack)
   # The most a request body may hold: a fetch's wants and haves, and a push's commands and pack.
@@ -65,10 +74,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # Protocol v2 lets a fetch ask for any object by id, past `transfer.hideRefs`; v0 and v1 only.
   @protocol ~r/\Aversion=[01]\z/
   @check_steps ["fast_checks", "types"]
+  @parts "refs/symphony/parts/"
+  # An empty packet on side band 1: git's own keep-alive (`receive.keepAlive`).
+  @keep_alive "0005\x01"
   @error_max 2_000
   @backend_config [
     {"http.uploadpack", "true"},
     {"http.receivepack", "true"},
+    # A fetch sends something at least every 5 s while git prepares its pack, well under
+    # Cloudflare's 100 s (`TransferLimits`).
+    {"uploadpack.keepAlive", "5"},
     {"core.hooksPath", "/dev/null"},
     {"receive.denyDeletes", "true"},
     {"receive.denyNonFastForwards", "true"},
@@ -97,17 +112,30 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   @doc """
   Whether a run with `run_spec` may make `ref_updates`, the `{old, new, ref}` commands of a push:
   every one must update `refs/heads/<run_spec.repo.branch>`, and none may delete it. Whether an
-  update is a fast-forward is git's to check (see the moduledoc).
+  update is a fast-forward is git's to check (see the moduledoc). A part of a push (`part_ref/2`) may
+  be created, at its own commit, and never moved.
   """
   @spec check_push(map(), [ref_update()]) :: :ok | {:refused, String.t()}
   def check_push(%{repo: %{branch: branch}}, ref_updates) when is_list(ref_updates) do
     allowed = "refs/heads/" <> branch
 
     Enum.find_value(ref_updates, :ok, fn
-      {_old, _new, ref} when ref != allowed -> {:refused, "this run may push only #{allowed}, not #{ref}"}
-      {_old, new, _ref} -> if zero_id?(new), do: {:refused, "this run may not delete #{allowed}"}
+      {old, new, ref} -> if not part?(branch, {old, new, ref}), do: branch_update(allowed, ref, new)
     end)
   end
+
+  defp branch_update(allowed, ref, _new) when ref != allowed, do: {:refused, "this run may push only #{allowed}, not #{ref}"}
+  defp branch_update(allowed, _ref, new), do: if(zero_id?(new), do: {:refused, "this run may not delete #{allowed}"})
+
+  @doc """
+  The ref a part of a push larger than one request goes to (`SymphonyElixir.Runner.Git.push_branch/4`):
+  `refs/symphony/parts/<branch>/<commit>`. Only Symphony's clone holds it, never GitHub; a run may
+  only make one (each names its own commit), and they are deleted once the branch reaches GitHub.
+  """
+  @spec part_ref(String.t(), String.t()) :: String.t()
+  def part_ref(branch, commit), do: "#{@parts}#{branch}/#{commit}"
+
+  defp part?(branch, {old, new, ref}), do: zero_id?(old) and ref == part_ref(branch, new)
 
   defp run(conn, run_id) do
     with {:spec, %{ticket: %{repo_key: repo_key}} = spec} <- {:spec, RunStore.get_run_spec(run_id)},
@@ -271,9 +299,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   # A run sees its own branch and the base branch, here and on GitHub, and no other ticket's.
+  # The parts of its own pushes too, so a push in parts sends each part's objects once.
   defp visible_refs(%{spec: %{repo: %{branch: branch}}, base_branch: base}) do
     shown = for name <- Enum.uniq([branch, base]), prefix <- ["refs/heads/", "refs/remotes/origin/"], do: {"transfer.hideRefs", "!" <> prefix <> name}
-    [{"transfer.hideRefs", "refs/"} | shown]
+    [{"transfer.hideRefs", "refs/"} | shown] ++ [{"transfer.hideRefs", "!" <> @parts <> branch <> "/"}]
   end
 
   # A fetch's body may be gzipped; a push's is read as the bytes its commands were parsed from.
@@ -319,10 +348,14 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     end
   end
 
-  defp collect_body(port, body) do
+  defp collect_body(port, body, keep_alive) do
     receive do
-      {^port, {:data, data}} -> collect_body(port, [body, data])
+      {^port, {:data, data}} -> collect_body(port, [body, data], keep_alive)
       {^port, {:exit_status, _status}} -> IO.iodata_to_binary(body)
+    after
+      TransferLimits.keep_alive_ms() ->
+        keep_alive.()
+        collect_body(port, body, keep_alive)
     end
   end
 
@@ -333,31 +366,71 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   defp put_headers(conn, headers), do: Enum.reduce(headers, conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
 
-  # The branch git moved goes on to GitHub before the client hears that its push was accepted.
+  # The branch git moved goes on to GitHub before the client hears that its push was accepted. A
+  # client reading a side band (every git asks for one) gets the answer's head at once and an empty
+  # packet every `TransferLimits.keep_alive_ms/0` until the outcome, so the wait never reaches
+  # Cloudflare's 100 s; another gets the whole answer at the end.
   defp finish_push(conn, {port, {{status, headers}, body}}, run, {updates, capabilities}) do
-    response = collect_body(port, body)
-
-    case Enum.find(updates, fn {_old, new, ref} -> current_id(run.clone, ref) == new end) do
-      nil -> conn |> put_headers(headers) |> send_resp(status, response)
-      update -> push_to_github(conn, run, update, {status, headers, response}, {updates, capabilities})
+    if side_band?(capabilities) do
+      conn = conn |> put_headers(headers) |> send_chunked(status)
+      keep_alive = fn -> {:ok, _conn} = chunk(conn, @keep_alive) end
+      response = collect_body(port, body, keep_alive)
+      outcome = kept_alive(Task.async(fn -> settle(run, response, updates) end), keep_alive)
+      {:ok, conn} = chunk(conn, answer_body(outcome, updates, capabilities))
+      conn
+    else
+      response = collect_body(port, body, fn -> :ok end)
+      run |> settle(response, updates) |> answer_whole(conn, {status, headers}, {updates, capabilities})
     end
   end
 
-  defp push_to_github(conn, %{spec: %{repo: %{branch: branch}}} = run, {_old, new, ref} = update, {status, headers, response}, {updates, capabilities}) do
+  defp answer_whole({:accepted, response}, conn, {status, headers}, _commands), do: conn |> put_headers(headers) |> send_resp(status, response)
+  defp answer_whole({:refused, reason}, conn, _head, {updates, capabilities}), do: refuse_push(conn, updates, capabilities, reason)
+
+  defp kept_alive(task, keep_alive) do
+    case Task.yield(task, TransferLimits.keep_alive_ms()) do
+      {:ok, outcome} ->
+        outcome
+
+      nil ->
+        keep_alive.()
+        kept_alive(task, keep_alive)
+    end
+  end
+
+  defp answer_body({:accepted, response}, _updates, _capabilities), do: response
+  defp answer_body({:refused, reason}, updates, capabilities), do: refusal_body(updates, capabilities, reason)
+
+  # Only the branch goes on to GitHub; a part of a push stays in Symphony's clone.
+  defp settle(%{spec: %{repo: %{branch: branch}}} = run, response, updates) do
+    case Enum.find(updates, fn {_old, new, ref} -> ref == "refs/heads/" <> branch and current_id(run.clone, ref) == new end) do
+      nil -> {:accepted, response}
+      update -> push_to_github(run, update, response)
+    end
+  end
+
+  defp push_to_github(%{spec: %{repo: %{branch: branch}}} = run, {_old, new, ref} = update, response) do
     pushed = current_id(run.clone, "refs/heads/#{branch}")
 
     case GitHub.push_branch_to_origin(push_context(run), run.clone, branch, push_options(run)) do
       {:ok, _output} ->
         record(run, "git.pushed", %{run_id: run.run_id, branch: branch, head: pushed}, {:info, "pushed"})
-        conn |> put_headers(headers) |> send_resp(status, response)
+        drop_parts(run.clone, branch)
+        {:accepted, response}
 
       {:error, reason} ->
         undone = undo_update(run.clone, update)
         error = reason |> inspect() |> String.slice(0, @error_max)
         payload = %{run_id: run.run_id, branch: branch, head: new, error: error, reason: refused_reason(reason)}
         record(run, "git.push_failed", payload, {:error, "failed undone=#{undone} reason=#{error}"})
-        refuse_push(conn, updates, capabilities, "#{ref} was not updated: " <> describe_refusal(reason))
+        {:refused, "#{ref} was not updated: " <> describe_refusal(reason)}
     end
+  end
+
+  defp drop_parts(clone, branch) do
+    {output, _status} = Workspace.safe_git(["for-each-ref", "--format=%(refname)", @parts <> branch <> "/"], cd: clone, stderr_to_stdout: true)
+    for ref <- String.split(output, "\n", trim: true), do: Workspace.safe_git(["update-ref", "-d", ref], cd: clone, stderr_to_stdout: true)
+    :ok
   end
 
   # The refusal as the ticket's timeline says it.
@@ -442,15 +515,18 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # git's own answer to a refused push: `unpack ok`, then `ng <ref> <reason>` for every update, on
   # side band 1 with the reason on band 2 when the client asked for a side band.
   defp refuse_push(conn, updates, capabilities, reason) do
-    report = pkt_line("unpack ok\n") <> Enum.map_join(updates, fn {_old, _new, ref} -> pkt_line("ng #{ref} #{reason}\n") end) <> @flush
-    side_band? = Enum.any?(capabilities, &(&1 in ["side-band", "side-band-64k"]))
-    body = if side_band?, do: band(2, "error: #{reason}\n") <> band(1, report) <> @flush, else: report
-
     conn
     |> put_resp_header("content-type", "application/x-git-receive-pack-result")
     |> put_resp_header("cache-control", "no-cache")
-    |> send_resp(200, body)
+    |> send_resp(200, refusal_body(updates, capabilities, reason))
   end
+
+  defp refusal_body(updates, capabilities, reason) do
+    report = pkt_line("unpack ok\n") <> Enum.map_join(updates, fn {_old, _new, ref} -> pkt_line("ng #{ref} #{reason}\n") end) <> @flush
+    if side_band?(capabilities), do: band(2, "error: #{reason}\n") <> band(1, report) <> @flush, else: report
+  end
+
+  defp side_band?(capabilities), do: Enum.any?(capabilities, &(&1 in ["side-band", "side-band-64k"]))
 
   defp band(number, <<piece::binary-size(@band_bytes), rest::binary>>) when rest != "", do: band(number, piece) <> band(number, rest)
   defp band(number, data), do: pkt_line(<<number>> <> data)

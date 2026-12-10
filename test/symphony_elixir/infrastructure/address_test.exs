@@ -992,6 +992,12 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     # With no wait running, a change brings it back all the same.
     :ok = Address.network_changed(server)
     assert wait_until(fn -> :sys.get_state(server).task == nil end)
+
+    # A switch that fails is no address to bring back: nothing waits to retry it.
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"POST", @api <> "/zones/z1/dns_records"} => 403}})
+    assert {:ok, _view} = Address.switch(cloudflare(ctx, "other"), server)
+    assert wait_until(fn -> match?(%{state: "failed"}, by_hostname("other.tp.dev.br")) end)
+    assert wait_until(fn -> match?(%{task: nil, retries: 0}, :sys.get_state(server)) end)
   end
 
   test "a run reports at the address its host reached Symphony at, unless that is a public name", ctx do

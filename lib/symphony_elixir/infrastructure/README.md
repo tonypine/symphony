@@ -391,6 +391,11 @@ the Mac app reads the view again on each notice. Nothing polls.
   Whatever didn't come back, and every failed switch's leftovers (a switch from before ids were kept is
   found by its DNS record's comment), is tried again after 1 s, doubling up to 5 minutes. A restart of
   the `Tunnels` process runs every connector again.
+- **Cloudflare's limits:** a host reaching Symphony through a tunnel passes Cloudflare, which refuses a
+  request body over 100 MB and ends a request whose answer hasn't started within 100 s. Every transfer
+  between a host and Symphony (command stream, agent posts, binary and runner downloads, reports with
+  artifacts and transcripts, forwarded tools and their files, questions, git fetch and push) stays under
+  both, whatever the address: the list and each one's limit is `RemoteRuns.TransferLimits`.
 - **Runs in progress:** a remote run reports to the Run API address it was dispatched with (`api_url`):
   the address its host's command stream reached Symphony at when it isn't a public one
   (`Address.run_api_base/3`), so a host on the same network, this Mac's own VM among them, never goes out

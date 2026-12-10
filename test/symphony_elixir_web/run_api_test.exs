@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, ToolCalls, TransferLimits}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -148,6 +148,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
     assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 1}
     assert RawBodyReader.reports_max_bytes() == div(26_214_400 * 4, 3) + 4 + 2_000_000
+    # Never past what one request through Cloudflare carries.
+    assert RawBodyReader.reports_max_bytes() <= TransferLimits.body_max_bytes()
 
     conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
     assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/questions", Jason.encode!(body)) end
@@ -551,6 +553,48 @@ defmodule SymphonyElixirWeb.RunApiTest do
         |> post("/run-api/run-9/tools/ticket_repo", "{}")
 
       assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
+    end
+
+    test "a runner that continues calls is never kept past the wait: a call going on answers 202 and is waited on again", %{token: token} do
+      continue = fn conn -> conn |> put_req_header("authorization", "Bearer " <> token) |> put_req_header("symphony-tool-calls", "continue") end
+      post_continue = fn path, body -> build_conn() |> put_req_header("content-type", "application/json") |> continue.() |> post("/run-api/run-1" <> path, Jason.encode!(body)) end
+      get_call = fn id -> build_conn() |> continue.() |> get("/run-api/run-1/tool_calls/" <> id) end
+
+      # A quick call is answered at once, a refusal too.
+      assert %{"isError" => false} = post_continue.("/tools/ticket_repo", %{}) |> json_response(200)
+      assert %{"error" => %{"code" => "not_forwarded"}} = post_continue.("/tools/nope", %{}) |> json_response(404)
+
+      # A call still going when the wait ends: 202 with its id, then its result.
+      previous = Application.get_env(:symphony_elixir, :run_api_response_wait_ms)
+      Application.put_env(:symphony_elixir, :run_api_response_wait_ms, 20)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :run_api_response_wait_ms, previous),
+          else: Application.delete_env(:symphony_elixir, :run_api_response_wait_ms)
+      end)
+
+      test = self()
+      held = fn -> send(test, {:call, self()}) && receive(do: (:go -> {:ok, %{"content" => [], "isError" => false}})) end
+      assert {:pending, id} = ToolCalls.run("run-1", held, 0)
+      assert_receive {:call, call}
+      assert %{"call_id" => ^id} = get_call.(id) |> json_response(202)
+      send(call, :go)
+      assert eventually(fn -> get_call.(id).status == 200 end)
+      assert %{"content" => [], "isError" => false} = get_call.(id) |> json_response(200)
+
+      # Another run's call, or none, is not found; a call that crashed is a failure.
+      {:pending, other} = ToolCalls.run("run-9", held, 0)
+      assert %{"error" => %{"code" => "unknown_call"}} = get_call.(other) |> json_response(404)
+      assert %{"error" => %{"code" => "unknown_call"}} = get_call.("nope") |> json_response(404)
+
+      capture_log(fn ->
+        {:ok, {:error, {:crashed, _reason}}} = ToolCalls.run("run-1", fn -> exit(:boom) end, 1_000)
+      end)
+
+      {:pending, crashing} = ToolCalls.run("run-1", fn -> receive(do: (:never -> :ok), after: (50 -> exit(:boom))) end, 0)
+      capture_log(fn -> assert eventually(fn -> get_call.(crashing).status == 500 end) end)
+      assert %{"error" => %{"code" => "tool_failed"}} = get_call.(crashing) |> json_response(500)
     end
 
     test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do
