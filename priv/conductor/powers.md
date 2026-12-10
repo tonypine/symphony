@@ -8,6 +8,7 @@ out, or set to null or an empty list, the ones you do not use:
   "prove": [{"check_id": "<an open check's id>", "evidence": "<the event_id of the QA event it rests on>", "details": "<what that event shows>"}],
   "settle": [{"question_id": "<an id from open_questions>", "reason": "<what answered it, naming the ticket or event>"}],
   "plan": {<this ticket's whole plan written again, with the "reason" it changes for>},
+  "services": ["<a service this ticket's runs start with: redis, postgres, ...>"],
   "tree": [<operations on this ticket's sub-tickets, when it has any>],
   "steer": {"message": "<what the working run should do now, at most 1500 characters>", "when": "next_turn" or "now"},
   "stop": {"reason": "<why the working run must end now>"},
@@ -117,6 +118,13 @@ check no `id`. The `reason` says what you changed and why, for the person: Symph
 plan as its next version with it. An outcome (a check of kind `outcome`) is what the person asked
 for: change or drop one only with the reason, and never to make a ticket pass; a plan with no
 `reason` that changes an outcome is refused. {{plan_rule}}
+
+The services (`services`). When the plan's checks need a service to be proved (a database, a
+cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name
+from the repository's manifest, a known name (`redis`, `postgres`) or a Docker Hub image. Every
+later run starts with them running. Your `services` tool reads them: what the manifest declares,
+what is attached, what is running. After a run that lacked a service, attach it and send the ticket
+back (`route`).
 
 The sub-tickets (`tree`). On a ticket that has sub-tickets you can add, rewrite, cancel, stop,
 reorder and re-link them, in the form given with the facts when it has any. On a ticket without

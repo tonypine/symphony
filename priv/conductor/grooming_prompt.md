@@ -103,6 +103,12 @@ How to groom, in order:
    (`priv/qa_seed/`) and to the fixtures in the same pull request, and its QA checks mark those
    paths `added`. Say so under `State needed:`.
    Use kind `evidence` for something that must be attached and is not a behaviour.
+   When a check needs a service to be proved (a database, a cache, a queue), attach it with
+   `services`: the ticket's runs start with it running. A ticket that introduces a service declares
+   it in `.symphony/manifest.yml`; say so in the plan `text`.
+   When the repository's manifest is the empty starter (`status: empty`, no toolchain), the first
+   ticket that adds code writes the real manifest (toolchain, check and test commands), and later
+   tickets extend it: plan the tickets in that order.
 7. Name the `layers` the work touches, from `layers` in the facts, in any repository: an app's
    screens, its logic, its tests. Validation follows them: name `screen` or `gallery` only when
    something a person sees changes. When no layer fits, give an empty list; a name outside the
@@ -169,6 +175,7 @@ Write your answer as one JSON object and nothing else:
     "sub_tickets": [{"title": "<at most 120 characters>", "ask": "<the complete request>", "after": ["s1"], "repo": "<optional repo key>",
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
   },
+  "services": null or ["<a service the ticket's runs start with: redis, postgres, ...>"],
   "update": "<for the person> or null",
   "ask_person": null or {"title": "<at most 120 characters>", "question": "<one question>", "why": "<why the ask is ambiguous>",
     "if_unanswered": "<what happens if nobody answers>", "recommendation_reason": "<why the recommended option>",
