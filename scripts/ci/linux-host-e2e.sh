@@ -126,7 +126,10 @@ run() {
   fi
 
   # 2. The edges. The fixture repository: a bare origin, and Symphony's checkout of it.
-  bare="$work/origins/greet.git"
+  # The bare origin sits where Symphony's clone URL for e2e/greet points (managed_clone_url_base,
+  # set below), so the clone's origin is the URL Symphony expects and pushes go to it.
+  bare="$work/origins/$owner_repo.git"
+  mkdir -p "$(dirname "$bare")"
   git init -q --bare -b main "$bare"
   git clone -q "$bare" "$work/checkout"
   cp -R "$repo/test/fixtures/remote_run_e2e/repo/." "$work/checkout/"
@@ -137,7 +140,7 @@ run() {
   # Symphony's own clone of it (`workspace.source`), made here from the bare origin, so it never
   # clones from github.com; it fetches the clone's origin before each dispatch.
   mkdir -p "$work/clones/e2e"
-  git clone -q --no-checkout "$bare" "$work/clones/$owner_repo"
+  git clone -q --no-checkout "file://$bare" "$work/clones/$owner_repo"
 
   python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
     --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
@@ -198,6 +201,7 @@ YAML
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
     SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
+    ERL_AFLAGS="-symphony_elixir managed_clone_url_base <<\"file://$work/origins/\">>" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >"$work/logs/engine.log" 2>&1
   ) &
