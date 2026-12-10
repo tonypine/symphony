@@ -143,6 +143,7 @@ products:
       tool: xcuitest
       run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests
       needs: [desktop]
+      grants: [accessibility, screen-capture]
       source: "macos/UITests/project.yml (scheme SymphonyWindowTests; HomeDragTests)"
   - name: SymphonyGallery
     kind: frontend

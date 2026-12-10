@@ -127,6 +127,11 @@ launchctl)
     done
     [ -f "$state/build-fails" ] && { echo "build failed"; exit 65; }
     mkdir -p "$derived/Build/Products" && [ ! -e "$state/no-run" ] && touch "$derived/Build/Products/${scheme:-W}_macosx27.0-arm64.xctestrun"
+    # Its UI test runner app, named in runner-id (else com.example.W.xctrunner).
+    runner="$derived/Build/Products/Debug/W-Runner.app/Contents"
+    mkdir -p "$runner"
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' \
+      "$(cat "$state/runner-id" 2>/dev/null || echo com.example.W.xctrunner)" > "$runner/Info.plist"
     env | sort > "$state/build-env"
     echo "desktop build: $*"
     exit 0 ;;
@@ -182,6 +187,9 @@ func newFixture(t *testing.T) *fixture {
 		}
 		*field = path
 	}
+	// The TCC database is the test's, written by the system's sqlite3; plutil reads the fake
+	// build's runner app.
+	tools.Sqlite3, tools.Plutil = "/usr/bin/sqlite3", "/usr/bin/plutil"
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
 	driver := &Driver{
@@ -204,6 +212,7 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
+		TCCDatabase:     filepath.Join(root, "TCC.db"),
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
