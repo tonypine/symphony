@@ -30,8 +30,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   """
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{PathSafety, RepoManifest}
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
+  alias SymphonyElixir.{PathSafety, RepoManifest, Workspace}
+  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -64,13 +64,16 @@ defmodule SymphonyElixir.Runner.Mcp do
   names from the runner's environment (`secret_reader/1`). The harness launches with the runner's
   own `settings` (`harness_settings/0`), never Symphony's config, which the sandbox does not have,
   with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
-  environment as it starts. In a QA run, the runner also answers the `ui_*` QA tools itself
+  environment as it starts. `run_tests` and `run_checks` run their commands with the manifest's
+  runtimes and the agent's environment, as the walk's machine steps do (`test_command_runner` and
+  `checks_command_runner`, `SymphonyElixir.Runner.Prepare.command_runner/2`). In a QA run, the runner also answers the `ui_*` QA tools itself
   (`runner_tools`, `SymphonyElixir.Runner.UiTools`) through the pass's `ui_sessions`
   (`SymphonyElixir.Runner.UiSessions`). Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
-  `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services` and `tmp_dir` (the
-  sandbox's temp folder, `System.tmp_dir/0` by default).
+  `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
+  sandbox's temp folder, `System.tmp_dir/0` by default) and `run_command` (runs a shell command as
+  `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
@@ -97,7 +100,15 @@ defmodule SymphonyElixir.Runner.Mcp do
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
-    ] ++ runner_tools(options, spec, forwarding.report_buffer)
+    ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding.report_buffer)
+  end
+
+  # `run_tests` and `run_checks` run their commands as the walk's machine steps do: with the
+  # manifest's runtimes and the agent's environment (`SymphonyElixir.Runner.Prepare.command_runner/2`).
+  # The runner's own PATH has no runtime: a command run without them finds no `mix`.
+  defp workspace_command_runners(spec, options) do
+    runner = Prepare.command_runner(Prepare.toolchain(spec["manifest"]), Keyword.get(options, :run_command, &Workspace.run_step_command/5))
+    [test_command_runner: runner, checks_command_runner: runner]
   end
 
   # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and

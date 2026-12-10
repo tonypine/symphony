@@ -116,6 +116,46 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
   end
 
+  test "run_tests and run_checks run their commands with the manifest's runtimes and the agent's environment, as the machine steps do", context do
+    start_supervised!({McpServer, name: context.server})
+    test = self()
+    File.mkdir_p!(Path.join(context.workspace, "test"))
+    File.write!(Path.join(context.workspace, "test/a_test.exs"), "")
+
+    run_command = fn command, directory, worker_host, env, _timeout_ms ->
+      send(test, {:ran, command, directory, worker_host, env})
+      {:ok, {"1 test, 0 failures\n", 0}}
+    end
+
+    tests = [%{"name" => "exunit", "tool" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "source" => "test"}]
+
+    document = %{
+      "version" => 6,
+      "status" => "mapped",
+      "facts_hash" => "0000000000000000",
+      "products" => [],
+      "toolchain" => %{"host" => "linux", "runtimes" => %{"elixir" => "1.19.5-otp-28", "erlang" => "28"}, "tests" => tests}
+    }
+
+    spec = %{@spec_map | "manifest" => document} |> put_in(["ticket", "repo_key"], "symphony")
+    options = Mcp.session_options(spec, "code", report_buffer: context.buffer, workspace: context.workspace, run_command: run_command)
+
+    assert options[:test_command_runner] == options[:checks_command_runner]
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      response = request!(socket, 1, "tools/call", %{"name" => "run_tests", "arguments" => %{"files" => ["test/a_test.exs"]}})
+      assert response["result"]["isError"] == false, inspect(response)
+
+      assert_receive {:ran, "mise exec elixir@1.19.5-otp-28 erlang@28 -- sh -c 'mix test test/a_test.exs" <> _rest, directory, nil, %{}}
+      assert directory == context.workspace
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+  end
+
   test "the runner answers runtime_add itself, asking the host agent its sandbox has" do
     %{call: call} = Mcp.session_options(@spec_map, "code")[:runner_tools]
 

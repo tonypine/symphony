@@ -8,9 +8,13 @@ defmodule SymphonyElixir.Runner.Prepare do
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
        kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
        to the head its pass verifies (`qa.head`), whatever the sandbox held; then the spec's
-       `commit_identity` is written into the clone's config (`user.name`, `user.email`): the
+       `commit_identity` is written into the clone's config (`user.name`, `user.email`), with an
+       empty `credential.helper` (no credential helper of the machine's runs): the
        sandbox user has no git identity, and the clone's config is read by every git command run
        in it, the agent's, the machine steps' and the runner's own, whatever their environment;
+       last, when the spec says so (`repo.merge_base`: a ticket's branch behind the base that git
+       merges cleanly), `repo.base_commit` is merged into the branch (a merge commit, never a
+       rebase; aborted when it conflicts all the same);
     3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then made the agent's
        (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
@@ -64,8 +68,39 @@ defmodule SymphonyElixir.Runner.Prepare do
 
     with :ok <- clone_or_fetch(git, repo, workspace),
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
-         do: set_commit_identity(git, spec["commit_identity"], workspace)
+         :ok <- clear_credential_helpers(git, workspace),
+         :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
+         do: merge_base(git, repo, workspace)
   end
+
+  # A ticket's branch behind the base is brought up to date before anything runs on it: Symphony
+  # found at dispatch that git merges the base commit into it cleanly (`git merge-tree`) and sent
+  # the base's manifest, so the runner makes that merge commit here. The run's pushes carry it. A merge that
+  # conflicts all the same (the sandbox's own branch held work Symphony's clone did not) is aborted:
+  # the branch stays as it was.
+  defp merge_base(git, %{"merge_base" => true, "base_commit" => base_commit} = repo, workspace) when is_binary(base_commit) do
+    if git.(["merge-base", "--is-ancestor", base_commit, "HEAD"], workspace, "checkout") == :ok do
+      :ok
+    else
+      message = "Merge #{repo["base_branch"] || base_commit} into #{repo["branch"]}"
+
+      case git.(["merge", "--no-ff", "--no-edit", "-m", message, base_commit], workspace, "checkout") do
+        :ok ->
+          :ok
+
+        {:error, _step, _output} ->
+          _aborted = git.(["merge", "--abort"], workspace, "checkout")
+          :ok
+      end
+    end
+  end
+
+  defp merge_base(_git, _repo, _workspace), do: :ok
+
+  # Git authenticates with the run token's header alone. A helper the machine's git config names
+  # (macOS's osxkeychain) can't reach the keychain from the sandbox and only adds an error and a
+  # prompt to a refused push: an empty `credential.helper` in the clone's config resets the list.
+  defp clear_credential_helpers(git, workspace), do: git.(["config", "credential.helper", ""], workspace, "checkout")
 
   defp install(toolchain, workspace, options) do
     with :ok <- run_commands("install", toolchain, workspace, options), do: run_commands("prepare", toolchain, workspace, options)
@@ -218,6 +253,24 @@ defmodule SymphonyElixir.Runner.Prepare do
     do: Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
 
   def in_runtimes(command, _toolchain), do: command
+
+  @typedoc "Runs a shell command as `SymphonyElixir.Workspace.run_step_command/5` does: command, directory, worker host, env, timeout."
+  @type step_command :: (String.t(), Path.t(), nil, map(), pos_integer() -> Runtimes.command_result())
+
+  @doc """
+  How every command the runner runs for the run runs, whoever asks for it (a machine step of the
+  walk, the agent's `run_tests` and `run_checks`): in its directory with the runtimes of the
+  manifest `toolchain` (`in_runtimes/2`), as the setup steps run theirs, and with the agent's
+  environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
+  by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
+  addresses reach it. Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  """
+  @spec command_runner(Toolchain.t() | nil, step_command()) :: SymphonyElixir.TestRunner.command_runner()
+  def command_runner(toolchain, run \\ &Workspace.run_step_command/5) do
+    fn command, directory, env, timeout_ms ->
+      run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms)
+    end
+  end
 
   @doc "The first toolchain of the manifest `document` a spec carries, nil when it has none or is not one."
   @spec toolchain(map() | nil) :: Toolchain.t() | nil

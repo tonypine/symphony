@@ -3,9 +3,10 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   A remote run's end-to-end suites that need the desktop, on a macOS host
   (`SymphonyElixir.PhaseSteps.EndToEndTests`): the sandbox cannot reach the desktop, so each
   product's suite (`products[].e2e` with `needs: [desktop]`) runs as a desktop job of the host agent,
-  which runs it as the desktop user `symphony-desktop` (and refuses while anyone else is at the
-  desktop), under the sandbox's profile, while it holds the host's desktop lock (the one a QA pass
-  on that host takes too).
+  which builds it (`xcodebuild build-for-testing`) as the sandbox's user under the sandbox's
+  profile, then runs its tests (`xcodebuild test-without-building`) as the desktop user
+  `symphony-desktop` (and refuses while anyone else is at the desktop) while it holds the host's
+  desktop lock (the one a QA pass on that host takes too).
 
   The runner knows a suite must run this way by its manifest's `needs`, in the End-to-end tests
   step (`SymphonyElixir.Config.Schema.Phases.e2e_tests_command/0`), on a macOS host whose agent
@@ -13,8 +14,9 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   `run/5` to the step as its way to run them (`SymphonyElixir.Runner.Walk`).
 
   Each suite's `run` line is split into its words and sent to `POST /run/desktop` on the socket as
-  `{argv, cwd, timeout}`, with the product's path in the workspace as `cwd` and what is left of the
-  step's time as `timeout`; the job's output and exit status are the suite's. The host runs only
+  `{argv, cwd, timeout, grants}`, with the product's path in the workspace as `cwd`, what is left of
+  the step's time as `timeout` and the suite's `e2e.grants` (the OS grants its UI test runner needs,
+  which the host gives it while the tests run) as `grants`; the job's output and exit status are the suite's. The host runs only
   what an XCUITest suite is, `xcodebuild test -project <a project in the sandbox's repo>` (for
   Symphony.app the project the manifest's prepare makes with XcodeGen, `macos/UITests`): a suite
   whose line it refuses (422), or a socket that does not answer, could not run, and the step stops
@@ -51,7 +53,13 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   defp run_each(socket, workspace, [product | rest], deadline, options, output, results) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 1_000)
     output = output <> "\n== #{product.name} (in #{product.path}/: #{product.e2e.run})\n"
-    job = %{argv: OptionParser.split(product.e2e.run), cwd: Path.join(workspace, product.path), timeout: div(remaining + 999, 1_000)}
+
+    job = %{
+      argv: OptionParser.split(product.e2e.run),
+      cwd: Path.join(workspace, product.path),
+      timeout: div(remaining + 999, 1_000),
+      grants: product.e2e.grants
+    }
 
     case post(socket, job, remaining + @slack_ms, options) do
       {:ok, 200, %{"timed_out" => true} = result} ->

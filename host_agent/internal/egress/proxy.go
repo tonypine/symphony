@@ -23,9 +23,15 @@ import (
 	"time"
 )
 
-// Base is what every sandbox reaches: the model's API and its telemetry, and GitHub's downloads,
-// where mise installs runtimes from.
-var Base = []string{"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com"}
+// Base is what every sandbox reaches: the model's API and its telemetry, and GitHub: its git and
+// API (gh, mise's github: and aqua: version lists), and its downloads (release assets, which moved
+// from objects. to release-assets.githubusercontent.com, raw files and source archives), where mise
+// and a project's tools (esbuild, tailwind) download from.
+var Base = []string{
+	"api.anthropic.com", "statsig.anthropic.com",
+	"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+	"raw.githubusercontent.com", "codeload.github.com",
+}
 
 // AnyHost is the allowlist entry of a sandbox whose repository's internet access is open: beside
 // the hosts its allowlist names, it reaches any public host on any port, still only through the

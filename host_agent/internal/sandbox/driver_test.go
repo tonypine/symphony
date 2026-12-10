@@ -29,7 +29,8 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 		t.Fatalf("secrets %v", got)
 	}
 	want := []string{
-		"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com",
+		"api.anthropic.com", "statsig.anthropic.com", "github.com", "api.github.com", "objects.githubusercontent.com",
+		"release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com",
 		"symphony.tail.ts.net:443", "hex.pm", "repo.hex.pm", "builds.hex.pm", "registry.npmjs.org",
 		"cdn.example.com", "registry.example.com",
 	}
@@ -40,7 +41,7 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 
 func TestARepositoryWithOpenInternetAccessReachesAnyHostBesideItsAllowlist(t *testing.T) {
 	data := `{"run_id": "run-1", "ticket": {"repo_key": "formbricks", "issue_id": "SY-1"}, "limits": {"cpus": 1, "memory_mb": 1}, "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1", "internet_access": %q}`
-	strict := []string{"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com", "symphony.tail.ts.net:443"}
+	strict := append(append([]string(nil), egress.Base...), "symphony.tail.ts.net:443")
 	for access, want := range map[string][]string{
 		"":       strict,
 		"strict": strict,

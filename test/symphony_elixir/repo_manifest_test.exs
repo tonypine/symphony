@@ -234,6 +234,23 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
     end
 
+    test "a desktop suite's coding runs go to a macOS host with the desktop, and with grants to one that can give them" do
+      desktop = @mac <> ", e2e: {tool: xcuitest, run: xcodebuild test -project W.xcodeproj, needs: [desktop]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([desktop]))
+      assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :rework) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]
+
+      granted = @mac <> ", e2e: {tool: xcuitest, run: xcodebuild test -project W.xcodeproj, needs: [desktop], grants: [accessibility, screen-capture, accessibility]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([granted]))
+      assert [%Product{e2e: %Product.E2e{grants: ["accessibility", "screen-capture"]}}] = manifest.products
+      assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true, "tcc-grants" => true}}]
+      assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
+
+      assert {:error, {:invalid, _problems}} =
+               RepoManifest.parse(v6([@mac <> ", e2e: {tool: xcuitest, run: x, needs: [desktop], grants: [camera]}}"]))
+    end
+
     test "a manifest with no Android product keeps its host kind for every run, QA included" do
       assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> "}"]))
       assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]

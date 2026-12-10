@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
   end
 
   setup do
-    dir = Path.join("/tmp", "sy-desktop-#{System.unique_integer([:positive])}")
+    dir = Path.join(System.tmp_dir!(), "sy-desktop-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
     %{dir: dir, control: Path.join(dir, "control.sock"), workspace: Path.join(dir, "workspace")}
@@ -50,14 +50,15 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
         {200, %{"output" => "ran #{List.last(request["argv"])}", "status" => 0}}
       end)
 
-    suites = [suite("App", "xcodebuild -scheme 'Symphony Bar' test"), suite("Other", "xcrun simctl list", "apps/other")]
+    app_suite = suite("App", "xcodebuild -scheme 'Symphony Bar' test")
+    suites = [%{app_suite | e2e: %{app_suite.e2e | grants: ["accessibility", "screen-capture"]}}, suite("Other", "xcrun simctl list", "apps/other")]
     assert {:ok, [{app, 0, "ran test\n"}, {other, 0, "ran list\n"}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, suites, deadline(120_000))
     assert [app, other] == suites
 
-    assert_received {:job, %{"argv" => ["xcodebuild", "-scheme", "Symphony Bar", "test"], "cwd" => cwd, "timeout" => timeout}}
+    assert_received {:job, %{"argv" => ["xcodebuild", "-scheme", "Symphony Bar", "test"], "cwd" => cwd, "timeout" => timeout, "grants" => ["accessibility", "screen-capture"]}}
     assert cwd == Path.join(context.workspace, "macos")
     assert timeout in 100..120
-    assert_received {:job, %{"argv" => ["xcrun", "simctl", "list"], "cwd" => other_cwd}}
+    assert_received {:job, %{"argv" => ["xcrun", "simctl", "list"], "cwd" => other_cwd, "grants" => []}}
     assert other_cwd == Path.join(context.workspace, "apps/other")
 
     assert output ==

@@ -20,10 +20,13 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     System.put_env("APP_ENVIRONMENT_TEST_LEAK", "leaked")
     previous_bundle = System.get_env("HEX_CACERTS_PATH")
     System.put_env("HEX_CACERTS_PATH", "/etc/ssl/cert.pem")
+    previous_gopath = System.get_env("GOPATH")
+    System.put_env("GOPATH", "/home/sandbox/go")
 
     on_exit(fn ->
       System.delete_env("APP_ENVIRONMENT_TEST_LEAK")
       if previous_bundle, do: System.put_env("HEX_CACERTS_PATH", previous_bundle), else: System.delete_env("HEX_CACERTS_PATH")
+      if previous_gopath, do: System.put_env("GOPATH", previous_gopath), else: System.delete_env("GOPATH")
     end)
 
     server = product("Server", %App{prepare: [step("echo prepared > order")], start: step("echo server >> order"), env: %{"MODE" => "fixture"}})
@@ -51,6 +54,8 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     refute Map.has_key?(variables, "APP_ENVIRONMENT_TEST_LEAK")
     # The CA bundle the host agent names reaches the app's commands.
     assert variables["HEX_CACERTS_PATH"] == "/etc/ssl/cert.pem"
+    # So do the tools' homes the runner set (`ToolHomes`), out of the host's read-only runtime cache.
+    assert variables["GOPATH"] == "/home/sandbox/go"
     refute Map.has_key?(variables, "MODE")
 
     assert [%{product: "Server", state: :running}, %{product: "App", state: :running}] = AppEnvironment.health(environment)

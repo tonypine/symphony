@@ -387,15 +387,25 @@ when the job ends, and at its own start takes it back from every sandbox's home.
 `as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
 (`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders). The profile
 denies by default: it starts processes only from what it reads, reaches a short list of Mach services
-(directory, logging, preferences read, certificate trust, the temporary folder), so no launchd job
+(directory, logging, preferences read, certificate trust, the temporary folder, the process list
+pgrep and pkill read), so no launchd job
 (`launchctl submit`), no LaunchServices (`open`), no Apple Events (`osascript`) and no securityd (the
 keychains), and it reads
 nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
 `/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release,
-mise's shared installs and the runtime cache's store, writes nothing outside the home and the user's own temporary folders under
-`/var/folders` (0700 each, xcrun's cache), reaches only its own
+mise's shared installs and the runtime cache's store, writes nothing outside the home, the user's own temporary folders under
+`/var/folders` (0700 each, xcrun's cache) and its own short temporary folder, `/private/tmp/sy/<8 hex>` (the
+user's, 0700, in a folder of root's; its `TMPDIR`, short so the unix sockets made in it fit `sun_path`'s
+104 bytes; the rest of `/tmp` is neither read nor written), binds and connects to unix sockets only
+under its home and that folder, reaches nothing off the machine but through its own
 egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox's allowlist: every
-sandbox connects from the loopback) and listens only in its control folder. Limits of the kind: the
+sandbox connects from the loopback), and listens in its control folder and on the loopback, where its
+own servers run (Mix's build lock, test and dev servers). It does not reach the host's own services on
+the loopback: the other sandboxes' proxies (their ports come from a range of the agent's,
+47200-47455, every one of which but its own the profile refuses), the agent's status page and the
+system's (ssh, Kerberos, screen sharing, adb). Seatbelt checks a listener's address only at bind, so
+a server of the sandbox may bind `0.0.0.0` too, and the profile cannot refuse another service a host
+runs on its loopback without naming its port. Limits of the kind: the
 CPU limit is a scheduling clamp, not a count of cores, and memory is left to macOS. Credentials reach
 the runner only through the environment the agent starts `launchctl` with, never a command line or a
 file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user), its
@@ -407,21 +417,40 @@ XCUITest, and the agent runs only that: `/usr/bin/xcodebuild test -project <proj
 (`-scheme`, `-destination`, `-configuration`, `-testPlan`, `-only-testing`, `-skip-testing`, `-quiet`),
 the project in the sandbox's repo (relative to the job's folder, links followed). No shell, no
 interpreter, no other xcodebuild action, workspace, test bundle, result bundle or build setting:
-anything else is refused, 422, and the step stops on its question. It runs as `symphony-desktop`, the
-host's desktop user (a standard user, hidden, logged in automatically, with no keychain items, and
-the test runner's Accessibility grant; `scripts/qa-vm/provision.sh` makes it), in a folder of the
-sandbox's home (links followed first), and only while that user is the console user: with anyone
-else at the desktop, or no one, the job is refused. The agent adds the build's folders itself, all in
-the sandbox's home (`.symphony-desktop/`): xcodebuild's `-derivedDataPath`,
-`-clonedSourcePackagesDirPath` and `-packageCachePath`, and `CFFIXED_USER_HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where xcodebuild
-keeps SwiftPM's manifest cache, which no flag moves; a job that sets one of the flags is refused. The job runs under the same deny-default profile, which opens nothing of
-the console user's home: the sandbox's home, `/var/folders`, the simulators, the test manager, the
-power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. What the
-test manager and the simulators start (a UI test runner, the app under test, a simulator's processes)
-runs as `symphony-desktop` outside the profile: it reaches the job's sandbox's home and no other
-(above), and its network is held by pf (an anchor `scripts/qa-vm/provision.sh` installs, keyed on the
-user: TCP and UDP out only on the loopback, where the egress proxy listens). Limits: a process it left
-running outlives the job's grant but keeps what it already opened, and pf filters ICMP by no user. Jobs
+anything else is refused, 422, and the step stops on its question. The agent runs the line in two
+parts, because `xcodebuild test` cannot run under sandbox-exec (xcodebuild launches the test runner
+through LaunchServices, suspended, and resumes it, and a runner started from a sandboxed process does
+not load XCTest). First `xcodebuild build-for-testing` (the line's `-project`, `-scheme`,
+`-destination`, `-configuration`, `-testPlan`, `-quiet`), which runs the repo's build scripts, as the
+sandbox's own user under a deny-default profile (the sandbox's home, `/var/folders`, the simulators,
+the test manager, the power assertion, pseudo terminals and its own proxy port only;
+`<ticket>@desktop-build.sb`), before the job waits for the desktop lock. Then, holding the lock,
+`xcodebuild test-without-building -xctestrun <the run file the build made>` (the line's
+`-destination`, `-only-testing`, `-skip-testing`, `-quiet`; the run file of its scheme and test plan,
+the newest, in the build's derived data) as `symphony-desktop`, the host's desktop user (a standard
+user, hidden, logged in automatically, with no keychain items), outside any profile, as the test
+bundle (the repo's code) always ran, and only while that user is the console user: with anyone else
+at the desktop, or no one, the job is refused. The OS grants the suite names (`e2e.grants`, sent as
+the job's `grants`: `accessibility`, `screen-capture`) the agent, root, writes into the system's TCC
+database while the tests run, for each UI test runner app the build made (`*-Runner.app`, a bundle
+identifier ending `.xctrunner`), by an identifier code requirement as `scripts/qa-vm/provision.sh`
+does, and deletes after; a grant the database already held is kept. It logs each grant and each one
+taken back (`sandbox <user>: TCC: granted <service> to <bundle id> …`, `… took back …`). The
+database is writable only with System Integrity Protection off: the host then offers `tcc-grants`,
+placement sends a coding run whose desktop suite names grants only there, and a host without it
+refuses such a job (422). The job's folder is in the sandbox's home (links followed first). The
+agent adds the build's folders itself, all in the sandbox's home (`.symphony-desktop/`, made with the
+home): xcodebuild's `-derivedDataPath`, `-clonedSourcePackagesDirPath` and `-packageCachePath`,
+`CFFIXED_USER_HOME` and `HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where
+xcodebuild keeps SwiftPM's manifest cache, which no flag moves, and `TMPDIR`
+(`.symphony-desktop/tmp`); a job that sets one of the flags is refused. Nothing of the console user's
+home is used. The tests, and what the test manager and the simulators start (a UI test runner, the
+app under test), reach the job's sandbox's home and no other (above), and their network is held by
+pf (an anchor `scripts/qa-vm/provision.sh` installs, keyed on the user: TCP and UDP out only on the
+loopback, where the egress proxy listens). Limits: a process it left running outlives the job's grant
+but keeps what it already opened, and pf filters ICMP by no user. A build that fails, or that leaves
+no run file, is the job's result; build and tests share the job's timeout (the wait for the lock
+aside). Tests
 run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
 a QA pass on that host holds it for its whole pass: the runner asks its sandbox's socket for a UI

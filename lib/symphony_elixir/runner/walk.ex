@@ -9,8 +9,9 @@ defmodule SymphonyElixir.Runner.Walk do
       there, answered since, `SymphonyElixir.RemoteRuns.RunSpec.resume/3`), with the answer and
       that run's session, and asks nothing again; else where the ticket's last run stopped
       (`PhaseSteps.restart_point/2`), else at the first step after `prepare`.
-    * Machine steps run in the workspace, each command with the manifest's runtimes
-      (`SymphonyElixir.Runner.Prepare.in_runtimes/2`).
+    * Machine steps run in the workspace, each command with the manifest's runtimes and the
+      agent's environment, as the setup steps' and the agent's `run_tests` and `run_checks` do
+      (`SymphonyElixir.Runner.Prepare.command_runner/2`).
     * An agent step is a turn of the harness (Claude Code, `SymphonyElixir.ClaudeCode.AppServer`) in
       a session whose tools the runner serves (`SymphonyElixir.Runner.Mcp`). The session id is
       reported as an `agent.event` of kind `session`, so a later run of the ticket resumes it
@@ -63,7 +64,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
-  alias SymphonyElixir.{UsageLimit, Workspace}
+  alias SymphonyElixir.UsageLimit
 
   @session_event_kind "session"
   # The most of one message or tool result a run on a host forwards as its activity.
@@ -259,7 +260,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp context(spec, options) do
     workspace = Keyword.get(options, :workspace) || Prepare.default_workspace()
     report_buffer = Keyword.get(options, :report_buffer, ReportBuffer)
-    toolchain = Prepare.toolchain(spec["manifest"])
+    run_command = Prepare.command_runner(Prepare.toolchain(spec["manifest"]))
     ticket = spec["ticket"] || %{}
 
     %{
@@ -275,7 +276,7 @@ defmodule SymphonyElixir.Runner.Walk do
       host: host(),
       sink: RemoteSink,
       ticket_context: TicketContext.decode(spec["context"]),
-      command_runner: &Workspace.run_step_command(Prepare.in_runtimes(&1, toolchain), workspace, nil, &2, &3),
+      command_runner: &run_command.(&1, workspace, &2, &3),
       answer_dir: ReportBuffer.directory(report_buffer),
       report_buffer: report_buffer,
       run_api: Keyword.get(options, :run_api, RunApiClient),
@@ -666,10 +667,12 @@ defmodule SymphonyElixir.Runner.Walk do
     %{question: "The question asked at the #{step.id} step", answer: %{text: Map.get(answer, "text", "")}}
   end
 
-  # The check steps' passes at the head reach Symphony before the push it proves from them.
+  # The check steps' passes at the head reach Symphony before the push it proves from them. The
+  # push runs no hook of the repository's: they are what the check steps ran, and a hook would run
+  # the repository's code with the runner's own environment, its run token among it.
   defp push_branch(context) do
     with :ok <- delivered(RunApiClient.await_delivered(context.run_api)) do
-      case Git.run(["push", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
+      case Git.run(["push", "--no-verify", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
         {:ok, _output} -> :ok
         {:error, output} -> {:refused, output}
       end

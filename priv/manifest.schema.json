@@ -1068,6 +1068,16 @@
           },
           "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
         },
+        "grants": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "accessibility",
+              "screen-capture"
+            ]
+          },
+          "description": "With needs: [desktop]: the OS grants the suite's UI test runner needs (Accessibility, Screen Recording), which the host gives it while the suite runs. A run of the manifest goes only to a host that can give them (tcc-grants)."
+        },
         "source": {
           "$ref": "#/$defs/source"
         }

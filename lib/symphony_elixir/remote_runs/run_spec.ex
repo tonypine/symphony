@@ -99,7 +99,13 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           run_id: String.t(),
           subject: subject(),
           ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
-          repo: %{git_url: String.t(), base_commit: String.t(), branch: String.t(), base_branch: String.t()},
+          repo: %{
+            git_url: String.t(),
+            base_commit: String.t(),
+            branch: String.t(),
+            base_branch: String.t(),
+            merge_base: boolean()
+          },
           kind: RunKind.t(),
           prompt: String.t() | nil,
           plan: map() | nil,
@@ -169,7 +175,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
-  (`cpus`, `memory_mb`) are required. `runner_tree` defaults to this build's
+  (`cpus`, `memory_mb`) are required; `merge_base` (default false) tells the runner to merge
+  `base_commit` into the branch it checked out (`SymphonyElixir.Runner.Prepare`). `runner_tree` defaults to this build's
   (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, `claude_code_version`
   to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
@@ -201,7 +208,13 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       run_id: Keyword.fetch!(opts, :run_id),
       subject: subject,
       ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
-      repo: %{git_url: Keyword.fetch!(opts, :git_url), base_commit: Keyword.fetch!(opts, :base_commit), branch: Keyword.fetch!(opts, :branch), base_branch: Keyword.fetch!(opts, :base_branch)},
+      repo: %{
+        git_url: Keyword.fetch!(opts, :git_url),
+        base_commit: Keyword.fetch!(opts, :base_commit),
+        branch: Keyword.fetch!(opts, :branch),
+        base_branch: Keyword.fetch!(opts, :base_branch),
+        merge_base: Keyword.get(opts, :merge_base, false)
+      },
       kind: kind,
       prompt: Keyword.get(opts, :prompt),
       plan: Keyword.get(opts, :plan),

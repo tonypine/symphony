@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
   alias SymphonyElixir.Runner.{AgentSocket, AppServices}
 
   setup do
-    root = Path.join("/tmp", "svc-#{System.unique_integer([:positive])}")
+    root = Path.join(System.tmp_dir!(), "svc-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
     %{socket: Path.join(root, "agent.sock")}
@@ -165,7 +165,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.stop(context.socket, "run-1") == {:error, "the host could not remove the app services (502): gone"}
 
     assert {:error, "the app services postgres could not be asked for: this sandbox has no host agent socket"} = AppServices.start(nil, services, "run-1")
-    assert {:error, "the app services could not be removed: the host agent's socket " <> _rest} = AppServices.stop(Path.join("/tmp", "no-such.sock"), "run-1")
+    assert {:error, "the app services could not be removed: the host agent's socket " <> _rest} = AppServices.stop(Path.join(System.tmp_dir!(), "no-such.sock"), "run-1")
   end
 
   test "an agent that closes before answering is named as such", context do

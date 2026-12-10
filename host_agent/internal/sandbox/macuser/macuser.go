@@ -10,10 +10,11 @@
 // count of cores); macOS has no memory limit for a process tree, so the memory limit is not applied.
 //
 // A window test (xcodebuild test, XCUITest) needs the desktop, so it is a desktop job: the runner
-// asks for it on the socket beside its control socket (POST /run/desktop), and the agent runs it as
-// symphony-desktop (DesktopUser), the standard user logged in at the desktop that holds no secrets,
-// under the same profile with the test services besides, one at a time under the host's desktop
-// lock (package desktop). With anyone else at the desktop the job is refused. A desktop app's UI
+// asks for it on the socket beside its control socket (POST /run/desktop), and the agent builds it
+// as the sandbox's user under a profile like the runner's with the test services besides, then runs
+// its tests as symphony-desktop (DesktopUser), the standard user logged in at the desktop that holds
+// no secrets, outside any profile, one at a time under the host's desktop lock (package desktop,
+// windowTest). With anyone else at the desktop the job is refused. A desktop app's UI
 // session is asked for on the same socket and runs the same way, as a long-lived desktop session
 // (uisessions.go).
 //
@@ -29,6 +30,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -54,6 +56,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
+	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
 // Tools are the system's tools the driver runs, by absolute path.
@@ -75,6 +78,9 @@ type Tools struct {
 	Dseditgroup   string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
+	// Sqlite3 writes the TCC database and Plutil reads a test runner's bundle identifier (tcc.go).
+	Sqlite3 string
+	Plutil  string
 }
 
 // SystemTools are macOS's own.
@@ -95,6 +101,8 @@ func SystemTools() Tools {
 		Createhomedir: "/usr/sbin/createhomedir",
 		Dseditgroup:   "/usr/sbin/dseditgroup",
 		Mise:          "/opt/homebrew/bin/mise",
+		Sqlite3:       "/usr/bin/sqlite3",
+		Plutil:        "/usr/bin/plutil",
 	}
 }
 
@@ -113,6 +121,12 @@ type Driver struct {
 	ControlRoot string
 	// StateRoot holds a folder per ticket, root's alone: the proxy's port and the runner's log.
 	StateRoot string
+	// TempRoot holds a folder per ticket, the user's alone, its runner's and its desktop jobs'
+	// TMPDIR (temporary): short, so the Unix sockets made in it keep under sun_path's 104 bytes.
+	TempRoot string
+	// ProxyPorts are the loopback ports the sandboxes' egress listeners take theirs from: every
+	// sandbox's profile refuses the rest of them, the other sandboxes' (listen).
+	ProxyPorts PortRange
 	// RunnerRoot is the agent's runner cache (runnerrelease.Cache): a release per tree,
 	// <tree>/bin/symphony_runner in each.
 	RunnerRoot string
@@ -132,6 +146,8 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// TCCDatabase is the system's TCC database, where a desktop job's grants go (tcc.go).
+	TCCDatabase string
 	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
 	// Android reads whether the host offers it.
 	AndroidSDK string
@@ -163,7 +179,22 @@ type Driver struct {
 
 	runtimesMu sync.Mutex
 	runtimes   *runtimecache.Cache
+
+	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
+	portsMu sync.Mutex
 }
+
+// PortRange is First to Last, both in.
+type PortRange struct {
+	First int
+	Last  int
+}
+
+func (r PortRange) holds(port int) bool { return port >= r.First && port <= r.Last }
+
+// DefaultProxyPorts are the agent's: beside its status page (status.Address), below the ephemeral
+// ports (49152 and up) the sandboxes' own servers take.
+var DefaultProxyPorts = PortRange{First: 47200, Last: 47455}
 
 // New is the driver with the host's folders.
 func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger *log.Logger) *Driver {
@@ -175,6 +206,8 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		HomeRoot:    "/Users",
 		ControlRoot: "/var/run/symphony",
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
+		TempRoot:    "/private/tmp/sy",
+		ProxyPorts:  DefaultProxyPorts,
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  "/usr/local/share/mise",
 		// mise's own system folders: the sandboxes' mise reads them with no variable set.
@@ -185,6 +218,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
 		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		TCCDatabase:            DefaultTCCDatabase,
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),
 		DesktopProcesses:       desktop.UserProcesses(DesktopUser),
@@ -220,11 +254,22 @@ func (d *Driver) home(ticket string) string     { return filepath.Join(d.HomeRoo
 func (d *Driver) control(ticket string) string  { return filepath.Join(d.ControlRoot, ticket) }
 func (d *Driver) stateDir(ticket string) string { return filepath.Join(d.StateRoot, ticket) }
 
-// profile is the path of one of the ticket's profiles: the runner's (kind "") or a desktop job's
-// ("@desktop-<user>": "@" is in no ticket name, so one ticket's names never match another's).
+// temporary is the ticket's folder of TempRoot: a short hash of its name, so a long ticket name
+// never makes its sockets' paths long.
+func (d *Driver) temporary(ticket string) string {
+	sum := sha256.Sum256([]byte(ticket))
+	return filepath.Join(d.TempRoot, hex.EncodeToString(sum[:4]))
+}
+
+// profile is the path of one of the ticket's profiles: the runner's (kind "") or its desktop jobs'
+// builds' (desktopBuildProfile: "@" is in no ticket name, so one ticket's names never match
+// another's).
 func (d *Driver) profile(ticket, kind string) string {
 	return filepath.Join(d.ControlRoot, ticket+kind+".sb")
 }
+
+// desktopBuildProfile is the kind of the profile a desktop job's build runs under.
+const desktopBuildProfile = "@desktop-build"
 
 // account is a user's ids.
 type account struct {
@@ -277,7 +322,18 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, err
 		}
 	}
-	if _, err := d.ownedDir(ctx, filepath.Join(home, ".tmp"), user); err != nil {
+	// The desktop jobs' folders (desktopState): its HOME and TMPDIR are there before the first job,
+	// which writes in them as soon as it starts.
+	for _, dir := range []string{filepath.Join(home, ".tmp"), filepath.Join(home, desktopState),
+		filepath.Join(home, desktopState, desktopLibraryHome), filepath.Join(home, desktopState, desktopTemporary)} {
+		if _, err := d.ownedDir(ctx, dir, user); err != nil {
+			return box, err
+		}
+	}
+	if err := rootOwnedDir(d.TempRoot); err != nil {
+		return box, err
+	}
+	if _, err := d.ownedDir(ctx, d.temporary(ticket), user); err != nil {
 		return box, err
 	}
 	if err := rootDir(d.ControlRoot, 0o755); err != nil {
@@ -296,15 +352,17 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err != nil {
 		return box, err
 	}
-	control := resolve(d.control(ticket))
+	control, temporary := resolve(d.control(ticket)), resolve(d.temporary(ticket))
 	profile, err := Render(Profile{
 		Home:          resolve(home),
-		Reads:         append(d.sandboxReads(), resolve("/var/folders"), control),
-		Writes:        []string{resolve("/var/folders"), control},
+		Reads:         append(d.sandboxReads(), resolve("/var/folders"), control, temporary),
+		Writes:        []string{resolve("/var/folders"), control, temporary},
+		Sockets:       []string{temporary},
 		Services:      runnerServices,
 		ControlDir:    control,
 		DesktopSocket: filepath.Join(control, desktopSocket),
 		ProxyPort:     port,
+		HostPorts:     d.hostPorts(port),
 	})
 	if err != nil {
 		return box, err
@@ -504,6 +562,23 @@ func writeProfile(path, text string) error {
 	return file.Close()
 }
 
+// rootOwnedDir makes dir (0755) when it is not there; one there must be a folder of root's, not a
+// link: dir may be in a folder anyone writes (/private/tmp), where another user could have made it
+// first.
+func rootOwnedDir(dir string) error {
+	if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s is not a folder of the agent's own: move it away", dir)
+	}
+	return os.Chmod(dir, 0o755)
+}
+
 func rootDir(dir string, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
@@ -511,24 +586,67 @@ func rootDir(dir string, mode os.FileMode) error {
 	return os.Chmod(dir, mode)
 }
 
-// listen has the sandbox's own proxy listener serve its allowlist, on the port it had before (its
-// runner's profile and environment name it), and answers the port.
+// listen has the sandbox's own proxy listener serve its allowlist, on a port of ProxyPorts, the one
+// it had before when it is still its own (its runner's profile and environment name it), and
+// answers the port. A port another sandbox's state names is that sandbox's, even while the agent,
+// just restarted, does not listen on it yet; a port something else holds is skipped.
 func (d *Driver) listen(ticket string, allowlist []string) (int, error) {
-	portPath := filepath.Join(d.stateDir(ticket), proxyPortFile)
-	address := "127.0.0.1:0"
-	if port, err := os.ReadFile(portPath); err == nil {
-		address = "127.0.0.1:" + strings.TrimSpace(string(port))
+	if d.ProxyPorts.First <= 0 || d.ProxyPorts.Last < d.ProxyPorts.First {
+		return 0, fmt.Errorf("the sandbox's egress listener: no proxy port range (%d-%d)", d.ProxyPorts.First, d.ProxyPorts.Last)
 	}
-	actual, err := d.Proxy.ListenAllowing(address, allowlist)
-	if err != nil {
-		return 0, fmt.Errorf("the sandbox's egress listener: %w", err)
+	d.portsMu.Lock()
+	defer d.portsMu.Unlock()
+	taken := d.takenProxyPorts(ticket)
+	candidates := make([]int, 0, d.ProxyPorts.Last-d.ProxyPorts.First+2)
+	before := d.proxyPort(ticket)
+	if d.ProxyPorts.holds(before) && !taken[before] {
+		candidates = append(candidates, before)
+	} else if before > 0 && !taken[before] {
+		// A port from before the range: its listener, if still open, goes.
+		d.Proxy.CloseListener("127.0.0.1:" + strconv.Itoa(before))
 	}
-	_, portText, _ := net.SplitHostPort(actual)
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		return 0, err
+	for port := d.ProxyPorts.First; port <= d.ProxyPorts.Last; port++ {
+		if !taken[port] {
+			candidates = append(candidates, port)
+		}
 	}
-	return port, os.WriteFile(portPath, []byte(portText+"\n"), 0o600)
+	for _, port := range candidates {
+		if _, err := d.Proxy.ListenAllowing("127.0.0.1:"+strconv.Itoa(port), allowlist); err != nil {
+			continue
+		}
+		return port, os.WriteFile(filepath.Join(d.stateDir(ticket), proxyPortFile), []byte(strconv.Itoa(port)+"\n"), 0o600)
+	}
+	return 0, fmt.Errorf("the sandbox's egress listener: no free port in %d-%d", d.ProxyPorts.First, d.ProxyPorts.Last)
+}
+
+// takenProxyPorts are the proxy ports the other sandboxes' state names.
+func (d *Driver) takenProxyPorts(ticket string) map[int]bool {
+	taken := map[int]bool{}
+	entries, _ := os.ReadDir(d.StateRoot)
+	for _, entry := range entries {
+		if entry.Name() != ticket {
+			taken[d.proxyPort(entry.Name())] = true
+		}
+	}
+	return taken
+}
+
+// hostPorts are the loopback ports a sandbox whose proxy listens on port does not reach: the
+// system's, the agent's status page and the other sandboxes' proxies.
+func (d *Driver) hostPorts(port int) []int {
+	ports := append(slices.Clone(systemLoopbackPorts), statusPort())
+	for other := d.ProxyPorts.First; other <= d.ProxyPorts.Last; other++ {
+		if other != port {
+			ports = append(ports, other)
+		}
+	}
+	return ports
+}
+
+func statusPort() int {
+	_, text, _ := net.SplitHostPort(status.Address)
+	port, _ := strconv.Atoi(text)
+	return port
 }
 
 // proxyPort is the sandbox's proxy port, 0 when it has none.
@@ -554,10 +672,17 @@ func caBundleEnv() []string {
 	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
 }
 
+// proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
+// (the sandbox's own servers: a QA app, a test's) straight there: the proxy serves only CONNECT to
+// its allowlist.
 func proxyEnv(port int) []string {
 	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
-	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy}
+	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy,
+		"NO_PROXY=" + loopbackHosts, "no_proxy=" + loopbackHosts}
 }
+
+// loopbackHosts are the loopback's names, NO_PROXY's.
+const loopbackHosts = "localhost,127.0.0.1,::1"
 
 // serveDesktop has the agent listen on the sandbox's desktop socket, once, and gives the socket to
 // the user: its folder is the user's alone, so no other sandbox reaches it.
@@ -614,19 +739,23 @@ const DesktopUser = "symphony-desktop"
 
 // A desktop job is only a window test: xcodebuild test on a project in the sandbox's repo, with the
 // options a window test passes. No shell and no interpreter: a job never runs a line of its own, and
-// no other tool, whose programs would start as the desktop user outside the job's profile.
+// no other tool. The host runs it in two parts (windowTest): the build, which runs the repo's build
+// scripts, as the sandbox's user under its profile, then the tests, as the desktop user.
 const xcodebuildPath = "/usr/bin/xcodebuild"
 
 type xcodebuildOption struct {
 	name  string
 	value bool
+	// build and test say which part (build-for-testing, test-without-building) passes it.
+	build, test bool
 }
 
 // xcodebuildOptions are the options a window test passes, each with its value or not; a value may
 // also follow the name after "=" or ":" (-only-testing:Tests/Class).
 var xcodebuildOptions = []xcodebuildOption{
-	{"-project", true}, {"-scheme", true}, {"-destination", true}, {"-configuration", true}, {"-testPlan", true},
-	{"-only-testing", true}, {"-skip-testing", true}, {"-quiet", false},
+	{"-project", true, true, false}, {"-scheme", true, true, false}, {"-destination", true, true, true},
+	{"-configuration", true, true, false}, {"-testPlan", true, true, false},
+	{"-only-testing", true, false, true}, {"-skip-testing", true, false, true}, {"-quiet", false, true, true},
 }
 
 // desktopState is the folder of the sandbox's home where its desktop jobs keep what xcodebuild
@@ -640,62 +769,132 @@ const desktopState = ".symphony-desktop"
 // simulator service's, so it stays the desktop user's.
 const desktopLibraryHome = "home"
 
-// desktopCommand is argv as the job runs it from cwd: xcodebuild by its absolute path, with the
-// sandbox's own folders under home, or why it is not a desktop job's. The project must be in the
-// sandbox's repo (under home, its links followed). A line that sets one of the sandbox's folders
-// itself is refused, never quietly overridden.
-func desktopCommand(argv []string, home, cwd string) ([]string, error) {
+// desktopTemporary is the job's TMPDIR, under desktopState: the build's scripts and the tests write
+// there, never in /tmp, which the profile does not write, nor in the desktop user's own.
+const desktopTemporary = "tmp"
+
+// windowTest is a desktop job's line as the host runs it. xcodebuild test cannot run under
+// sandbox-exec: xcodebuild launches the test runner through Launch Services, suspended, and resumes
+// it, which no profile allows, and a runner started from a sandboxed process does not load XCTest.
+// So build is xcodebuild build-for-testing, which runs the repo's build scripts, under the sandbox's
+// profile, as its user and before the desktop lock; and test is xcodebuild test-without-building on
+// the run file (.xctestrun) that build made, run as the desktop user holding the lock, outside any
+// profile, as the test bundle (the repo's code) always ran, kept to the sandbox's home by the
+// desktop user's rights (openHome) and the network rules. runs starts the name of the run file
+// test runs ("<scheme>_", "<scheme>_<test plan>_"; "" takes any).
+type windowTest struct {
+	build, test []string
+	runs        string
+}
+
+// desktopCommand is argv as the job runs it from cwd (windowTest): xcodebuild by its absolute path,
+// with the sandbox's own folders under home, or why it is not a desktop job's. The project must be
+// in the sandbox's repo (under home, its links followed). A line that sets one of the sandbox's
+// folders itself is refused, never quietly overridden.
+func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 	if len(argv) < 2 || !is(argv[0], xcodebuildPath) || argv[1] != "test" {
-		return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
+		return windowTest{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
 	}
 	state := func(folder string) string { return filepath.Join(home, desktopState, folder) }
-	command, err := own(append([]string{xcodebuildPath}, argv[1:]...), 2, []string{
+	folders := []string{
 		"-derivedDataPath", state("DerivedData"),
 		"-clonedSourcePackagesDirPath", state("SourcePackages"),
 		"-packageCachePath", state("PackageCache"),
-	})
-	if err != nil {
-		return nil, err
 	}
+	if _, err := own(argv, 0, folders); err != nil {
+		return windowTest{}, err
+	}
+	command := windowTest{build: []string{xcodebuildPath, "build-for-testing"}, test: []string{xcodebuildPath, "test-without-building"}}
+	command.build, command.test = append(command.build, folders...), append(command.test, folders...)
 	var projects []string
+	var scheme, plan string
 	for i := 2; i < len(argv); i++ {
 		name, value, joined := optionWord(argv[i])
 		option := slices.IndexFunc(xcodebuildOptions, func(o xcodebuildOption) bool { return o.name == name })
+		words := argv[i : i+1]
 		switch {
 		case !strings.HasPrefix(argv[i], "-"):
-			return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
+			return windowTest{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
 		case option < 0 || joined && !xcodebuildOptions[option].value:
 			names := make([]string, 0, len(xcodebuildOptions))
 			for _, o := range xcodebuildOptions {
 				names = append(names, o.name)
 			}
-			return nil, fmt.Errorf("the desktop job passes xcodebuild %s, which a window test does not (%s)", name, strings.Join(names, ", "))
+			return windowTest{}, fmt.Errorf("the desktop job passes xcodebuild %s, which a window test does not (%s)", name, strings.Join(names, ", "))
 		case xcodebuildOptions[option].value && !joined:
 			if i+1 >= len(argv) {
-				return nil, fmt.Errorf("the desktop job's xcodebuild %s has no value", name)
+				return windowTest{}, fmt.Errorf("the desktop job's xcodebuild %s has no value", name)
 			}
 			i++
-			value = argv[i]
+			value, words = argv[i], argv[i-1:i+1]
 		}
-		if name == "-project" {
+		if xcodebuildOptions[option].build {
+			command.build = append(command.build, words...)
+		}
+		if xcodebuildOptions[option].test {
+			command.test = append(command.test, words...)
+		}
+		switch name {
+		case "-project":
 			projects = append(projects, value)
+		case "-scheme":
+			scheme = value
+		case "-testPlan":
+			plan = value
 		}
 	}
 	switch len(projects) {
 	case 0:
-		return nil, errors.New("the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo")
+		return windowTest{}, errors.New("the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo")
 	case 1:
 	default:
-		return nil, errors.New("the desktop job names more than one -project")
+		return windowTest{}, errors.New("the desktop job names more than one -project")
 	}
 	project := projects[0]
 	if !filepath.IsAbs(project) {
 		project = filepath.Join(cwd, project)
 	}
 	if resolved, err := filepath.EvalSymlinks(project); err != nil || !strings.HasPrefix(resolved, home+"/") {
-		return nil, fmt.Errorf("the desktop job's project %q is not in the sandbox's repo", projects[0])
+		return windowTest{}, fmt.Errorf("the desktop job's project %q is not in the sandbox's repo", projects[0])
+	}
+	if scheme != "" {
+		command.runs = scheme + "_"
+		if plan != "" {
+			command.runs += plan + "_"
+		}
 	}
 	return command, nil
+}
+
+// testRun is the run file (.xctestrun) a window test's build made in the home's derived data whose
+// name starts with runs, the newest when several do (an earlier build's stay), as a path in the
+// home.
+func testRun(home, runs string) (string, error) {
+	products := filepath.Join(home, desktopState, "DerivedData", "Build", "Products")
+	entries, err := os.ReadDir(products)
+	if err != nil {
+		return "", fmt.Errorf("no build products in %s: %w", products, err)
+	}
+	var newest string
+	var newestTime time.Time
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".xctestrun") || !strings.HasPrefix(name, runs) || !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && (newest == "" || info.ModTime().After(newestTime)) {
+			newest, newestTime = name, info.ModTime()
+		}
+	}
+	if newest == "" {
+		return "", fmt.Errorf("no %s*.xctestrun in %s", runs, products)
+	}
+	// The folders are the sandbox's: one may be a link out of the home.
+	run, err := filepath.EvalSymlinks(filepath.Join(products, newest))
+	if err != nil || !strings.HasPrefix(run, home+"/") {
+		return "", fmt.Errorf("%s is not in the sandbox's home", filepath.Join(products, newest))
+	}
+	return run, nil
 }
 
 // optionWord splits an xcodebuild word into the option's name and the value joined to it by "="
@@ -722,12 +921,12 @@ func own(argv []string, at int, flags []string) ([]string, error) {
 	return append(append(slices.Clone(argv[:at]), flags...), argv[at:]...), nil
 }
 
-// prepareDesktopJob makes a runner's request a job of the desktop user (DesktopUser), in a folder
-// of the sandbox's home, under the sandbox's profile with the Mach services a test run on the
-// desktop reaches besides, and nothing of the desktop user's home. It is refused while anyone else
-// is at the desktop: the jobs never run as an account that holds anything. The desktop user reaches
-// the sandbox's home only while the job runs (openHome): what the test runner launches through
-// launchd runs outside the profile, so no other sandbox's home is ever open to it.
+// prepareDesktopJob makes a runner's request a job (windowTest) in a folder of the sandbox's home:
+// its build as the sandbox's user under the sandbox's profile with the Mach services a build for
+// the desktop reaches besides, and its tests as the desktop user (DesktopUser), with nothing of the
+// desktop user's home. It is refused while anyone else is at the desktop: the jobs never run as an
+// account that holds anything. The desktop user reaches the sandbox's home only while the tests run
+// (openHome), so no other sandbox's home is ever open to it.
 func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	return func(request desktop.Request) (desktop.Job, error) {
 		home := resolve(d.home(ticket))
@@ -739,6 +938,14 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		command, err := desktopCommand(request.Argv, home, cwd)
 		if err != nil {
 			return desktop.Job{}, err
+		}
+		services, err := tccGrantServices(request.Grants)
+		if err != nil {
+			return desktop.Job{}, err
+		}
+		if len(services) > 0 && !d.tccWritable() {
+			return desktop.Job{}, fmt.Errorf("the desktop job needs %s, and this host cannot grant them: its TCC database (%s) is not writable (System Integrity Protection is on)",
+				strings.Join(request.Grants, ", "), d.TCCDatabase)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
@@ -752,31 +959,84 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if console.name != DesktopUser {
 			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, DesktopUser, DesktopUser)
 		}
+		user, found, err := d.lookup(ctx, userName(ticket))
+		if err != nil {
+			return desktop.Job{}, err
+		}
+		if !found {
+			return desktop.Job{}, fmt.Errorf("sandbox %s has no user", ticket)
+		}
 		port := d.proxyPort(ticket)
-		consoleHome := filepath.Join(d.HomeRoot, console.name)
 		// Nothing of the desktop user's home: the job's derived data and packages are the sandbox's
-		// own (desktopCommand), so no ticket reads another's outputs or seeds its build.
+		// own (desktopCommand), so no ticket reads another's outputs or seeds its build. Its HOME is
+		// the one Foundation takes (CFFIXED_USER_HOME), so a tool that reads $HOME itself (git,
+		// SwiftPM) finds a folder the profile allows, and its TMPDIR is beside it: both are made with
+		// the home (Create), and the desktop user reaches them while the tests run (openHome).
+		state := filepath.Join(home, desktopState)
+		jobHome := filepath.Join(state, desktopLibraryHome)
 		profile, err := Render(Profile{
 			Home:      home,
 			Reads:     append(d.sandboxReads(), resolve("/var/folders")),
 			Writes:    []string{resolve("/var/folders")},
 			Services:  append(slices.Clone(runnerServices), desktopServices...),
 			ProxyPort: port,
+			HostPorts: d.hostPorts(port),
 		})
 		if err != nil {
 			return desktop.Job{}, err
 		}
-		profilePath := d.profile(ticket, "@desktop-"+console.name)
+		profilePath := d.profile(ticket, desktopBuildProfile)
 		if err := writeProfile(profilePath, profile); err != nil {
 			return desktop.Job{}, err
 		}
-		argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
-		argv = append(argv, console.uid, console.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
-		env := append([]string{
-			"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
-			"CFFIXED_USER_HOME=" + filepath.Join(home, desktopState, desktopLibraryHome),
-		}, proxyEnv(port)...)
-		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration(), Open: d.openHome(ticket, home)}, nil
+		env := func(account account) []string {
+			env := append([]string{
+				"HOME=" + jobHome, "USER=" + account.name, "LOGNAME=" + account.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
+				"CFFIXED_USER_HOME=" + jobHome, "TMPDIR=" + filepath.Join(state, desktopTemporary),
+			}, proxyEnv(port)...)
+			return append(env, caBundleEnv()...)
+		}
+		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
+		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
+		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
+		test = append(test, console.uid, console.gid, "--")
+		// The runners the grants go to are the ones the build made, found once it has.
+		var runners []string
+		openHome := d.openHome(ticket, home)
+		return desktop.Job{
+			Build: append(build, command.build...), BuildEnv: env(user),
+			Argv: append(test, command.test...), Env: env(console),
+			Built: func(argv []string) ([]string, error) {
+				run, err := testRun(home, command.runs)
+				if err != nil {
+					return nil, err
+				}
+				if len(services) > 0 {
+					ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+					defer cancel()
+					if runners, err = d.testRunners(ctx, home, filepath.Dir(run)); err != nil {
+						return nil, err
+					}
+				}
+				return append(argv, "-xctestrun", run), nil
+			},
+			Dir: cwd, Timeout: request.TimeoutDuration(),
+			// The home, then the grants, once the job holds the lock; taken back in turn after it.
+			Open: func() (func(), error) {
+				closeHome, err := openHome()
+				if err != nil || len(runners) == 0 {
+					return closeHome, err
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+				defer cancel()
+				revoke, err := d.grantTCC(ctx, userName(ticket), services, runners)
+				if err != nil {
+					closeHome()
+					return nil, err
+				}
+				return func() { revoke(); closeHome() }, nil
+			},
+		}, nil
 	}
 }
 
@@ -843,7 +1103,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{
 		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + claudeBin + ":" + searchPath,
-		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
+		"TMPDIR=" + d.temporary(ticket), "LANG=en_US.UTF-8",
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
@@ -1010,7 +1270,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		}
 	}
 	profiles, _ := filepath.Glob(d.profile(ticket, "@*"))
-	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.profile(ticket, "")}
+	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.temporary(ticket), d.profile(ticket, "")}
 	if d.EvidenceRoot != "" {
 		paths = append(paths, filepath.Join(d.EvidenceRoot, ticket))
 	}

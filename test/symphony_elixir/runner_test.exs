@@ -16,7 +16,7 @@ defmodule SymphonyElixir.RunnerTest do
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
 
-    socket = "/tmp/symphony-runner-#{unique}.sock"
+    socket = Path.join(System.tmp_dir!(), "symphony-runner-#{unique}.sock")
     on_exit(fn -> File.rm(socket) end)
 
     spec = Path.join(root, "spec.json")

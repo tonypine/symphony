@@ -4,7 +4,11 @@ CONFIG := release
 BUILD_DIR := build
 APP := $(BUILD_DIR)/$(APP_NAME).app
 INSTALL_DIR ?= $(HOME)/Applications
-SWIFT_FLAGS ?=
+# Inside a sandbox (a run's on a host), SwiftPM's own sandbox-exec cannot nest
+# ("sandbox_apply: Operation not permitted"), so it is off there; elsewhere it
+# stays on. SWIFT_FLAGS set by the caller wins.
+SWIFTPM_SANDBOX_FLAGS := $(shell /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1 || echo --disable-sandbox)
+SWIFT_FLAGS ?= $(SWIFTPM_SANDBOX_FLAGS)
 # `-` signs ad hoc, so local builds need no certificate. CI passes the
 # release signing identity.
 SIGNING_IDENTITY ?= -

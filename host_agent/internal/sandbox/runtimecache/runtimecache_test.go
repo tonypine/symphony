@@ -69,15 +69,26 @@ func newCache(t *testing.T, linked bool) *Cache {
 	}
 }
 
-func TestALinkedCacheKeepsTheFillsFolderAndLinksItsRuntimes(t *testing.T) {
+func TestALinkedCacheKeepsTheFillsFolderAndClonesItsRuntimes(t *testing.T) {
 	cache := newCache(t, true)
 	var asked []string
-	if err := cache.Fill(context.Background(), fakeInstaller{asked: &asked}, map[string]string{"core:node": "22"}); err != nil {
+	extra := func(fresh string) {
+		_ = os.MkdirAll(filepath.Join(fresh, "installs", "node", "22.0", "node", "bin"), 0o755)
+		_ = os.WriteFile(filepath.Join(fresh, "installs", "node", "22.0", "node", "bin", "node"), []byte("#!/bin/sh\n"), 0o755)
+	}
+	if err := cache.Fill(context.Background(), fakeInstaller{asked: &asked, extra: extra}, map[string]string{"core:node": "22"}); err != nil {
 		t.Fatal(err)
 	}
-	target, err := os.Readlink(filepath.Join(cache.Installs(), "node", "22.0"))
-	if err != nil || !strings.HasPrefix(target, filepath.Join(cache.Filling, "fill-")) {
-		t.Fatalf("node 22 %q %v", target, err)
+	// A real folder, never a link: mise gives a linked version folder no bin paths of its own.
+	if info, err := os.Lstat(filepath.Join(cache.Installs(), "node", "22.0")); err != nil || !info.IsDir() {
+		t.Fatalf("node 22 is not a folder in the shared installs: %v %v", info, err)
+	}
+	if info, err := os.Stat(filepath.Join(cache.Installs(), "node", "22.0", "node", "bin", "node")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("node 22's program is not cloned with its mode: %v %v", info, err)
+	}
+	kept, _ := filepath.Glob(filepath.Join(cache.Filling, "fill-*", "installs", "node", "22.0"))
+	if len(kept) != 1 {
+		t.Fatalf("the fill's folder is not kept: %v", kept)
 	}
 	if info, err := os.Stat(cache.Filling); err != nil || info.Mode().Perm() != 0o755 {
 		t.Fatalf("a linked cache's fills are not readable by the sandboxes: %v %v", info, err)
@@ -285,5 +296,63 @@ func TestFillOrderPutsADependencyFirstAndKeepsTheNamesOrderElse(t *testing.T) {
 	}
 	if env := DependencyEnv(nil); len(env) != 0 {
 		t.Fatalf("env %v", env)
+	}
+}
+
+func TestALinkedCacheReplacesAnEarlierAgentsVersionLinksWithClones(t *testing.T) {
+	cache := newCache(t, true)
+	kept := filepath.Join(cache.Filling, "fill-1", "installs", "xcodegen")
+	if err := os.MkdirAll(filepath.Join(kept, "2.49.0", "xcodegen", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(kept, ".mise.backend.toml"), []byte("backend\n"), 0o644)
+	tool := filepath.Join(cache.Installs(), "xcodegen")
+	if err := os.MkdirAll(tool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(filepath.Join(kept, "2.49.0"), filepath.Join(tool, "2.49.0"))
+	_ = os.Symlink(filepath.Join(kept, ".mise.backend.toml"), filepath.Join(tool, ".mise.backend.toml"))
+	_ = os.Symlink("./2.49.0", filepath.Join(tool, "2"))
+	_ = os.Symlink("/elsewhere", filepath.Join(tool, "other"))
+
+	if err := cache.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(filepath.Join(tool, "2.49.0", "xcodegen", "bin")); err != nil || !info.IsDir() {
+		t.Fatalf("2.49.0 is not a clone: %v %v", info, err)
+	}
+	if info, err := os.Lstat(filepath.Join(tool, ".mise.backend.toml")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the backend file is not a clone: %v %v", info, err)
+	}
+	for name, want := range map[string]string{"2": "./2.49.0", "other": "/elsewhere"} {
+		if link, err := os.Readlink(filepath.Join(tool, name)); err != nil || link != want {
+			t.Errorf("%s: %q %v", name, link, err)
+		}
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(tool, ".clone-*")); len(leftovers) != 0 {
+		t.Errorf("left %v", leftovers)
+	}
+
+	// Once per agent: a link made after is not looked at again.
+	_ = os.Symlink(filepath.Join(kept, "2.49.0"), filepath.Join(tool, "2.50.0"))
+	if err := cache.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Readlink(filepath.Join(tool, "2.50.0")); err != nil {
+		t.Errorf("repaired twice: %v", err)
+	}
+}
+
+func TestAMovedCacheKeepsItsLinks(t *testing.T) {
+	cache := newCache(t, false)
+	tool := filepath.Join(cache.Installs(), "node")
+	_ = os.MkdirAll(tool, 0o755)
+	_ = os.MkdirAll(filepath.Join(cache.Filling, "x"), 0o755)
+	_ = os.Symlink(filepath.Join(cache.Filling, "x"), filepath.Join(tool, "24.0"))
+	if err := cache.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Readlink(filepath.Join(tool, "24.0")); err != nil {
+		t.Errorf("a moved cache's link was replaced: %v", err)
 	}
 }

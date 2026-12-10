@@ -123,6 +123,55 @@ defmodule SymphonyElixir.WorkspaceSyncTest do
     end
   end
 
+  describe "sync/3: a workspace a host run's push left on no branch" do
+    setup do
+      :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url, branch: "auto/TP-1"})
+    end
+
+    test "behind its branch, is put on the branch's head, never moving the branch back", %{root: root, workspace: workspace, base: base} do
+      pr_head = commit!(workspace, "pushed from the host")
+      publish!(workspace, pr_head)
+      git!(workspace, ["switch", "-q", "--detach", base])
+
+      assert {:ok, %{head: ^pr_head, winner: :equal}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == "auto/TP-1"
+      assert head!(workspace) == pr_head
+      assert git!(workspace, ["rev-parse", "refs/heads/auto/TP-1"]) == pr_head
+
+      # A branch another worktree holds leaves the workspace detached; the sync still runs.
+      git!(workspace, ["switch", "-q", "--detach", base])
+      git!(workspace, ["worktree", "add", "-q", Path.join(root, "other"), "auto/TP-1"])
+
+      assert {:ok, %{head: ^pr_head}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == ""
+      assert git!(workspace, ["rev-parse", "refs/heads/auto/TP-1"]) == pr_head
+    end
+
+    test "ahead of its branch, brings the branch up to its head", %{workspace: workspace, base: base} do
+      pr_head = commit!(workspace, "pushed from the host")
+      publish!(workspace, pr_head)
+      git!(workspace, ["switch", "-q", "--detach", pr_head])
+      git!(workspace, ["branch", "-f", "auto/TP-1", base])
+
+      assert {:ok, %{head: ^pr_head, winner: :equal}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == "auto/TP-1"
+      assert git!(workspace, ["rev-parse", "refs/heads/auto/TP-1"]) == pr_head
+    end
+
+    test "apart from its branch, stays on no branch and leaves the branch where it is", %{workspace: workspace, base: base} do
+      pr_head = commit!(workspace, "pushed from the host")
+      publish!(workspace, pr_head)
+      git!(workspace, ["switch", "-q", "--detach", base])
+      apart = commit!(workspace, "a commit off the branch")
+      git!(workspace, ["switch", "-q", "--detach", pr_head])
+      git!(workspace, ["branch", "-f", "auto/TP-1", apart])
+
+      assert {:ok, %{head: ^pr_head}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == ""
+      assert git!(workspace, ["rev-parse", "refs/heads/auto/TP-1"]) == apart
+    end
+  end
+
   describe "sync/3: a workspace with local work is never reset" do
     test "uncommitted or untracked files block the run, naming them", %{workspace: workspace, base: base} do
       pr_head = commit!(workspace, "upkeep merge")

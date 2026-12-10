@@ -111,7 +111,7 @@ func TestCreateFillsTheManifestsRuntimesAsTheFillAccountBeforeTheUserIsMade(t *t
 	}
 }
 
-func TestAFilledRuntimeIsLinkedFromMisesSharedInstallsAndStaysWhereItWasInstalled(t *testing.T) {
+func TestAFilledRuntimeIsClonedIntoMisesSharedInstallsAndStaysWhereItWasInstalled(t *testing.T) {
 	f := newFixture(t)
 	f.withFillAccount(t)
 	ctx := context.Background()
@@ -119,12 +119,12 @@ func TestAFilledRuntimeIsLinkedFromMisesSharedInstallsAndStaysWhereItWasInstalle
 		t.Fatal(err)
 	}
 	installs := filepath.Join(f.driver.MiseShared, "installs", "node")
-	target, err := os.Readlink(filepath.Join(installs, "22.0"))
-	if err != nil || !strings.HasPrefix(target, filepath.Join(f.driver.RuntimeRoot, "store", "fill-")) {
-		t.Fatalf("node 22 is not linked to the fill's folder: %q %v", target, err)
+	if info, err := os.Lstat(filepath.Join(installs, "22.0")); err != nil || !info.IsDir() {
+		t.Fatalf("node 22 is not a folder of mise's shared installs: %v %v", info, err)
 	}
-	if info, err := os.Stat(target); err != nil || !info.IsDir() {
-		t.Fatalf("the fill's folder is gone: %v", err)
+	kept, _ := filepath.Glob(filepath.Join(f.driver.RuntimeRoot, "store", "fill-*", "installs", "node", "22.0"))
+	if len(kept) != 1 {
+		t.Fatalf("the fill's folder is gone: %v", kept)
 	}
 	if link, err := os.Readlink(filepath.Join(installs, "22")); err != nil || link != "./22.0" {
 		t.Errorf("node's 22 link %q %v", link, err)

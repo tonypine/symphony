@@ -12,7 +12,7 @@ import (
 )
 
 func TestDialControlDialsASocketAndRefusesALinkOrAFile(t *testing.T) {
-	folder, err := os.MkdirTemp("/tmp", "ctl")
+	folder, err := os.MkdirTemp(shortTempRoot(), "ctl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,4 +48,13 @@ func TestDialControlDialsASocketAndRefusesALinkOrAFile(t *testing.T) {
 	if _, err := DialControl(ctx, filepath.Join(folder, "none")); err == nil {
 		t.Fatal("a missing socket was dialed")
 	}
+}
+
+// shortTempRoot is where a test makes a folder for Unix sockets: $TMPDIR when it is short (a
+// sandbox's), else /tmp, since a Mac's own TMPDIR leaves too little of sun_path's 104 bytes.
+func shortTempRoot() string {
+	if root := os.TempDir(); len(root) <= 32 {
+		return root
+	}
+	return "/tmp"
 }
