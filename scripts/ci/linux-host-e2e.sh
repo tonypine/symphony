@@ -142,7 +142,9 @@ run() {
   # The run image of this tree, built here: the host finds it and pulls nothing.
   image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
   sudo docker image inspect "$image" >/dev/null 2>&1 \
-    || sudo docker build -q -t "$image" "$repo/images/run" >"$work/logs/run-image-build.log" 2>&1
+    || sudo docker build -t "$image" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run" \
+      >"$work/logs/run-image-build.log" 2>&1 \
+    || { log "the run image did not build:"; tail -20 "$work/logs/run-image-build.log" >&2; exit 1; }
 
   # 3. A headless Symphony.
   (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
