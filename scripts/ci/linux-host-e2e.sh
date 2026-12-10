@@ -265,6 +265,13 @@ YAML
   git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
     || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }
   log "the ticket went from filed to an open pull request, run on the host"
+
+  # The ticket is cancelled: its sandbox (container, network, volume) goes, which teardown checks.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  for _ in $(seq 120); do
+    [ -z "$(sudo docker ps -a --filter label=symphony.ticket -q; sudo docker volume ls --filter label=symphony.ticket -q)" ] && break
+    sleep 2
+  done
 }
 
 [ $# -ge 1 ] || usage
