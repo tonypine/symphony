@@ -5713,7 +5713,7 @@ Scoped Linear tool extension contract:
 - `linear_update_issue_summary` is the only tool that writes the current issue's description.
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
-  proof; it MUST refuse a check the plan lacks or proves by QA (`proof: qa`, `proof: design`).
+  proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check).
   Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and a test; it
   MUST read the description, check each proof against its `## User walkthrough`, and record one
   `evidence` event per step on the ticket's history with `proof` (the step and the test), leaving the
