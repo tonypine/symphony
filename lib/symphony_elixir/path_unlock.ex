@@ -92,7 +92,10 @@ defmodule SymphonyElixir.PathUnlock do
   """
   @spec grants(map()) :: [grant()]
   def grants(%{identifier: identifier} = issue) when is_binary(identifier) do
-    recorded = Decisions.stored(issue)
+    # A decision that records an answer the person took back (Undo: its question is open again)
+    # grants nothing until a new answer does.
+    taken_back = taken_back_keys(issue)
+    recorded = issue |> Decisions.stored() |> Enum.reject(&MapSet.member?(taken_back, &1.key))
     recorded_keys = MapSet.new(recorded, & &1.key)
 
     rulings =
@@ -136,6 +139,26 @@ defmodule SymphonyElixir.PathUnlock do
   end
 
   defp question_grants(_issue), do: []
+
+  # The keys a recorded decision has when it records the answer to a question that is open again:
+  # the question's id, and its request comment's.
+  defp taken_back_keys(%{id: issue_id}) when is_binary(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record ->
+        record = TicketState.normalize(record)
+
+        for %{state: :open, taken_back: [_ | _], id: id} <- record.questions,
+            key <- [id, request_comment_id(record, id)],
+            is_binary(key),
+            into: MapSet.new(),
+            do: key
+
+      _none ->
+        MapSet.new()
+    end
+  end
+
+  defp taken_back_keys(_issue), do: MapSet.new()
 
   defp decision_labels(record) do
     record
@@ -311,6 +334,17 @@ defmodule SymphonyElixir.PathUnlock do
         end
     end
   end
+
+  @doc """
+  The grants of the ticket a remote run works on (a run spec's `ticket`), claimed for run `run_id`
+  (`claim/3`): what its spec and each answer sent to it carry, so its sessions and prompt get them
+  as a run on this Mac does. A pull request's run has no ticket record, and no grant.
+  """
+  @spec for_run(map(), String.t() | nil) :: [grant()]
+  def for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, run_id),
+    do: claim(%{id: issue_id, identifier: identifier}, repo_key, run_id: run_id)
+
+  def for_run(_ticket, _run_id), do: []
 
   @doc "The paths `grants` unlock, each once."
   @spec paths([grant()]) :: [String.t()]

@@ -2,21 +2,79 @@
   [
     {
       "type": "text",
-      "text": "Greeting with a comma-free name, then recording the step."
+      "text": "Adding the workflow the ask needs."
     },
     {
       "type": "tool_use",
-      "name": "Bash",
+      "name": "Write",
       "input": {
-        "command": "printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add greet.sh && git commit -qm 'feat: mark the greeting as changed by the scripted agent'"
+        "file_path": "{{cwd}}/.github/workflows/greet.yml",
+        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
       }
     }
   ],
   [
     {
       "type": "tool_use",
-      "name": "mcp__symphony__run_tests",
-      "input": {}
+      "name": "mcp__symphony__linear_request_human_action",
+      "input": {
+        "title": "Add the greet workflow",
+        "why": "The ask needs a CI workflow that runs the greeting test. CI workflows are protected: only you can let a ticket add one.",
+        "if_unanswered": "The code step waits on this question.",
+        "decision": {
+          "question": "May this ticket add a CI workflow that runs the greeting test?",
+          "recommendation_reason": "The workflow only runs the shell test.",
+          "options": [
+            {
+              "label": "Allow the workflow file",
+              "effect": "The run adds the workflow and CI runs the greeting test on each push.",
+              "recommended": true,
+              "unlocks": [
+                ".github/workflows/greet.yml"
+              ]
+            },
+            {
+              "label": "No workflow",
+              "effect": "The run changes the greeting only, with no workflow."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "Asked the Director; the step waits on the answer."
+    }
+  ],
+  [
+    {
+      "type": "wait",
+      "signal": "answer-changed"
+    },
+    {
+      "type": "tool_use",
+      "name": "Write",
+      "input": {
+        "file_path": "{{cwd}}/.github/workflows/greet.yml",
+        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "Bash",
+      "input": {
+        "command": "printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add -A && git commit -qm 'feat: mark the greeting as changed and add its workflow'"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_test.sh"]}
     }
   ],
   [
@@ -46,7 +104,7 @@
       "name": "mcp__symphony__github_create_pull_request",
       "input": {
         "title": "Mark the greeting as changed",
-        "body": "The scripted agent of the remote-run end-to-end test changed greet.sh."
+        "body": "The scripted agent of the remote-run end-to-end test changed greet.sh and added its workflow."
       }
     }
   ],

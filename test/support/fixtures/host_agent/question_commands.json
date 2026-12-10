@@ -1,0 +1,45 @@
+{
+  "answer_command": {
+    "id": 41,
+    "type": "answer",
+    "run_id": "run-contract",
+    "question_id": "q-contract",
+    "delivery_id": "q-contract:1",
+    "answer": {
+      "text": "Run both for a week",
+      "option": 1,
+      "label": "Run both for a week",
+      "question": "Replace the old job now, or run both for a week?",
+      "question_id": "q-contract",
+      "delivery_id": "q-contract:1",
+      "was": "Replace it now",
+      "path_unlocks": []
+    }
+  },
+  "answer_socket_line": {
+    "type": "answer",
+    "question_id": "q-contract",
+    "answer": {
+      "text": "Run both for a week",
+      "option": 1,
+      "label": "Run both for a week",
+      "question": "Replace the old job now, or run both for a week?",
+      "question_id": "q-contract",
+      "delivery_id": "q-contract:1",
+      "was": "Replace it now",
+      "path_unlocks": []
+    }
+  },
+  "question_ended_command": {
+    "id": 42,
+    "type": "question.ended",
+    "run_id": "run-contract",
+    "question_id": "q-contract",
+    "reason": "The ticket was cancelled."
+  },
+  "question_ended_socket_line": {
+    "type": "question_ended",
+    "question_id": "q-contract",
+    "text": "The ticket was cancelled."
+  }
+}

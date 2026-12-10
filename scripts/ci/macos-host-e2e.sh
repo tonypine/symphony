@@ -13,8 +13,13 @@
 #      test command and a desktop e2e suite with grants [accessibility, screen-capture]);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
-#   5. file a ticket; the scripted agent writes a file, runs `run_tests`, and ends its step; the walk
-#      runs the manifest's test and e2e steps; the run is stopped before the handoff's push;
+#   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
+#      (an option unlocks the path) and the step pauses; the job answers through the control API
+#      (decide), the run takes the answer and resumes, and while that turn runs the job takes the
+#      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
+#      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
+#      manifest's test and e2e steps, and the next turn opens with the changed answer
+#      (question.answer_corrected); the run is stopped before the handoff's push;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
@@ -94,7 +99,7 @@ control() {
 fail() {
   log "FAILED: $*"
   echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
-  echo "--- events" >&2; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
+  echo "--- events" >&2; python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
   echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
   # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
   # leaves the machine as a passing one does.
@@ -218,8 +223,9 @@ YAML
   printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$address" >"$work/model.ext"
   openssl x509 -req -in "$work/model.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
+  mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/macos-run.json" \
-    --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
+    --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
   model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
@@ -283,25 +289,59 @@ PLIST
   stage "its Seatbelt profile" "sudo find /var/run/symphony -name '*.sb' | grep -q ."
   sudo find /var/run/symphony -name '*.sb' -exec cp {} "$work/logs/" \; 2>/dev/null || true
   stage "its egress proxy listens" "sudo lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
-  events="$engine/api/v1/repos/$repo_key/tickets/$ticket/events"
+  # Every page of the ticket's events (the API answers 50 at a time; a run's later events are past it).
+  events="$repo/scripts/ci/host-e2e/ticket_events.py $engine/api/v1/repos/$repo_key/tickets/$ticket/events"
   stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
-    "curl -fsS $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
+    "python3 -I $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
+  # Refused by the deny rule for the path (the tool result says a permission denied it), not by any
+  # other error, and the file is not in the run's workspace.
+  requests="python3 -I $repo/scripts/ci/host-e2e/model_requests.py"
+  stage "the protected edit refused" "$requests refused $work/logs/model-requests.jsonl 1 2>/dev/null"
+  $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
+  ! sudo test -e "$sandbox_home/workspace/.github/workflows/greet.yml" || fail "the refused .github/workflows/greet.yml is in the workspace"
+  stage "the step paused on its question" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
+  question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
+  decide() {
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"
+  }
+  decide ""
+  # Undo's window is 10 s from the Decide: the answer is taken back as soon as the run took it
+  # (polled at 0.2 s, not a stage's 2 s), and given again in other words. The model holds the
+  # resumed turn's Write until the changed answer is delivered.
+  log "stage: the run took the answer"
+  # Polled for 8 s at most: Undo's window closes 10 s after the Decide, so a later take fails here, by name.
+  deadline=$(($(date +%s) + 8))
+  took() { python3 -I $events | python3 -c "import json,sys; sys.exit(not any(e['type']=='question.answer_delivered' and e['payload'].get('delivery_id')=='$question_id' for e in json.load(sys.stdin)['events']))"; }
+  while [ "$(date +%s)" -lt "$deadline" ]; do took && break; sleep 0.2; done
+  took || fail "the run took the answer"
+  log "stage passed: the run took the answer"
+  control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
+  decide ',"text":"Allow it, and name the job greet."'
+  stage "the host agent delivered the changed answer to the runner" "sudo grep -q 'answer $question_id:1 delivered to run' $agent_log"
+  stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
+  touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
-  stage "run_tests ran" "grep -q '\"assistant_messages\": 2' $work/logs/model-requests.jsonl"
-  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 6' $work/logs/model-requests.jsonl"
+  # The happy path has no tool error: run_tests (reply 5) answered without one.
+  $requests landed "$work/logs/model-requests.jsonl" 6 || fail "run_tests answered with a tool error"
+  # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.
+  stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
+  $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
+  stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
   tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
     "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
   [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
-  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
   if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then
     fail "Claude Code wrote under /tmp, not CLAUDE_CODE_TMPDIR"
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
+  stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run

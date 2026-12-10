@@ -3,8 +3,10 @@ name: linux-host-e2e
 # A remote run end to end on Linux, headless: the runner machine is the host. The PR's engine
 # release runs without the Mac app, the PR's Linux host agent enrols against it, and a ticket of a
 # fixture repository (test/fixtures/remote_run_e2e/repo) goes from filed to Done through the real
-# sandbox, runner, runtimes and git endpoint. Only the model (scripts/ci/host-e2e/scripted_model.py)
-# and GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) are stand-ins.
+# sandbox, runner, runtimes and git endpoint, then Symphony's address is switched through Cloudflare.
+# Only the model (scripts/ci/host-e2e/scripted_model.py),
+# GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) and Cloudflare (its
+# API, DNS and edge, test/support/stubs/cloudflare.py, for the address switch) are stand-ins.
 # Each stage is asserted from the control API; scripts/ci/linux-host-e2e.sh says how.
 #
 # On pull requests and on main, for what it covers: the remote-run engine, the runner, the host
@@ -19,6 +21,12 @@ on:
       - ".symphony/manifest.yml"
       - "test/fixtures/remote_run_e2e/**"
       - "test/support/stubs/github.py"
+      - "test/support/stubs/cloudflare.py"
+      - "lib/symphony_elixir/infrastructure/address.ex"
+      - "lib/symphony_elixir/infrastructure/tunnels.ex"
+      - "lib/symphony_elixir/infrastructure/cloudflared.ex"
+      - "lib/symphony_elixir/infrastructure/reachability.ex"
+      - "lib/symphony_elixir/infrastructure/drivers/cloudflare.ex"
       - "scripts/ci/host-e2e/**"
       - "images/run/**"
       - "scripts/ci/linux-host-e2e.sh"
@@ -33,6 +41,12 @@ on:
       - ".symphony/manifest.yml"
       - "test/fixtures/remote_run_e2e/**"
       - "test/support/stubs/github.py"
+      - "test/support/stubs/cloudflare.py"
+      - "lib/symphony_elixir/infrastructure/address.ex"
+      - "lib/symphony_elixir/infrastructure/tunnels.ex"
+      - "lib/symphony_elixir/infrastructure/cloudflared.ex"
+      - "lib/symphony_elixir/infrastructure/reachability.ex"
+      - "lib/symphony_elixir/infrastructure/drivers/cloudflare.ex"
       - "scripts/ci/host-e2e/**"
       - "images/run/**"
       - "scripts/ci/linux-host-e2e.sh"
@@ -55,7 +69,8 @@ jobs:
     timeout-minutes: 45
     env:
       MIX_ENV: prod
-      E2E_WORK: ${{ github.workspace }}/../e2e
+      # Beside the checkout, as an absolute path: the log upload takes no '..'.
+      E2E_WORK: /home/runner/work/e2e
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -97,8 +112,9 @@ jobs:
         if: always()
         run: scripts/ci/linux-host-e2e.sh --teardown "$E2E_WORK"
 
+      # Every run's logs, green ones too, so a passing run can be read back.
       - name: Upload the run's logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-host-e2e-logs

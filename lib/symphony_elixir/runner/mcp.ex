@@ -30,7 +30,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   """
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{PathSafety, RepoManifest, Workspace}
+  alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
+  alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
@@ -44,15 +45,17 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
-  `report_buffer`, and the folders a file may be attached from: the run's `workspace` and the
-  sandbox's `tmp_dir`.
+  `report_buffer`, the folders a file may be attached from (the run's `workspace` and the
+  sandbox's `tmp_dir`), and `on_question`, told the id of each question the agent asked and the
+  answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
           required(:step_id) => String.t(),
           required(:run_api) => GenServer.server(),
           required(:report_buffer) => GenServer.server(),
           optional(:workspace) => Path.t() | nil,
-          optional(:tmp_dir) => Path.t() | nil
+          optional(:tmp_dir) => Path.t() | nil,
+          optional(:on_question) => (String.t(), map() | nil -> term()) | nil
         }
 
   @doc """
@@ -72,7 +75,10 @@ defmodule SymphonyElixir.Runner.Mcp do
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
-  sandbox's temp folder, `System.tmp_dir/0` by default) and `run_command` (runs a shell command as
+  sandbox's temp folder, `System.tmp_dir/0` by default), `on_question` (called with the id of each
+  question the agent asked and the answer it already has, nil for none: its step pauses on it), `path_unlocks` (the
+  ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
+  and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -82,7 +88,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       run_api: Keyword.get(options, :run_api, RunApiClient),
       report_buffer: Keyword.get(options, :report_buffer, ReportBuffer),
       workspace: Keyword.get(options, :workspace),
-      tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir()
+      tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
+      on_question: Keyword.get(options, :on_question)
     }
 
     [
@@ -100,6 +107,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       settings: harness_settings(spec),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
+      # The protected paths a person's decision lets the ticket change: neither its settings nor its tools deny them.
+      unlocked_paths: options |> Keyword.get(:path_unlocks, []) |> PathUnlock.paths(),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
     ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding.report_buffer)
   end
@@ -194,6 +203,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   def forward_tool(@question_tool, arguments, forwarding) do
     case RunApiClient.ask_question(question(arguments, forwarding.step_id), forwarding.run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
+        # The step pauses on it either way; an answer it already has resumes the step at once.
+        on_question = Map.get(forwarding, :on_question)
+        if is_function(on_question, 2), do: on_question.(question_id, asked["answer"])
         success(%{requested: true, question_id: question_id, answer: asked["answer"]})
 
       other ->
@@ -202,8 +214,10 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   def forward_tool(@ledger_tool, %{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
-    case artifact_files(paths, forwarding) do
-      {:ok, files} -> forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+    with {:ok, files} <- artifact_files(paths, forwarding),
+         :ok <- one_request(files, paths) do
+      forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+    else
       {:error, path, why} -> artifact_refusal(path, why)
     end
   end
@@ -236,6 +250,16 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   defp artifact_files(paths, _forwarding), do: {:error, paths, "artifacts must be a list of file paths"}
+
+  # The files go in one request, which stays under Cloudflare's 100 MB (`TransferLimits`).
+  defp one_request(files, paths) do
+    encoded = files |> Enum.map(&byte_size(&1["bytes"])) |> Enum.sum()
+    most = TransferLimits.body_max_bytes() - TransferLimits.envelope_bytes()
+
+    if encoded <= most,
+      do: :ok,
+      else: {:error, paths, "together they are #{div(encoded, 1_000_000)} MB as sent, more than the #{div(most, 1_000_000)} MB one call carries; attach them over several calls"}
+  end
 
   defp artifact_file(path, workspace, roots) when is_binary(path) and path != "" do
     expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)

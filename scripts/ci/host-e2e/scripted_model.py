@@ -6,7 +6,7 @@ naming this server; every turn it asks for is answered with the next reply of th
 agent's tools (Bash, Symphony's MCP tools) run for real.
 
     scripts/ci/host-e2e/scripted_model.py --script <replies.json> --log <requests.jsonl> [--port 0]
-        [--host 127.0.0.1] [--tls-cert <pem> --tls-key <pem>]
+        [--host 127.0.0.1] [--tls-cert <pem> --tls-key <pem>] [--signals <dir>]
 
 prints `scripted model listening on <scheme>://<host>:<port>` once it listens. A sandbox reaches
 it only through its egress proxy, which tunnels HTTPS and nothing else: the job serves it over TLS
@@ -14,25 +14,34 @@ it only through its egress proxy, which tunnels HTTPS and nothing else: the job 
 
 The script is a JSON list of replies; each reply is a list of content blocks as the Messages API
 returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": ..., "input": {...}}`
-(an id is made when it has none). A request is answered with the reply whose index is the number
+(an id is made when it has none), or `{"type": "wait", "signal": <name>}`, which is no content: the
+reply is held until the job writes the file <name> in the `--signals` folder, and the model writes
+`waiting-<name>` there when it starts holding it, so the job acts while the agent's turn is under
+way (at most WAIT_SECONDS). `{{cwd}}` in a tool's input is the agent's working directory, as
+Claude Code's system prompt names it (its file tools take absolute paths only). A request is answered with the reply whose index is the number
 of assistant messages already in its conversation, so a resumed session or a retry gets the same
 reply again. A request that offers no tools (Claude Code's own side requests: a title, a summary)
 is answered with a short text and takes no reply of the script. Past the script's end, the reply
 is a text that ends the turn. Every request is appended to the log as one JSON line (path, the
-number of its assistant messages, the tool names it offered, the reply index it got), for the
-job's assertions.
+number of its assistant messages, the tool names it offered, the reply index it got, and whether
+the last tool result in its conversation was an error, such as a refused edit), for the job's
+assertions.
 """
 
 import argparse
-import ssl
 import json
+import os
+import re
+import ssl
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SIDE_REQUEST_TEXT = "ok"
 END_OF_SCRIPT_TEXT = "The scripted run has nothing more to do."
+WAIT_SECONDS = 600
 
 
 def reply_index(request):
@@ -43,6 +52,89 @@ def reply_index(request):
 def is_side_request(request):
     """A request that offers the agent no tool is one of Claude Code's own, never a turn's."""
     return not request.get("tools")
+
+
+def tool_results(request):
+    """The tool results in a request's conversation, oldest first."""
+    return [
+        block
+        for message in request.get("messages", [])
+        if message.get("role") == "user" and isinstance(message.get("content"), list)
+        for block in message["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+
+
+def last_tool_result(request):
+    """The text of the last tool result in a request's conversation (at most 300 characters), or None."""
+    results = tool_results(request)
+    return " ".join(text for text in texts(results[-1].get("content")) if text)[:300] if results else None
+
+
+def last_tool_error(request):
+    """Whether the last tool result in a request's conversation is an error (a refused tool call)."""
+    results = tool_results(request)
+    return bool(results) and bool(results[-1].get("is_error"))
+
+
+def texts(value):
+    """Every text in a request's system prompt or messages: a string, a content block or a list of them."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in texts(item)]
+    if isinstance(value, dict):
+        return texts(value.get("text", "")) + texts(value.get("content", ""))
+    return []
+
+
+def working_directory(request):
+    """The agent's working directory, as Claude Code names it in the system prompt or, in a resumed
+    session, in a message; None when the request names none."""
+    for text in texts(request.get("system")) + texts(request.get("messages")):
+        found = re.search(r"[Ww]orking directory: ([^\s<]+)", text)
+        if found:
+            return found.group(1)
+    return None
+
+
+class UnresolvedCwd(Exception):
+    """A tool's input names `{{cwd}}` and no request named the agent's working directory."""
+
+
+def with_cwd(value, cwd):
+    """`value` (a tool's input) with `{{cwd}}` in its strings made the working directory. With no
+    working directory known it raises UnresolvedCwd: a path left as `{{cwd}}/...` is relative, and
+    the agent would write it somewhere no stage looks."""
+    if isinstance(value, str):
+        if "{{cwd}}" in value and not cwd:
+            raise UnresolvedCwd(value)
+        return value.replace("{{cwd}}", cwd) if cwd else value
+    if isinstance(value, dict):
+        return {key: with_cwd(item, cwd) for key, item in value.items()}
+    if isinstance(value, list):
+        return [with_cwd(item, cwd) for item in value]
+    return value
+
+
+def hold(blocks, signals):
+    """The reply's blocks without its waits, each held until its signal file exists."""
+    kept = []
+    for block in blocks:
+        if block.get("type") != "wait":
+            kept.append(block)
+            continue
+        name = block["signal"]
+        with open(os.path.join(signals, "waiting-" + name), "w", encoding="utf-8"):
+            pass
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not os.path.exists(os.path.join(signals, name)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+    return kept
+
+
+# The working directory a request named last: a resumed session's requests may name none.
+last_cwd = {"value": None}
 
 
 def content_for(request, script):
@@ -57,7 +149,9 @@ def content_for(request, script):
         block = dict(block)
         if block.get("type") == "tool_use":
             block.setdefault("id", "toolu_" + uuid.uuid4().hex[:24])
-            block.setdefault("input", {})
+            cwd = working_directory(request) or last_cwd["value"]
+            last_cwd["value"] = cwd
+            block["input"] = with_cwd(block.get("input", {}), cwd)
         blocks.append(block)
     return blocks, index
 
@@ -102,7 +196,7 @@ def stream_events(request, blocks):
     yield "message_stop", {"type": "message_stop"}
 
 
-def make_handler(script, log_path):
+def make_handler(script, log_path, signals=None):
     lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -148,14 +242,24 @@ def make_handler(script, log_path):
                 self.record({"method": "POST", "path": path})
                 self.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": path}})
                 return
-            blocks, index = content_for(request, script)
+            try:
+                blocks, index = content_for(request, script)
+            except UnresolvedCwd as unresolved:
+                # Loud: the job's stages fail on an "error" line in the requests log.
+                self.record({"method": "POST", "path": path, "error": f"no working directory for {{{{cwd}}}} in {unresolved}"})
+                self.send_json(500, {"type": "error", "error": {"type": "api_error", "message": "scripted model: no working directory"}})
+                return
             self.record({
                 "method": "POST",
                 "path": path,
                 "assistant_messages": reply_index(request),
                 "tools": sorted(tool.get("name", "") for tool in request.get("tools") or []),
                 "reply": index,
+                "last_tool_error": last_tool_error(request),
+                "cwd": working_directory(request),
+                "last_tool_result": last_tool_result(request),
             })
+            blocks = hold(blocks, signals or ".")
             if not request.get("stream"):
                 self.send_json(200, message(request, blocks))
                 return
@@ -172,8 +276,8 @@ def make_handler(script, log_path):
     return Handler
 
 
-def serve(script, log_path, port=0, host="127.0.0.1"):
-    server = ThreadingHTTPServer((host, port), make_handler(script, log_path))
+def serve(script, log_path, port=0, host="127.0.0.1", signals=None):
+    server = ThreadingHTTPServer((host, port), make_handler(script, log_path, signals))
     server.daemon_threads = True
     return server
 
@@ -186,13 +290,14 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--tls-cert")
     parser.add_argument("--tls-key")
+    parser.add_argument("--signals", default=".")
     args = parser.parse_args(argv)
     with open(args.script, encoding="utf-8") as file:
         script = json.load(file)
     if not isinstance(script, list) or not all(isinstance(reply, list) for reply in script):
         print("scripted_model: the script must be a list of replies, each a list of content blocks", file=sys.stderr)
         return 2
-    server = serve(script, args.log, args.port, args.host)
+    server = serve(script, args.log, args.port, args.host, args.signals)
     scheme = "http"
     if args.tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""The Cloudflare stand-in of the Linux host end-to-end test: its API, its DNS and its edge, on this machine.
+
+- The API (`/client/v4`, on 127.0.0.1): what Symphony's Cloudflare driver calls. One account (`a1`) and one zone
+  (`--zone`, id `z1`); tunnels and DNS records are kept in memory. A probe (an empty POST) is refused as invalid,
+  so any token has every permission. A tunnel's token is one `cloudflared tunnel run` takes; its status is
+  `healthy` once a connector dialled the tunnel edge stand-in (below), else `inactive`.
+- DNS (UDP, on 127.0.0.1 `--dns-port`): a name answers `--address` while a CNAME of the zone points it at a live
+  tunnel, else NXDOMAIN, as public DNS would for Symphony's outside check.
+- The tunnel edge (`--tunnel-edge`, UDP and TCP): where cloudflared dials when started with `TUNNEL_EDGE` set to
+  it. Nothing is answered; a datagram or a connection marks that cloudflared ran and dialled here, never
+  Cloudflare, and is counted (`dials`). cloudflared's tunnel protocol (its RPC over QUIC or HTTP/2, the edge
+  certificate it pins) is not stood in: the edge below passes requests to the service itself, not through
+  cloudflared, and the API's size and time limits are not enforced here (the driver's tests own those).
+- The edge (HTTPS on `--edge-port`, every address, under `--edge-cert`/`--edge-key`): a request whose Host is a
+  name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
+  the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
+  edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`.
+
+`GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
+last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
+`POST /_stub/release?name=N`, so a test can keep a switch waiting.
+
+Usage:
+  sudo python3 -B test/support/stubs/cloudflare.py --zone e2e.test --address 10.1.0.4 --dns-port 15353 \\
+    --edge-port 443 --edge-cert edge.pem --edge-key edge-key.pem --tunnel-edge 127.0.0.1:7844 --log cf.jsonl
+"""
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+import re
+import socket
+import ssl
+import struct
+import sys
+import threading
+import urllib.parse
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from stubs._server import StandIn, StubHandler, serve_cli  # noqa: E402
+
+ACCOUNT = "a1"
+ZONE_ID = "z1"
+API = "/client/v4"
+
+
+class Cloudflare:
+    """The state the API, DNS and the edge share."""
+
+    def __init__(self, zone, address):
+        self.zone = zone
+        self.address = address
+        self.lock = threading.Lock()
+        self.tunnels = {}
+        self.records = {}
+        self.held = set()
+        self.dialled = False
+        self.dials = 0
+        self.log = None
+
+    def state(self):
+        with self.lock:
+            return {"tunnels": self.tunnels, "records": self.records, "dialled": self.dialled, "dials": self.dials,
+                    "held": sorted(self.held)}
+
+    def live_tunnel(self, name):
+        """The tunnel a CNAME of `name` points at, while it exists; None otherwise."""
+        with self.lock:
+            for record in self.records.values():
+                if record.get("name") == name and record.get("type") == "CNAME":
+                    tunnel_id = record.get("content", "").removesuffix(".cfargotunnel.com")
+                    if tunnel_id in self.tunnels:
+                        return tunnel_id
+        return None
+
+    def resolve(self, name):
+        """The address DNS answers for `name`, or None (NXDOMAIN)."""
+        with self.lock:
+            if name in self.held:
+                return None
+        return self.address if self.live_tunnel(name) else None
+
+    def route(self, host, path):
+        """The service the edge passes `host` and `path` to, or None for a 404."""
+        tunnel_id = self.live_tunnel(host)
+        with self.lock:
+            if tunnel_id is None or not self.dialled:
+                return None
+            for rule in self.tunnels[tunnel_id].get("ingress", []):
+                if rule.get("hostname") in (None, host) and re.match(rule.get("path") or "", path):
+                    service = rule.get("service", "")
+                    return service if service.startswith("http://") else None
+        return None
+
+
+def envelope(result, status=200):
+    return status, {"success": 200 <= status < 300, "errors": [], "messages": [], "result": result}
+
+
+def refused(status, message):
+    return status, {"success": False, "errors": [{"code": status, "message": message}], "result": None}
+
+
+def api(cloudflare, method, route, query, body):
+    """Answers one API call: (status, JSON body)."""
+    parts = route.removeprefix(API).strip("/").split("/")
+    with cloudflare.lock:
+        if parts == ["user", "tokens", "verify"]:
+            return envelope({"id": "token", "status": "active"})
+        if parts == ["zones"]:
+            zone = {"id": ZONE_ID, "name": cloudflare.zone, "account": {"id": ACCOUNT, "name": "e2e"}}
+            matches = [zone] if query.get("name") in (None, cloudflare.zone) else []
+            return 200, {"success": True, "result": matches, "result_info": {"page": 1, "total_pages": 1}}
+        if parts[:3] == ["accounts", ACCOUNT, "cfd_tunnel"]:
+            return tunnels(cloudflare, method, parts[3:], query, body)
+        if parts[:3] == ["zones", ZONE_ID, "dns_records"]:
+            return records(cloudflare, method, parts[3:], query, body)
+    return refused(404, f"no route {method} {route}")
+
+
+def tunnels(cloudflare, method, rest, query, body):
+    if rest == [] and method == "GET":
+        return envelope([{"id": id, "name": t["name"]} for id, t in cloudflare.tunnels.items() if t["name"] == query.get("name")])
+    if rest == [] and method == "POST":
+        if not body.get("name"):
+            return refused(400, "name is required")
+        tunnel_id = str(uuid.uuid4())
+        cloudflare.tunnels[tunnel_id] = {"name": body["name"], "secret": base64.b64encode(os.urandom(32)).decode(), "ingress": []}
+        return envelope({"id": tunnel_id, "name": body["name"]})
+    tunnel = cloudflare.tunnels.get(rest[0])
+    if tunnel is None:
+        return refused(404, "tunnel not found")
+    match (method, rest[1:]):
+        case ("GET", []):
+            return envelope({"id": rest[0], "status": "healthy" if cloudflare.dialled else "inactive"})
+        case ("GET", ["token"]):
+            token = {"a": ACCOUNT, "t": rest[0], "s": tunnel["secret"]}
+            return envelope(base64.b64encode(json.dumps(token).encode()).decode())
+        case ("PUT", ["configurations"]):
+            tunnel["ingress"] = body.get("config", {}).get("ingress", [])
+            return envelope({})
+        case ("DELETE", ["connections"]):
+            return envelope({})
+        case ("DELETE", []):
+            del cloudflare.tunnels[rest[0]]
+            return envelope({})
+    return refused(404, "no such tunnel call")
+
+
+def records(cloudflare, method, rest, query, body):
+    if rest == [] and method == "GET":
+        return envelope([dict(r, id=id) for id, r in cloudflare.records.items() if r.get("name") == query.get("name")])
+    if rest == [] and method == "POST":
+        if not body.get("name"):
+            return refused(400, "name is required")
+        record_id = uuid.uuid4().hex
+        cloudflare.records[record_id] = body
+        return envelope(dict(body, id=record_id))
+    if rest[0] not in cloudflare.records:
+        return refused(404, "record not found")
+    match method:
+        case "GET":
+            return envelope(dict(cloudflare.records[rest[0]], id=rest[0]))
+        case "PATCH":
+            cloudflare.records[rest[0]] = {**cloudflare.records[rest[0]], **body}
+            return envelope({"id": rest[0]})
+        case "DELETE":
+            del cloudflare.records[rest[0]]
+            return envelope({"id": rest[0]})
+    return refused(404, "no such record call")
+
+
+class Handler(StubHandler):
+    def call(self):
+        split = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(split.query))
+        raw = self.request_body()
+        body = json.loads(raw) if raw else {}
+        cloudflare = self.server.cloudflare
+        if self.route == "/_stub/state":
+            return self.respond(200, cloudflare.state())
+        if self.route == "/_stub/reset_dials":
+            with cloudflare.lock:
+                cloudflare.dials = 0
+            return self.respond(200, {"dials": 0})
+        if self.route in ("/_stub/hold", "/_stub/release"):
+            with cloudflare.lock:
+                (cloudflare.held.add if self.route == "/_stub/hold" else cloudflare.held.discard)(query["name"])
+            return self.respond(200, {"held": sorted(cloudflare.held)})
+        status, answer = api(cloudflare, self.command, self.route, query, body)
+        self.respond(status, answer, sent=body or None)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = call
+
+
+def dns_answer(cloudflare, query):
+    """The DNS answer to the query packet `query`: an A record when the name resolves, else NXDOMAIN."""
+    (ident,) = struct.unpack("!H", query[:2])
+    labels, offset = [], 12
+    while query[offset]:
+        length = query[offset]
+        labels.append(query[offset + 1:offset + 1 + length].decode())
+        offset += 1 + length
+    question = query[12:offset + 5]
+    qtype, _qclass = struct.unpack("!HH", query[offset + 1:offset + 5])
+    address = cloudflare.resolve(".".join(labels).lower())
+    if address is None:
+        return struct.pack("!HHHHHH", ident, 0x8183, 1, 0, 0, 0) + question
+    if qtype != 1:
+        return struct.pack("!HHHHHH", ident, 0x8180, 1, 0, 0, 0) + question
+    answer = struct.pack("!HHHIH", 0xC00C, 1, 1, 30, 4) + socket.inet_aton(address)
+    return struct.pack("!HHHHHH", ident, 0x8180, 1, 1, 0, 0) + question + answer
+
+
+def serve_dns(cloudflare, port):
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", port))
+    while True:
+        query, peer = server.recvfrom(512)
+        try:
+            server.sendto(dns_answer(cloudflare, query), peer)
+        except (IndexError, struct.error, UnicodeDecodeError):
+            continue
+
+
+def serve_tunnel_edge(cloudflare, host, port):
+    """Marks that a connector dialled: a datagram (QUIC) or a connection (HTTP/2)."""
+
+    def dialled():
+        with cloudflare.lock:
+            cloudflare.dialled = True
+            cloudflare.dials += 1
+
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind((host, port))
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tcp.bind((host, port))
+    tcp.listen()
+
+    def on_udp():
+        while True:
+            udp.recvfrom(2048)
+            dialled()
+
+    def on_tcp():
+        while True:
+            connection, _peer = tcp.accept()
+            dialled()
+            connection.close()
+
+    threading.Thread(target=on_udp, daemon=True).start()
+    threading.Thread(target=on_tcp, daemon=True).start()
+
+
+def edge_head(head):
+    """The request line's path and the Host of a request head, and the head to send on: `Connection: close`
+    unless it upgrades."""
+    lines = head.decode("latin-1").split("\r\n")
+    path = lines[0].split(" ")[1]
+    headers = [line for line in lines[1:] if line]
+    host = next((line.split(":", 1)[1].strip() for line in headers if line.lower().startswith("host:")), "")
+    if not any(line.lower().startswith("upgrade:") for line in headers):
+        headers = [line for line in headers if not line.lower().startswith("connection:")] + ["Connection: close"]
+    return urllib.parse.urlsplit(path).path, host.split(":")[0].lower(), "\r\n".join([lines[0], *headers, "", ""]).encode("latin-1")
+
+
+async def pipe(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, asyncio.IncompleteReadError):
+        pass
+    finally:
+        writer.close()
+
+
+async def edge_connection(cloudflare, reader, writer):
+    try:
+        head = await reader.readuntil(b"\r\n\r\n")
+        path, host, head = edge_head(head)
+        service = cloudflare.route(host, path)
+        if service is None:
+            writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+        if cloudflare.log is not None:
+            cloudflare.log.write({"edge": host, "path": path})
+        target = urllib.parse.urlsplit(service)
+        upstream_reader, upstream_writer = await asyncio.open_connection(target.hostname, target.port or 80)
+        upstream_writer.write(head)
+        await asyncio.gather(pipe(reader, upstream_writer), pipe(upstream_reader, writer))
+    except (ConnectionError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, IndexError, ssl.SSLError):
+        writer.close()
+
+
+def serve_edge(cloudflare, port, cert, key):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    context.set_alpn_protocols(["http/1.1"])
+
+    async def main():
+        server = await asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), "0.0.0.0", port, ssl=context)
+        async with server:
+            await server.serve_forever()
+
+    threading.Thread(target=lambda: asyncio.run(main()), daemon=True).start()
+
+
+class CloudflareStub(StandIn):
+    def __init__(self, zone, address, port=0, log=None):
+        super().__init__(Handler, port=port, log=log)
+        self.cloudflare = Cloudflare(zone, address)
+        self.cloudflare.log = self.server.request_log
+        self.server.cloudflare = self.cloudflare
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--zone", required=True)
+    parser.add_argument("--address", required=True, help="the address DNS answers and the edge listens at")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--dns-port", type=int, required=True)
+    parser.add_argument("--edge-port", type=int, default=443)
+    parser.add_argument("--edge-cert", required=True)
+    parser.add_argument("--edge-key", required=True)
+    parser.add_argument("--tunnel-edge", required=True, help="host:port cloudflared dials (TUNNEL_EDGE)")
+    parser.add_argument("--log", type=Path)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log)
+    threading.Thread(target=serve_dns, args=(stub.cloudflare, args.dns_port), daemon=True).start()
+    host, port = args.tunnel_edge.rsplit(":", 1)
+    serve_tunnel_edge(stub.cloudflare, host, int(port))
+    serve_edge(stub.cloudflare, args.edge_port, args.edge_cert, args.edge_key)
+    serve_cli(stub.server, f"cloudflare stub on {stub.url}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

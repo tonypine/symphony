@@ -10,6 +10,12 @@ defmodule SymphonyElixir.Infrastructure.PublicAddress do
   `state` is `bringing_up` while a switch brings it up and checks it, `active` for the address
   Symphony gives out, `retiring` for the one it replaced while a consumer still points at it,
   `failed` when its switch failed (`reason` says why in a sentence), and `retired` once it is down.
+  `step` names what a switch is doing while it brings it up ("Creating the tunnel", "Waiting for
+  DNS"). `created` holds what the switch made at Cloudflare, so a failure deletes it (`tunnel`,
+  `dns_record`, or `dns_previous`, what a CNAME it changed pointed at), and `left_behind` what a
+  failed switch couldn't delete yet, which Symphony deletes later. A Tailscale address's `paths` holds
+  the Funnel port each public path is on, when it isn't the port of its `hostname`
+  (`machine.tailnet.ts.net` for 443, `machine.tailnet.ts.net:8443` for another).
   `checks` holds what its last check saw (`funnel`, `tunnel`, `dns`, `reachable`), `consumers` what
   moving each consumer to it answered (`github`, `linear`, `hosts`), and `port` the loopback port it
   forwards to. `SymphonyElixir.Infrastructure.Address` is the one module that writes it.
@@ -26,7 +32,7 @@ defmodule SymphonyElixir.Infrastructure.PublicAddress do
   @impl true
   def fields do
     ~w(via account_id hostname zone subdomain zone_id cloudflare_account_id tunnel_id tunnel_secret_id dns_record_id
-       state reason checks consumers port)a
+       state reason checks consumers port step created left_behind cleanup_tries cleanup_error paths)a
   end
 
   @impl true

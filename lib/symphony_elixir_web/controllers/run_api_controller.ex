@@ -7,7 +7,8 @@ defmodule SymphonyElixirWeb.RunApiController do
                                          -> {"applied_through"}
       POST /run-api/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
                                          -> {"question_id", "answer"}
-      POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
+      POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}, or 202 {"call_id"}
+      GET  /run-api/:run_id/tool_calls/:call_id  -> the MCP result, or 202 {"call_id"} again
       GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims"}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
@@ -27,7 +28,12 @@ defmodule SymphonyElixirWeb.RunApiController do
   A forwarded tool (`SymphonyElixir.RemoteRuns.ForwardedTools`) answers `200` with its MCP result,
   a refusal of the tool's own included (`isError`); `404` (`not_forwarded`) for a tool the runner
   answers itself or no tool at all, `404` (`not_found`) for a run with no spec and `422`
-  (`invalid_arguments`) for a body that is not a JSON object.
+  (`invalid_arguments`) for a body that is not a JSON object. A runner that sends
+  `Symphony-Tool-Calls: continue` is never kept waiting past
+  `SymphonyElixir.RemoteRuns.TransferLimits.response_wait_ms/0` (under Cloudflare's 100 s): a call
+  still running then answers `202` with its `call_id` (`SymphonyElixir.RemoteRuns.ToolCalls`), and
+  `GET tool_calls/:call_id` waits for it as long again; `404` (`unknown_call`) for a call this run
+  didn't make or whose result was dropped 10 minutes after it was ready.
 
   The open checks are read now from the ticket's ledger, as the plan's checks step reads them on the
   Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
@@ -39,9 +45,10 @@ defmodule SymphonyElixirWeb.RunApiController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{ChecksHold, RunStore}
+  alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{ToolCalls, TransferLimits}
 
   @spec reports(Conn.t(), map()) :: Conn.t()
   def reports(conn, %{"protocol" => protocol, "reports" => reports}) when is_integer(protocol) and is_list(reports) do
@@ -78,13 +85,24 @@ defmodule SymphonyElixirWeb.RunApiController do
   def tools(conn, %{"name" => name}) do
     arguments = if Map.has_key?(conn.body_params, "_json"), do: :not_an_object, else: conn.body_params
 
-    case ForwardedTools.call(conn.assigns.run_id, name, arguments) do
-      {:ok, result} -> json(conn, result)
-      {:error, :not_forwarded} -> refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
-      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
-      {:error, :invalid_arguments} -> refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
-    end
+    run_id = conn.assigns.run_id
+    call = fn -> ForwardedTools.call(run_id, name, arguments) end
+
+    if get_req_header(conn, "symphony-tool-calls") == ["continue"],
+      do: tool_answer(conn, ToolCalls.run(run_id, call, TransferLimits.response_wait_ms()), name),
+      else: tool_answer(conn, {:ok, call.()}, name)
   end
+
+  @spec tool_call(Conn.t(), map()) :: Conn.t()
+  def tool_call(conn, %{"call_id" => call_id}), do: tool_answer(conn, ToolCalls.await(conn.assigns.run_id, call_id, TransferLimits.response_wait_ms()), nil)
+
+  defp tool_answer(conn, {:ok, {:ok, result}}, _name), do: json(conn, result)
+  defp tool_answer(conn, {:ok, {:error, :not_forwarded}}, name), do: refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
+  defp tool_answer(conn, {:ok, {:error, :unknown_run}}, _name), do: refuse(conn, 404, "not_found", "No such run")
+  defp tool_answer(conn, {:ok, {:error, :invalid_arguments}}, _name), do: refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
+  defp tool_answer(conn, {:ok, {:error, {:crashed, _reason}}}, _name), do: refuse(conn, 500, "tool_failed", "The tool failed inside Symphony")
+  defp tool_answer(conn, {:pending, call_id}, _name), do: conn |> put_status(202) |> json(%{call_id: call_id})
+  defp tool_answer(conn, :unknown, _name), do: refuse(conn, 404, "unknown_call", "No such tool call of this run")
 
   @spec unproved_checks(Conn.t(), map()) :: Conn.t()
   def unproved_checks(conn, _params) do
@@ -101,6 +119,21 @@ defmodule SymphonyElixirWeb.RunApiController do
 
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")
+    end
+  end
+
+  @doc """
+  The ticket's grants of protected paths now (`SymphonyElixir.PathUnlock.for_run/2`), which the
+  runner reads as each agent turn starts: a grant any decision made since the run started reaches
+  the run's next session and prompt.
+  """
+  @spec path_unlocks(Conn.t(), map()) :: Conn.t()
+  def path_unlocks(conn, _params) do
+    run_id = conn.assigns.run_id
+
+    case RunSpec.stored(run_id) do
+      {:ok, %{ticket: ticket}} -> json(conn, %{path_unlocks: PathUnlock.for_run(ticket, run_id)})
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
     end
   end
 

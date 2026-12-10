@@ -167,6 +167,15 @@ defmodule SymphonyElixir.QuestionsTest do
       assert Enum.map(Questions.open(@ticket), & &1.id) == [second]
     end
 
+    test "a run's question is its own: another run asking the same one gets a question of its own, the same run its first" do
+      run = fn run_id -> [asked_by: %{kind: :run, name: "The run", run_id: run_id}] end
+      {:ok, first} = Questions.ask(@ticket, @request, run.("run-1"))
+      {:ok, other} = Questions.ask(@ticket, @request, run.("run-2"))
+      assert other.id != first.id
+      assert Questions.ask(@ticket, @request, run.("run-1")) == {:ok, first}
+      assert Enum.map(Questions.open(@ticket), & &1.id) == [first.id, other.id]
+    end
+
     test "a question that misses the writing standard is refused with the reason, and nothing is recorded" do
       assert {:error, {:invalid_question, message}} = Questions.ask(@ticket, %{@request | why: "The `merge_queue` flag is off."})
       assert message =~ "why"

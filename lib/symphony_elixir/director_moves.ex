@@ -991,6 +991,8 @@ defmodule SymphonyElixir.DirectorMoves do
     held = Questions.held(ticket)
     ticket |> answer_held(held, loop_unblock_label(held)) |> log_failed("Moved #{issue.identifier} but couldn't answer its question")
     ticket |> Pauses.clear_reasons(&released_by_move?/1, by: Pauses.director()) |> log_failed("Moved #{issue.identifier} but couldn't clear its pause")
+    # An answer the Conductor was reading for a run on a host goes down to it now.
+    RunQuestions.release(ticket)
   end
 
   # A move releases a loop's reasons, and the wait on the Conductor reading an answer: the move is

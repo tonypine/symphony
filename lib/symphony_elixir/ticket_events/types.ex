@@ -200,7 +200,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   the reason and its `cause`: `ticket_moved`, `restarted`, `hold_cleared`, `superseded`, `superseded_by_move`, `settled`, or
   `run_ended` for a question that holds nothing), each naming the question by `question_id`, and `question.reopened` when the Director
   takes an answer back, after which the question is open again and its next answer is a new
-  `question.answered`. `question.not_asked` is the request a run was refused because it reached its
+  `question.answered`. `question.answer_delivered` is a run taking the answer: its walk went on from
+  it (`delivery_id` naming which answer when one was taken back, `kind` the run's kind). `question.answer_corrected` is a changed answer reaching a run's agent after the step its
+  earlier answer resumed went on (an Undo and a new answer): the agent's next turn opened with it,
+  and redoes what depended on the earlier answer (`delivery_id` names the new answer).
+  `question.not_asked` is the request a run was refused because it reached its
   limit of requests (`cap`), with the `title` and `question` it would have asked: nothing is asked and
   nothing pauses.
 
@@ -838,6 +842,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [title: :string, by: :map] ++ @signal,
       idempotency: :writer
     },
+    "question.answer_delivered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [question_id: :string, run_id: :string],
+      optional: [delivery_id: :string, kind: :string] ++ @signal,
+      idempotency: {:fields, [:run_id, :delivery_id]}
+    },
+    "question.answer_corrected" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [question_id: :string, run_id: :string, delivery_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:delivery_id]}
+    },
     "question.not_asked" => %{
       writers: [:machine],
       run_kinds: [],
@@ -1266,6 +1284,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [address_id: :string, hostname: :string, result: {:enum, ~w(ok failed)}],
       optional: [checks: :map, reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.address_step" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string, step: :string],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.address_failed" => %{

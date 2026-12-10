@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, ToolCalls, TransferLimits}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -148,6 +148,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
     assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 1}
     assert RawBodyReader.reports_max_bytes() == div(26_214_400 * 4, 3) + 4 + 2_000_000
+    # Never past what one request through Cloudflare carries.
+    assert RawBodyReader.reports_max_bytes() <= TransferLimits.body_max_bytes()
 
     conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
     assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/questions", Jason.encode!(body)) end
@@ -250,7 +252,17 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
       assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id, answer: answer}}
-      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now"}
+
+      assert answer == %{
+               text: "Replace it now",
+               option: 2,
+               label: "Replace it now",
+               question: question_body()["question"],
+               question_id: question_id,
+               delivery_id: question_id,
+               was: nil,
+               path_unlocks: []
+             }
     end
 
     test "an answer the host's agent did not ack is sent again when its stream connects after a restart, and once acked never again",
@@ -386,7 +398,16 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
 
-      answer = %{"text" => "Replace it now", "option" => 2, "label" => "Replace it now"}
+      answer = %{
+        "text" => "Replace it now",
+        "option" => 2,
+        "label" => "Replace it now",
+        "question" => question_body()["question"],
+        "question_id" => question_id,
+        "delivery_id" => question_id,
+        "was" => nil
+      }
+
       assert %{"question_id" => ^question_id, "answer" => ^answer} = post_json("/questions", question_body(), token) |> json_response(200)
       assert Questions.open({:ticket, repo_key, @issue_id}) == []
       refute Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id))
@@ -421,6 +442,338 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert RunQuestions.release(ticket) == :ok
       refute_receive {CommandStream, :command, _command}
       assert RunQuestions.held?(%{}) == false
+    end
+
+    test "an Undo while the ticket's Conductor reads the answer is held from the run until that turn ended", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+
+      {:ok, reopened} = Questions.reopen(ticket, question_id)
+      assert RunQuestions.send_taken_back(reopened) == :held
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+
+      {:ok, _pause} = Pauses.clear_reasons(ticket, &Message.reading_reason?/1, by: %{kind: :symphony, name: "Symphony"})
+      assert RunQuestions.release(ticket) == :ok
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", delivery_id: ^back, answer: %{taken_back: true}}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+
+      # A run whose spec names no host is gone with its runner: logged, nothing sent.
+      :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
+      log = capture_log(fn -> assert RunQuestions.send_taken_back(reopened) == {:error, :no_host} end)
+      assert log =~ "remote_runs.taken_back_unsent issue_id=#{@issue_id} run_id=run-1 question_id=#{question_id} reason=:no_host"
+    end
+
+    test "a move during the Conductor's turn on an answer sends the held answer down to the run", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+      assert RunQuestions.send_answer(answered) == :held
+      refute_receive {CommandStream, :command, _command}
+
+      server = :"run_api_moves_#{System.unique_integer([:positive])}"
+      start_supervised!({DirectorMoves, name: server})
+      assert {:ok, %{moved: true}} = DirectorMoves.move(:move, "SY-1", %{to: "Rework"}, server: server)
+      refute RunQuestions.held?(%{repo_key: repo_key, issue_id: @issue_id})
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{option: 2}}}
+    end
+
+    test "a question withdrawn while the run waits tells its runner it ended, with why", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, _withdrawn} = Questions.withdraw(ticket, question_id, "The ticket was cancelled.")
+      assert_receive {CommandStream, :command, %{type: "question.ended", run_id: "run-1", question_id: ^question_id, reason: "The ticket was cancelled."}}
+
+      # A run whose spec names no host is gone with its runner: logged, nothing sent.
+      :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
+      assert %{"question_id" => other_id} = post_json("/questions", question_body(%{"step_id" => "review"}), token) |> json_response(200)
+      log = capture_log(fn -> {:ok, _withdrawn} = Questions.withdraw(ticket, other_id, "The ticket was cancelled.") end)
+      assert log =~ "remote_runs.question_ended_unsent issue_id=#{@issue_id} run_id=run-1 question_id=#{other_id} reason=:no_host"
+      refute_receive {CommandStream, :command, _command}
+
+      # A run Symphony holds no spec of is not a run on a host.
+      gone = %{id: "q-gone", step: "review", asked_by: %{kind: :run, run_id: "run-gone"}, withdrawn: %{reason: "Gone."}}
+      assert RunQuestions.send_ended(gone) == :not_remote
+    end
+
+    test "an answer to a run whose spec is gone carries no grant", %{host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
+      answered = %{id: "q-gone", question: "Which?", answer: %{text: "A", option: 1}, taken_back: []}
+      assert {:ok, _command_id} = Control.send_answer(host_id, "run-gone", answered)
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-gone", answer: %{path_unlocks: []}}}
+      assert PathUnlock.for_run(%{repo_key: nil}, "run-gone") == []
+    end
+
+    test "an answer taken back (Undo) and given again goes to the run again, under a new delivery", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id} = first}
+      assert first.delivery_id == question_id
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{id: notice, type: "answer", delivery_id: ^back, answer: %{taken_back: true}}}
+      assert {:ok, %{id: ^notice}} = Control.acknowledge(host_id, notice)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
+      delivery_id = "#{question_id}:1"
+      assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id} = sent_again}
+      assert %{delivery_id: ^delivery_id, answer: %{option: 1}} = sent_again
+      assert {:ok, %{id: ^again}} = Control.acknowledge(host_id, again)
+
+      # An ack says the runner keeps it, not that the run took it: the runner records that when its walk does.
+      assert RunStore.list_ticket_events(@issue_id, types: ["question.answer_delivered"]) == []
+
+      # Both deliveries acked: a connect sends neither again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+      assert sent_again.answer.was == "Replace it now"
+    end
+
+    test "an answer changed after the run went on from it is owed to the next run until a run's agent takes it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      record = %{repo_key: repo_key, issue_id: @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{id: id, type: "answer"}}
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+
+      took = fn run_id, delivery_id, kind ->
+        TicketEvents.record(repo_key, @issue_id, "question.answer_delivered", %{question_id: question_id, run_id: run_id, delivery_id: delivery_id, kind: kind}, run_id: run_id)
+      end
+
+      # Taken back and given again after the runner kept it but before its walk took it: no
+      # correction, the answer goes as it stands.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert Control.corrections(record, "rework") == []
+
+      # Its walk took it; taken back and given again since; the run ends before its next turn.
+      {:ok, _event} = took.("run-1", "#{question_id}:1", "rework")
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
+      :ok = RunStore.delete_run_spec("run-1")
+      delivery_id = "#{question_id}:2"
+
+      assert [%{question_id: ^question_id, delivery_id: ^delivery_id, was: "Replace it now", text: "Run both for a week"}] =
+               Control.corrections(record, "rework")
+
+      assert [%{delivery_id: ^delivery_id}] = Control.corrections(record, "implementation")
+
+      # A coding question's correction never goes to Code Review, QA or landing.
+      assert Control.corrections(record, "code_review") == []
+      assert Control.corrections(record, "qa") == []
+      assert Control.corrections(record, "landing") == []
+
+      # A run that took the new answer as its answer (it resumed on it) owes no correction of it.
+      {:ok, _event} = took.("run-2", delivery_id, "rework")
+      assert Control.corrections(record, "rework") == []
+      assert Control.corrections(%{repo_key: nil}, "rework") == []
+
+      # Taken back again with none given yet: the next run is owed the notice, until a turn took it.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:3:back"
+
+      assert [%{question_id: ^question_id, delivery_id: ^back, was: "Run both for a week", taken_back: true}] =
+               Control.corrections(record, "rework")
+
+      {:ok, _event} = TicketEvents.record(repo_key, @issue_id, "question.answer_corrected", %{question_id: question_id, delivery_id: back, run_id: "run-3"}, run_id: "run-3")
+      assert Control.corrections(record, "rework") == []
+    end
+
+    test "an answer to a question a lost run asked goes to the run that went on from its step and waits for it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      # run-1 is lost; run-2 resumes its step and waits for the question.
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.delete_run_spec("run-1")
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2"} |> Map.put(:resume, %{entry_step: "code", answers: [], awaiting: [question_id]}))
+      {:ok, []} = Control.connect(host_id, nil)
+
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-2", question_id: ^question_id}}
+
+      # Not acked: the host's next connect sends it to run-2 again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-2", question_id: ^question_id}}
+
+      # A run that went on from it after it was answered takes a changed answer too.
+      assert RunQuestions.goes_on_from?(%{resume: %{answers: [%{question_id: question_id}]}}, question_id)
+      refute RunQuestions.goes_on_from?(%{resume: nil}, question_id)
+      :ok = RunStore.delete_run_spec("run-2")
+      assert RunQuestions.answering_run(Questions.find(ticket, question_id)) == nil
+      assert RunQuestions.answering_run(%{id: "q", asked_by: %{kind: :symphony}}) == nil
+    end
+
+    test "a question a lost run asked that is withdrawn is ended for the run that waits on it, live and at each connect",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.delete_run_spec("run-1")
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2"} |> Map.put(:resume, %{entry_step: "code", answers: [], awaiting: [question_id]}))
+      {:ok, []} = Control.connect(host_id, nil)
+
+      {:ok, _withdrawn} = Questions.withdraw(ticket, question_id, "Settled by the fix on main.", cause: "settled")
+      assert_receive {CommandStream, :command, %{type: "question.ended", run_id: "run-2", question_id: ^question_id}}
+
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{type: "question.ended", run_id: "run-2", question_id: ^question_id}}
+    end
+
+    test "an answer given before a run's spec was kept goes to it once it is, and an answer its resume carries is not sent again",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.delete_run_spec("run-1")
+      {:ok, []} = Control.connect(host_id, nil)
+
+      # Answered while run-2's spec, built waiting on it, is not kept yet: no run takes it.
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      refute_receive {CommandStream, :command, %{type: "answer"}}
+
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2"} |> Map.put(:resume, %{entry_step: "code", answers: [], awaiting: [question_id]}))
+      assert Control.send_owed("run-2") == :ok
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-2", question_id: ^question_id}}
+
+      # A spec that already resumes on that answer is sent nothing.
+      resumed = %{question_id: question_id, delivery_id: question_id}
+      :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3"} |> Map.put(:resume, %{entry_step: "code", answers: [resumed], awaiting: []}))
+      assert Control.send_owed("run-3") == :ok
+      refute_receive {CommandStream, :command, %{type: "answer", run_id: "run-3"}}
+      assert Control.send_owed("run-none") == :ok
+    end
+
+    test "a withdrawn question's end goes to the run again at each connect until its host acks it", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _withdrawn} = Questions.withdraw(ticket, question_id, "The ticket was cancelled.")
+      assert_receive {CommandStream, :command, %{type: "question.ended", question_id: ^question_id}}
+
+      # Symphony restarts before the host acks it: the host's connect sends it again, from the store.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "question.ended", run_id: "run-1", question_id: ^question_id, reason: "The ticket was cancelled."}}
+
+      # Acked: never sent again.
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a question that lapsed with a Cancel, a Backlog move or a Restart is not sent as ended: the run's stop ends it, as stopped",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+
+      for lapse <- [:backlog, :restart, {:terminal, "Canceled"}] do
+        assert %{"question_id" => question_id} = post_json("/questions", %{question_body() | "title" => "Lapse #{inspect(lapse)}"}, token) |> json_response(200)
+        lapsed = fn -> Questions.withdraw_lapsed(ticket, lapse, replies: __MODULE__.NoReplies) end
+        {{:ok, [%{id: ^question_id} = withdrawn]}, _log} = with_log(lapsed)
+        refute Questions.ends_run?(withdrawn)
+        refute_receive {CommandStream, :command, %{type: "question.ended"}}
+      end
+
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, %{type: "question.ended"}}
+    end
+
+    defmodule NoReplies do
+      @moduledoc false
+      def create_reply(_issue_id, _comment_id, _body), do: :ok
+    end
+
+    # The contract the Go host agent's tests decode (`test/support/fixtures/host_agent/question_commands.json`).
+    test "an answer and a question's end go down the stream as the host agent's contract fixture has them", %{host_id: host_id} do
+      contract = Path.expand("../support/fixtures/host_agent/question_commands.json", __DIR__) |> File.read!() |> Jason.decode!()
+      {:ok, []} = Control.connect(host_id, nil)
+      wire = fn command -> command |> Jason.encode!() |> Jason.decode!() |> Map.delete("id") end
+
+      question = %{
+        id: "q-contract",
+        question: "Replace the old job now, or run both for a week?",
+        options: [%{label: "Run both for a week"}, %{label: "Replace it now"}],
+        answer: %{text: "Run both for a week", option: 1},
+        taken_back: ["Replace it now"]
+      }
+
+      {:ok, _id} = Control.send_answer(host_id, "run-contract", question)
+      assert_receive {CommandStream, :command, answer}
+      assert wire.(answer) == Map.delete(contract["answer_command"], "id")
+
+      {:ok, _id} = Control.send_question_ended(host_id, "run-contract", "q-contract", "The ticket was cancelled.")
+      assert_receive {CommandStream, :command, ended}
+      assert wire.(ended) == Map.delete(contract["question_ended_command"], "id")
+    end
+
+    # The host end-to-end jobs' scripted agent asks this question; one Symphony refuses would leave
+    # those jobs waiting on a question that never lands.
+    test "the question the host end-to-end jobs' scripted agent asks is one Symphony takes", %{token: token} do
+      for script <- ["linux-run.json", "macos-run.json"] do
+        replies = Path.expand("../../scripts/ci/host-e2e/" <> script, __DIR__) |> File.read!() |> Jason.decode!()
+        [arguments] = for reply <- replies, %{"name" => "mcp__symphony__linear_request_human_action", "input" => input} <- reply, do: input
+        decision = arguments["decision"]
+        body = Map.merge(Map.take(arguments, ~w(title why if_unanswered)), Map.take(decision, ~w(question recommendation_reason options)))
+
+        assert %{"question_id" => _id, "answer" => nil} = post_json("/questions", Map.put(body, "step_id", "code"), token) |> json_response(200)
+      end
+    end
+
+    defmodule UnreadableRunStore do
+      @moduledoc false
+      def list_run_specs, do: {:error, :disk_unreadable}
+    end
+
+    defmodule AckedUnreadableRunStore do
+      @moduledoc false
+      def list_run_specs, do: SymphonyElixir.RunStore.list_run_specs()
+      def get_answers_delivered(_run_id), do: {:error, :disk_unreadable}
+    end
+
+    test "acked answers that cannot be read are taken as none: logged, the stream connects, and the answer goes again",
+         %{token: token, host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{id: id, type: "answer"}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+
+      log = capture_log(fn -> assert {:ok, []} = Control.connect(host_id, nil, run_store: AckedUnreadableRunStore) end)
+      assert log =~ "Symphony could not read the answers delivered to run run-1 reason=:disk_unreadable"
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id}}
+    end
+
+    test "a store that cannot be read sends nothing on a host's connect, logged, and the stream connects all the same", %{host_id: host_id} do
+      log = capture_log(fn -> assert {:ok, []} = Control.connect(host_id, nil, run_store: UnreadableRunStore) end)
+      assert log =~ "Answers to the runs on host #{host_id} were not sent on its connect"
+      assert log =~ ":disk_unreadable"
+      refute_receive {CommandStream, :command, _command}
     end
 
     test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
@@ -467,7 +820,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
     end
 
     test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
-         %{token: token, repo_key: repo_key} do
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
       [run_both, replace] = question_body()["options"]
       options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
 
@@ -479,10 +833,59 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
       assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
 
+      # SY-31: the answer brings the run the grant, so its next turns may edit the path.
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: sent}}
+      assert [%{path: ".github/workflows/ci.yml"}] = sent.path_unlocks
+
+      # Read as each turn starts: the ticket's grants now, whatever decision made them; a run with no spec is 404.
+      read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/run-api/#{run_id}/path_unlocks") end
+      assert %{"path_unlocks" => [%{"path" => ".github/workflows/ci.yml"}]} = read.("run-1", token) |> json_response(200)
+      {unrecorded, _digest} = RunToken.mint("run-9")
+      assert %{"error" => %{"code" => "not_found"}} = read.("run-9", unrecorded) |> json_response(404)
+
       unprotected = [Map.put(run_both, "unlocks", ["lib/parser.ex"]), replace]
       refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "not protected: lib/parser.ex"
+    end
+
+    test "an answer taken back with none given yet is told to the run, live and at each connect, and its grant is withdrawn until a new answer gives it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      issue = %{id: @issue_id, identifier: "SY-1"}
+      {:ok, []} = Control.connect(host_id, nil)
+      [run_both, replace] = question_body()["options"]
+      options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: ^question_id}}
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(issue)
+
+      # The Director's Undo, and no new answer: the run is told, with the grant gone.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      back = "#{question_id}:1:back"
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: ^back, answer: notice}}
+      assert %{taken_back: true, was: "Run both for a week", question_id: ^question_id, path_unlocks: []} = notice
+      assert PathUnlock.grants(issue) == []
+
+      # Not acked: the host's next connect sends it again; acked, never again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", delivery_id: ^back}}
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, %{delivery_id: ^back}}
+
+      # A new answer gives the grant again.
+      {:ok, _answered} = Questions.answer(ticket, question_id, "1")
+      assert_receive {CommandStream, :command, %{type: "answer", delivery_id: delivery, answer: answer}}
+      assert [%{path: ".github/workflows/ci.yml"}] = answer.path_unlocks
+      assert delivery == "#{question_id}:1"
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(issue)
+
+      # A question no remote run waits on sends nothing.
+      assert RunQuestions.send_taken_back(%{id: "q", asked_by: %{kind: :symphony}}) == :not_remote
     end
 
     test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do
@@ -551,6 +954,48 @@ defmodule SymphonyElixirWeb.RunApiTest do
         |> post("/run-api/run-9/tools/ticket_repo", "{}")
 
       assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
+    end
+
+    test "a runner that continues calls is never kept past the wait: a call going on answers 202 and is waited on again", %{token: token} do
+      continue = fn conn -> conn |> put_req_header("authorization", "Bearer " <> token) |> put_req_header("symphony-tool-calls", "continue") end
+      post_continue = fn path, body -> build_conn() |> put_req_header("content-type", "application/json") |> continue.() |> post("/run-api/run-1" <> path, Jason.encode!(body)) end
+      get_call = fn id -> build_conn() |> continue.() |> get("/run-api/run-1/tool_calls/" <> id) end
+
+      # A quick call is answered at once, a refusal too.
+      assert %{"isError" => false} = post_continue.("/tools/ticket_repo", %{}) |> json_response(200)
+      assert %{"error" => %{"code" => "not_forwarded"}} = post_continue.("/tools/nope", %{}) |> json_response(404)
+
+      # A call still going when the wait ends: 202 with its id, then its result.
+      previous = Application.get_env(:symphony_elixir, :run_api_response_wait_ms)
+      Application.put_env(:symphony_elixir, :run_api_response_wait_ms, 20)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :run_api_response_wait_ms, previous),
+          else: Application.delete_env(:symphony_elixir, :run_api_response_wait_ms)
+      end)
+
+      test = self()
+      held = fn -> send(test, {:call, self()}) && receive(do: (:go -> {:ok, %{"content" => [], "isError" => false}})) end
+      assert {:pending, id} = ToolCalls.run("run-1", held, 0)
+      assert_receive {:call, call}
+      assert %{"call_id" => ^id} = get_call.(id) |> json_response(202)
+      send(call, :go)
+      assert eventually(fn -> get_call.(id).status == 200 end)
+      assert %{"content" => [], "isError" => false} = get_call.(id) |> json_response(200)
+
+      # Another run's call, or none, is not found; a call that crashed is a failure.
+      {:pending, other} = ToolCalls.run("run-9", held, 0)
+      assert %{"error" => %{"code" => "unknown_call"}} = get_call.(other) |> json_response(404)
+      assert %{"error" => %{"code" => "unknown_call"}} = get_call.("nope") |> json_response(404)
+
+      capture_log(fn ->
+        {:ok, {:error, {:crashed, _reason}}} = ToolCalls.run("run-1", fn -> exit(:boom) end, 1_000)
+      end)
+
+      {:pending, crashing} = ToolCalls.run("run-1", fn -> receive(do: (:never -> :ok), after: (50 -> exit(:boom))) end, 0)
+      capture_log(fn -> assert eventually(fn -> get_call.(crashing).status == 500 end) end)
+      assert %{"error" => %{"code" => "tool_failed"}} = get_call.(crashing) |> json_response(500)
     end
 
     test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do

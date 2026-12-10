@@ -1,0 +1,171 @@
+import http.server
+import json
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from stubs.cloudflare import CloudflareStub, dns_answer, serve_edge, serve_tunnel_edge  # noqa: E402
+
+
+def free_port(kind=socket.SOCK_STREAM):
+    with socket.socket(socket.AF_INET, kind) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def query(name, qtype=1):
+    labels = b"".join(bytes([len(part)]) + part.encode() for part in name.split("."))
+    return b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + labels + b"\x00" + qtype.to_bytes(2, "big") + b"\x00\x01"
+
+
+class Health(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"ok": True, "path": self.path, "connection": self.headers.get("Connection")}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class CloudflareStubTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.stub = CloudflareStub("e2e.test", "127.0.0.1", log=Path(self.dir.name, "requests.jsonl")).start()
+        self.cloudflare = self.stub.cloudflare
+
+    def tearDown(self):
+        self.stub.stop()
+
+    def call(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(self.stub.url + "/client/v4" + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(request) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, json.loads(error.read())
+
+    def call_stub(self, method, path):
+        with urllib.request.urlopen(urllib.request.Request(self.stub.url + path, data=b"", method=method)) as answer:
+            return json.loads(answer.read())
+
+    def bring_up(self, name, service):
+        """A tunnel with an ingress for `name` to `service`, and the CNAME pointing `name` at it."""
+        _status, created = self.call("POST", "/accounts/a1/cfd_tunnel", {"name": "symphony-e2e", "config_src": "cloudflare"})
+        tunnel = created["result"]["id"]
+        rules = [{"hostname": name, "path": "^(/api/v1/health)(/.*)?$", "service": service}, {"service": "http_status:404"}]
+        self.call("PUT", f"/accounts/a1/cfd_tunnel/{tunnel}/configurations", {"config": {"ingress": rules}})
+        self.call("POST", "/zones/z1/dns_records", {"type": "CNAME", "name": name, "content": f"{tunnel}.cfargotunnel.com", "proxied": True})
+        return tunnel
+
+    def test_any_token_may_do_everything_and_probes_are_refused_as_invalid(self):
+        self.assertEqual(self.call("GET", "/user/tokens/verify")[1]["result"]["status"], "active")
+        zones = self.call("GET", "/zones?page=1&per_page=50")[1]["result"]
+        self.assertEqual(zones, [{"id": "z1", "name": "e2e.test", "account": {"id": "a1", "name": "e2e"}}])
+        self.assertEqual(self.call("POST", "/accounts/a1/cfd_tunnel", {})[0], 400)
+        self.assertEqual(self.call("POST", "/zones/z1/dns_records", {})[0], 400)
+        self.assertEqual(self.call("GET", "/accounts/a1/cfd_tunnel/missing")[0], 404)
+
+    def test_a_tunnel_is_healthy_once_dialled_its_token_runs_it_and_it_deletes(self):
+        tunnel = self.bring_up("one.e2e.test", "http://127.0.0.1:1")
+        self.assertEqual(self.call("GET", "/accounts/a1/cfd_tunnel?name=symphony-e2e&is_deleted=false")[1]["result"][0]["id"], tunnel)
+        self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}")[1]["result"]["status"], "inactive")
+        token = json.loads(__import__("base64").b64decode(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}/token")[1]["result"]))
+        self.assertEqual((token["a"], token["t"]), ("a1", tunnel))
+
+        port = free_port(socket.SOCK_DGRAM)
+        serve_tunnel_edge(self.cloudflare, "127.0.0.1", port)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connector:
+            connector.sendto(b"quic", ("127.0.0.1", port))
+        for _ in range(50):
+            if self.cloudflare.dialled:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}")[1]["result"]["status"], "healthy")
+        self.assertGreaterEqual(self.cloudflare.state()["dials"], 1)
+
+        # Dials are counted from a reset; the tunnel stays healthy.
+        self.assertEqual(self.call_stub("POST", "/_stub/reset_dials"), {"dials": 0})
+        self.assertEqual(self.cloudflare.state()["dials"], 0)
+        self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}")[1]["result"]["status"], "healthy")
+
+        self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}/connections")[0], 200)
+        self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}")[0], 200)
+        self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}")[0], 404)
+
+    def test_dns_answers_a_name_with_a_cname_to_a_live_tunnel_unless_held(self):
+        self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 3)
+        self.bring_up("one.e2e.test", "http://127.0.0.1:1")
+        answer = dns_answer(self.cloudflare, query("one.e2e.test"))
+        self.assertEqual(answer[3] & 0x0F, 0)
+        self.assertEqual(answer[-4:], socket.inet_aton("127.0.0.1"))
+        self.assertEqual(int.from_bytes(answer[6:8], "big"), 1)
+        self.assertEqual(int.from_bytes(dns_answer(self.cloudflare, query("one.e2e.test", 28))[6:8], "big"), 0)
+
+        urllib.request.urlopen(urllib.request.Request(self.stub.url + "/_stub/hold?name=one.e2e.test", method="POST"))
+        self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 3)
+        urllib.request.urlopen(urllib.request.Request(self.stub.url + "/_stub/release?name=one.e2e.test", method="POST"))
+        self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 0)
+
+        records = self.call("GET", "/zones/z1/dns_records?name=one.e2e.test")[1]["result"]
+        self.assertEqual(self.call("PATCH", f"/zones/z1/dns_records/{records[0]['id']}", {"content": "elsewhere.example"})[0], 200)
+        self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 3)
+        self.assertEqual(self.call("DELETE", f"/zones/z1/dns_records/{records[0]['id']}")[0], 200)
+        self.assertEqual(self.call("GET", f"/zones/z1/dns_records/{records[0]['id']}")[0], 404)
+
+    def test_the_edge_passes_a_routed_name_and_path_on_and_answers_404_otherwise(self):
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        self.addCleanup(upstream.shutdown)
+        self.bring_up("one.e2e.test", f"http://127.0.0.1:{upstream.server_address[1]}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            cert, key = Path(directory, "edge.pem"), Path(directory, "edge-key.pem")
+            subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                            "-subj", "/CN=e2e.test", "-addext", "subjectAltName=DNS:*.e2e.test", "-days", "1",
+                            "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+            port = free_port()
+            serve_edge(self.cloudflare, port, str(cert), str(key))
+            context = ssl.create_default_context(cafile=str(cert))
+
+            def get(host, path):
+                for _ in range(50):
+                    try:
+                        connection = socket.create_connection(("127.0.0.1", port))
+                        break
+                    except ConnectionRefusedError:
+                        threading.Event().wait(0.05)
+                with context.wrap_socket(connection, server_hostname=host) as tls:
+                    tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n".encode())
+                    answer = b""
+                    while chunk := tls.recv(4096):
+                        answer += chunk
+                    return answer.decode()
+
+            # Not dialled yet: the tunnel has no connector.
+            self.assertIn(" 404 ", get("one.e2e.test", "/api/v1/health"))
+            self.cloudflare.dialled = True
+            answer = get("one.e2e.test", "/api/v1/health")
+            self.assertIn(" 200 ", answer)
+            self.assertIn('"connection": "close"', answer)
+            self.assertIn(" 404 ", get("one.e2e.test", "/api/v1/state"))
+            self.assertIn(" 404 ", get("two.e2e.test", "/api/v1/health"))
+            # Only what was passed on is logged as the edge's.
+            self.assertEqual([e for e in self.stub.requests if "edge" in e], [{"edge": "one.e2e.test", "path": "/api/v1/health"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -44,6 +44,7 @@ defmodule SymphonyElixir.AgentRunner do
     PrWatch,
     QaVerification,
     Questions,
+    RemoteRuns.Control,
     RemoteRuns.HostRun,
     RunClaim,
     RunEnd,
@@ -896,9 +897,9 @@ defmodule SymphonyElixir.AgentRunner do
     context = step_context(run_context)
 
     case PhaseSteps.resume_point(steps, context) do
-      {paused, question} ->
-        Logger.info("Resuming step #{paused.id} of #{issue_context(run_context.issue)} on the answer to question #{question.id}")
-        resume_walk(agent_module, run_context, paused, question, 0, max_turns)
+      {paused, questions} ->
+        Logger.info("Resuming step #{paused.id} of #{issue_context(run_context.issue)} on the answers to questions #{Enum.map_join(questions, ", ", & &1.id)}")
+        resume_on_answers(agent_module, run_context, paused, questions, max_turns)
 
       nil ->
         start_walk_at(agent_module, run_context, PhaseSteps.restart_point(steps, context), step, max_turns)
@@ -968,7 +969,10 @@ defmodule SymphonyElixir.AgentRunner do
 
     run_id = Keyword.get(opts, :run_id)
     # The Conductor's steers waiting for this run open its prompt (`SymphonyElixir.Conductor.Steer`).
-    prompt = Steer.turn_prompt(run_id, Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
+    # An answer the person changed after the run went on from it opens the turn, as on a host; the
+    # run takes it once the turn ran with it.
+    owed = owed_corrections(run_context)
+    prompt = PhaseSteps.corrections_section(owed) <> Steer.turn_prompt(run_id, Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
     audit_prompt_sent(issue, run_id, prompt, turn_number, max_turns, agent_module, opts)
     run_context = start_walk_turn(run_context)
 
@@ -986,9 +990,11 @@ defmodule SymphonyElixir.AgentRunner do
 
       {:ok, turn_session} ->
         Logger.info("Completed agent run for #{issue_context(issue)} session_id=#{turn_session[:session_id]} workspace=#{workspace} turn=#{turn_number}/#{max_turns}")
+        took_corrections(run_context, opts, owed)
 
         run_context =
           run_context
+          |> Map.put(:taken_back, PhaseSteps.taken_back_questions(owed))
           |> remember_turn_session(turn_session)
           |> remember_background_wait(issue, turn_session)
 
@@ -1275,10 +1281,14 @@ defmodule SymphonyElixir.AgentRunner do
 
   # A walk's agent turn that asked a person through the question tool ends its step `paused` on the
   # Question before anything else reads the turn: the run waits for the answer instead of ending.
+  # So does a turn told an answer was taken back with none given yet: the step waits for the new one.
   defp continue_after_turn(issue, opts, %{walk: %{step: step} = walk} = run_context, agent_module, app_session, turn, max_turns)
        when step.mode != "machine" do
-    case PhaseSteps.asked_question(step_context(run_context), walk.started_at) do
-      nil ->
+    {taken_back, run_context} = Map.pop(run_context, :taken_back, [])
+    context = step_context(run_context)
+
+    case Enum.uniq(PhaseSteps.asked_questions(context, walk.started_at) ++ taken_back ++ PhaseSteps.taken_back_questions_of_run(context)) do
+      [] ->
         continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns)
 
       asked ->
@@ -1324,7 +1334,6 @@ defmodule SymphonyElixir.AgentRunner do
     case step_outcome(walk.step, context, walk) do
       {:passed, answer} -> advance_walk(agent_module, app_session, run_context, issue, answer, turn, max_turns)
       {:returns_to, step_id} -> return_walk(agent_module, app_session, run_context, issue, step_id, turn, max_turns)
-      {:paused, question_id} -> pause_walk(agent_module, run_context, walk.step, question_id, turn, max_turns)
       {:retry, notes} -> retry_walk_step(agent_module, app_session, run_context, notes, turn, max_turns)
       {:fail, why} -> fail_walk_step(run_context, context, why)
     end
@@ -1340,7 +1349,9 @@ defmodule SymphonyElixir.AgentRunner do
     case PhaseSteps.agent_outcome(step, context, walk.started_at) do
       {outcome, _reason} when outcome in [:passed, :skipped] -> {:passed, nil}
       {:failed, returns_to} -> {:returns_to, returns_to}
-      {:paused, question_id} -> {:paused, question_id}
+      # A turn that asked a question pauses on it before this reads the turn (`continue_after_turn/7`):
+      # a paused end here names no question the run asked, so no answer would ever come.
+      {:paused, _question_id} -> {:fail, "The agent ended the #{step.title} step paused on a question, but asked none in its turn, so no answer could come."}
       :none when not is_map_key(walk.notes, :reminder) -> {:retry, %{reminder: true}}
       :none -> {:fail, "The agent ended two turns of the #{step.title} step without recording how it ended."}
     end
@@ -1415,25 +1426,32 @@ defmodule SymphonyElixir.AgentRunner do
     :ok
   end
 
-  # A step paused on a Question: its `step.completed` says so (unless the agent recorded it), the
-  # agent's session ends and the run holds no slot while the orchestrator waits for the answer
-  # (`{:answer_wanted, ...}`). The answer resumes the run on the same step at once; a Question
-  # withdrawn (Cancel) or no orchestrator to wait with ends the run, and the ticket's next run resumes
-  # the step once it is answered (`PhaseSteps.resume_point/2`).
-  defp pause_walk(agent_module, %{walk: walk} = run_context, step, question_id, turn_number, max_turns) do
-    context = step_context(run_context)
+  # A step paused on the Questions its turn asked (one, for a machine step): its `step.completed`
+  # says so (unless the agent recorded it, naming one of them), the agent's session ends and the run
+  # holds no slot while the orchestrator waits for each answer in turn (`{:answer_wanted, ...}`). The
+  # last answer resumes the run on the same step at once, with every question and its answer; a
+  # Question withdrawn (Cancel) or no orchestrator to wait with ends the run, and the ticket's next
+  # run resumes the step once it is answered (`PhaseSteps.resume_point/2`).
+  defp pause_walk(agent_module, run_context, step, question_id, turn_number, max_turns) when is_binary(question_id),
+    do: pause_walk(agent_module, run_context, step, [question_id], turn_number, max_turns)
 
-    if step.mode != "machine" and PhaseSteps.agent_outcome(step, context, walk.started_at) != {:paused, question_id} do
-      paused = %{outcome: "paused", question_id: question_id}
+  defp pause_walk(agent_module, %{walk: walk} = run_context, step, question_ids, turn_number, max_turns) do
+    context = step_context(run_context)
+    recorded = PhaseSteps.agent_outcome(step, context, walk.started_at)
+
+    if step.mode != "machine" and not Enum.any?(question_ids, &(recorded == {:paused, &1})) do
+      paused = %{outcome: "paused", question_id: List.last(question_ids)}
       PhaseSteps.record_turn_completed(step, context, paused, walk_duration_ms(walk))
     end
 
     stop_current_session(agent_module)
-    Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} paused on question #{question_id}; waiting for the answer with no session")
+    Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} paused on questions #{Enum.join(question_ids, ", ")}; waiting for the answers with no session")
 
-    with :answered <- await_answer(run_context, step, question_id),
-         {:ok, question} <- resumable(run_context, question_id) do
-      resume_walk(agent_module, run_context, step, question, turn_number, max_turns)
+    # A question answered while the turn ran is not waited for: the step resumes on its answer at once.
+    with :answered <- await_answers(run_context, step, still_open(run_context, question_ids)),
+         {:ok, questions} <- resumable(run_context, question_ids) do
+      took_answers(run_context, questions)
+      resume_walk(agent_module, run_context, step, resumed_on(step, questions), turn_number, max_turns)
     else
       {:error, {:orchestrator_down, _reason}} = error ->
         error
@@ -1442,6 +1460,65 @@ defmodule SymphonyElixir.AgentRunner do
         Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
         :ok
     end
+  end
+
+  defp still_open(%{issue: issue, opts: opts}, question_ids) do
+    open = {:ticket, run_repo_key(issue, opts), issue.id} |> Questions.open() |> MapSet.new(& &1.id)
+    Enum.filter(question_ids, &MapSet.member?(open, &1))
+  end
+
+  # A step a run that is gone paused on questions goes on once every one is answered: the ones still
+  # open are waited for, as the run that asked them would have.
+  defp resume_on_answers(agent_module, run_context, step, questions, max_turns) do
+    open = for %{state: :open, id: id} <- questions, do: id
+    ids = Enum.map(questions, & &1.id)
+
+    with :answered <- await_answers(run_context, step, open),
+         {:ok, answered} <- resumable(run_context, ids) do
+      took_answers(run_context, answered)
+      resume_walk(agent_module, run_context, step, resumed_on(step, answered), 0, max_turns)
+    else
+      {:error, {:orchestrator_down, _reason}} = error ->
+        error
+
+      ended ->
+        Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
+        :ok
+    end
+  end
+
+  # The run took the answers it resumes its step on, recorded as a run on a host's are once its host
+  # acks them: a change to one after this is owed to the run as a correction. One given again after
+  # the person took back the answer this run went on from is owed as that correction instead, so
+  # the resumed turn opens with what to redo.
+  defp took_answers(%{opts: opts} = run_context, questions) do
+    context = step_context(run_context)
+    owed = context |> PhaseSteps.owed_corrections(run_kind(opts)) |> MapSet.new(& &1.question_id)
+    taken = for question <- questions, not MapSet.member?(owed, question.id), do: {question.id, Control.delivery_id(question)}
+    PhaseSteps.record_taken(context, run_kind(opts), taken)
+  end
+
+  # The changed answers a walking run's next turn opens with (`PhaseSteps.owed_corrections/2`).
+  defp owed_corrections(%{walk: %{}, opts: opts} = run_context), do: PhaseSteps.owed_corrections(step_context(run_context), run_kind(opts))
+  defp owed_corrections(_run_context), do: []
+
+  defp run_kind(opts), do: profile_kind(Keyword.get(opts, :run_profile))
+
+  # The turn ran with the changed answers it opened with: the run took them.
+  defp took_corrections(_run_context, _opts, []), do: :ok
+  defp took_corrections(run_context, opts, owed), do: PhaseSteps.record_corrections(step_context(run_context), run_kind(opts), owed)
+
+  # A machine step resumes on its one question; an agent step on all of them.
+  defp resumed_on(%{mode: "machine"}, [question]), do: question
+  defp resumed_on(_step, questions), do: questions
+
+  defp await_answers(run_context, step, question_ids) do
+    Enum.reduce_while(question_ids, :answered, fn question_id, :answered ->
+      case await_answer(run_context, step, question_id) do
+        :answered -> {:cont, :answered}
+        ended -> {:halt, ended}
+      end
+    end)
   end
 
   defp await_answer(%{codex_update_recipient: recipient, issue: %Issue{id: issue_id}}, step, question_id) when is_pid(recipient) do
@@ -1466,14 +1543,19 @@ defmodule SymphonyElixir.AgentRunner do
 
   # Between turns the run reads the ticket's record, never Linear: the Question answered, the ticket
   # still in the phase the run works, and nothing else holding it.
-  defp resumable(%{issue: issue, opts: opts}, question_id) do
+  defp resumable(%{issue: issue, opts: opts}, question_ids) do
     ticket = {:ticket, run_repo_key(issue, opts), issue.id}
 
-    with %{state: :answered} = question <- Questions.find(ticket, question_id) || :question_gone,
+    with {:ok, questions} <- answered(ticket, question_ids),
          :ok <- same_phase(issue),
          :ok <- unpaused(ticket) do
-      {:ok, question}
+      {:ok, questions}
     end
+  end
+
+  defp answered(ticket, question_ids) do
+    questions = Enum.map(question_ids, &Questions.find(ticket, &1))
+    if Enum.all?(questions, &match?(%{state: :answered}, &1)), do: {:ok, questions}, else: :question_gone
   end
 
   defp same_phase(%Issue{id: issue_id, state: state}) do

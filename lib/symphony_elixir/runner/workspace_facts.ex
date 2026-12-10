@@ -55,7 +55,7 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
 
   # A refused push is a fact the facts carry (`unpushed_commits`), not an error of the run's end.
   defp push(clone) do
-    _pushed_or_refused = Git.run(["push", "--no-verify", "origin", "HEAD:refs/heads/#{clone.branch}"], clone.workspace, clone.run_token)
+    _pushed_or_refused = Git.push_branch(clone.workspace, clone.branch, clone.run_token)
     :ok
   end
 

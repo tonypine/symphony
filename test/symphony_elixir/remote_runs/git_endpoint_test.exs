@@ -9,6 +9,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
 
   alias SymphonyElixir.{ManagedClone, PathUnlock, Questions, TicketEvents, WorkflowSource}
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunQuestions, RunToken}
+  alias SymphonyElixir.Runner.Git
   alias SymphonyElixirWeb.Endpoint
 
   @endpoint Endpoint
@@ -204,6 +205,147 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
   end
 
+  describe "Cloudflare's limits on a push" do
+    test "a push larger than one request goes in parts; only the branch reaches GitHub, and the parts are dropped", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+
+      for index <- 1..3 do
+        File.write!(Path.join(work, "noise-#{index}.bin"), :crypto.strong_rand_bytes(300_000))
+        git!(work, ["add", "noise-#{index}.bin"])
+        git!(work, ["commit", "-q", "-m", "noise #{index}"])
+      end
+
+      # Each part's pack fits 700 KB; the whole push (900 KB) doesn't.
+      assert {:ok, _output} = Git.push_branch(work, @branch, fn -> token end, max_bytes: 700_000)
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      assert_received {:github_push, ["push", "origin", @branch], ^clone}
+      refute_received {:github_push, _args, _clone}
+      assert git!(work, ["for-each-ref", "refs/symphony-parts/"]) != ""
+      assert git!(clone, ["for-each-ref", "refs/symphony/parts/"]) == ""
+      assert [%{payload: %{head: head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
+
+      # Parts a run left are dropped by branch: another branch's, a/b's too, stay.
+      sha = rev!(clone, "refs/heads/#{@branch}")
+      for branch <- [@branch, @branch <> "/b"], do: git!(clone, ["update-ref", GitEndpoint.part_ref(branch, sha), sha])
+      assert GitEndpoint.drop_parts(clone, @branch) == :ok
+      assert git!(clone, ["for-each-ref", "--format=%(refname)", "refs/symphony/parts/"]) == GitEndpoint.part_ref(@branch <> "/b", sha) <> "\n"
+      assert head == rev!(work, "HEAD")
+
+      # A push that fits goes at once, in one request.
+      File.write!(Path.join(work, "small.txt"), "small\n")
+      git!(work, ["add", "small.txt"])
+      git!(work, ["commit", "-q", "-m", "small"])
+      assert {:ok, _output} = Git.push_branch(work, @branch, fn -> token end)
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      # Nothing left to send: the branch's push says so.
+      assert {:ok, output} = Git.push_branch(work, @branch, fn -> token end)
+      assert output =~ "Everything up-to-date"
+    end
+
+    test "a commit whose objects alone are over the limit is refused with why, and nothing is pushed", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "big.bin"), :crypto.strong_rand_bytes(300_000))
+      git!(work, ["add", "big.bin"])
+      git!(work, ["commit", "-q", "-m", "big"])
+
+      assert {:error, why} = Git.push_branch(work, @branch, fn -> token end, max_bytes: 200_000)
+      assert why =~ ~r/^Commit [0-9a-f]{12} alone carries 0 MB of new objects, more than the 0 MB one push to Symphony carries/
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+    end
+
+    test "a refused part stops the push with git's answer", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+
+      for index <- 1..2 do
+        File.write!(Path.join(work, "noise-#{index}.bin"), :crypto.strong_rand_bytes(300_000))
+        git!(work, ["add", "noise-#{index}.bin"])
+        git!(work, ["commit", "-q", "-m", "noise #{index}"])
+      end
+
+      assert {:error, output} = Git.push_branch(work, @branch, fn -> token <> "x" end, max_bytes: 400_000)
+      assert output =~ "could not read Username"
+    end
+
+    test "while GitHub takes the push, the client hears a keep-alive; the answer still comes, accepted or refused", %{root: root, url: url, token: token, clone: clone} do
+      previous = Application.get_env(:symphony_elixir, :run_api_keep_alive_ms)
+      # 1 ms: git's own answer, after it takes the pack, is waited on with keep-alives too.
+      Application.put_env(:symphony_elixir, :run_api_keep_alive_ms, 1)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :run_api_keep_alive_ms, previous),
+          else: Application.delete_env(:symphony_elixir, :run_api_keep_alive_ms)
+      end)
+
+      test_pid = self()
+
+      # GitHub takes many keep-alives' time.
+      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+        ["push" | _rest] = args, opts ->
+          Process.sleep(200)
+          send(test_pid, {:github_push, args, Keyword.fetch!(opts, :cd)})
+          {"pushed\n", 0}
+
+        args, opts ->
+          Workspace.safe_git(args, opts)
+      end)
+
+      work = clone_and_commit!(root, url, token)
+      assert {output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      refute output =~ "error"
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      assert_received {:github_push, _args, ^clone}
+
+      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+        ["push" | _rest], _opts ->
+          Process.sleep(200)
+          {"remote: permission denied\n", 128}
+
+        args, opts ->
+          Workspace.safe_git(args, opts)
+      end)
+
+      File.write!(Path.join(work, "more.txt"), "more\n")
+      git!(work, ["add", "more.txt"])
+      git!(work, ["commit", "-q", "-m", "more"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "refs/heads/#{@branch} was not updated: Symphony could not push it to GitHub"
+      end)
+    end
+
+    test "a client with no side band gets the whole answer at the end, refused by GitHub too", %{root: root, url: url, token: token, clone: clone} do
+      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+        ["push" | _rest], _opts -> {"remote: permission denied\n", 128}
+        args, opts -> Workspace.safe_git(args, opts)
+      end)
+
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      revs = Path.join(root, "revs")
+      File.write!(revs, "#{head}\n^#{rev!(work, "origin/main")}\n")
+      {pack, 0} = System.cmd("sh", ["-c", ~s(git pack-objects --stdout --revs -q < "$0"), revs], cd: work, env: @git_env)
+      body = pkt("#{@zero} #{head} refs/heads/#{@branch}\0report-status\n") <> "0000" <> pack
+
+      conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/x-git-receive-pack-request")
+
+      capture_log(fn ->
+        report = post(conn, "/run-api/run-1/git/git-receive-pack", body) |> response(200)
+        assert report =~ "ng refs/heads/#{@branch} refs/heads/#{@branch} was not updated"
+        refute report =~ "\x02"
+      end)
+
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+    end
+  end
+
   describe "the guards of github_push_branch" do
     test "a push changing a protected path is refused and undone", %{root: root, url: url, token: token, clone: clone} do
       work = clone_and_commit!(root, url, token)
@@ -277,13 +419,25 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
         ]
       }
 
-      capture_log(fn ->
-        assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", body)
-        assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
-        assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
-      end)
+      {question_id, _log} =
+        with_log(fn ->
+          assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", body)
+          assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
+          assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
+          question_id
+        end)
 
       assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      # Taken back (Undo) with none given yet: the push gate refuses the path again, at once.
+      capture_log(fn ->
+        assert {:ok, _reopened} = Questions.reopen({:ticket, "web", @issue_id}, question_id)
+        assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "an option whose `unlocks` names them"
+        assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
+      end)
 
       assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
       assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
@@ -504,6 +658,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert GitEndpoint.check_push(@spec_map, [{@zero, @new, "refs/heads/sy-1"}]) == :ok
       assert GitEndpoint.check_push(@spec_map, [{String.duplicate("b", 40), @new, "refs/heads/sy-1"}]) == :ok
       assert GitEndpoint.check_push(@spec_map, []) == :ok
+    end
+
+    test "a part of a push is made once, under the run's branch, at its own commit" do
+      assert GitEndpoint.part_ref("sy-1", @new) == "refs/symphony/parts/#{Base.encode16("sy-1", case: :lower)}/#{@new}"
+      # A branch's parts are never under another's: a/b's aren't a's.
+      parts_of_sy_1 = String.replace_suffix(GitEndpoint.part_ref("sy-1", @new), @new, "")
+      refute String.starts_with?(GitEndpoint.part_ref("sy-1/b", @new), parts_of_sy_1)
+      assert GitEndpoint.check_push(@spec_map, [{@zero, @new, GitEndpoint.part_ref("sy-1", @new)}]) == :ok
+      assert {:refused, _moved} = GitEndpoint.check_push(@spec_map, [{@new, @new, GitEndpoint.part_ref("sy-1", @new)}])
+      another_commit = GitEndpoint.part_ref("sy-1", String.duplicate("b", 40))
+      assert {:refused, _another_commit} = GitEndpoint.check_push(@spec_map, [{@zero, @new, another_commit}])
+      another_branch = GitEndpoint.part_ref("sy-2", @new)
+      assert {:refused, _another_branch} = GitEndpoint.check_push(@spec_map, [{@zero, @new, another_branch}])
     end
 
     test "another branch, a tag or a deletion is refused" do

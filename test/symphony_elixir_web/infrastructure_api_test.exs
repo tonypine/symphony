@@ -8,8 +8,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{Address, Entity, Host, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
-  alias SymphonyElixir.Infrastructure.{Entity, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -33,18 +33,23 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
 
     # Magalu and Cloudflare accept, from their drivers' recorded answers: no test reaches a provider.
+    # Cloudflare's permission probes (an empty write) are invalid, as for a token that may write.
     Req.Test.stub(Driver, fn conn ->
       conn = Plug.Conn.fetch_query_params(conn)
 
-      body =
-        case {conn.host, conn.request_path} do
-          {"api.magalu.cloud", _path} -> driver_fixture("magalu/availability_zones_ok.json")
-          {_host, "/client/v4/user/tokens/verify"} -> driver_fixture("cloudflare/verify_ok.json")
-          {_host, "/client/v4/zones"} -> driver_fixture("cloudflare/zones_page_#{conn.query_params["page"]}.json")
+      {status, body} =
+        case {conn.method, conn.host, conn.request_path} do
+          {_method, "api.magalu.cloud", _path} -> {200, driver_fixture("magalu/availability_zones_ok.json")}
+          {_method, _host, "/client/v4/user/tokens/verify"} -> {200, driver_fixture("cloudflare/verify_ok.json")}
+          {_method, _host, "/client/v4/zones"} -> {200, driver_fixture("cloudflare/zones_page_#{conn.query_params["page"]}.json")}
+          {"POST", _host, _probe} -> {400, %{"success" => false}}
         end
 
-      Req.Test.json(conn, body)
+      conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
     end)
+
+    # GitHub, where Symphony downloads cloudflared from, is out of reach.
+    Req.Test.stub(SymphonyElixir.Infrastructure.Cloudflared, &Req.Test.transport_error(&1, :econnrefused))
 
     :ok
   end
@@ -59,8 +64,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
   end
 
-  defp control(path, body) do
-    build_conn()
+  defp control(path, body), do: control_on(build_conn(), path, body)
+
+  defp control_on(conn, path, body) do
+    conn
     |> put_req_header("authorization", "Bearer " <> control_token())
     |> put_req_header("content-type", "application/json")
     |> post("/api/v1/control/infrastructure" <> path, Jason.encode!(body))
@@ -195,6 +202,20 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   end
 
   describe "the control API" do
+    test "an enrolled host keeps the name and port it enrolled at, where Symphony's address moves it from" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+
+      %{"host" => %{"id" => id}} =
+        %{build_conn() | host: "192.168.1.20"}
+        |> control_on("/hosts/enrol", %{token: token, name: "lan-box", kind: "machine"})
+        |> json_response(200)
+
+      assert %{reached_at: "192.168.1.20"} = Store.read(fn -> Store.get(Host, id) end)
+      # The address's owner knows it at once: a run there reports where the host reaches Symphony.
+      _state = :sys.get_state(Address)
+      assert Address.run_api_base(id, "https://agent.example") == "https://192.168.1.20"
+    end
+
     test "the Director restarts or recreates a host VM through its machine; a host with none is refused" do
       %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
       %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
@@ -610,13 +631,16 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "address_refused", "message" => "Symphony's web server isn't listening yet."}} = "/address" |> control(body) |> json_response(422)
       write_workflow_file!(Workflow.workflow_file_path(), server_port: 4123)
 
-      assert [%{"via" => "cloudflare", "label" => "Cloudflare · Cloudflare tonypine", "zones" => ["cycle.app", "mayor.com.br"]}] = read!("address")["choices"]
+      assert [%{"via" => "cloudflare", "label" => "Cloudflare tonypine", "zones" => ["cycle.app", "mayor.com.br"]}] = read!("address")["choices"]
 
+      # The switch's task, started by the app's address owner, downloads through this test's stub.
+      Req.Test.allow(SymphonyElixir.Infrastructure.Cloudflared, self(), Process.whereis(SymphonyElixir.Infrastructure.Address))
       assert %{"pending" => %{"hostname" => "symphony.mayor.com.br", "state" => "bringing_up"}} = ok!("/address", body)
 
-      # The stand-in answers no tunnel call: the switch fails, with why, and nothing moved.
+      # GitHub is out of reach, so Symphony can't get cloudflared: the switch fails, with why, and
+      # nothing moved.
       assert Enum.find_value(1..300, fn _ -> match?(%{"pending" => %{"state" => "failed"}}, read!("address")) || (Process.sleep(10) && nil) end)
-      assert %{"active" => nil, "pending" => %{"reason" => "The provider could not be reached."}} = read!("address")
+      assert %{"active" => nil, "pending" => %{"reason" => "Couldn't download cloudflared: GitHub couldn't be reached."}} = read!("address")
     end
 
     test "a choice Symphony refuses, and a switch while one runs" do
@@ -630,6 +654,11 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       body = %{via: "cloudflare", account_id: cloudflare["id"], zone: "mayor.com.br", subdomain: "other"}
       assert %{"error" => %{"code" => "switch_running", "message" => "Symphony is still switching its address: wait for it to finish."}} = "/address" |> control(body) |> json_response(409)
+    end
+
+    test "the Mac app's network monitor tells Symphony the network changed; the address is brought back" do
+      assert %{"ok" => true} = ok!("/network_changed", %{})
+      assert build_conn() |> post("/api/v1/control/infrastructure/network_changed", %{}) |> json_response(401)
     end
   end
 end

@@ -29,6 +29,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.PathSafety
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.Pauses.Projector
+  alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.Questions
   alias SymphonyElixir.RunStore
@@ -843,7 +844,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, repo_key} <- TicketRepo.resolve(context),
          {:ok, settings} <- human_actions_settings(repo_key, opts),
          :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request) do
-      case post_human_action(issue_id, repo_key, request, settings, opts) do
+      case post_human_action(issue_id, repo_key, request, settings, Keyword.put(opts, :run_id, Map.get(context, :run_id))) do
         {:ok, %{"requested" => true}} = result ->
           CommentRegistry.record_human_action_request(registry)
           Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
@@ -1012,7 +1013,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     ticket = {:ticket, repo_key, issue_id}
 
     case Decisions.find(Decisions.stored(%{id: issue_id}), request.title, request.question) do
-      nil -> hold_request(ticket, open_request_titled(ticket, request.title), request, settings, opts)
+      nil -> hold_request(ticket, open_request_titled(ticket, request.title, Keyword.get(opts, :run_id)), request, settings, opts)
       decision -> {:ok, already_decided(decision)}
     end
   end
@@ -1092,7 +1093,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
     # The request already passed `validate_human_action/1`, so the writer's error is the post's or
     # the question's, returned as the tool returned it before.
-    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: @asking_run]
+    # The question names the run that asked it, as a run on a host's does: a step pauses only on its own run's question.
+    # It is asked at the step the run walks, so its answer (and a change to it) goes back to that step.
+    run_id = Keyword.get(opts, :run_id)
+    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: Map.put(@asking_run, :run_id, run_id), step: PhaseSteps.walking_step(issue_id, run_id)]
 
     # A question open before was asked before, its comment posted or waiting to be. While the pause
     # projector posts the comment, a question not open before is a new request.
@@ -1115,11 +1119,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  # The open question on the ticket's record asked with this title, or nil.
-  defp open_request_titled(ticket, title) do
+  # The open question on the ticket's record asked with this title, or nil. Another run's question
+  # is not this run's request: it asks its own, which its step pauses on.
+  defp open_request_titled(ticket, title, run_id) do
     title = Request.normalize_title(title)
-    Enum.find(Questions.open(ticket), &(Request.normalize_title(&1.title) == title))
+    Enum.find(Questions.open(ticket), &(Request.normalize_title(&1.title) == title and not other_runs?(&1, run_id)))
   end
+
+  defp other_runs?(%{asked_by: %{kind: :run} = asked_by}, run_id), do: Map.get(asked_by, :run_id) != run_id
+  defp other_runs?(_question, _run_id), do: false
 
   # The comment the writer posts, rendered to say the ticket is not going anywhere.
   defp post_request(issue_id, body, opts) do

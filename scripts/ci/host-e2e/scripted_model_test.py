@@ -5,11 +5,16 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import unittest.mock
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scripted_model  # noqa: E402
+import model_requests  # noqa: E402
+import ticket_events  # noqa: E402
 
 SCRIPT = [
     [{"type": "text", "text": "writing"}, {"type": "tool_use", "name": "Bash", "input": {"command": "echo hi"}}],
@@ -75,9 +80,122 @@ class ScriptedModelTest(unittest.TestCase):
         self.assertEqual(json.loads(partial[0]), {"command": "echo hi"})
         self.assertEqual(datas[-2]["delta"]["stop_reason"], "tool_use")
 
+    def test_a_wait_holds_its_reply_until_the_job_signals_and_is_no_content(self):
+        signals = tempfile.mkdtemp()
+        script = [[{"type": "wait", "signal": "go"}, {"type": "text", "text": "after"}]]
+        server = scripted_model.serve(script, self.log, signals=signals)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/messages"
+        answers = []
+
+        def ask():
+            request = urllib.request.Request(url, data=json.dumps({"tools": TOOLS, "messages": []}).encode(), headers={"content-type": "application/json"})
+            with urllib.request.urlopen(request) as response:
+                answers.append(json.loads(response.read()))
+
+        asking = threading.Thread(target=ask)
+        asking.start()
+        for _ in range(50):
+            if os.path.exists(os.path.join(signals, "waiting-go")):
+                break
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(os.path.join(signals, "waiting-go")))
+        self.assertEqual(answers, [])
+        open(os.path.join(signals, "go"), "w").close()
+        asking.join(5)
+        self.assertEqual(answers[0]["content"], [{"type": "text", "text": "after"}])
+
+    def test_a_refused_tool_call_is_logged_as_the_last_tool_error(self):
+        messages = [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "denied"}]},
+        ]
+        self.post({"tools": TOOLS, "messages": messages})
+        self.assertTrue(self.logged()[-1]["last_tool_error"])
+        self.post({"tools": TOOLS, "messages": [{"role": "user", "content": "go"}]})
+        self.assertFalse(self.logged()[-1]["last_tool_error"])
+
+    def test_cwd_in_a_tool_input_is_the_working_directory_the_system_prompt_names(self):
+        request = {"system": [{"type": "text", "text": "<env>\nPrimary working directory: /work/workspace\n</env>"}]}
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt", "lines": ["{{cwd}}"]}}]]
+        blocks, _index = scripted_model.content_for(dict(request, tools=TOOLS, messages=[]), script)
+        self.assertEqual(blocks[0]["input"], {"file_path": "/work/workspace/a.txt", "lines": ["/work/workspace"]})
+        self.assertEqual(scripted_model.working_directory({"system": "Working directory: /tmp/x"}), "/tmp/x")
+        self.assertIsNone(scripted_model.working_directory({}))
+
+    def test_cwd_is_read_from_a_message_or_kept_from_the_last_request_that_named_it(self):
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt"}}]]
+        named = {"messages": [{"role": "user", "content": [{"type": "text", "text": "<env>Working directory: /work/resumed</env>"}]}]}
+        self.assertEqual(scripted_model.working_directory(named), "/work/resumed")
+        blocks, _index = scripted_model.content_for(dict(named, tools=TOOLS), script)
+        self.assertEqual(blocks[0]["input"]["file_path"], "/work/resumed/a.txt")
+        # A resumed session's request that names none writes where the last one named.
+        blocks, _index = scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
+        self.assertEqual(blocks[0]["input"]["file_path"], "/work/resumed/a.txt")
+
+    def test_a_tool_input_naming_cwd_with_none_known_fails_loudly(self):
+        scripted_model.last_cwd["value"] = None
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt"}}]]
+        with self.assertRaises(scripted_model.UnresolvedCwd):
+            scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
+        # The server answers 500 and logs an error record the job's stages fail on.
+        self.tearDown()
+        self.server = scripted_model.serve(script, self.log)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        with self.assertRaises(urllib.error.HTTPError) as failed:
+            self.post({"tools": TOOLS, "messages": []})
+        self.assertEqual(failed.exception.code, 500)
+        failed.exception.close()
+        self.assertIn("{{cwd}}", self.logged()[-1]["error"])
+        self.assertFalse(model_requests.clean(self.logged()))
+
+    def test_the_last_tool_result_is_logged(self):
+        messages = [{"role": "assistant", "content": []}, {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "Permission denied"}]}]}]
+        self.post({"tools": TOOLS, "messages": messages})
+        self.assertEqual(self.logged()[-1]["last_tool_result"], "Permission denied")
+
     def test_count_tokens_is_answered(self):
         _type, body = self.post({"messages": []}, path="/v1/messages/count_tokens")
         self.assertEqual(json.loads(body), {"input_tokens": 1})
+
+
+class ModelRequestsTest(unittest.TestCase):
+    def test_a_refusal_counts_only_when_a_permission_denied_the_tool(self):
+        denied = {"reply": 1, "last_tool_error": True, "last_tool_result": "Permission to edit /w/.github/workflows/greet.yml has been denied."}
+        other = {"reply": 1, "last_tool_error": True, "last_tool_result": "File does not exist."}
+        self.assertTrue(model_requests.refused([denied], 1))
+        self.assertFalse(model_requests.refused([other], 1))
+        self.assertFalse(model_requests.refused([denied], 2))
+
+    def test_a_write_landed_when_its_result_is_no_error(self):
+        self.assertTrue(model_requests.landed([{"reply": 4, "last_tool_error": False}], 4))
+        self.assertFalse(model_requests.landed([{"reply": 4, "last_tool_error": True}], 4))
+
+    def test_the_log_is_clean_until_the_model_failed_a_request(self):
+        self.assertTrue(model_requests.clean([{"reply": 0}]))
+        self.assertFalse(model_requests.clean([{"reply": 0}, {"error": "no working directory for {{cwd}}"}]))
+
+    def test_the_command_line_reads_the_log_and_exits_by_the_check(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as log:
+            log.write(json.dumps({"reply": 4, "last_tool_error": False}) + "\n\n")
+        self.assertEqual(model_requests.main(["m", "landed", log.name, "4"]), 0)
+        self.assertEqual(model_requests.main(["m", "clean", log.name]), 0)
+        with unittest.mock.patch("sys.stderr"):
+            self.assertEqual(model_requests.main(["m", "refused", log.name, "1"]), 1)
+        os.unlink(log.name)
+
+
+class TicketEventsTest(unittest.TestCase):
+    def test_every_page_is_read_from_the_start_until_one_comes_back_empty(self):
+        pages = {
+            "u?since=0&limit=200": {"events": [{"seq": 1}, {"seq": 2}], "next_since": 2},
+            "u?since=2&limit=200": {"events": [{"seq": 3}], "next_since": None},
+            "u?since=3&limit=200": {"events": [], "next_since": 3},
+        }
+        self.assertEqual(ticket_events.all_events("u", pages.__getitem__), [{"seq": 1}, {"seq": 2}, {"seq": 3}])
 
 
 if __name__ == "__main__":

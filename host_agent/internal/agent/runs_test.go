@@ -532,7 +532,7 @@ func TestAnAnswerReachesTheRunnerOnce(t *testing.T) {
 	}
 }
 
-func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
+func TestAnAnswerNoRunnerWillTakeIsAckedAndOneNotYetTakenIsNot(t *testing.T) {
 	ctx := context.Background()
 
 	runs, driver, _, logs := newRuns(t, t.TempDir())
@@ -543,15 +543,25 @@ func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
 		t.Fatalf("calls %v logs %q", driver.calls, logs.String())
 	}
 
-	for _, state := range []sandbox.State{sandbox.StateMissing, sandbox.StateIdle, sandbox.StateStopped} {
+	// A sandbox that is gone: no runner will ever take it.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateMissing
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 0 {
+		t.Fatalf("missing: %v %v", err, driver.delivered)
+	}
+
+	// A sandbox whose runner does not listen yet: refused, so Symphony keeps it, and delivered once it listens.
+	for _, state := range []sandbox.State{sandbox.StateIdle, sandbox.StateStopped} {
 		runs, driver, _, _ = newRuns(t, t.TempDir())
 		_ = runs.Handle(ctx, start(t, "run-1", runSpec))
 		driver.state = state
-		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil {
-			t.Fatalf("%s: %v", state, err)
+		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err == nil || len(driver.delivered) != 0 {
+			t.Fatalf("%s: %v %v", state, err, driver.delivered)
 		}
-		if len(driver.delivered) != 0 {
-			t.Fatalf("%s: delivered", state)
+		driver.state = sandbox.StateRunning
+		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 1 {
+			t.Fatalf("%s then running: %v %v", state, err, driver.delivered)
 		}
 	}
 
@@ -578,6 +588,105 @@ func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
 
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 2, "type": "answer", "run_id": "run-1"})); err == nil {
 		t.Fatal("an answer without a question was accepted")
+	}
+}
+
+func TestAnAnswerTakenBackAndGivenAgainIsDeliveredAgain(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	first := command(t, map[string]any{"id": 2, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:0", "answer": map[string]any{"text": "yes"}})
+	again := command(t, map[string]any{"id": 3, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:0", "answer": map[string]any{"text": "yes"}})
+	undone := command(t, map[string]any{"id": 4, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:1", "answer": map[string]any{"text": "no"}})
+	for _, answer := range []commands.Command{first, again, undone} {
+		if err := runs.Handle(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(driver.delivered) != 2 || driver.delivered[1].QuestionID != "q-1" || string(driver.delivered[1].Answer) != `{"text":"no"}` {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+}
+
+// Each answer retries on its own down the stream, so the first answer to a question, refused more
+// times, can come after the one the person gave once they took it back: the runner keeps the newest.
+func TestAnAnswerOlderThanOneDeliveredForItsQuestionIsDropped(t *testing.T) {
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	changed := command(t, map[string]any{"id": 4, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:1", "answer": map[string]any{"text": "no"}})
+	first := command(t, map[string]any{"id": 2, "type": "answer", "run_id": "run-1", "question_id": "q-1", "answer": map[string]any{"text": "yes"}})
+	other := command(t, map[string]any{"id": 5, "type": "answer", "run_id": "run-1", "question_id": "q-10", "answer": map[string]any{"text": "yes"}})
+	for _, answer := range []commands.Command{changed, first, other} {
+		if err := runs.Handle(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(driver.delivered) != 2 || string(driver.delivered[0].Answer) != `{"text":"no"}` || driver.delivered[1].QuestionID != "q-10" {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	if !strings.Contains(logs.String(), "answer q-1 for run run-1 dropped: a newer answer to its question reached the runner") {
+		t.Fatalf("logs %q", logs.String())
+	}
+	if deliverySeq("q-1", "q-1:x") != -1 {
+		t.Fatal("a delivery id with no number is ordered")
+	}
+
+	// The notice that the first answer was taken back sits between it and the answer given after.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	back := command(t, map[string]any{"id": 6, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:1:back", "answer": map[string]any{"taken_back": true}})
+	for _, answer := range []commands.Command{back, first, changed} {
+		if err := runs.Handle(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(driver.delivered) != 2 || string(driver.delivered[0].Answer) != `{"taken_back":true}` || string(driver.delivered[1].Answer) != `{"text":"no"}` {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+}
+
+func TestAQuestionEndedReachesTheRunnerWithWhy(t *testing.T) {
+	ctx := context.Background()
+	ended := func(runID string) commands.Command {
+		return command(t, map[string]any{"id": 5, "type": "question.ended", "run_id": runID, "question_id": "q-1", "reason": "The ticket was cancelled."})
+	}
+
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	if err := runs.Handle(ctx, ended("run-1")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(driver.delivered[0])
+	if string(got) != `{"type":"question_ended","question_id":"q-1","text":"The ticket was cancelled."}` {
+		t.Fatalf("message %s", got)
+	}
+
+	// No runner of the run, or a sandbox that is gone: nothing to do, accepted.
+	if err := runs.Handle(ctx, ended("run-unknown")); err != nil {
+		t.Fatal(err)
+	}
+	driver.state = sandbox.StateMissing
+	if err := runs.Handle(ctx, ended("run-1")); err != nil || len(driver.delivered) != 1 {
+		t.Fatalf("missing: %v %v", err, driver.delivered)
+	}
+
+	// A runner that does not listen yet, or a delivery that failed: refused, so Symphony sends it again.
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, ended("run-1")); err == nil {
+		t.Fatal("an idle sandbox took it")
+	}
+	driver.state = sandbox.StateRunning
+	driver.failWith = errors.New("connection refused")
+	if err := runs.Handle(ctx, ended("run-1")); err == nil {
+		t.Fatal("a failed delivery was accepted")
+	}
+	driver.failWith = nil
+
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 6, "type": "question.ended", "run_id": "run-1"})); err == nil {
+		t.Fatal("a question.ended without a question was accepted")
 	}
 }
 
@@ -1099,3 +1208,50 @@ func TestHostPlatformIsTheAgentsOwnWhenTheDriverKnowsNone(t *testing.T) {
 
 // plainDriver is a driver that reports no platform and pulls no image.
 type plainDriver struct{ sandbox.Driver }
+
+// The contract Symphony's tests hold to (test/support/fixtures/host_agent/question_commands.json):
+// the answer and question.ended commands Symphony sends become the socket lines the runner reads.
+func TestTheContractsAnswerAndQuestionEndReachTheRunnerAsItsSocketLines(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "support", "fixtures", "host_agent", "question_commands.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(name string) commands.Command {
+		var c commands.Command
+		if err := json.Unmarshal(contract[name], &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Data = contract[name]
+		return c
+	}
+	same := func(got sandbox.ControlMessage, name string) {
+		t.Helper()
+		var gotFields, wantFields any
+		line, _ := json.Marshal(got)
+		_ = json.Unmarshal(line, &gotFields)
+		_ = json.Unmarshal(contract[name], &wantFields)
+		if !reflect.DeepEqual(gotFields, wantFields) {
+			t.Fatalf("%s: wrote %s, want %s", name, line, contract[name])
+		}
+	}
+
+	ctx := context.Background()
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-contract", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-contract"`, 1)))
+	driver.state = sandbox.StateRunning
+	if err := runs.Handle(ctx, decode("answer_command")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Handle(ctx, decode("question_ended_command")); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.delivered) != 2 {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	same(driver.delivered[0], "answer_socket_line")
+	same(driver.delivered[1], "question_ended_socket_line")
+}

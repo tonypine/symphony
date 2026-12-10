@@ -771,7 +771,9 @@ and its `mode`: `machine` (a `command` Symphony runs), `orchestrated` (an agent 
 from a `prompt_ref`) or `delegated` (work the agent does and reports). Symphony records machine and
 orchestrated steps; an agent records only delegated ones. `step.completed` carries the `outcome`:
 `passed`; `failed`, which must name the step the run goes back to (`returns_to`, with its title in
-`returns_to_title`); `paused`, which must name the Question it waits on (`question_id`); `skipped`,
+`returns_to_title`); `paused`, which must name the Question it waits on (`question_id`), an open
+Question this run asked (any other id is refused: ask first, then end the step with the id the
+question tool returned); `skipped`,
 which must say why (`reason`); and `duration_ms`. Each of those fields is refused on any other
 outcome. A machine step's output is an artifact of kind `step_output` on its `step.completed`, served
 like any other artifact. An agent step's `step.completed` carries the step's slice of the session
@@ -3475,8 +3477,42 @@ does.
 
 Any step may pause on a Question. A delegated or orchestrated step whose agent asked one through the
 question tool during its turn (an open Question a run asked since the step started) ends `paused`
-with the Question's id before any other rule reads the turn; so does a machine step at its
-no-result limit. The run stops its agent session and tells the orchestrator, which marks its running
+with the Question's id before any other rule reads the turn (an agent that records the paused end
+itself names a Question its own run asked, open or answered since; an answered one resumes the step
+at once); so does a machine step at its
+no-result limit. The run waits on the Questions it knows it asked in the turn (the question tool's
+own results), never on an id the agent typed, and resumes once every one is answered, the resumed
+turn reading each Question with the option picked and the words written. A turn that ends `paused`
+having asked nothing fails the step with that cause. On a host, the answer carries the ticket's
+grants of protected paths (as the run spec does), a withdrawn Question ends the runner's wait with
+`question.ended` (stored and sent again at each connect of the host until its agent acks it; a
+Question that lapsed with a Cancel, a Backlog move or a Restart is not sent, since the run's stop ends
+the run as stopped), an answer given again after Undo is delivered again, and the ticket reads
+"Waiting on the run to pick up your answer" until the run takes it (`question.answer_delivered`, its
+walk going on from it) and while no Undo took it back. A run that is gone leaves the next run of the
+ticket every Question it asked in the paused step's last pause: it resumes once all are answered,
+waiting for the ones still open (their answers go to it). An answer changed while the run waited on
+another Question of the same pause is taken as it stands. An answer changed after the walk went on
+from it opens the run's next agent turn as a correction, recorded on the ticket
+(`question.answer_corrected`) once that turn's session started with it; a run that ended before
+taking it leaves it to the ticket's next run of the same kind (the coding kinds are one), whose first
+turn opens with it unless it resumes on that answer. An answer the walk went on from that Undo takes
+back, with none given yet, is told the same way: the run's next agent turn opens saying the answer
+was taken back (stop the work that depends on it), and the step then pauses again on the reopened
+Question until the new answer resumes it, which opens with what to redo. On a host the notice goes
+down as an answer delivery (`<question>:<N>:back`, ordered between the answer it takes back and the
+next one, so a late one is dropped; sent again at each connect until acked), and the notice is no
+answer the run took. An answer taken back while the step waited on another Question of the same
+pause is waited on again, as is one a run's spec resumes with: the step resumes only on answers as
+they stand. The grant of a protected
+path the taken-back answer gave is withdrawn at once: the ticket's grants and the push gate leave it
+out while its Question is open again, until a new answer gives it; a session already running keeps
+the settings it started with, and is told at its next turn, which reads the grants as it starts (a
+turn an answer resumes reads them, and the corrections owed to it, before the run records it took
+the answer, so an Undo once Symphony heard it reaches the turn after it). The ticket reads
+"Waiting on the run to pick up your answer" only once every Question of the pause is answered, and
+says the run got it once it took each. On this Mac the same holds,
+through the same record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
 entry on the step waiting for the `answer` (`question_id`), with no session, and with neither
 watchdog's clock; the ticket keeps its slot, since it waits on the person. The ticket's pause is the Question's own `question` reason, so the
 Director shows it waiting on the person and the Inbox lists the Question. The answer is the
@@ -5352,11 +5388,18 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
-  comes down the host's command stream (`answer`) to the runner, which resumes the step.
+  comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
+  the question already has comes back with it, and the step resumes on it at once. The host agent
+  keeps an `answer` or `question.ended` its runner refuses until the runner takes it, and
+  an answer that comes after a newer one to the same question (by its `delivery_id`) is dropped,
+  by the host agent and by the runner; one given
+  before the run's spec is kept goes once it is; a question's end goes to the run its answers go to.
 - `POST tools/<name>`: a tool that needs Symphony's state or credentials (Linear, GitHub reads and
   comments, the ticket's ledger and repository), run on the run's own ticket with any argument
   that names another ticket, repository or branch dropped. A tool that reads or writes the
-  workspace is not forwarded; the runner answers it in the sandbox.
+  workspace is not forwarded; the runner answers it in the sandbox. A call still running after 60
+  seconds answers `202` with its `call_id`, and `GET tool_calls/<call_id>` waits for it as long again,
+  until its result.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against the test runs of its own reports and its
@@ -5365,10 +5408,23 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
   applies the report.
+- `GET path_unlocks`: the ticket's grants of protected paths now, read by the runner as each agent
+  turn starts, so a grant any decision made since the run started reaches the next turn's session
+  and prompt; Symphony unreachable leaves the grants the run has.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
-  pushes the branch on to GitHub and opens the pull request.
+  pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
+  parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
+  clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
+  branch starts).
+
+Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
+a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's
+files and each push at most 95 MB) and an answer that starts within 100 seconds (a forwarded tool
+answers `202` after 60 s, a push sends git's empty side-band keep-alive every 20 s while GitHub takes
+it, a fetch git's own every 5 s, the command stream an event every 15 s). The list is kept in
+`SymphonyElixir.RemoteRuns.TransferLimits`.
 
 #### 10.0.2 The coding runs' step list
 
@@ -7731,7 +7787,7 @@ Minimum endpoints:
     undoable whether or not it moved the ticket: `undo` reopens the Question (`question.reopened`),
     which pauses the ticket on it again, and the replies before the reopen no longer count; the
     Decisions entry of the answer taken back stays, but the PR watcher no longer reads it as an
-    answer.
+    answer, and the protected paths it unlocked are no grant while the Question is open again.
   - A `decide` with no `issue_identifier` and a `question_id` answers the open question asked on
     Symphony itself or on a repository with that id: the first pick's answer is written to it
     (`question.answered` on the subject's own stream), its pause reason clears and the Inbox row

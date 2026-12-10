@@ -1350,20 +1350,88 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.agent_outcome(code, Map.delete(context, :run_id), since) == {:passed, nil}
     end
 
-    test "a question a run asked since the step started is the one it pauses on", ctx do
+    test "the questions a run asked since the step started, oldest first, are the ones it pauses on", ctx do
       context = context(ctx, %{})
       since = DateTime.utc_now()
       ticket = {:ticket, @repo_key, @issue_id}
 
       {:ok, _symphony} = Questions.ask(ticket, request("Symphony's own"), asked_by: %{kind: :symphony, name: "Symphony"})
-      {:ok, _earlier} = Questions.ask(ticket, request("An earlier one"), asked_by: %{kind: :run, name: "The run"}, at: DateTime.add(since, -60, :second))
-      assert PhaseSteps.asked_question(context, since) == nil
+      {:ok, _earlier} = Questions.ask(ticket, request("An earlier one"), asked_by: %{kind: :run, name: "The run", run_id: context.run_id}, at: DateTime.add(since, -60, :second))
+      assert PhaseSteps.asked_questions(context, since) == []
 
-      {:ok, asked} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run"})
-      assert PhaseSteps.asked_question(context, since) == asked.id
+      this_run = %{kind: :run, name: "The run", run_id: context.run_id}
+      {:ok, asked} = Questions.ask(ticket, request("Pick a layout"), asked_by: this_run)
+      {:ok, _other} = Questions.ask(ticket, request("Another run's"), asked_by: %{kind: :run, name: "The run", run_id: "run-other"})
+      {:ok, also} = Questions.ask(ticket, request("Pick a colour"), asked_by: this_run)
+      # Only this run's: another run's question on the ticket is not one its step pauses on.
+      assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
 
+      # One answered during the turn still counts: the step resumes on its answer at once.
       {:ok, _answered} = Questions.answer(ticket, asked.id, "1")
-      assert PhaseSteps.asked_question(context, since) == nil
+      assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
+    end
+
+    test "a turn told an answer was taken back with none given yet stops what depends on it, and its step waits on the question", ctx do
+      owed = [
+        %{"question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1:back", "was" => "Use A", "taken_back" => true},
+        %{question: "Which colour?", question_id: "q-2", delivery_id: "q-2:1", was: "Blue", text: "Green", label: "Green"}
+      ]
+
+      section = PhaseSteps.corrections_section(owed)
+      assert section =~ "Redo what depended on the earlier answer"
+      assert section =~ "Question: Which colour?\n\nAnswer: Green\n\nAnswer taken back: Blue"
+      assert section =~ "The person took back an answer this run may have gone on from, and gave no new one yet"
+      assert section =~ "Question: Which layout?\n\nAnswer taken back: Use A"
+      assert PhaseSteps.taken_back_questions(owed) == ["q-1"]
+      assert PhaseSteps.corrections_section([]) == ""
+
+      # The run's own taken answers that were taken back since: the question it took, open again.
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      {:ok, question} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run", run_id: context.run_id})
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      :ok = PhaseSteps.record_taken(context, "implementation", [{question.id, question.id}, {question.id, "#{question.id}:1:back"}])
+      assert [%{payload: %{delivery_id: taken}}] = events("question.answer_delivered")
+      assert taken == question.id
+      assert PhaseSteps.taken_back_questions_of_run(context) == []
+      {:ok, _reopened} = Questions.reopen(ticket, question.id)
+      assert PhaseSteps.taken_back_questions_of_run(context) == [question.id]
+      assert PhaseSteps.taken_back_questions_of_run(%{context | run_id: "run-other"}) == []
+      assert PhaseSteps.taken_back_questions_of_run(%{context | run_id: nil}) == []
+    end
+
+    test "the step a run walks is the one its newest step event started, none once it ended" do
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == nil
+      assert PhaseSteps.walking_step(@issue_id, nil) == nil
+
+      {:ok, _started} = TicketEvents.record(@repo_key, @issue_id, "step.started", %{step_id: "code", title: "code", mode: "delegated"}, run_id: "run-1")
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == "code"
+      assert PhaseSteps.walking_step(@issue_id, "run-2") == nil
+
+      completed = %{step_id: "code", title: "code", mode: "delegated", outcome: "passed"}
+      {:ok, _completed} = TicketEvents.record(@repo_key, @issue_id, "step.completed", completed, run_id: "run-1")
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == nil
+    end
+
+    test "a resumed step's prompt gives every question with the option picked and the person's words", ctx do
+      ticket = {:ticket, @repo_key, @issue_id}
+      code = Enum.find(steps(), &(&1.id == "code"))
+      {:ok, layout} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run"})
+      {:ok, colour} = Questions.ask(ticket, request("Pick a colour"), asked_by: %{kind: :run, name: "The run"})
+      {:ok, layout} = Questions.answer(ticket, layout.id, "Keep the sidebar narrow.", option: "1")
+      {:ok, colour} = Questions.answer(ticket, colour.id, "2")
+
+      prompt = PhaseSteps.prompt_section(code, nil, %{resume: [layout, colour]})
+      assert prompt =~ "paused this step on 2 questions, and the person answered them all"
+      label = Enum.at(layout.options, 0).label
+      assert prompt =~ "Question: #{layout.question}\n\nPicked: #{label}\n\nAnswer: Keep the sidebar narrow."
+      assert prompt =~ "Picked: #{Enum.at(colour.options, 1).label}\n\nAnswer: 2"
+
+      # A runner's answer names its label itself; words that are the label say it once.
+      one = PhaseSteps.prompt_section(code, nil, %{resume: %{question: "Which?", answer: %{text: "A", label: "A"}}})
+      assert one =~ "paused this step on a question, and the person answered it"
+      assert one =~ "Question: Which?\n\nAnswer: A"
+      refute one =~ "Picked:"
     end
 
     test "the step the next run resumes at: the last step paused on a Question that is answered now", ctx do
@@ -1381,13 +1449,54 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.resume_point(steps, context) == nil
 
       {:ok, _answered} = Questions.answer(ticket, question.id, "1")
-      assert {%Step{id: "code"}, %{id: id, state: :answered}} = PhaseSteps.resume_point(steps, context)
+      assert {%Step{id: "code"}, [%{id: id, state: :answered}]} = PhaseSteps.resume_point(steps, context)
       assert id == question.id
 
       # A list without the step resumes nothing, and neither does a step event after the pause.
       assert PhaseSteps.resume_point(Enum.reject(steps, &(&1.id == "code")), context) == nil
       :ok = PhaseSteps.record_turn_started(step(steps, "code"), context)
       assert PhaseSteps.resume_point(steps, context) == nil
+    end
+
+    test "a step paused twice resumes on its last pause's questions only", ctx do
+      steps = steps()
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      asked_by = %{kind: :run, name: "The run", run_id: "run-steps"}
+      code = step(steps, "code")
+
+      :ok = PhaseSteps.record_turn_started(code, context)
+      {:ok, earlier} = Questions.ask(ticket, request("Pick a layout"), asked_by: asked_by, step: "code")
+      :ok = PhaseSteps.record_turn_completed(code, context, %{outcome: "paused", question_id: earlier.id}, 5)
+      {:ok, _answered} = Questions.answer(ticket, earlier.id, "1")
+      Process.sleep(2)
+
+      # It resumed on that answer and paused again on a new question.
+      :ok = PhaseSteps.record_turn_started(code, context)
+      Process.sleep(2)
+      {:ok, later} = Questions.ask(ticket, request("Pick a colour"), asked_by: asked_by, step: "code")
+      :ok = PhaseSteps.record_turn_completed(code, context, %{outcome: "paused", question_id: later.id}, 5)
+      {:ok, _answered} = Questions.answer(ticket, later.id, "2")
+
+      assert {%Step{id: "code"}, [%{id: id}]} = PhaseSteps.resume_point(steps, context)
+      assert id == later.id
+    end
+
+    test "a run with no id is given no changed answer, and says so", ctx do
+      context = Map.delete(context(ctx, %{}), :run_id)
+      ticket = {:ticket, @repo_key, @issue_id}
+      {:ok, question} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, step: "code")
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      taken = %{question_id: question.id, run_id: "run-gone", delivery_id: question.id}
+      {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "question.answer_delivered", taken, run_id: "run-gone")
+      {:ok, _reopened} = Questions.reopen(ticket, question.id)
+      {:ok, _answered} = Questions.answer(ticket, question.id, "2")
+
+      assert [%{question_id: id}] = PhaseSteps.owed_corrections(Map.put(context, :run_id, "run-next"), nil)
+      assert id == question.id
+      log = ExUnit.CaptureLog.capture_log(fn -> assert PhaseSteps.owed_corrections(context, nil) == [] end)
+      assert log =~ "Changed answers not given to a run with no id"
+      assert PhaseSteps.owed_corrections(context, "code_review") == []
     end
 
     # c7 (TP-1590): a run Symphony's restart interrupted goes on from where it stopped, and no

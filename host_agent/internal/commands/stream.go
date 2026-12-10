@@ -14,7 +14,8 @@
 // failure that may pass) is logged and handled again after a backoff, on this connection or the
 // next; after maxRefusals it is declined, saying why. A later command of the same run (or, for the
 // host's own commands, of the host) waits behind it, so a run's commands are carried out in the
-// order they were sent; other runs' go on.
+// order they were sent; other runs' go on. A refused answer or question.ended holds nothing
+// (passedWhileRefused): it waits for a runner that listens, and its run's stop never waits on it.
 package commands
 
 import (
@@ -102,6 +103,12 @@ type queuedCommand struct {
 	handled  bool
 	outcome  error
 }
+
+// passedWhileRefused are the commands that, while refused, do not hold their run's later commands
+// and are never declined: an answer or a question's end waits for a runner that listens, however
+// long its sandbox takes to start, and a run.stop or run.remove of the same run must not wait
+// behind it (each is handled again on its own backoff, and dropped once its run is gone).
+var passedWhileRefused = map[string]bool{"answer": true, "question.ended": true}
 
 // maxRefusals is how many times a command is refused before it is declined: one the handler keeps
 // refusing (an unknown type, a runner that never answers its control socket) does not wait forever.
@@ -324,10 +331,12 @@ func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (tim
 	var failed error
 	for _, queued := range s.queue {
 		key := queued.command.RunID
+		holds := true
 		switch {
 		case failed != nil || waiting[key]:
 		case queued.due.After(now):
 			dueAt(queued.due)
+			holds = !passedWhileRefused[queued.command.Type]
 		default:
 			err := s.carryOutOne(ctx, queued, handler)
 			if err == nil {
@@ -337,9 +346,12 @@ func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (tim
 				failed = err
 			} else {
 				dueAt(queued.due)
+				holds = !passedWhileRefused[queued.command.Type]
 			}
 		}
-		waiting[key] = true
+		if holds {
+			waiting[key] = true
+		}
 		kept = append(kept, queued)
 	}
 	clear(s.queue[len(kept):])
@@ -349,7 +361,9 @@ func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (tim
 
 // carryOutOne hands one queued command to handler, unless it was handled already, and answers
 // Symphony: nil once answered. A refusal keeps it queued, due again after a backoff that doubles
-// up to MaxBackoff; after maxRefusals it is declined. An answer that failed keeps it queued as
+// up to MaxBackoff; after maxRefusals it is declined, except an answer or a question's end
+// (passedWhileRefused), which is kept until its runner listens or the agent drops it (its run gone
+// or replaced): Symphony would only send it again at the next connect. An answer that failed keeps it queued as
 // handled, answered again without being handled twice.
 func (s *Stream) carryOutOne(ctx context.Context, queued *queuedCommand, handler func(Command) error) error {
 	command := queued.command
@@ -358,7 +372,7 @@ func (s *Stream) carryOutOne(ctx context.Context, queued *queuedCommand, handler
 		var declined *Declined
 		if err != nil && !errors.As(err, &declined) {
 			queued.refusals++
-			if queued.refusals < maxRefusals {
+			if queued.refusals < maxRefusals || passedWhileRefused[command.Type] {
 				wait := s.refusalBackoff(queued.refusals)
 				queued.due = time.Now().Add(wait)
 				s.Log.Printf("command %d (%s, run %s) refused: %v; again in %s", command.ID, command.Type, command.RunID, err, wait)

@@ -6,6 +6,8 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
   alias SymphonyElixir.Infrastructure.Funnel
 
   @dns "mac.tail1234.ts.net"
+  # How the sentences name the machine the tests run on.
+  @machine SymphonyElixir.Infrastructure.Funnel.this_machine()
   @paths ["/api/v1/github/webhook", "/agent"]
 
   setup do
@@ -62,21 +64,126 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
     assert handlers["/run-api"] == "http://127.0.0.1:4000/run-api"
   end
 
+  test "down never leaves a wider mount to Symphony public: a Funnel of / turned on by hand goes back to the tailnet only", %{fake: fake, runner: runner} do
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:4000"])
+    # Another server's mount on the port is left as it is.
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/docs", "http://127.0.0.1:8090"])
+    assert FakeTailscale.funnel?(fake)
+
+    assert Funnel.down(4000, @paths, runner) == :ok
+    refute FakeTailscale.funnel?(fake)
+    handlers = FakeTailscale.handlers(fake)
+    assert handlers["/"] == "http://127.0.0.1:4000"
+    assert handlers["/docs"] == "http://127.0.0.1:8090"
+    # No path that wasn't there was asked to go.
+    refute_received {:tailscale, ["serve", "--bg", "--yes", "--set-path", "/api/v1/github/webhook", "off"]}
+  end
+
+  test "on another port: --https says which, and down only removes Symphony's paths there", %{fake: fake, runner: runner} do
+    assert Funnel.up(4000, @paths, runner, 8443) == {:ok, @dns}
+    assert_received {:tailscale, ["funnel", "--bg", "--yes", "--https=8443", "--set-path", "/api/v1/github/webhook", _target]}
+    assert FakeTailscale.funnel?(fake, 8443)
+    refute FakeTailscale.funnel?(fake)
+    assert Funnel.on?(4000, @paths, runner, 8443)
+    refute Funnel.on?(4000, @paths, runner)
+
+    assert Funnel.down(4000, @paths, runner, 8443) == :ok
+    assert_received {:tailscale, ["serve", "--bg", "--yes", "--https=8443", "--set-path", "/agent", "off"]}
+    assert FakeTailscale.handlers(fake, 8443) == %{}
+    # Serve's own paths aren't put back there: they live on 443.
+    assert FakeTailscale.handlers(fake) == %{}
+  end
+
+  test "Funnel never goes on for a port where Serve has a route Symphony didn't add", %{fake: fake, runner: runner} do
+    # A tailnet-only server on 443, as Tony has.
+    {_output, 0} = runner.("cli", ["serve", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:8090"])
+
+    assert Funnel.up(4000, @paths, runner) ==
+             {:error, "Funnel stays off port 443: Tailscale Serve publishes / (to http://127.0.0.1:8090) on 443, which Funnel would make public."}
+
+    refute FakeTailscale.funnel?(fake)
+    refute_received {:tailscale, ["funnel" | _rest]}
+
+    # Another port is free; Symphony's own Serve paths to its port don't count against one.
+    assert Funnel.free_port(4000, @paths, runner) == {:ok, 8443}
+    {_output, 0} = runner.("cli", ["serve", "--bg", "--yes", "--https=8443", "--set-path", "/agent", "http://127.0.0.1:4000/agent"])
+    assert Funnel.free_port(4000, @paths, runner) == {:ok, 8443}
+
+    # A port where Funnel is on already is Symphony's to use.
+    {_output, 0} = runner.("cli", ["serve", "--bg", "--yes", "--https=8443", "--set-path", "/x", "text:hi"])
+    {_output, 0} = runner.("cli", ["serve", "--bg", "--yes", "--https=10000", "--set-path", "/y", "http://127.0.0.1:9000"])
+
+    assert Funnel.free_port(4000, @paths, runner) ==
+             {:error,
+              "No Funnel port is free: Tailscale Serve publishes / (to http://127.0.0.1:8090) on 443; " <>
+                "Tailscale Serve publishes /x (to Serve itself) on 8443; Tailscale Serve publishes /y (to http://127.0.0.1:9000) on 10000."}
+
+    {_output, 0} = runner.("cli", ["funnel", "--bg", "--yes", "--https=10000", "--set-path", "/agent", "http://127.0.0.1:4000/agent"])
+    assert Funnel.free_port(4000, @paths, runner) == {:ok, 10_000}
+
+    FakeTailscale.running(fake, false)
+    assert Funnel.free_port(4000, @paths, runner) == {:error, "Tailscale isn't running on #{@machine}."}
+  end
+
+  test "an address is the tailnet name, with its port when it isn't 443" do
+    assert Funnel.address(@dns, 443) == @dns
+    assert Funnel.address(@dns, 8443) == @dns <> ":8443"
+    assert Funnel.split(@dns) == {@dns, 443}
+    assert Funnel.split(@dns <> ":10000") == {@dns, 10_000}
+    assert Funnel.this_machine({:unix, :darwin}) == "this Mac"
+    assert Funnel.this_machine({:unix, :linux}) == "this machine"
+  end
+
+  test "the layout of a Funnel turned on by hand: the webhook port is the address, each other path where it is", %{runner: runner} do
+    public = ["/api/v1/github/webhook", "/api/v1/linear/webhook", "/api/v1/health", "/agent", "/join"]
+    webhooks = Enum.take(public, 2)
+    assert Funnel.public_layout(runner, 4000, public, webhooks) == :none
+
+    # Tony's: the webhooks on 8443, the hosts' paths on 10000, 443 for the tailnet only (to another server).
+    for path <- webhooks, do: runner.("cli", ["funnel", "--bg", "--yes", "--https=8443", "--set-path", path, "http://127.0.0.1:4000" <> path])
+    runner.("cli", ["funnel", "--bg", "--yes", "--https=10000", "--set-path", "/agent", "http://127.0.0.1:4000/agent"])
+    runner.("cli", ["serve", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:8090"])
+
+    assert Funnel.public_layout(runner, 4000, public, webhooks) ==
+             {:ok,
+              %{
+                address: @dns <> ":8443",
+                paths: %{
+                  "/api/v1/github/webhook" => 8443,
+                  "/api/v1/linear/webhook" => 8443,
+                  "/api/v1/health" => 8443,
+                  "/agent" => 10_000,
+                  "/join" => 8443
+                }
+              }}
+
+    # Another port of Symphony's isn't Symphony's: nothing is adopted.
+    assert Funnel.public_layout(runner, 4001, public, webhooks) == :none
+  end
+
+  test "a Funnel on 443 that serves everything from Symphony's root is the address on 443", %{runner: runner} do
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:4000"])
+    assert {:ok, %{address: @dns, paths: %{"/agent" => 443}}} = Funnel.public_layout(runner, 4000, ["/agent", "/api/v1/github/webhook"], ["/api/v1/github/webhook"])
+    runner.("cli", ["serve", "--bg", "--yes", "--set-path", "/", "off"])
+    runner.("cli", ["funnel", "--bg", "--yes", "--set-path", "/agent", "text:hello"])
+    assert Funnel.public_layout(runner, 4000, ["/agent"], ["/agent"]) == :none
+  end
+
   test "each failure is a sentence", %{fake: fake, runner: runner} do
     FakeTailscale.fail(fake, ["funnel"], "Funnel not available; \"funnel\" node attribute not set. See https://tailscale.com/s/no-funnel.")
-    assert Funnel.up(4000, @paths, runner) == {:error, "Funnel isn't allowed for this Mac: allow it in the tailnet's policy, in Tailscale's admin console."}
+    assert Funnel.up(4000, @paths, runner) == {:error, "Funnel isn't allowed for #{@machine}: allow it in the tailnet's policy, in Tailscale's admin console."}
 
     FakeTailscale.fail(fake, ["funnel"], "something else")
     assert Funnel.up(4000, @paths, runner) == {:error, "Tailscale refused to change Funnel."}
     FakeTailscale.fail(fake, ["serve", "--bg"], "NeedsLogin")
-    assert Funnel.down(4000, @paths, runner) == {:error, "Tailscale isn't running on this Mac."}
+    assert Funnel.down(4000, @paths, runner) == {:error, "Tailscale isn't running on #{@machine}."}
 
     FakeTailscale.fail(fake, ["serve", "status"], "boom")
     assert Funnel.up(4000, @paths, runner) == {:error, "Tailscale refused to change Funnel."}
     refute Funnel.on?(4000, @paths, runner)
 
     FakeTailscale.running(fake, false)
-    assert Funnel.hostname(runner) == {:error, "Tailscale isn't running on this Mac."}
+    assert Funnel.hostname(runner) == {:error, "Tailscale isn't running on #{@machine}."}
     refute Funnel.on?(4000, @paths, runner)
   end
 
@@ -107,8 +214,9 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
 
     assert Funnel.hostname() == {:ok, @dns}
     refute Funnel.on?(4000, @paths)
-    assert Funnel.up(4000, @paths) == {:error, "Tailscale isn't running on this Mac."}
-    assert Funnel.down(4000, @paths) == {:error, "Tailscale isn't running on this Mac."}
+    assert Funnel.up(4000, @paths) == {:error, "Tailscale isn't running on #{@machine}."}
+    assert Funnel.down(4000, @paths) == {:error, "Tailscale isn't running on #{@machine}."}
+    assert Funnel.free_port(4000, @paths) == {:error, "Tailscale isn't running on #{@machine}."}
 
     # With no CLI configured, the one on the path or the app's is asked.
     Application.put_env(:symphony_elixir, :host_agent, [])
@@ -117,7 +225,7 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
 
   test "no Tailscale CLI on this Mac", %{runner: runner} do
     Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
-    assert Funnel.hostname(runner) == {:error, "Tailscale isn't installed on this Mac."}
+    assert Funnel.hostname(runner) == {:error, "Tailscale isn't installed on #{@machine}."}
     assert Funnel.ports() == [443, 8443, 10_000]
   end
 

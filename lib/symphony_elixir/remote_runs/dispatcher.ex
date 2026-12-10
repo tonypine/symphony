@@ -75,7 +75,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RepoClone, RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, GitEndpoint, Lockfiles, Placement, QaProducts, RepoClone}
+  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
@@ -168,10 +169,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          :ok <- catch_up_ticket_branch(base.clone, ticket, kind, opts),
          :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
-      api_url = "#{symphony_url}/run-api/#{run_id}"
+      api_url = "#{Address.run_api_base(place.host_id, symphony_url)}/run-api/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
       spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
       encoded = RunSpec.encode(spec)
+      # A run before it on the branch may have left parts of a push: this one starts without them.
+      :ok = GitEndpoint.drop_parts(place.clone, spec.repo.branch)
 
       with :ok <- RunStore.put_run_spec(run_id, encoded) do
         send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code})
@@ -189,6 +192,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
     with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
          {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
+      # An answer given while the spec was built and before it was kept found no run to go to.
+      :ok = Control.send_owed(run_id)
       {:ok, run_id}
     else
       # Neither the ledger nor the host knows the run: nothing of it may stay behind.
@@ -408,8 +413,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def remove_pull_request_sandbox(_spec_without_host), do: :ok
 
   @doc """
-  Cleans up after run `run_id` once its `run.finished` was applied: drops a QA run's branch from
-  Symphony's clone, revokes its token, forgets its
+  Cleans up after run `run_id` once its `run.finished` was applied: drops a QA run's branch and the
+  parts of a push it left (`GitEndpoint.drop_parts/2`) from Symphony's clone, revokes its token, forgets its
   spec (its host's slot is free) and how far its reports were applied, records the steers its
   runner never took as undelivered (`Control.drop_pending_steers/2`), and tells Symphony's address
   the run no longer holds an old address up (`SymphonyElixir.Infrastructure.Address.run_ended/2`). When it was the last run on a
@@ -422,6 +427,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     spec = RunStore.get_run_spec(run_id)
     host_id = finished_run_host(spec)
     :ok = drop_qa_branch(spec)
+    :ok = drop_push_parts(spec)
     :ok = RunToken.revoke(run_id)
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
@@ -452,6 +458,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp drop_qa_branch(_spec), do: :ok
+
+  # The parts of a push the run left (it failed or ended before its branch reached GitHub).
+  defp drop_push_parts(%{ticket: %{repo_key: repo_key}, repo: %{branch: branch}}) do
+    with {:ok, clone} <- RepoClone.path(repo_key), do: GitEndpoint.drop_parts(clone, branch)
+    :ok
+  end
+
+  defp drop_push_parts(_spec), do: :ok
 
   # The gate places a run by the base commit's manifest: it reads no branch.
   defp place(ticket, opts) do

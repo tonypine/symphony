@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ const (
 	commandRunRemove = "run.remove"
 	commandAnswer    = "answer"
 	commandRunSteer  = "run.steer"
+	// commandQuestionEnded: a question the run waits on was withdrawn; nobody answers it now.
+	commandQuestionEnded = "question.ended"
 )
 
 // runTokenVariable is the variable the runner reads its run token from.
@@ -132,10 +135,26 @@ type startCommand struct {
 	} `json:"claude_code"`
 }
 
-// answerCommand is what an answer carries.
+// answerCommand is what an answer carries. DeliveryID names this answer of the question: an answer
+// the Director took back (Undo) and gave again is a new delivery of the same question.
 type answerCommand struct {
 	QuestionID string          `json:"question_id"`
+	DeliveryID string          `json:"delivery_id"`
 	Answer     json.RawMessage `json:"answer"`
+}
+
+// deliveryKey is what the agent delivers once: the answer's delivery, else its question.
+func (fields answerCommand) deliveryKey() string {
+	if fields.DeliveryID != "" {
+		return fields.DeliveryID
+	}
+	return fields.QuestionID
+}
+
+// questionEndedCommand is what a question.ended carries: the question and why it ended.
+type questionEndedCommand struct {
+	QuestionID string `json:"question_id"`
+	Reason     string `json:"reason"`
 }
 
 // steerCommand is what a run.steer carries: the steer's id and the Conductor's text.
@@ -170,6 +189,8 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 		return r.answer(ctx, command)
 	case commandRunSteer:
 		return r.steer(ctx, command)
+	case commandQuestionEnded:
+		return r.questionEnded(ctx, command)
 	default:
 		return fmt.Errorf("unknown command type %q", command.Type)
 	}
@@ -463,35 +484,81 @@ func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
 	return r.forget(box.Key)
 }
 
-// answer delivers an answer to its run's runner once. An answer no runner will take (a run the
-// agent does not know, one its ticket moved on from, a sandbox with no runner) is dropped and
-// accepted, so Symphony does not send it again.
+// answer delivers an answer to its run's runner once. An answer no runner will ever take (a run the
+// agent does not know, one its ticket moved on from, a sandbox that is gone) is dropped and
+// accepted, so Symphony does not send it again. One whose sandbox is there but whose runner does not
+// listen yet (stopped, or started with no runner on its socket) is refused, so Symphony keeps it and
+// sends it again.
 func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	var fields answerCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.QuestionID == "" {
 		return errors.New("an answer without a question_id")
 	}
-	if r.answered[fields.QuestionID] {
+	delivery := fields.deliveryKey()
+	if r.answered[delivery] {
 		return nil
+	}
+	// Each answer retries on its own, so one the person changed since can come after its
+	// replacement: the runner keeps the newest.
+	if r.newerAnswered(fields.QuestionID, delivery) {
+		return r.drop(delivery, command.RunID, "a newer answer to its question reached the runner")
 	}
 	key, ok := r.sandboxOf(command.RunID)
 	if !ok || r.latestRun(key) != command.RunID {
-		return r.drop(fields.QuestionID, command.RunID, "no runner of the run on this host")
+		return r.drop(delivery, command.RunID, "no runner of the run on this host")
 	}
 	box := sandbox.Sandbox{Key: key}
 	state, err := r.Sandboxes.Health(ctx, box)
 	if err != nil {
 		return err
 	}
-	if state != sandbox.StateRunning {
-		return r.drop(fields.QuestionID, command.RunID, "the sandbox is "+string(state))
+	switch state {
+	case sandbox.StateRunning:
+	case sandbox.StateMissing:
+		return r.drop(delivery, command.RunID, "the sandbox is "+string(state))
+	default:
+		return fmt.Errorf("answer %s: the sandbox is %s, its runner does not listen yet", fields.QuestionID, state)
 	}
 	message := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: fields.QuestionID, Answer: fields.Answer}
 	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
 		return fmt.Errorf("answer %s: %w", fields.QuestionID, err)
 	}
-	r.markAnswered(fields.QuestionID)
-	r.Log.Printf("answer %s delivered to run %s", fields.QuestionID, command.RunID)
+	r.markAnswered(delivery)
+	r.Log.Printf("answer %s delivered to run %s", delivery, command.RunID)
+	return nil
+}
+
+// questionEnded tells its run's runner that a question it waits on was withdrawn, so it stops
+// waiting. One no runner will ever take (a run the agent does not know, one its ticket moved on
+// from, a sandbox that is gone) is accepted with nothing to do; one whose runner does not listen yet
+// is refused, and Symphony sends it again.
+func (r *Runs) questionEnded(ctx context.Context, command commands.Command) error {
+	var fields questionEndedCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.QuestionID == "" {
+		return errors.New("a question.ended without a question_id")
+	}
+	key, ok := r.sandboxOf(command.RunID)
+	if !ok || r.latestRun(key) != command.RunID {
+		r.Log.Printf("question %s ended for run %s: no runner of the run on this host", fields.QuestionID, command.RunID)
+		return nil
+	}
+	box := sandbox.Sandbox{Key: key}
+	state, err := r.Sandboxes.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case sandbox.StateRunning:
+	case sandbox.StateMissing:
+		return nil
+	default:
+		return fmt.Errorf("question %s ended: the sandbox is %s, its runner does not listen yet", fields.QuestionID, state)
+	}
+	message := sandbox.ControlMessage{Type: sandbox.ControlQuestionEnded, QuestionID: fields.QuestionID, Text: fields.Reason}
+	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
+		return fmt.Errorf("question %s ended: %w", fields.QuestionID, err)
+	}
+	r.Log.Printf("question %s ended for run %s", fields.QuestionID, command.RunID)
 	return nil
 }
 
@@ -539,10 +606,43 @@ func (r *Runs) markSteered(steerID string) {
 	r.steered[steerID] = true
 }
 
-func (r *Runs) drop(questionID, runID, why string) error {
-	r.Log.Printf("answer %s for run %s dropped: %s", questionID, runID, why)
-	r.markAnswered(questionID)
+func (r *Runs) drop(delivery, runID, why string) error {
+	r.Log.Printf("answer %s for run %s dropped: %s", delivery, runID, why)
+	r.markAnswered(delivery)
 	return nil
+}
+
+// deliverySeq is the order of a delivery of question's answer: 0 for the first ("<question>"),
+// 2N-1 for the notice that the Nth answer was taken back ("<question>:N:back"), 2N for the answer
+// given after N were taken back ("<question>:N"); -1 for another question's, or one it cannot read.
+func deliverySeq(question, delivery string) int {
+	if delivery == question {
+		return 0
+	}
+	rest, ok := strings.CutPrefix(delivery, question+":")
+	if !ok {
+		return -1
+	}
+	rest, back := strings.CutSuffix(rest, ":back")
+	n, err := strconv.Atoi(rest)
+	if err != nil {
+		return -1
+	}
+	if back {
+		return 2*n - 1
+	}
+	return 2 * n
+}
+
+// newerAnswered reports whether an answer to question given after delivery reached its runner.
+func (r *Runs) newerAnswered(question, delivery string) bool {
+	seq := deliverySeq(question, delivery)
+	for answered := range r.answered {
+		if deliverySeq(question, answered) > seq {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runs) markAnswered(questionID string) {

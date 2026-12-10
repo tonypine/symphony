@@ -9,6 +9,10 @@
     "subdomain": null,
     "state": "active",
     "reason": null,
+    "step": null,
+    "left_behind": [],
+    "cleanup_error": null,
+    "cleanup_stopped": false,
     "checks": {
       "funnel": true,
       "reachable": true
@@ -33,7 +37,7 @@
       "id": "tailscale:pac_01M8X7T",
       "via": "tailscale",
       "account_id": "pac_01M8X7T",
-      "label": "Tailscale · Tailnet · tonypine",
+      "label": "Tailscale · tonypine",
       "hostname": "tonys-mac.tail1234.ts.net",
       "reason": null,
       "zones": []
@@ -42,7 +46,7 @@
       "id": "cloudflare:dpa_01M8X6E",
       "via": "cloudflare",
       "account_id": "dpa_01M8X6E",
-      "label": "Cloudflare · Cloudflare · tonypine",
+      "label": "Cloudflare · tonypine",
       "hostname": null,
       "reason": null,
       "zones": [

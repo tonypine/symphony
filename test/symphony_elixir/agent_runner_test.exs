@@ -3,7 +3,9 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.{Artifacts, Pauses, Questions, TicketEvents}
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.PhaseSteps.Transcript
 
@@ -310,7 +312,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
-      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+      1, _prompt, opts -> ask_through_tool(opts, layout_request())
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
@@ -320,6 +322,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code", mode: "delegated"}, question_id}}, 5_000
     assert_received {:session_stopped, 1}
     assert %{payload: %{step_id: "code", outcome: "paused", question_id: ^question_id}, run_id: @run_id} = List.last(step_events())
+    # Asked through the agent's tool, at the step the run walks, by this run.
+    assert %{step: "code", asked_by: %{kind: :run, run_id: @run_id}} = Questions.find(@ticket, question_id)
     assert Pauses.paused?(@ticket)
 
     # The orchestrator lets it go once the question is answered.
@@ -344,6 +348,147 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert step_events() |> Enum.map(& &1.run_id) |> Enum.uniq() == [@run_id]
   end
 
+  test "a step whose turn asked two questions resumes once both are answered, with both answers", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, _opts ->
+        {:ok, _layout} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
+
+        {:ok, _colour} =
+          Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"},
+            asked_by: %{kind: :run, name: "The run", run_id: @run_id},
+            request: true
+          )
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 5)
+
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, first}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, first, "Keep the sidebar narrow.", option: "Two columns")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The second question still waits: no turn yet.
+    assert_receive {:run_step, @issue_id, {:answer_wanted, ^runner, %{id: "code"}, second}}, 5_000
+    assert second != first
+    refute_received {:session_started, 2}
+    {:ok, _answered} = Questions.answer(@ticket, second, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    assert resumed =~ "paused this step on 2 questions"
+    assert resumed =~ "Question: Which layout should the settings page use: one column or two?\n\nPicked: Two columns\n\nAnswer: Keep the sidebar narrow."
+    assert resumed =~ "Question: Which accent colour: blue or green?\n\nPicked: One column\n\nAnswer: 1"
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "an answer changed after the step resumed on it opens the next turn as a correction, recorded on the ticket, and only once", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    test = self()
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
+
+      2, _prompt, _opts ->
+        # The person takes the answer back and gives another while the resumed turn works; it records nothing.
+        [question] = Questions.answered(@ticket)
+        {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+        {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+        send(test, :changed)
+        {:ok, %{}}
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 6)
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, question_id}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    refute resumed =~ "The person changed an answer"
+    assert_receive :changed, 5_000
+    assert_receive {:turn, 3, _session, corrected}, 5_000
+    assert corrected =~ "Redo what depended on the earlier answer"
+    assert corrected =~ "Picked: Two columns"
+    assert corrected =~ "Answer taken back: 1"
+
+    # Taken once the turn that opened with it ran: as a correction, and as the answer the run goes on from.
+    corrections = recorded("question.answer_corrected")
+    assert [%{run_id: @run_id, payload: %{question_id: ^question_id, delivery_id: delivery_id}}] = corrections
+    assert delivery_id == "#{question_id}:1"
+    delivered = RunStore.list_ticket_events(@issue_id, types: ["question.answer_delivered"])
+
+    assert [%{payload: %{run_id: @run_id, delivery_id: ^question_id, kind: "code_review"}}, %{payload: changed}] = delivered
+    assert changed.delivery_id == delivery_id
+
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "an answer changed after a run that is gone resumed on it opens the next run's first turn", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, step: "code", request: true)
+    {:ok, _answered} = Questions.answer(@ticket, question.id, "1")
+    taken = %{question_id: question.id, run_id: "run-gone", delivery_id: question.id, kind: "code_review"}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "question.answer_delivered", taken, run_id: "run-gone")
+    {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+    {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+
+    # A coding run's changed answer is that kind's: this Code Review run never takes it.
+    {:ok, coding} =
+      Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour?"},
+        asked_by: %{kind: :run, name: "The run", run_id: "run-coding"},
+        step: "code",
+        request: true
+      )
+
+    {:ok, _answered} = Questions.answer(@ticket, coding.id, "1")
+
+    {:ok, _event} =
+      TicketEvents.record("default", @issue_id, "question.answer_delivered", %{taken | question_id: coding.id, run_id: "run-coding", delivery_id: coding.id, kind: "rework"}, run_id: "run-coding")
+
+    {:ok, _reopened} = Questions.reopen(@ticket, coding.id)
+    {:ok, _answered} = Questions.answer(@ticket, coding.id, "2")
+
+    task = start_run(ctx, [], 5)
+    assert_receive {:turn, 1, 1, first}, 5_000
+    assert first =~ "Redo what depended on the earlier answer"
+    [corrections | _rest] = String.split(first, "Symphony runtime context:")
+    refute corrections =~ "Which accent colour?"
+    corrected = recorded("question.answer_corrected")
+    assert [%{run_id: @run_id, payload: %{question_id: question_id}}] = corrected
+    assert question_id == question.id
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  # SY-17: the agent ended its step paused on an id it made up, before asking anything. The run
+  # never waits on that id: with no question asked in the turn, the step fails with the plain cause.
+  test "a step the agent ends paused with no question asked in its turn fails, never waiting on the id it typed", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        run_id = Keyword.get(opts, :run_id)
+        payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: "allow-backend-ci-edit"}
+        {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, actor: {:agent, run_id, "implementation"}, run_id: run_id)
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    assert :ok = ctx |> start_run([], 5) |> Task.await(10_000)
+    refute_received {:run_step, @issue_id, {:answer_wanted, _runner, _step, _question_id}}
+    refute_received {:session_started, 2}
+
+    assert %{payload: %{step_id: "code", outcome: "failed", returns_to: "code", reason: reason}} = List.last(step_events())
+    assert reason =~ "paused on a question, but asked none in its turn"
+  end
+
   test "a protected-path request the agent asks mid-step resumes the step in a session that may write the path the answer unlocks", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
 
@@ -357,7 +502,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     }
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
-      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, request, asked_by: %{kind: :run, name: "The run"}, request: true)
+      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, request, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
@@ -377,7 +522,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a paused step whose question is withdrawn (Cancel), or that has no orchestrator to wait with, ends the run", ctx do
     Application.put_env(:symphony_elixir, :walk_agent_script, fn count, _prompt, _opts ->
-      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
     end)
 
     task = start_run(Map.put(ctx, :orchestrator, self()), [], 5)
@@ -394,7 +539,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn count, _prompt, _opts ->
-      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
     end)
 
     task = start_run(ctx, [], 5)
@@ -418,7 +563,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a run that is gone by the answer leaves the next run to resume the step on it", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
-    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, request: true)
     payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: question.id}
     {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
     {:ok, _answered} = Questions.answer(@ticket, question.id, "1")
@@ -430,6 +575,47 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:run_step, @issue_id, {:turn_wanted, runner, %{id: "handoff"}}}, 5_000
     send(runner, {:run_step_turn, @issue_id})
     assert :ok = Task.await(task, 10_000)
+  end
+
+  test "a run that is gone after asking two questions at a step leaves the next run to wait for the one still open, then resume on both", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    asker = %{kind: :run, name: "The run", run_id: "run-gone"}
+    {:ok, layout} = Questions.ask(@ticket, layout_request(), asked_by: asker, step: "code", request: true)
+    colour_request = %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}
+    {:ok, colour} = Questions.ask(@ticket, colour_request, asked_by: asker, step: "code", request: true)
+    payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: colour.id}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
+    {:ok, _answered} = Questions.answer(@ticket, colour.id, "1")
+
+    task = start_run(ctx, [], 5)
+    layout_id = layout.id
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^layout_id}}, 5_000
+    refute_received {:turn, 1, 1, _prompt}
+    {:ok, _answered} = Questions.answer(@ticket, layout.id, "2")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 1, 1, resumed}, 5_000
+    assert resumed =~ "paused this step on 2 questions"
+    assert resumed =~ "Which layout should the settings page use"
+    assert resumed =~ "Which accent colour: blue or green?"
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "a run that is gone leaves the next run nothing to resume when a question it waits for is withdrawn", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    asker = %{kind: :run, name: "The run", run_id: "run-gone"}
+    {:ok, layout} = Questions.ask(@ticket, layout_request(), asked_by: asker, step: "code", request: true)
+    {:ok, colour} = Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour"}, asked_by: asker, step: "code", request: true)
+    payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: colour.id}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
+    {:ok, _answered} = Questions.answer(@ticket, colour.id, "1")
+
+    task = start_run(ctx, [], 5)
+    layout_id = layout.id
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^layout_id}}, 5_000
+    send(runner, {:run_step_question_ended, @issue_id})
+    assert :ok = Task.await(task, 10_000)
+    refute_received {:turn, 1, 1, _prompt}
   end
 
   # The run `run-gone`, which Symphony's start ended because Symphony stopped while it worked (an update's restart).
@@ -705,6 +891,16 @@ defmodule SymphonyElixir.AgentRunnerTest do
     end
   end
 
+  # The ticket's events of `type` once there is one (`eventually/1`).
+  defp recorded(type) do
+    eventually(fn ->
+      case RunStore.list_ticket_events(@issue_id, types: [type]) do
+        [] -> nil
+        events -> events
+      end
+    end)
+  end
+
   defp code_review_profile do
     AgentRunner.run_profile(%Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", state: "Code Review"}, Config.settings!())
   end
@@ -738,6 +934,90 @@ defmodule SymphonyElixir.AgentRunnerTest do
     run_id = Keyword.get(opts, :run_id)
     {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, actor: {:agent, run_id, "implementation"}, run_id: run_id)
     :ok
+  end
+
+  test "an answer taken back with none given yet pauses the step on its question as the turn ends; the new answer resumes it with what to redo", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
+
+      2, _prompt, _opts ->
+        # The person takes the answer back while the resumed turn works, and gives none yet; the turn records nothing.
+        [question] = Questions.answered(@ticket)
+        {:ok, _reopened} = Questions.reopen(@ticket, question.id)
+        {:ok, %{}}
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 8)
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, question_id}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The step waits on the reopened question again, with no session.
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^question_id}}, 5_000
+    assert %{payload: %{outcome: "paused", question_id: ^question_id}} = List.last(step_events())
+    {:ok, _answered} = Questions.answer(@ticket, question_id, "2")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The new answer resumes it, opening with what to redo: the answer the run went on from was taken back.
+    assert_receive {:turn, 3, _session, resumed}, 5_000
+    assert resumed =~ "Redo what depended on the earlier answer"
+    assert resumed =~ "Answer taken back: 1"
+    assert resumed =~ "Picked: Two columns"
+
+    assert [%{payload: %{delivery_id: corrected}}] = recorded("question.answer_corrected")
+    assert corrected == "#{question_id}:1"
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "a question answered before the turn that asked it ended resumes the step at once on that answer", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
+        # The person answers while the agent is still ending its turn.
+        [question] = Questions.open(@ticket)
+        {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 5)
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    refute_received {:run_step, @issue_id, {:answer_wanted, _runner, _step, _question_id}}
+    assert resumed =~ "Picked: Two columns"
+    assert [%{payload: %{outcome: "paused"}} | _rest] = step_events() |> Enum.filter(&(&1.type == "step.completed"))
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  # The agent asks through its question tool, as a coding agent's session on this Mac does: the
+  # tool context names the issue and the run.
+  defp ask_through_tool(opts, request) do
+    linear = fn _query, _variables, _opts -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}} end
+
+    arguments = %{
+      "title" => request.title,
+      "why" => request.why,
+      "if_unanswered" => request.if_unanswered,
+      "decision" => %{
+        "question" => request.question,
+        "recommendation_reason" => request.recommendation_reason,
+        "options" => Enum.map(request.options, &Map.new(&1, fn {key, value} -> {to_string(key), value} end))
+      }
+    }
+
+    issue = %Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", state: "In Progress"}
+    {:ok, registry} = CommentRegistry.start_link()
+    tool_opts = [issue: issue, run_id: Keyword.get(opts, :run_id), repo_key: "default", linear_client: linear, comment_registry: registry]
+    %{"success" => true} = DynamicTool.execute("linear_request_human_action", arguments, tool_opts)
   end
 
   defp layout_request do

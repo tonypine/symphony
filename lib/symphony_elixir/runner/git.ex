@@ -6,11 +6,19 @@ defmodule SymphonyElixir.Runner.Git do
   and what a command printed is answered with the token hidden. A command that prints a diff gets
   `SymphonyElixir.GitConfigCommands.subcommand_args/1`, so the repo's diff drivers never run.
 
+  A push goes to Symphony in one request when its pack fits `TransferLimits.body_max_bytes/0`
+  (Cloudflare refuses a request over 100 MB). A larger one goes in parts (`push_branch/4`): the
+  longest run of its commits whose pack fits is pushed to a part ref of its own
+  (`SymphonyElixir.RemoteRuns.GitEndpoint.part_ref/2`, kept in Symphony's clone and never sent to
+  GitHub), then the next, each sending only the objects Symphony doesn't hold yet, until the branch's
+  own push fits. A single commit whose objects alone don't fit is refused with why.
+
   The token is held as a function that reads it (`t:run_token/0`) and called only here, so it is in
   no map, option list or exit reason a crash could print.
   """
 
   alias SymphonyElixir.GitConfigCommands
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, TransferLimits}
 
   @run_token_variable "SYMPHONY_RUN_TOKEN"
 
@@ -31,6 +39,87 @@ defmodule SymphonyElixir.Runner.Git do
       {output, 0} -> {:ok, hide(output, run_token)}
       {output, _status} -> {:error, hide(output, run_token)}
     end
+  end
+
+  @doc """
+  Pushes `HEAD` of `directory` to `branch` on Symphony (`origin`), with no hook of the repository's,
+  in parts when it is larger than one request (see the moduledoc). `opts`: `:max_bytes`, the most
+  one push carries (`TransferLimits.body_max_bytes/0` by default).
+  """
+  @spec push_branch(Path.t(), String.t(), run_token(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def push_branch(directory, branch, read_run_token, opts \\ []) do
+    max_bytes = Keyword.get(opts, :max_bytes, TransferLimits.body_max_bytes())
+
+    with {:ok, sent} <- push_parts(directory, branch, read_run_token, max_bytes) do
+      push = run(["push", "--no-verify", "origin", "HEAD:refs/heads/#{branch}"], directory, read_run_token)
+      with {:ok, output} <- push, do: {:ok, sent <> output}
+    end
+  end
+
+  # Until the commits left fit one push, the longest run of them that fits goes to a part ref.
+  defp push_parts(directory, branch, read_run_token, max_bytes, sent \\ "") do
+    held = held(directory, branch)
+    commits = commits(directory, held)
+
+    if commits == [] or pack_bytes(directory, List.last(commits), held) <= max_bytes do
+      {:ok, sent}
+    else
+      case longest_fitting(directory, commits, held, max_bytes) do
+        nil -> {:error, too_large(directory, hd(commits), held, max_bytes)}
+        commit -> push_part(directory, branch, read_run_token, max_bytes, sent, commit)
+      end
+    end
+  end
+
+  defp push_part(directory, branch, read_run_token, max_bytes, sent, commit) do
+    case run(["push", "--no-verify", "origin", "#{commit}:#{GitEndpoint.part_ref(branch, commit)}"], directory, read_run_token) do
+      {:ok, output} ->
+        # The part is held by Symphony now: its objects aren't sent again.
+        _recorded = System.cmd("git", GitConfigCommands.subcommand_args(["update-ref", local_part(branch, commit), commit]), cd: directory, stderr_to_stdout: true)
+        push_parts(directory, branch, read_run_token, max_bytes, sent <> output)
+
+      {:error, output} ->
+        {:error, output}
+    end
+  end
+
+  # What Symphony holds already: origin's branches, and the parts this run pushed.
+  defp held(directory, branch) do
+    {output, 0} = System.cmd("git", GitConfigCommands.subcommand_args(["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/", local_part(branch, "")]), cd: directory)
+    String.split(output, "\n", trim: true)
+  end
+
+  defp local_part(branch, commit), do: "refs/symphony-parts/#{branch}/#{commit}"
+
+  # The commits HEAD has that Symphony doesn't, oldest first.
+  defp commits(directory, held) do
+    {output, 0} = System.cmd("git", GitConfigCommands.subcommand_args(["rev-list", "--reverse", "--topo-order", "HEAD", "--not" | held]), cd: directory)
+    String.split(output, "\n", trim: true)
+  end
+
+  # The size of the pack a push of `commit` would send.
+  defp pack_bytes(directory, commit, held) do
+    revs = Path.join(System.tmp_dir!(), "symphony-push-revs-#{System.unique_integer([:positive])}")
+    File.write!(revs, Enum.map_join([commit | Enum.map(held, &("^" <> &1))], &(&1 <> "\n")))
+
+    try do
+      {output, 0} = System.cmd("sh", ["-c", ~s(git pack-objects --stdout --revs --thin --delta-base-offset -q < "$0" | wc -c), revs], cd: directory)
+      output |> String.trim() |> String.to_integer()
+    after
+      File.rm(revs)
+    end
+  end
+
+  # The packs of longer runs are larger: the last commit whose pack fits.
+  defp longest_fitting(directory, commits, held, max_bytes) do
+    commits |> Enum.take_while(&(pack_bytes(directory, &1, held) <= max_bytes)) |> List.last()
+  end
+
+  defp too_large(directory, commit, held, max_bytes) do
+    megabytes = div(pack_bytes(directory, commit, held), 1_000_000)
+
+    "Commit #{String.slice(commit, 0, 12)} alone carries #{megabytes} MB of new objects, more than the #{div(max_bytes, 1_000_000)} MB one push " <>
+      "to Symphony carries (Cloudflare refuses a request over 100 MB): keep large generated files out of the commit, or split it"
   end
 
   defp hide(output, nil), do: output

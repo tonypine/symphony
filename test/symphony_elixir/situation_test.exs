@@ -1263,6 +1263,69 @@ defmodule SymphonyElixir.SituationTest do
              } = compute(record(), events, live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}}))
     end
 
+    test "a step paused on several questions waits on the run to pick up your answers once every one is answered, and got them once it took each" do
+      running = live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}})
+      code = %{step_id: "code", title: "Write the code", mode: "delegated"}
+      asked = fn id -> event("question.asked", %{question_id: id, step: "code", asked_by: %{kind: :run, run_id: "run-3"}}, %{run_id: "run-3"}) end
+      paused = event("step.completed", Map.merge(code, %{outcome: "paused", question_id: "q-2"}), %{run_id: "run-3"})
+      # Another run's question at the same step is no question of this pause.
+      other = event("question.asked", %{question_id: "q-9", step: "code", asked_by: %{kind: :run, run_id: "run-2"}}, %{run_id: "run-2"})
+      # Nor is one no run asked (a backfilled question names no asker).
+      backfilled = event("question.asked", %{question_id: "q-8", step: "code"}, %{})
+      events = [started(), event("step.started", code, %{run_id: "run-3"}), asked.("q-1"), asked.("q-2"), other, backfilled, paused]
+      answer = fn id -> event("question.answered", %{question_id: id, answer: "Go on"}, %{at: @later}) end
+      took = fn id -> event("question.answer_delivered", %{question_id: id, run_id: "run-3"}, %{run_id: "run-3", at: @later}) end
+
+      # q-1 still open: nothing is on its way yet.
+      refute compute(record(), events ++ [answer.("q-2")], running).word == "Waiting on the run to pick up your answer"
+
+      both = events ++ [answer.("q-2"), answer.("q-1")]
+      assert %{word: "Waiting on the run to pick up your answer", cause: "Your answer is on its way to the run."} = compute(record(), both, running)
+      assert %{cause: "Your answer is on its way to the run."} = compute(record(), both ++ [took.("q-2")], running)
+      assert %{cause: "Rework #2 got your answer at " <> _rest} = compute(record(), both ++ [took.("q-2"), took.("q-1")], running)
+
+      # q-1 taken back (Undo): the pause waits on it again.
+      reopened = event("question.reopened", %{question_id: "q-1"}, %{at: @later})
+      refute compute(record(), both ++ [reopened], running).word == "Waiting on the run to pick up your answer"
+    end
+
+    test "a step paused on a question you answered reads as waiting on the run to pick up your answer until the step starts again" do
+      running = live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}})
+      code = %{step_id: "code", title: "Write the code", mode: "delegated"}
+      paused = event("step.completed", Map.merge(code, %{outcome: "paused", question_id: "q-1"}), %{run_id: "run-3"})
+      answered = event("question.answered", %{question_id: "q-1", answer: "Go on"}, %{at: @later})
+      delivered = event("question.answer_delivered", %{question_id: "q-1", run_id: "run-3"}, %{run_id: "run-3", at: @later})
+      events = [started(), event("step.started", code, %{run_id: "run-3"}), paused]
+
+      # Not answered yet: the open question reads first, so nothing here waits on the run.
+      assert %{word: "Working"} = compute(record(), events, running)
+
+      assert %{
+               kind: "working",
+               word: "Waiting on the run to pick up your answer",
+               cause: "Your answer is on its way to the run.",
+               next: "It goes on with the code step once it has your answer.",
+               since: @later,
+               step: %{id: "code"},
+               run: %{id: "run-3", label: "Rework #2"}
+             } = compute(record(), events ++ [answered], running)
+
+      assert %{word: "Waiting on the run to pick up your answer", cause: "Rework #2 got your answer at " <> _rest} =
+               compute(record(), events ++ [answered, delivered], running)
+
+      # Taken back (Undo) after it reached the run: the question is open again, nothing is on its way.
+      reopened = event("question.reopened", %{question_id: "q-1"}, %{at: @later})
+      refute compute(record(), events ++ [answered, delivered, reopened], running).word == "Waiting on the run to pick up your answer"
+
+      # Answered again: on its way again.
+      again_answered = event("question.answered", %{question_id: "q-1", answer: "Stop"}, %{at: @later})
+      assert %{cause: "Your answer is on its way to the run."} = compute(record(), events ++ [answered, delivered, reopened, again_answered], running)
+
+      # The step runs again: working.
+      again = event("step.started", code, %{run_id: "run-3", at: @later})
+      assert %{word: "Working on the code step"} = compute(record(), events ++ [answered, delivered, again], running)
+    end
+
     test "with no step open it reads the run" do
       running = live(%{running: %{@id => %{run_kind: :qa, started_at: @at}}})
 

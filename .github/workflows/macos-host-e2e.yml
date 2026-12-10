@@ -106,3 +106,4 @@ jobs:
           name: macos-host-e2e-logs
           path: ${{ runner.temp }}/macos-host-e2e/logs
           if-no-files-found: ignore
+          retention-days: 7

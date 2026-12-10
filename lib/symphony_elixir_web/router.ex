@@ -90,7 +90,9 @@ defmodule SymphonyElixirWeb.Router do
     post("/reports", RunApiController, :reports, log: false)
     post("/questions", RunApiController, :questions, log: false)
     post("/tools/:name", RunApiController, :tools, log: false)
+    get("/tool_calls/:call_id", RunApiController, :tool_call, log: false)
     get("/unproved_checks", RunApiController, :unproved_checks, log: false)
+    get("/path_unlocks", RunApiController, :path_unlocks, log: false)
     get("/git/*path", RunGitController, :serve, log: false)
     post("/git/*path", RunGitController, :serve, log: false)
   end
@@ -151,6 +153,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/claude/login/:id/code", InfrastructureController, :submit_claude_login_code, log: false)
     post("/infrastructure/claude/disconnect", InfrastructureController, :disconnect_claude, log: false)
     post("/infrastructure/address", InfrastructureController, :switch_address, log: false)
+    post("/infrastructure/network_changed", InfrastructureController, :network_changed)
   end
 
   # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps

@@ -379,6 +379,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("question.withdrawn", payload, _event), do: {"Question withdrawn" <> suffix(": ", text(payload, :reason)), [text(payload, :title)]}
   defp summary("question.reopened", payload, _event), do: {"You took back your answer" <> suffix(": ", text(payload, :title)), []}
+  defp summary("question.answer_delivered", _payload, _event), do: {"The run took your answer", []}
+  defp summary("question.answer_corrected", _payload, _event), do: {"The run took your changed answer and redoes what depended on it", []}
   defp summary("question.not_asked", payload, _event), do: {"Not asked, the run reached its limit of questions" <> suffix(": ", text(payload, :title)), [text(payload, :question)]}
 
   defp summary("park.backfilled", payload, _event) do
@@ -478,6 +480,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.address_failed", payload, _event), do: {"Address failed", [text(payload, :hostname), text(payload, :reason)]}
   defp summary("infrastructure.address_activated", payload, _event), do: {"Address active", [text(payload, :hostname)]}
   defp summary("infrastructure.address_consumers_moved", payload, _event), do: {"Webhooks and hosts moved", [text(payload, :hostname), text(payload, :reason)]}
+  defp summary("infrastructure.address_step", payload, _event), do: {"Address step", [text(payload, :hostname), text(payload, :step)]}
   defp summary("infrastructure.address_retired", payload, _event), do: {"Address taken down", [text(payload, :hostname)]}
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
   defp summary("ask.recorded", payload, _event), do: {ask_title(text(payload, :source), text(payload, :from)), [text(payload, :text)]}
