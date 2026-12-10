@@ -47,7 +47,8 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
     resolve = fn _name -> ["203.0.113.7"] end
     Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve, req_options: req_options])
 
-    assert Reachability.check("symphony.e2e.test") == :ok
+    # Req warns that a function adapter is deprecated; it is the one way to see the connect options.
+    ExUnit.CaptureIO.capture_io(:stderr, fn -> assert Reachability.check("symphony.e2e.test") == :ok end)
     assert_received {:connect_options, options}
     assert options[:hostname] == "symphony.e2e.test"
     assert options[:transport_opts] == [cacertfile: "/stand-in/ca.pem"]

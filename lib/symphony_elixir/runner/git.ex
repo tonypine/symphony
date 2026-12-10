@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Runner.Git do
     case run(["push", "--no-verify", "origin", "#{commit}:#{GitEndpoint.part_ref(branch, commit)}"], directory, read_run_token) do
       {:ok, output} ->
         # The part is held by Symphony now: its objects aren't sent again.
-        _recorded = System.cmd("git", ["update-ref", local_part(branch, commit), commit], cd: directory, stderr_to_stdout: true)
+        _recorded = System.cmd("git", GitConfigCommands.subcommand_args(["update-ref", local_part(branch, commit), commit]), cd: directory, stderr_to_stdout: true)
         push_parts(directory, branch, read_run_token, max_bytes, sent <> output)
 
       {:error, output} ->
@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Runner.Git do
 
   # What Symphony holds already: origin's branches, and the parts this run pushed.
   defp held(directory, branch) do
-    {output, 0} = System.cmd("git", ["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/", local_part(branch, "")], cd: directory)
+    {output, 0} = System.cmd("git", GitConfigCommands.subcommand_args(["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/", local_part(branch, "")]), cd: directory)
     String.split(output, "\n", trim: true)
   end
 
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.Runner.Git do
 
   # The commits HEAD has that Symphony doesn't, oldest first.
   defp commits(directory, held) do
-    {output, 0} = System.cmd("git", ["rev-list", "--reverse", "--topo-order", "HEAD", "--not" | held], cd: directory)
+    {output, 0} = System.cmd("git", GitConfigCommands.subcommand_args(["rev-list", "--reverse", "--topo-order", "HEAD", "--not" | held]), cd: directory)
     String.split(output, "\n", trim: true)
   end
 
