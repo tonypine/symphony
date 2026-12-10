@@ -13,6 +13,8 @@ defmodule SymphonyElixir.InfrastructureTest do
     Host,
     HostManifest,
     HostReport,
+    HostsListener,
+    HostsTls,
     Provider,
     ProviderAccount,
     Secret,
@@ -489,6 +491,23 @@ defmodule SymphonyElixir.InfrastructureTest do
   end
 
   describe "hosts" do
+    test "an enrolment at Symphony's own HTTPS listener carries its authority, which the user-data writes and the download trusts" do
+      start_supervised!({HostsListener, port: 0, ip: {127, 0, 0, 1}})
+      port = HostsListener.port()
+      ca_pem = HostsTls.ca_pem()
+      assert ca_pem =~ "BEGIN CERTIFICATE"
+
+      assert {:ok, %{ca_pem: ^ca_pem, user_data: user_data}} =
+               Infrastructure.mint_enrolment_token("pac_owned", agent_url: "https://localhost:#{port}/agent")
+
+      assert user_data =~ "  - path: /etc/symphony-agent/ca.pem\n    permissions: \"0644\"\n    content: #{Jason.encode!(ca_pem)}\n"
+      assert user_data =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /usr/local/bin/symphony-agent"
+
+      # Any other address (Tailscale's, a public name) carries none.
+      assert {:ok, %{ca_pem: nil, user_data: user_data}} = Infrastructure.mint_enrolment_token("pac_owned")
+      refute user_data =~ "ca.pem"
+    end
+
     test "an enrolment token is single use, expires in an hour and trades for a host under the Owned account" do
       before = DateTime.utc_now()
       assert {:ok, minted} = Infrastructure.mint_enrolment_token("pac_owned")

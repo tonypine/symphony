@@ -108,6 +108,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert script =~ "printf '%s' 'tskey-auth-1' > /etc/symphony-agent/tailnet-auth-key"
       assert script =~ "/opt/homebrew/bin/tailscale up --auth-key="
       assert script =~ "rm -f /etc/symphony-agent/tailnet-auth-key\n"
+      refute script =~ "ca.pem"
+    end
+
+    test "the macOS script writes Symphony's own authority, and the agent's download trusts it" do
+      ca_pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+      script = Infrastructure.macos_enrolment_script("sec_1.x", %{agent_url: "https://192.168.1.5:4443/agent", tailnet_auth_key: nil, ca_pem: ca_pem})
+
+      assert script =~ "cat > /etc/symphony-agent/ca.pem <<'PEM'\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\nPEM\n"
+      assert script =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent.new"
     end
 
     test "only a machine has a host VM" do

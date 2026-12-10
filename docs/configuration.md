@@ -680,6 +680,13 @@ directories: state in `$XDG_DATA_HOME/symphony` (else `~/.local/share/symphony`)
 `$XDG_STATE_HOME/symphony` (else `~/.local/state/symphony`). A release adds a `release` folder to
 each. `SYMPHONY_STATE_ROOT` and `SYMPHONY_LOGS_ROOT` override them.
 
+Where hosts reach Symphony (a Symphony started without the Mac app reads these at boot):
+`SYMPHONY_AGENT_URL` names the address of the agent channel (`https://<name>/agent`; a public name
+with a public certificate works as is). Without it and without Tailscale, hosts reach Symphony's
+own HTTPS listener on this machine's network address, port 4443 (`SYMPHONY_HOSTS_PORT`, `off` for
+none), under a certificate its own certificate authority (`<state root>/hosts-tls`) signs; an
+enrolment at that address hands the host the authority. See [Runs on hosts](../README.md).
+
 When `--temp-root` is omitted, Symphony scans the system temp directory and `/tmp` for known
 per-session Symphony temp patterns. The task does not delete files; `--apply` is rejected until
 explicit deletion controls exist.

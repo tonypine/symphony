@@ -3,7 +3,12 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   The address a host's agent reaches Symphony's agent channel at (`/agent`), the one cloud-init
   carries (`SymphonyElixir.Infrastructure.enrolment_user_data/2`).
 
-  Symphony runs on the person's Mac, so a host reaches it over the tailnet: Tailscale Serve
+  A host reaches Symphony at one of three addresses, in this order: the one configured (below);
+  Tailscale's, when this machine is on a tailnet; else Symphony's own HTTPS listener on this
+  machine's network address (`SymphonyElixir.Infrastructure.HostsListener`), whose certificate the
+  host trusts through the authority it got at enrolment. Tailscale is not required.
+
+  On the person's Mac with Tailscale, a host reaches it over the tailnet: Tailscale Serve
   publishes the paths hosts use to the tailnet only, never to the internet. The address is Serve's:
   `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that
   knows better passes the address itself (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s
@@ -23,6 +28,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   require Logger
 
   alias SymphonyElixir.HttpServer
+  alias SymphonyElixir.Infrastructure.HostsListener
 
   @typedoc "Runs a command with its arguments: `{output, exit status}`, as `System.cmd/3`."
   @type runner :: (String.t(), [String.t()] -> {String.t(), non_neg_integer()})
@@ -65,14 +71,18 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
     if String.ends_with?(url, "/agent"), do: url, else: url <> "/agent"
   end
 
-  @doc "The agent channel's address, or nil when no address is configured and Tailscale names none."
-  @spec resolve(runner()) :: String.t() | nil
-  def resolve(runner \\ &run/2) do
+  @doc """
+  The agent channel's address: the configured one; else Tailscale's; else Symphony's own HTTPS
+  listener's on this machine's network address (`own_url`, `HostsListener.agent_url/0` by default);
+  nil when there is none of them.
+  """
+  @spec resolve(runner(), (-> String.t() | nil)) :: String.t() | nil
+  def resolve(runner \\ &run/2, own_url \\ &HostsListener.agent_url/0) do
     config = config()
 
     case config[:url] do
       url when is_binary(url) and url != "" -> url
-      _none -> tailscale_url(cli(config), runner)
+      _none -> tailscale_url(cli(config), runner) || own_url.()
     end
   end
 

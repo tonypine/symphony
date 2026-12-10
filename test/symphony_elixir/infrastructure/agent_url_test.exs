@@ -68,6 +68,16 @@ defmodule SymphonyElixir.Infrastructure.AgentUrlTest do
     assert AgentUrl.resolve(fn _cli, _args -> {"not json", 0} end) == nil
   end
 
+  test "else Symphony's own HTTPS listener's address, with Tailscale missing or naming none", %{cli: cli} do
+    own = fn -> "https://192.168.1.5:4443/agent" end
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
+    assert AgentUrl.resolve(fn _cli, _args -> flunk("ran a missing CLI") end, own) == "https://192.168.1.5:4443/agent"
+
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+    assert AgentUrl.resolve(fn _cli, _args -> {"stopped", 1} end, own) == "https://192.168.1.5:4443/agent"
+    assert AgentUrl.resolve(fn _cli, _args -> status("mac.ts.net.") end, own) == "https://mac.ts.net/agent"
+  end
+
   test "the default runner is System.cmd", %{tmp_dir: tmp_dir} do
     cli = Path.join(tmp_dir, "fake-tailscale")
     File.write!(cli, "#!/bin/sh\necho '{\"Self\":{\"DNSName\":\"box.ts.net.\"}}'\n")

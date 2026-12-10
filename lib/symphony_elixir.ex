@@ -143,6 +143,8 @@ defmodule SymphonyElixir.Application do
              report_scheduler_child_spec(),
              SymphonyElixir.Setup,
              SymphonyElixir.HttpServer,
+             # After the HTTP server: it serves the paths hosts use through its endpoint, over HTTPS.
+             SymphonyElixir.Infrastructure.HostsListener,
              # After the HTTP server: Tailscale Serve publishes the paths hosts use to its port.
              SymphonyElixir.Infrastructure.AgentUrl,
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.

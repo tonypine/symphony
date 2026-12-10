@@ -5310,7 +5310,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 #### 10.0.1 The Run API
 
 A runner reaches Symphony only through the Run API, `/run-api/<run_id>/*`, at the address its
-spec names (`api_url`), with the run's bearer token (`Authorization: Bearer`). The token is minted
+spec names (`api_url`), always `https://`: Tailscale Serve's, a configured public name, or Symphony's
+own HTTPS listener for hosts, whose certificate authority the host received at enrolment and gives
+the runner as its CA bundle. With the run's bearer token (`Authorization: Bearer`). The token is minted
 when the run is dispatched, given to the sandbox's environment only, stored by Symphony as its
 SHA-256 digest alone, and revoked when the run ends; a token that does not open the run is `401`.
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts
