@@ -3502,9 +3502,14 @@ was taken back (stop the work that depends on it), and the step then pauses agai
 Question until the new answer resumes it, which opens with what to redo. On a host the notice goes
 down as an answer delivery (`<question>:<N>:back`, ordered between the answer it takes back and the
 next one, so a late one is dropped; sent again at each connect until acked), and the notice is no
-answer the run took. The grant of a protected path the taken-back answer gave is withdrawn at once:
-the ticket's grants, the push gate and the run's next turn (each reads them as it starts) leave it
-out while its Question is open again, until a new answer gives it. On this Mac the same holds,
+answer the run took. An answer taken back while the step waited on another Question of the same
+pause is waited on again: the step resumes only on answers as they stand. The grant of a protected
+path the taken-back answer gave is withdrawn at once: the ticket's grants and the push gate leave it
+out while its Question is open again, until a new answer gives it; a session already running keeps
+the settings it started with, and is told at its next turn, which reads the grants as it starts (a
+turn an answer resumes reads them before the run records it took the answer). The ticket reads
+"Waiting on the run to pick up your answer" only once every Question of the pause is answered, and
+says the run got it once it took each. On this Mac the same holds,
 through the same record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
 entry on the step waiting for the `answer` (`question_id`), with no session, and with neither
 watchdog's clock; the ticket keeps its slot, since it waits on the person. The ticket's pause is the Question's own `question` reason, so the

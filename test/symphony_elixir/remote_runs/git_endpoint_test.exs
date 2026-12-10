@@ -277,13 +277,25 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
         ]
       }
 
-      capture_log(fn ->
-        assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", body)
-        assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
-        assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
-      end)
+      {question_id, _log} =
+        with_log(fn ->
+          assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", body)
+          assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
+          assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
+          question_id
+        end)
 
       assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      # Taken back (Undo) with none given yet: the push gate refuses the path again, at once.
+      capture_log(fn ->
+        assert {:ok, _reopened} = Questions.reopen({:ticket, "web", @issue_id}, question_id)
+        assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "an option whose `unlocks` names them"
+        assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
+      end)
 
       assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
       assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")

@@ -85,6 +85,14 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     Answers.deliver("q-10", given, server)
     assert Answers.corrections(server) == [given]
 
+    # The walk asks for the answers as they stand: q-10 has none now, only the notice; a kept one names its question.
+    Answers.deliver("q-12", %{"question_id" => "q-12", "delivery_id" => "q-12", "text" => "x"}, server)
+    {:ok, _taken} = Answers.await("q-12", server: server)
+    Answers.deliver("q-12", %{"question_id" => "q-12", "delivery_id" => "q-12:1:back", "taken_back" => true}, server)
+    assert [%{"taken_back" => true, "question_id" => "q-12"}] = Answers.current([%{"question_id" => "q-12", "text" => "x"}], server)
+    Answers.deliver("q-13", %{"delivery_id" => "q-13", "text" => "y"}, server)
+    assert [%{"question_id" => "q-13", "text" => "y"}] = Answers.current([%{"question_id" => "q-13"}], server)
+
     # A delivery id that names no order is read as the first.
     Answers.deliver("q-11", %{"question_id" => "q-11", "delivery_id" => "q-11:a:back", "taken_back" => true}, server)
     Answers.deliver("q-11", %{"question_id" => "q-11", "delivery_id" => "q-11:a:b:c", "text" => "odd"}, server)

@@ -1251,6 +1251,106 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert for(%{"type" => "question.answer_corrected"} <- ReportBuffer.journal(context.names.buffer), do: :corrected) == []
   end
 
+  test "an answer taken back with none given yet while the walk waited on another question of the pause is waited on again", context do
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: " do
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", put_in(question_arguments(), ["decision", "question"], "Which colour?"))
+          record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", _session, _asking}, 5_000
+    assert_receive {:question, _first}, 5_000
+    assert_receive {:question, _second}, 5_000
+
+    # q-1 is answered, then taken back while the walk waits on q-2; q-2 is answered.
+    first = %{text: "A", option: 1, label: "A", question: "Which wording?", question_id: "q-1", delivery_id: "q-1"}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: first})
+    Process.sleep(100)
+    notice = %{question: "Which wording?", question_id: "q-1", delivery_id: "q-1:1:back", was: "A", taken_back: true}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: notice})
+    Process.sleep(100)
+    green = %{text: "Green", question: "Which colour?", question_id: "q-2", delivery_id: "q-2"}
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: green})
+
+    # The step waits on q-1 again: no turn resumes on the answer taken back.
+    refute_receive {:turn, "code", _session, _prompt}, 500
+    given_again = %{first | text: "B", option: 2, label: "B", delivery_id: "q-1:1"}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: given_again})
+
+    assert_receive {:turn, "code", _session, prompt}, 5_000
+    assert prompt =~ "Question: Which wording?\n\nAnswer: B"
+    refute prompt =~ "Answer: A"
+    refute prompt =~ "took back"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    taken = for %{"type" => "question.answer_delivered", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload["delivery_id"]
+    assert taken == ["q-1:1", "q-2"]
+    assert for(%{"type" => "question.answer_corrected"} <- ReportBuffer.journal(context.names.buffer), do: :corrected) == []
+  end
+
+  test "an answer taken back while the walk waited on another, then withdrawn, fails the step with why", context do
+    script = fn "code", _prompt, session, _turn_options ->
+      %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+      %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", put_in(question_arguments(), ["decision", "question"], "Which colour?"))
+      record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:question, _first}, 5_000
+    assert_receive {:question, _second}, 5_000
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "A", question_id: "q-1", delivery_id: "q-1"}})
+    Process.sleep(100)
+    notice = %{question_id: "q-1", delivery_id: "q-1:1:back", taken_back: true}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: notice})
+    Process.sleep(100)
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: %{text: "Green", question_id: "q-2", delivery_id: "q-2"}})
+    refute Task.yield(task, 300)
+
+    send_line(context.control, %{type: "question_ended", question_id: "q-1", text: "The ticket was cancelled."})
+    assert {:failed, "code", reason} = Task.await(task, 10_000)
+    assert reason =~ "waited on was withdrawn, so nobody answers it: The ticket was cancelled."
+  end
+
+  test "the turn an answer resumes reads the ticket's grants before the run records it took the answer, and once", context do
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_grants_probe) end)
+    Application.put_env(:symphony_elixir, :walk_test_grants_probe, {self(), context.names.buffer})
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: Use A" do
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:grants_read, []}, 5_000
+    assert_receive {:question, _asked}, 5_000
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Use A", option: 1, label: "A", delivery_id: "q-1"}})
+
+    # Read with the answer not yet recorded as taken: an Undo once it is takes the grant back at the next turn.
+    assert_receive {:grants_read, []}, 5_000
+    assert_receive {:turn, "code", _session, _resumed}, 5_000
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    # The resumed turn did not read them again; the handoff turn did.
+    assert_received {:grants_read, [%{"delivery_id" => "q-1"}]}
+    refute_received {:grants_read, _taken}
+  end
+
   test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do
     steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))
     resume = %{"entry_step" => "fast_checks", "answer" => %{"text" => "Make the check fast"}, "session_id" => nil}
@@ -1320,6 +1420,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
     }
   end
 
+  # The ticket's grants now, when a test set them; else Symphony answers none it knows of. A test that
+  # watches when the walk reads them hears of each read, with the answers taken by then.
+  defp grants_read do
+    with {probe, buffer} <- Application.get_env(:symphony_elixir, :walk_test_grants_probe),
+         do: send(probe, {:grants_read, for(%{"type" => "question.answer_delivered", "payload" => taken} <- ReportBuffer.journal(buffer), do: taken)})
+
+    case Application.get_env(:symphony_elixir, :walk_test_grants) do
+      nil -> %{"no" => "grants"}
+      grants -> %{"path_unlocks" => grants}
+    end
+  end
+
   # Symphony's Run API, as the runner sees it.
   defp run_api(conn, test, questions) do
     {:ok, raw, conn} = Plug.Conn.read_body(conn)
@@ -1340,10 +1452,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         # The ticket's grants now, when a test set them; else Symphony answers none it knows of.
         {"GET", "/run-api/run-1/path_unlocks"} ->
-          case Application.get_env(:symphony_elixir, :walk_test_grants) do
-            nil -> %{"no" => "grants"}
-            grants -> %{"path_unlocks" => grants}
-          end
+          grants_read()
 
         {"POST", "/run-api/run-1/tools/ticket_record"} ->
           event = %{

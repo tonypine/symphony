@@ -161,9 +161,12 @@ defmodule SymphonyElixir.Runner.Answers do
   defp question_id(%{"question_id" => id}), do: id
   defp question_id(_answer), do: nil
 
+  # The answer kept now; for one taken back since with none given yet, the notice that it was: the
+  # walk waits on the question again.
   defp kept(state, %{"question_id" => id} = answer) do
-    case Map.get(state.answers, id) do
-      %{} = kept -> kept
+    case {Map.get(state.answers, id), Map.get(state.taken, id)} do
+      {%{} = kept, _taken} -> Map.put_new(kept, "question_id", id)
+      {nil, %{"taken_back" => true} = notice} -> notice
       _none_or_ended -> answer
     end
   end

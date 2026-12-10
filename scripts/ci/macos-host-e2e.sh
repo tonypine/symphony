@@ -310,8 +310,11 @@ PLIST
   # (polled at 0.2 s, not a stage's 2 s), and given again in other words. The model holds the
   # resumed turn's Write until the changed answer is delivered.
   log "stage: the run took the answer"
-  for _ in $(seq 300); do python3 -I $events | grep -q '"question.answer_delivered"' && break; sleep 0.2; done
-  python3 -I $events | grep -q '"question.answer_delivered"' || fail "the run took the answer"
+  # Polled for 8 s at most: Undo's window closes 10 s after the Decide, so a later take fails here, by name.
+  deadline=$(($(date +%s) + 8))
+  took() { python3 -I $events | python3 -c "import json,sys; sys.exit(not any(e['type']=='question.answer_delivered' and e['payload'].get('delivery_id')=='$question_id' for e in json.load(sys.stdin)['events']))"; }
+  while [ "$(date +%s)" -lt "$deadline" ]; do took && break; sleep 0.2; done
+  took || fail "the run took the answer"
   log "stage passed: the run took the answer"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
   decide ',"text":"Allow it, and name the job greet."'
@@ -338,7 +341,7 @@ PLIST
     fail "Claude Code wrote under /tmp, not CLAUDE_CODE_TMPDIR"
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
-  stage "the next turn opened with the changed answer" "python3 -I $events | grep -q '\"question.answer_corrected\"'"
+  stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run

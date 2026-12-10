@@ -304,7 +304,9 @@ YAML
   # resumed turn's Write until the changed answer is delivered.
   log "stage: the run took the answer"
   took="[.. | objects | select(.type? == \"question.answer_delivered\" and .payload.delivery_id? == \"$question_id\")] | length > 0"
-  for _ in $(seq 300); do ticket_events | jq -e "$took" >/dev/null 2>&1 && break; sleep 0.2; done
+  # Polled for 8 s at most: Undo's window closes 10 s after the Decide, so a later take fails here, by name.
+  deadline=$(($(date +%s) + 8))
+  while [ "$(date +%s)" -lt "$deadline" ]; do ticket_events | jq -e "$took" >/dev/null 2>&1 && break; sleep 0.2; done
   ticket_events | jq -e "$took" >/dev/null 2>&1 || { log "STAGE FAILED: the run took the answer"; ticket_events >&2; exit 1; }
   log "stage passed: the run took the answer"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null \
@@ -316,7 +318,10 @@ YAML
     || { log "STAGE FAILED: the host agent delivered the changed answer to the runner"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   touch "$work/signals/answer-changed"
   stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "passed")] | length > 0'
-  # The happy path has no tool error: run_tests (reply 5) answered without one.
+  # The resumed Write, with the grant the answer gave, landed (no tool error); and the happy path has
+  # no tool error: run_tests (reply 5) answered without one.
+  $requests landed "$work/logs/model-requests.jsonl" 4 \
+    || { log "STAGE FAILED: the resumed Write answered with a tool error"; exit 1; }
   $requests landed "$work/logs/model-requests.jsonl" 6 \
     || { log "STAGE FAILED: run_tests answered with a tool error"; exit 1; }
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'

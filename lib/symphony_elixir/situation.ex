@@ -1318,8 +1318,11 @@ defmodule SymphonyElixir.Situation do
     |> Map.merge(%{run: run, step: Map.take(step, [:id, :title])})
   end
 
-  # The paused step of the open run whose question the Director answered after the pause, with the
-  # answer and its delivery to the run, while the run has not started the step again; else nil.
+  # The paused step of the open run whose questions the Director answered, the last after the pause,
+  # with the newest answer and, once the run took every answer, its delivery; while the run has not
+  # started the step again; else nil. A pause waits on every question the run asked at the step since
+  # it started it, and on the one it paused on: one still open, or taken back (the Director's Undo)
+  # and not answered again, leaves no answer on its way.
   defp answer_pickup(nil, _events), do: nil
 
   defp answer_pickup(%Event{payload: %{run_id: run_id}}, events) do
@@ -1327,15 +1330,49 @@ defmodule SymphonyElixir.Situation do
 
     with %Event{type: "step.completed", payload: %{outcome: "paused", question_id: question_id} = paused} = pause <- List.last(steps),
          %Event{} = answered <- event_after(events, pause, "question.answered", question_id),
-         # An answer taken back since (the Director's Undo) leaves the question open: no answer is on its way.
-         nil <- event_after(events, answered, "question.reopened", question_id) do
+         questions = pause_questions(events, steps, pause, run_id),
+         answers = Enum.map(questions, &current_answer(events, &1)),
+         false <- Enum.member?(answers, nil) do
+      delivered = for {question, answer} <- Enum.zip(questions, answers), do: event_after(events, answer, "question.answer_delivered", question)
+
       %{
         step: %{id: paused.step_id, title: Map.get(paused, :title)},
-        answered: answered,
-        delivered: event_after(events, answered, "question.answer_delivered", question_id)
+        answered: newest(events, [answered | answers]),
+        delivered: if(Enum.member?(delivered, nil), do: nil, else: newest(events, delivered))
       }
     else
       _none -> nil
+    end
+  end
+
+  # The one of `picked` (events of the ticket's history) that comes last in it.
+  defp newest(events, picked), do: Enum.max_by(picked, fn event -> Enum.find_index(events, &(&1 == event)) end)
+
+  # The questions run `run_id` asked at the paused step since it last started it, and the one it paused on.
+  defp pause_questions(events, steps, %Event{payload: %{step_id: step_id, question_id: question_id}}, run_id) do
+    started = steps |> Enum.filter(&(&1.type == "step.started" and Map.get(&1.payload, :step_id) == step_id)) |> List.last()
+    since = if started, do: events |> Enum.drop_while(&(&1 != started)), else: events
+
+    asked =
+      for %Event{type: "question.asked", payload: payload} <- since,
+          Map.get(payload, :step) == step_id,
+          asked_by_run(Map.get(payload, :asked_by)) == run_id,
+          do: Map.get(payload, :question_id)
+
+    Enum.uniq(asked ++ [question_id])
+  end
+
+  defp asked_by_run(%{} = asked_by), do: Map.get(asked_by, :run_id) || Map.get(asked_by, "run_id")
+  defp asked_by_run(_none), do: nil
+
+  # The answer `question_id` has now: its newest `question.answered`, unless reopened (Undo) since.
+  defp current_answer(events, question_id) do
+    events
+    |> Enum.filter(&(&1.type in ["question.answered", "question.reopened"] and Map.get(&1.payload, :question_id) == question_id))
+    |> List.last()
+    |> case do
+      %Event{type: "question.answered"} = answered -> answered
+      _open_or_reopened -> nil
     end
   end
 

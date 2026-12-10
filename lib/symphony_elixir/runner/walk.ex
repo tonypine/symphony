@@ -415,7 +415,7 @@ defmodule SymphonyElixir.Runner.Walk do
       answers = answers ++ awaited
 
       if PhaseSteps.machine?(step),
-        do: resume_machine(steps, step, List.last(answers), context),
+        do: resume_machine(steps, step, List.last(answers), Map.delete(context, :grants_read)),
         else: walk(steps, step, nil, %{resume: resume_note(step, answers)}, context)
     end)
   end
@@ -441,7 +441,7 @@ defmodule SymphonyElixir.Runner.Walk do
         walk(steps, next_step, carry, %{}, context)
 
       {:paused, paused, question_id} ->
-        with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), &2))
+        with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), Map.delete(&2, :grants_read)))
 
       {:end, nil} ->
         {:done, :handed_off}
@@ -603,7 +603,9 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
   defp run_turn(step, carry, notes, context) do
-    context = live_grants(context)
+    # Read as the turn starts, unless the answers that resume it read them as they were taken.
+    {read?, context} = Map.pop(context, :grants_read, false)
+    context = if read?, do: context, else: live_grants(context)
     harness = context.harness
     owner = self()
 
@@ -811,10 +813,41 @@ defmodule SymphonyElixir.Runner.Walk do
         {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
 
       awaited ->
-        # One taken back and given again while the walk waited on the next goes on as it stands now.
-        answers = Answers.current(awaited, context.answers)
-        record_taken(context, answers)
-        go_on.(answers, granted(context, answers))
+        case current_answers(awaited, context) do
+          {:ended, reason} ->
+            {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
+
+          {:ok, answers} ->
+            # The ticket's grants are read before Symphony hears the run took the answers, so an Undo
+            # after that takes back a grant at the next turn, never in a gap before this one.
+            context = context |> granted(answers) |> live_grants() |> Map.put(:grants_read, true)
+            record_taken(context, answers)
+            go_on.(answers, context)
+        end
+    end
+  end
+
+  # The answers as they stand now: one taken back and given again while the walk waited on the next
+  # goes on as given again; one taken back with none given yet is waited on again.
+  defp current_answers(awaited, context) do
+    current = Answers.current(awaited, context.answers)
+
+    case for(%{"taken_back" => true, "question_id" => id} <- current, do: id) do
+      [] ->
+        {:ok, current}
+
+      taken_back ->
+        case Enum.reduce_while(taken_back, {:ok, current}, &await_again(&1, &2, context)) do
+          {:ok, answers} -> current_answers(answers, context)
+          ended -> ended
+        end
+    end
+  end
+
+  defp await_again(question_id, {:ok, answers}, context) do
+    case await_answer(question_id, context) do
+      {:ok, answer} -> {:cont, {:ok, Enum.map(answers, &if(&1["question_id"] == question_id, do: named(answer, question_id), else: &1))}}
+      {:ended, reason} -> {:halt, {:ended, reason}}
     end
   end
 
