@@ -12,15 +12,29 @@ public struct SymphonyAddress: Equatable, Identifiable {
     /// A consumer moved to it, or not: GitHub's webhooks, Linear's, the hosts (`moving` while Symphony waits for
     /// each enrolled host to connect at the new name, the names it waits for in `waiting`), and the runs going that
     /// report to an old name (`moving` until each ends, their tickets in `waiting`).
+    /// The hosts Symphony doesn't wait for are in `skipped`, each with why: silent for 10 minutes, or its agent
+    /// declined.
     public struct Consumer: Equatable {
+        public struct Skipped: Equatable {
+            public var name: String
+            public var why: String
+
+            public init(name: String, why: String) {
+                self.name = name
+                self.why = why
+            }
+        }
+
         public var result: String
         public var reason: String?
         public var waiting: [String]
+        public var skipped: [Skipped]
 
-        public init(result: String, reason: String? = nil, waiting: [String] = []) {
+        public init(result: String, reason: String? = nil, waiting: [String] = [], skipped: [Skipped] = []) {
             self.result = result
             self.reason = reason
             self.waiting = waiting
+            self.skipped = skipped
         }
     }
 
@@ -40,13 +54,18 @@ public struct SymphonyAddress: Equatable, Identifiable {
     public var state: State
     /// Why it isn't up, in Symphony's words; nil while all is well.
     public var reason: String?
+    /// What a switch is doing while it brings it up ("Creating the tunnel", "Waiting for DNS").
+    public var step: String?
+    /// What a failed switch made and couldn't delete yet ("the tunnel"); Symphony deletes it later.
+    public var leftBehind: [String]
     /// Each check from the last time Symphony checked it: `funnel`, `tunnel`, `dns`, `reachable`.
     public var checks: [String: Bool]
     public var consumers: [String: Consumer]
 
     public init(
         id: String, via: String, accountID: String? = nil, hostname: String, url: String? = nil, zone: String? = nil, subdomain: String? = nil,
-        state: State, reason: String? = nil, checks: [String: Bool] = [:], consumers: [String: Consumer] = [:]
+        state: State, reason: String? = nil, step: String? = nil, leftBehind: [String] = [], checks: [String: Bool] = [:],
+        consumers: [String: Consumer] = [:]
     ) {
         self.id = id
         self.via = via
@@ -57,6 +76,8 @@ public struct SymphonyAddress: Equatable, Identifiable {
         self.subdomain = subdomain
         self.state = state
         self.reason = reason
+        self.step = step
+        self.leftBehind = leftBehind
         self.checks = checks
         self.consumers = consumers
     }
@@ -119,10 +140,16 @@ public struct SymphonyAddressRead: Equatable {
             let name: String
         }
 
+        struct Skipped: Decodable {
+            let name: String
+            let why: String
+        }
+
         struct Consumer: Decodable {
             let result: String
             let reason: String?
             let waiting: [Host]?
+            let skipped: [Skipped]?
         }
 
         struct Address: Decodable {
@@ -135,6 +162,8 @@ public struct SymphonyAddressRead: Equatable {
             let subdomain: String?
             let state: String
             let reason: String?
+            let step: String?
+            let leftBehind: [String]?
             let checks: [String: Bool]?
             let consumers: [String: Consumer]?
 
@@ -142,9 +171,12 @@ public struct SymphonyAddressRead: Equatable {
                 SymphonyAddress.State(rawValue: state).map { state in
                     SymphonyAddress(
                         id: id, via: via, accountID: accountId, hostname: hostname, url: url, zone: zone, subdomain: subdomain, state: state,
-                        reason: reason, checks: checks ?? [:],
+                        reason: reason, step: step, leftBehind: leftBehind ?? [], checks: checks ?? [:],
                         consumers: (consumers ?? [:]).mapValues {
-                            SymphonyAddress.Consumer(result: $0.result, reason: $0.reason, waiting: ($0.waiting ?? []).map(\.name))
+                            SymphonyAddress.Consumer(
+                                result: $0.result, reason: $0.reason, waiting: ($0.waiting ?? []).map(\.name),
+                                skipped: ($0.skipped ?? []).map { SymphonyAddress.Consumer.Skipped(name: $0.name, why: $0.why) }
+                            )
                         }
                     )
                 }
@@ -322,15 +354,24 @@ public struct SymphonyAddressBlock: Equatable {
     }
 
     /// The consumers that didn't move to the active address. The hosts are named on the address they keep up, when
-    /// there is one.
+    /// there is one. The hosts Symphony didn't wait for are named on one more row: they reconnect through their own
+    /// network's address, or enrol again.
     public var consumerRows: [ConsumerRow] {
         guard let active = read.active else { return [] }
-        return [("github", "GitHub webhooks"), ("linear", "Linear webhooks"), ("hosts", "Hosts")].compactMap { key, label in
+        let rows: [ConsumerRow] = [("github", "GitHub webhooks"), ("linear", "Linear webhooks"), ("hosts", "Hosts")].compactMap { key, label in
             guard let consumer = active.consumers[key], consumer.result == "failed" else { return nil }
             // Runs never fail to move: they end.
             if key == "hosts", !read.retiring.isEmpty { return nil }
             return ConsumerRow(id: key, label: label, reason: consumer.reason ?? "Not moved")
         }
+        guard let skipped = active.consumers["hosts"]?.skipped, !skipped.isEmpty else { return rows }
+        let names = skipped.map { "\($0.name) (\(Self.skippedWords($0.why)))" }.joined(separator: ", ")
+        return rows + [ConsumerRow(id: "skipped", label: "Hosts not moved", reason: names)]
+    }
+
+    /// "silent" reads "silent 10 minutes"; a decline reads as the agent's own words.
+    static func skippedWords(_ why: String) -> String {
+        why == "silent" ? "silent 10 minutes" : why
     }
 
     static func stateRow(_ address: SymphonyAddress, consumers: [String: SymphonyAddress.Consumer] = [:]) -> StateRow {
@@ -338,8 +379,8 @@ public struct SymphonyAddressBlock: Equatable {
             StateRow(id: address.id, hostname: address.hostname, status: status, live: live, value: value)
         }
         switch address.state {
-        case .bringingUp: return row(.working, true, bringingUpLine(address))
-        case .failed: return row(.problem, false, address.reason ?? "Failed")
+        case .bringingUp: return row(.working, true, address.step ?? bringingUpLine(address))
+        case .failed: return row(.problem, false, failedLine(address))
         case .retiring:
             if let reason = address.reason { return row(.problem, false, reason) }
             return keptUpRow(hosts: consumers["hosts"], runs: consumers["runs"], row: row)
@@ -373,6 +414,16 @@ public struct SymphonyAddressBlock: Equatable {
     /// "Funnel on · reachable from outside"; "Tunnel connected · DNS record set · reachable from outside".
     static func upLine(_ address: SymphonyAddress) -> String {
         checkWords(address).map(\.words).joined(separator: " · ")
+    }
+
+    /// The cause of a failure, then what the switch left behind, which Symphony deletes: "Tunnel not connected · Left
+    /// the tunnel; Symphony deletes it". While Symphony cleans up, its step.
+    static func failedLine(_ address: SymphonyAddress) -> String {
+        let cause = address.reason ?? "Failed"
+        if let step = address.step { return "\(cause) · \(step)" }
+        guard !address.leftBehind.isEmpty else { return cause }
+        let left = address.leftBehind.joined(separator: ", ")
+        return "\(cause) · Left \(left); Symphony deletes \(address.leftBehind.count == 1 ? "it" : "them")"
     }
 
     /// The checks passed so far while it comes up, then what it waits for.

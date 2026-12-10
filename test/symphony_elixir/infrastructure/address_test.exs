@@ -12,6 +12,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
   alias SymphonyElixir.RemoteRuns.Control
 
   @dns "mac.tail1234.ts.net"
+  # How the sentences name the machine the tests run on.
+  @machine SymphonyElixir.Infrastructure.Funnel.this_machine()
   @api "/client/v4"
 
   # The switch runs in a task of the address's owner: the Cloudflare stand-in answers every process.
@@ -45,7 +47,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     File.write!(bin, "#!/bin/sh\nexec sleep 30\n")
     File.chmod!(bin, 0o755)
     tunnels = Module.concat(__MODULE__, "Tunnels#{System.unique_integer([:positive])}")
-    start_supervised!({Tunnels, name: tunnels, executable: bin, timer: fn _ms, _message -> make_ref() end})
+    start_supervised!({Tunnels, name: tunnels, timer: fn _ms, _message -> make_ref() end})
 
     tailscale = FakeTailscale.start(@dns)
     reach = start_supervised!({Agent, fn -> %{} end}, id: :reach)
@@ -58,9 +60,10 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
         tailscale: FakeTailscale.runner(tailscale),
         reachable: fn hostname -> Map.get(Agent.get(reach, & &1), hostname, :ok) end,
         tunnels: tunnels,
-        install: fn -> {:ok, bin} end,
+        install: fn getting -> getting.() && {:ok, bin} end,
         github: fn url -> send(test, {:github, url}) && Agent.get(consumers, & &1.github) end,
-        linear: fn url -> send(test, {:linear, url}) && Agent.get(consumers, & &1.linear) end,
+        linear: fn url, opts -> send(test, {:linear, url}) && send(test, {:linear_opts, opts}) && Agent.get(consumers, & &1.linear) end,
+        instance: fn -> "test" end,
         attempts: 3,
         wait_ms: 0,
         sleep: fn 0 -> send(test, :waited) end
@@ -115,7 +118,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     case {method, String.split(rest, "/")} do
       {"GET", [id, "token"]} -> {{200, "token-of-" <> id}, state}
       {"PUT", [id, "configurations"]} -> {{200, %{}}, %{state | ingress: Map.put(state.ingress, id, body["config"]["ingress"])}}
-      {"GET", [_id]} -> {{200, %{"status" => if(state.healthy, do: "healthy", else: "inactive")}}, state}
+      {"GET", [_id]} -> {{200, %{"status" => tunnel_status(state.healthy)}}, state}
+      {"DELETE", [_id, "connections"]} -> {{200, %{}}, state}
       {"DELETE", [id]} -> {{200, %{}}, %{state | tunnels: Map.delete(state.tunnels, id)}}
     end
   end
@@ -136,6 +140,10 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       {_method, :error} -> {{404, nil}, state}
     end
   end
+
+  defp tunnel_status(true), do: "healthy"
+  defp tunnel_status(false), do: "inactive"
+  defp tunnel_status(status), do: status
 
   defp cloudflare_state(cloudflare), do: Agent.get(cloudflare, & &1)
 
@@ -162,18 +170,24 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert Address.agent_url() == "https://#{@dns}/agent"
     assert Application.get_env(:symphony_elixir, :host_agent)[:url] == "https://#{@dns}/agent"
 
-    assert event_types() == ~w(infrastructure.address_chosen infrastructure.address_checked infrastructure.address_activated infrastructure.address_consumers_moved)
+    assert event_types() ==
+             ~w(infrastructure.address_chosen infrastructure.address_step infrastructure.address_checked infrastructure.address_activated infrastructure.address_consumers_moved)
+
+    assert [%{payload: %{step: "Turning Funnel on", hostname: @dns}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.address_step"))
+    assert %{step: nil} = by_hostname(@dns)
   end
 
   test "then Cloudflare: the tunnel, its ingress, one CNAME and the connector come up; once reachable the consumers move and Funnel goes off", ctx do
+    Agent.update(ctx.consumers, &%{&1 | linear: {:ok, ["wh1"]}})
     :ok = switch(tailscale(ctx), ctx.deps)
+    assert %{consumers: %{"linear" => %{"result" => "moved", "ids" => ["wh1"]}}} = by_hostname(@dns)
     flush()
 
     assert switch(cloudflare(ctx), ctx.deps) == :ok
 
     hostname = "symphony.tp.dev.br"
     cloudflare = cloudflare_state(ctx.cloudflare)
-    assert cloudflare.tunnels == %{"tun1" => "symphony"}
+    assert cloudflare.tunnels == %{"tun1" => "symphony-test"}
     assert [%{"name" => ^hostname, "type" => "CNAME", "content" => "tun1.cfargotunnel.com", "proxied" => true}] = Map.values(cloudflare.records)
     assert [%{"hostname" => ^hostname, "service" => "http://127.0.0.1:4000", "path" => path}, %{"service" => "http_status:404"}] = cloudflare.ingress["tun1"]
     assert path == Address.path_pattern()
@@ -186,6 +200,12 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert {:ok, %{"token" => "token-of-tun1"}} = Vault.fetch(active.tunnel_secret_id)
     assert_received {:github, "https://symphony.tp.dev.br"}
     assert_received {:linear, "https://symphony.tp.dev.br"}
+    # Linear moves only Symphony's webhooks: at its addresses, or the ones it moved before.
+    assert_received {:linear_opts, [own: own, ids: ["wh1"]]}
+    assert Enum.sort(own) == ["https://#{@dns}", "https://symphony.tp.dev.br"]
+    # Each step of the switch is on its row while it runs.
+    steps = for %{type: "infrastructure.address_step", payload: %{hostname: "symphony.tp.dev.br", step: step}} <- Infrastructure.events(), do: step
+    assert steps == ["Getting cloudflared", "Creating the tunnel", "Starting the connector", "Setting the DNS record"]
 
     assert %{state: "retired"} = by_hostname(@dns)
     refute FakeTailscale.funnel?(ctx.tailscale)
@@ -220,34 +240,50 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert %{hostname: @dns, state: "active"} = view.active
     assert %{hostname: "symphony.tp.dev.br", state: "failed", reason: "DNS points elsewhere"} = view.pending
 
+    # A name public DNS doesn't know yet says so on its row while the switch waits.
+    Agent.update(ctx.reach, &Map.put(&1, "symphony.tp.dev.br", {:error, "No DNS record yet"}))
+    assert switch(cloudflare(ctx), ctx.deps) == {:error, "No DNS record yet"}
+    assert "Waiting for DNS" in for(%{type: "infrastructure.address_step", payload: %{step: step}} <- Infrastructure.events(), do: step)
+
     # Choosing it again once it is reachable reuses the same record.
     Agent.update(ctx.reach, &Map.delete(&1, "symphony.tp.dev.br"))
     assert switch(cloudflare(ctx), ctx.deps) == :ok
     assert %{state: "active", reason: nil} = by_hostname("symphony.tp.dev.br")
     assert Store.read(fn -> length(Store.all(PublicAddress)) end) == 2
+
+    # The active address chosen again and failing its check stays active, and says why.
+    Agent.update(ctx.reach, &Map.put(&1, "symphony.tp.dev.br", {:error, "DNS points elsewhere"}))
+    assert switch(cloudflare(ctx), ctx.deps) == {:error, "DNS points elsewhere"}
+    assert %{state: "active", reason: "DNS points elsewhere", step: nil} = by_hostname("symphony.tp.dev.br")
   end
 
   test "a tunnel that never connects, and a step Cloudflare refuses, fail with their sentence", ctx do
     Agent.update(ctx.cloudflare, &%{&1 | healthy: false})
     assert switch(cloudflare(ctx), ctx.deps) == {:error, "Tunnel not connected"}
-    assert %{state: "failed", checks: %{"tunnel" => false, "dns" => true}} = by_hostname("symphony.tp.dev.br")
+    assert %{state: "failed", checks: %{"tunnel" => false, "dns" => true}, step: nil, left_behind: [], created: %{}} = by_hostname("symphony.tp.dev.br")
+    # What the switch made is deleted again: the tunnel, its DNS record, its token.
+    assert %{tunnels: tunnels, records: records} = cloudflare_state(ctx.cloudflare)
+    assert tunnels == %{} and records == %{}
+    assert Tunnels.running(ctx.tunnels) == []
+    assert by_hostname("symphony.tp.dev.br").tunnel_secret_id == nil
 
     Agent.update(ctx.cloudflare, &%{&1 | healthy: true, refuse: %{{"POST", @api <> "/zones/z1/dns_records"} => 403}})
     assert switch(cloudflare(ctx, "other"), ctx.deps) == {:error, "The API token may not set the DNS record of other.tp.dev.br (403)."}
     assert %{state: "failed", reason: "The API token may not set the DNS record of other.tp.dev.br (403)."} = by_hostname("other.tp.dev.br")
     assert Address.public_url() == nil
 
-    install = Map.put(ctx.deps, :install, fn -> {:error, "Homebrew couldn't install cloudflared."} end)
+    install = Map.put(ctx.deps, :install, fn getting -> getting.() && {:error, "Couldn't download cloudflared: GitHub couldn't be reached."} end)
     Agent.update(ctx.cloudflare, &%{&1 | refuse: %{}})
-    assert switch(cloudflare(ctx, "third"), install) == {:error, "Homebrew couldn't install cloudflared."}
+    assert switch(cloudflare(ctx, "third"), install) == {:error, "Couldn't download cloudflared: GitHub couldn't be reached."}
 
-    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"GET", @api <> "/accounts/a1/cfd_tunnel/tun1"} => 403}})
+    next = "tun#{cloudflare_state(ctx.cloudflare).next}"
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"GET", @api <> "/accounts/a1/cfd_tunnel/" <> next} => 403}})
     assert switch(cloudflare(ctx, "fourth"), ctx.deps) == {:error, "The API token may not read the tunnel (403)."}
   end
 
   test "Funnel that can't come up, or a tailnet name that changed, fails the switch", ctx do
     FakeTailscale.fail(ctx.tailscale, ["funnel"], "Funnel not available; \"funnel\" node attribute not set.")
-    assert switch(tailscale(ctx), ctx.deps) == {:error, "Funnel isn't allowed for this Mac: allow it in the tailnet's policy, in Tailscale's admin console."}
+    assert switch(tailscale(ctx), ctx.deps) == {:error, "Funnel isn't allowed for #{@machine}: allow it in the tailnet's policy, in Tailscale's admin console."}
 
     {:ok, record} = Address.choose(tailscale(ctx), ctx.deps)
     other = FakeTailscale.start("renamed.tail1234.ts.net")
@@ -328,8 +364,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert {:error, {:address_refused, "Symphony's web server isn't listening yet."}} = Address.choose(cloudflare(ctx), %{ctx.deps | port: fn -> nil end})
 
     FakeTailscale.running(ctx.tailscale, false)
-    assert Address.choose(tailscale(ctx), ctx.deps) == {:error, {:address_refused, "Tailscale isn't running on this Mac."}}
-    assert Infrastructure.refusal_message({:address_refused, "Tailscale isn't running on this Mac."}) == "Tailscale isn't running on this Mac."
+    assert Address.choose(tailscale(ctx), ctx.deps) == {:error, {:address_refused, "Tailscale isn't running on #{@machine}."}}
+    assert Infrastructure.refusal_message({:address_refused, "Tailscale isn't running on #{@machine}."}) == "Tailscale isn't running on #{@machine}."
 
     # One switch at a time.
     assert {:ok, _record} = Address.choose(%{cloudflare(ctx) | "subdomain" => " Mixed "}, ctx.deps)
@@ -349,8 +385,13 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
 
     assert network_id == ctx.network.id
 
+    # An account whose name already says its provider isn't named twice.
+    work = %{name: "Tailscale · work", credentials: %{oauth_client_id: "c", oauth_client_secret: "m"}}
+    {:ok, _work} = Infrastructure.add_provider_account("prv_tailscale", work)
+    assert ["Tailscale · main", "Tailscale · work", "Cloudflare · main"] = Enum.map(Address.choices(ctx.deps), & &1.label)
+
     FakeTailscale.running(ctx.tailscale, false)
-    assert [%{hostname: nil, reason: "Tailscale isn't running on this Mac."}, _cloudflare] = Address.choices(ctx.deps)
+    assert [%{hostname: nil, reason: "Tailscale isn't running on #{@machine}."} | _rest] = Address.choices(ctx.deps)
 
     view = Address.view(tailscale: FakeTailscale.runner(ctx.tailscale))
     assert %{active: nil, pending: nil, retiring: [], funnel_ports: [443, 8443, 10_000]} = view
@@ -374,10 +415,10 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
 
     # A start that can't bring it up says why on the address, which stays active.
     Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"PUT", @api <> "/accounts/a1/cfd_tunnel/tun1/configurations"} => 403}})
-    assert Address.boot(%{ctx.deps | port: fn -> 4200 end}) == :ok
+    assert Address.boot(%{ctx.deps | port: fn -> 4200 end}) == :again
     assert %{state: "active", reason: "The API token may not configure the tunnel (403)."} = by_hostname("symphony.tp.dev.br")
 
-    assert Address.boot(%{ctx.deps | port: fn -> nil end}) == :ok
+    assert Address.boot(%{ctx.deps | port: fn -> nil end}) == :again
     assert %{reason: "Symphony's web server isn't listening yet."} = by_hostname("symphony.tp.dev.br")
   end
 
@@ -389,7 +430,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     :ok = switch(cloudflare(ctx), ctx.deps)
     active = by_hostname("symphony.tp.dev.br")
     Vault.delete(active.tunnel_secret_id)
-    assert Address.boot(ctx.deps) == :ok
+    assert Address.boot(ctx.deps) == :again
     assert %{reason: "Symphony can't read the tunnel's token: choose the address again."} = by_hostname("symphony.tp.dev.br")
   end
 
@@ -476,7 +517,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
             {:linux, %{name: "tp-linux-1"}},
             {:windows, %{name: "tp-windows"}},
             {:lan, %{name: "tp-lan"}},
-            {:quiet, %{name: "tp-quiet"}},
+            {:quiet, %{name: "tp-quiet", last_reported_at: "2026-01-01T00:00:00Z"}},
+            {:never, %{name: "tp-never", last_reported_at: nil}},
             {:this_mac, %{name: "this-mac", machine_identity: %{"serial" => "X"}}},
             {:unenrolled, %{name: "tp-new", agent_credential_hash: nil}}
           ],
@@ -489,20 +531,24 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     test "every host on the old address is sent the new one; the old goes down once each connects there", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
       flush_commands()
-      %{linux: linux, windows: windows, lan: lan, quiet: quiet} = ctx.hosts
+      %{linux: linux, windows: windows, lan: lan, quiet: quiet, this_mac: this_mac} = ctx.hosts
       :ok = Address.host_reached(linux.id, @dns, ctx.server)
       :ok = Address.host_reached(windows.id, @dns, ctx.server)
-      :ok = Address.host_reached(lan.id, "192.168.1.20", ctx.server)
+      :ok = Address.host_reached(quiet.id, @dns, ctx.server)
+      :ok = Address.host_reached(ctx.hosts.never.id, @dns, ctx.server)
+      :ok = Address.host_reached(lan.id, "192.168.1.20:4443", ctx.server)
+      :ok = Address.host_reached(this_mac.id, "192.168.64.1:4443", ctx.server)
 
       assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
       assert wait_until(fn -> match?(%{consumers: %{"hosts" => %{"result" => "moving"}}}, by_hostname("symphony.tp.dev.br")) end)
 
-      # The hosts that came through the Tailscale name, and the one not heard from since start; never
-      # the LAN one, this Mac's own, or one not enrolled.
-      %{consumers: %{"hosts" => %{"waiting" => waiting}}} = by_hostname("symphony.tp.dev.br")
-      assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-quiet", "tp-windows"]
+      # The hosts that came through the Tailscale name; never one on Symphony's LAN listener (this
+      # Mac's own VM is one), one not enrolled, or one silent for 10 minutes, which is named.
+      %{consumers: %{"hosts" => %{"waiting" => waiting, "skipped" => skipped}}} = by_hostname("symphony.tp.dev.br")
+      assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-windows"]
+      assert Enum.sort_by(skipped, & &1["name"]) == [%{"id" => ctx.hosts.never.id, "name" => "tp-never", "why" => "silent"}, %{"id" => quiet.id, "name" => "tp-quiet", "why" => "silent"}]
 
-      for host <- [linux, windows, quiet] do
+      for host <- [linux, windows] do
         assert_receive {:command, host_id, %{type: "agent.address", host_id: host_id, url: "https://symphony.tp.dev.br/agent"}} when host_id == host.id
       end
 
@@ -513,14 +559,13 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       :ok = Address.host_reached(linux.id, @dns, ctx.server)
       :ok = Address.host_reached(lan.id, "symphony.tp.dev.br", ctx.server)
       :ok = Address.host_reached(linux.id, "symphony.tp.dev.br", ctx.server)
-      :ok = Address.host_reached(windows.id, "symphony.tp.dev.br", ctx.server)
-      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-quiet"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-windows"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
       assert %{state: "retiring"} = by_hostname(@dns)
       assert FakeTailscale.funnel?(ctx.tailscale)
 
-      :ok = Address.host_reached(quiet.id, "symphony.tp.dev.br", ctx.server)
+      :ok = Address.host_reached(windows.id, "symphony.tp.dev.br", ctx.server)
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
-      assert by_hostname("symphony.tp.dev.br").consumers["hosts"] == %{"result" => "moved"}
+      assert %{"result" => "moved", "skipped" => [_never, _quiet]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
       refute FakeTailscale.funnel?(ctx.tailscale)
     end
 
@@ -548,8 +593,9 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert by_hostname("symphony.tp.dev.br").consumers["hosts"] == %{"result" => "moved"}
     end
 
-    test "several late hosts are named together; one that declines is named with why", ctx do
+    test "several late hosts are named together; one that declines isn't waited for, and is named with why", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
+      for host <- [ctx.hosts.linux, ctx.hosts.windows], do: Address.host_reached(host.id, @dns, ctx.server)
       assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
       assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
       assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
@@ -559,13 +605,19 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert wait_until(fn -> to_string(by_hostname("symphony.tp.dev.br").consumers["hosts"]["reason"]) =~ "haven't moved" end)
 
       :ok = Address.host_declined(ctx.hosts.linux.id, "agent.address carries no http(s) address of the agent channel", ctx.server)
-      assert wait_until(fn -> by_hostname("symphony.tp.dev.br").consumers["hosts"]["reason"] == "tp-linux-1 declined: agent.address carries no http(s) address of the agent channel" end)
+      why = "declined: agent.address carries no http(s) address of the agent channel"
+      assert wait_until(fn -> match?(%{"reason" => "tp-windows hasn't moved", "skipped" => [%{"name" => "tp-linux-1", "why" => ^why}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
 
       # A host it doesn't wait for declining changes nothing.
       :ok = Address.host_declined(ctx.hosts.this_mac.id, "no", ctx.server)
       :ok = Address.host_declined(ctx.hosts.unenrolled.id, "no", ctx.server)
       assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
-      assert by_hostname("symphony.tp.dev.br").consumers["hosts"]["reason"] =~ "tp-linux-1 declined"
+      assert %{"waiting" => [%{"name" => "tp-windows"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
+
+      # The last one declining too: nothing is waited for, and the old address goes down.
+      :ok = Address.host_declined(ctx.hosts.windows.id, "no", ctx.server)
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
+      assert %{"result" => "moved", "skipped" => [_linux, %{"name" => "tp-windows", "why" => "declined: no"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
     end
 
     test "the last host moving while a switch runs takes the old address down once the switch ends", ctx do
@@ -589,6 +641,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
 
     test "at start the hosts still waited for are sent the address again", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
+      :ok = Address.host_reached(ctx.hosts.linux.id, @dns, ctx.server)
       assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
       assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
       assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
@@ -705,13 +758,184 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert [_one] = Store.read(fn -> Store.where(PublicAddress, :hostname, @dns) end)
   end
 
+  test "at start a Funnel with the webhooks on 8443 and the hosts' paths on 10000 is adopted as it is; a switch takes both down", ctx do
+    runner = FakeTailscale.runner(ctx.tailscale)
+    on = fn port, path -> {_output, 0} = runner.("tailscale", ["funnel", "--bg", "--yes", "--https=#{port}", "--set-path", path, "http://127.0.0.1:4000" <> path]) end
+    for path <- ["/api/v1/github/webhook", "/api/v1/linear/webhook"], do: on.(8443, path)
+    for path <- ["/agent", "/join", "/run-api"], do: on.(10_000, path)
+    # 443 is the tailnet's only, for another server.
+    {_output, 0} = runner.("tailscale", ["serve", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:8090"])
+
+    assert Address.boot(ctx.deps) == :ok
+    hostname = @dns <> ":8443"
+    assert %{state: "active", paths: %{"/agent" => 10_000, "/join" => 10_000, "/run-api" => 10_000} = paths} = by_hostname(hostname)
+    assert map_size(paths) == 3
+    assert Address.public_url() == "https://" <> hostname
+    assert Address.agent_url() == "https://#{@dns}:10000/agent"
+    # Bringing it back up publishes every public path on the port that serves it.
+    assert FakeTailscale.handlers(ctx.tailscale, 8443)["/api/v1/health"] == "http://127.0.0.1:4000/api/v1/health"
+    assert FakeTailscale.handlers(ctx.tailscale, 10_000)["/agent"] == "http://127.0.0.1:4000/agent"
+    assert [%{hostname: ^hostname, via: "tailscale"} | _cloudflare] = Address.choices(ctx.deps)
+    assert Address.view(tailscale: runner).active.hostname == hostname
+
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    assert %{state: "retired"} = by_hostname(hostname)
+    assert FakeTailscale.handlers(ctx.tailscale, 8443) == %{}
+    assert FakeTailscale.handlers(ctx.tailscale, 10_000) == %{}
+    assert FakeTailscale.handlers(ctx.tailscale) == %{"/" => "http://127.0.0.1:8090"}
+  end
+
+  test "a failed switch deletes what it made; what Cloudflare kept is named, and deleted at the next start", ctx do
+    records = @api <> "/zones/z1/dns_records"
+    # A CNAME a person made on the name is changed by the switch, and put back by the cleanup.
+    Agent.update(ctx.cloudflare, &%{&1 | records: %{"rec0" => %{"name" => "mine.tp.dev.br", "type" => "CNAME", "content" => "old.example.com"}}})
+    Agent.update(ctx.cloudflare, &%{&1 | healthy: false, refuse: %{{"DELETE", @api <> "/accounts/a1/cfd_tunnel/tun1"} => 403}})
+
+    assert switch(cloudflare(ctx, "mine"), ctx.deps) == {:error, "Tunnel not connected"}
+    # Each delete of the tunnel is tried again after a wait, then given up.
+    for _attempt <- 1..4, do: assert_received(:waited)
+
+    record = by_hostname("mine.tp.dev.br")
+    assert %{state: "failed", reason: "Tunnel not connected", step: nil, left_behind: ["the tunnel"], created: %{"tunnel" => true}} = record
+    assert %{tunnels: %{"tun1" => "symphony-test"}, records: %{"rec0" => %{"content" => "old.example.com"}}} = cloudflare_state(ctx.cloudflare)
+    assert_received {:cloudflare, "PATCH", path} when path == records <> "/rec0"
+    # The connector is stopped; its token is kept for the tunnel's delete.
+    assert Tunnels.running(ctx.tunnels) == []
+    assert {:ok, %{"token" => "token-of-tun1"}} = Vault.fetch(record.tunnel_secret_id)
+    steps = for %{type: "infrastructure.address_step", payload: %{hostname: "mine.tp.dev.br", step: step}} <- Infrastructure.events(), do: step
+    assert Enum.take(steps, -2) == ["Cleaning up", "Left behind: the tunnel"]
+
+    # Cloudflare still refusing: it stays named, and the start tries again later.
+    assert Address.boot(ctx.deps) == :again
+    assert %{left_behind: ["the tunnel"]} = by_hostname("mine.tp.dev.br")
+
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{}})
+    assert Address.boot(ctx.deps) == :ok
+    assert %{state: "failed", left_behind: [], created: %{}, tunnel_secret_id: nil} = by_hostname("mine.tp.dev.br")
+    assert cloudflare_state(ctx.cloudflare).tunnels == %{}
+    assert Vault.fetch(record.tunnel_secret_id) != {:ok, %{"token" => "token-of-tun1"}}
+    # Done: nothing more to delete at the next start.
+    flush()
+    assert Address.boot(ctx.deps) == :ok
+    refute_received {:cloudflare, "DELETE", _path}
+  end
+
+  test "a tunnel the switch found already there is kept when it fails; only its connector stops", ctx do
+    Agent.update(ctx.cloudflare, &%{&1 | healthy: false, tunnels: %{"tun0" => "symphony-test"}})
+    assert switch(cloudflare(ctx), ctx.deps) == {:error, "Tunnel not connected"}
+    assert %{tunnels: %{"tun0" => "symphony-test"}, records: records} = cloudflare_state(ctx.cloudflare)
+    assert records == %{}
+    assert Tunnels.running(ctx.tunnels) == []
+    assert %{left_behind: [], created: %{}} = by_hostname("symphony.tp.dev.br")
+  end
+
+  test "at start a switch from before ids were kept is found by its DNS record's comment, and deleted", ctx do
+    legacy = fn hostname ->
+      attrs = %{via: "cloudflare", account_id: ctx.domain.id, zone: "tp.dev.br", hostname: hostname, state: "failed", reason: "cloudflared isn't installed on this Mac.", checks: %{}, consumers: %{}}
+      record = Entity.new(PublicAddress, attrs, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(PublicAddress, record), []} end)
+      record
+    end
+
+    left = legacy.("symphony.tp.dev.br")
+    clean = legacy.("clean.tp.dev.br")
+    ours = %{"name" => "symphony.tp.dev.br", "type" => "CNAME", "content" => "tun7.cfargotunnel.com", "comment" => "Symphony's public address"}
+    Agent.update(ctx.cloudflare, &%{&1 | tunnels: %{"tun7" => "symphony"}, records: %{"rec7" => ours}})
+
+    # Cloudflare not answering: looked for again next time.
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"GET", @api <> "/zones"} => 500}})
+    assert Address.boot(ctx.deps) == :again
+    assert %{created: nil, step: nil} = Store.read(fn -> Store.get(PublicAddress, left.id) end)
+
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{}})
+    assert Address.boot(ctx.deps) == :ok
+    assert %{tunnels: tunnels, records: records} = cloudflare_state(ctx.cloudflare)
+    assert tunnels == %{} and records == %{}
+    assert %{left_behind: [], created: %{}, tunnel_id: "tun7"} = Store.read(fn -> Store.get(PublicAddress, left.id) end)
+    assert %{left_behind: [], created: %{}} = Store.read(fn -> Store.get(PublicAddress, clean.id) end)
+  end
+
+  test "with the account's token gone, a failed switch names what it made, and is looked into again", ctx do
+    {:ok, record} = Address.choose(cloudflare(ctx), ctx.deps)
+    Vault.delete(ctx.domain.credential_secret_id)
+    assert Address.run(record.id, ctx.deps) == {:error, "Symphony can't read the Cloudflare account's API token."}
+    # It made nothing yet: nothing is left.
+    assert %{state: "failed", left_behind: [], step: nil} = by_hostname("symphony.tp.dev.br")
+
+    made = %{created: %{"dns_record" => true, "tunnel" => true}, left_behind: ["the tunnel"], tunnel_id: "tun9", dns_record_id: "rec9"}
+    {:ok, {:ok, _record}, []} = Store.write(fn -> {:ok, Store.update(PublicAddress, record.id, made, DateTime.utc_now()), []} end)
+    assert Address.boot(ctx.deps) == :again
+    assert %{left_behind: ["the DNS record of symphony.tp.dev.br", "the tunnel"]} = by_hostname("symphony.tp.dev.br")
+  end
+
+  test "a restarted connector process runs the connectors again; the address says so, and is tried again until up", ctx do
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
+    deps = %{ctx.deps | retry_ms: 10, server: server}
+    start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
+
+    restart = fn ->
+      stop_supervised!(Tunnels)
+      # Not back at once: the owner looks for it again until it is.
+      Process.sleep(300)
+      start_supervised!({Tunnels, name: ctx.tunnels, timer: fn _ms, _message -> make_ref() end})
+    end
+
+    # A switch running when it restarts: the connectors run again once it ends.
+    running = fn -> Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> receive(do: (:go -> :ok)) end) end
+    :sys.replace_state(server, &%{&1 | task: running.()})
+    task = :sys.get_state(server).task
+    restart.()
+    assert wait_until(fn -> match?(%{reason: "Symphony's connector process restarted."}, by_hostname("symphony.tp.dev.br")) end)
+    assert Tunnels.running(ctx.tunnels) == []
+    send(task.pid, :go)
+    assert wait_until(fn -> Tunnels.running(ctx.tunnels) == ["tun1"] end)
+    assert wait_until(fn -> match?(%{reason: nil, checks: %{"tunnel" => true}}, by_hostname("symphony.tp.dev.br")) end)
+
+    # Cloudflare refusing the ingress: tried again, after a wait that grows, until it answers.
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"PUT", @api <> "/accounts/a1/cfd_tunnel/tun1/configurations"} => 403}})
+    :sys.replace_state(server, &%{&1 | again: Process.send_after(self(), :unrelated, 60_000)})
+    restart.()
+    assert wait_until(fn -> :sys.get_state(server).retries >= 2 end)
+    assert %{reason: "The API token may not configure the tunnel (403)."} = by_hostname("symphony.tp.dev.br")
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{}})
+    assert wait_until(fn -> match?(%{reason: nil}, by_hostname("symphony.tp.dev.br")) end)
+    assert wait_until(fn -> :sys.get_state(server).retries == 0 end)
+  end
+
+  test "a run reports at the address its host reached Symphony at, unless that is a public name", ctx do
+    :ok = switch(tailscale(ctx), ctx.deps)
+    server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
+    # With no connector process running, there is none to watch.
+    deps = %{ctx.deps | tunnels: Module.concat(__MODULE__, "NoTunnels")}
+    start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
+    assert %{tunnels_ref: nil} = :sys.get_state(server)
+    :ok = Address.host_reached("h-lan", "192.168.1.5:4443", server)
+    :ok = Address.host_reached("h-public", @dns, server)
+    assert Address.run_api_base("h-lan", "https://default", server) == "https://192.168.1.5:4443"
+    assert Address.run_api_base("h-public", "https://default", server) == "https://default"
+    assert Address.run_api_base("h-none", "https://default", server) == "https://default"
+  end
+
+  test "this Symphony's id is made once and kept" do
+    assert Address.instance_id() =~ ~r/^[0-9a-f]{12}$/
+    root = Path.join(System.tmp_dir!(), "instance-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    id = Address.instance_id(root)
+    assert id =~ ~r/^[0-9a-f]{12}$/
+    assert Address.instance_id(root) == id
+    File.write!(Path.join(root, "instance_id"), "")
+    refute Address.instance_id(root) in [id, ""]
+  end
+
   test "at start with Funnel off nothing is adopted", ctx do
     assert Address.boot(ctx.deps) == :ok
     assert Address.public_url() == nil
   end
 
   defp enrolled_host(attrs) do
-    attrs = Map.merge(%{agent_credential_hash: "hash-#{System.unique_integer([:positive])}", kind: "host"}, attrs)
+    heard = DateTime.utc_now() |> DateTime.to_iso8601()
+    attrs = Map.merge(%{agent_credential_hash: "hash-#{System.unique_integer([:positive])}", kind: "host", last_reported_at: heard}, attrs)
 
     {:ok, host, _events} =
       Store.write(fn ->

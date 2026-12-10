@@ -33,18 +33,23 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
 
     # Magalu and Cloudflare accept, from their drivers' recorded answers: no test reaches a provider.
+    # Cloudflare's permission probes (an empty write) are invalid, as for a token that may write.
     Req.Test.stub(Driver, fn conn ->
       conn = Plug.Conn.fetch_query_params(conn)
 
-      body =
-        case {conn.host, conn.request_path} do
-          {"api.magalu.cloud", _path} -> driver_fixture("magalu/availability_zones_ok.json")
-          {_host, "/client/v4/user/tokens/verify"} -> driver_fixture("cloudflare/verify_ok.json")
-          {_host, "/client/v4/zones"} -> driver_fixture("cloudflare/zones_page_#{conn.query_params["page"]}.json")
+      {status, body} =
+        case {conn.method, conn.host, conn.request_path} do
+          {_method, "api.magalu.cloud", _path} -> {200, driver_fixture("magalu/availability_zones_ok.json")}
+          {_method, _host, "/client/v4/user/tokens/verify"} -> {200, driver_fixture("cloudflare/verify_ok.json")}
+          {_method, _host, "/client/v4/zones"} -> {200, driver_fixture("cloudflare/zones_page_#{conn.query_params["page"]}.json")}
+          {"POST", _host, _probe} -> {400, %{"success" => false}}
         end
 
-      Req.Test.json(conn, body)
+      conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
     end)
+
+    # GitHub, where Symphony downloads cloudflared from, is out of reach.
+    Req.Test.stub(SymphonyElixir.Infrastructure.Cloudflared, &Req.Test.transport_error(&1, :econnrefused))
 
     :ok
   end
@@ -610,13 +615,16 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "address_refused", "message" => "Symphony's web server isn't listening yet."}} = "/address" |> control(body) |> json_response(422)
       write_workflow_file!(Workflow.workflow_file_path(), server_port: 4123)
 
-      assert [%{"via" => "cloudflare", "label" => "Cloudflare · Cloudflare tonypine", "zones" => ["cycle.app", "mayor.com.br"]}] = read!("address")["choices"]
+      assert [%{"via" => "cloudflare", "label" => "Cloudflare tonypine", "zones" => ["cycle.app", "mayor.com.br"]}] = read!("address")["choices"]
 
+      # The switch's task, started by the app's address owner, downloads through this test's stub.
+      Req.Test.allow(SymphonyElixir.Infrastructure.Cloudflared, self(), Process.whereis(SymphonyElixir.Infrastructure.Address))
       assert %{"pending" => %{"hostname" => "symphony.mayor.com.br", "state" => "bringing_up"}} = ok!("/address", body)
 
-      # The stand-in answers no tunnel call: the switch fails, with why, and nothing moved.
+      # GitHub is out of reach, so Symphony can't get cloudflared: the switch fails, with why, and
+      # nothing moved.
       assert Enum.find_value(1..300, fn _ -> match?(%{"pending" => %{"state" => "failed"}}, read!("address")) || (Process.sleep(10) && nil) end)
-      assert %{"active" => nil, "pending" => %{"reason" => "The provider could not be reached."}} = read!("address")
+      assert %{"active" => nil, "pending" => %{"reason" => "Couldn't download cloudflared: GitHub couldn't be reached."}} = read!("address")
     end
 
     test "a choice Symphony refuses, and a switch while one runs" do

@@ -34,11 +34,23 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
   @keep_alive_ms 15_000
 
+  @doc """
+  The name and port the host reached Symphony at, from its `Host` header (`name` on 443,
+  `name:port` on another), lowercased; the connection's host when the header has none.
+  """
+  @spec reached_at(Conn.t()) :: String.t()
+  def reached_at(conn) do
+    case Conn.get_req_header(conn, "host") do
+      [host | _rest] when host != "" -> host |> String.downcase() |> String.replace_suffix(":443", "")
+      _none -> conn.host
+    end
+  end
+
   @spec index(Conn.t(), map()) :: Conn.t()
   def index(conn, _params) do
     host_id = conn.assigns.host.id
     {:ok, commands} = Control.connect(host_id, last_event_id(conn))
-    :ok = Address.host_reached(host_id, conn.host)
+    :ok = Address.host_reached(host_id, reached_at(conn))
     interval = keep_alive_ms()
 
     conn

@@ -478,6 +478,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.address_failed", payload, _event), do: {"Address failed", [text(payload, :hostname), text(payload, :reason)]}
   defp summary("infrastructure.address_activated", payload, _event), do: {"Address active", [text(payload, :hostname)]}
   defp summary("infrastructure.address_consumers_moved", payload, _event), do: {"Webhooks and hosts moved", [text(payload, :hostname), text(payload, :reason)]}
+  defp summary("infrastructure.address_step", payload, _event), do: {"Address step", [text(payload, :hostname), text(payload, :step)]}
   defp summary("infrastructure.address_retired", payload, _event), do: {"Address taken down", [text(payload, :hostname)]}
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
   defp summary("ask.recorded", payload, _event), do: {ask_title(text(payload, :source), text(payload, :from)), [text(payload, :text)]}

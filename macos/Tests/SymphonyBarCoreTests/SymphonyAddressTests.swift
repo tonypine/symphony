@@ -40,6 +40,41 @@ final class SymphonyAddressTests: XCTestCase {
         XCTAssertEqual(SymphonyAddressRead.decode(Data(unknown.utf8)), SymphonyAddressRead(funnelPorts: []))
     }
 
+    func testASwitchNamesItsStepAndAFailureWhatItLeftForSymphonyToDelete() throws {
+        let json = #"""
+        {"active":{"id":"pad_1","via":"cloudflare","hostname":"symphony.tp.dev.br","state":"active",
+          "consumers":{"hosts":{"result":"moved","skipped":[{"id":"hst_1","name":"tp-linux","why":"silent"},
+                                                          {"id":"hst_2","name":"tp-windows","why":"declined: unknown command"}]}}},
+         "pending":{"id":"pad_2","via":"cloudflare","hostname":"s.tp.dev.br","state":"bringing_up","step":"Creating the tunnel",
+          "left_behind":[]}}
+        """#
+        let read = try XCTUnwrap(SymphonyAddressRead.decode(Data(json.utf8)))
+        let pending = try XCTUnwrap(read.pending)
+        XCTAssertEqual(pending.step, "Creating the tunnel")
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(pending).value, "Creating the tunnel")
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(pending).status, .working)
+
+        var failed = pending
+        failed.state = .failed
+        failed.step = nil
+        failed.reason = "Tunnel not connected"
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected")
+        failed.leftBehind = ["the tunnel"]
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected · Left the tunnel; Symphony deletes it")
+        failed.leftBehind = ["the DNS record of s.tp.dev.br", "the tunnel"]
+        XCTAssertEqual(
+            SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected · Left the DNS record of s.tp.dev.br, the tunnel; Symphony deletes them"
+        )
+        failed.step = "Cleaning up"
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "Tunnel not connected · Cleaning up")
+
+        let block = SymphonyAddressBlock(read: read, draft: SymphonyAddressDraft())
+        XCTAssertEqual(
+            block.consumerRows,
+            [.init(id: "skipped", label: "Hosts not moved", reason: "tp-linux (silent 10 minutes), tp-windows (declined: unknown command)")]
+        )
+    }
+
     func testTheStateRowsSayWhatIsUpInOneLineAndAFailureItsCauseInItsPlace() {
         let up = SymphonyAddressBlock.stateRow(active())
         XCTAssertEqual(up.value, "Funnel on · reachable from outside")

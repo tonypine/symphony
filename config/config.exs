@@ -49,6 +49,9 @@ if config_env() == :test do
     # goes to the plug a test stubs under this name, answering from the driver's recorded fixture:
     # no test reaches a real provider or uses a real key.
     infrastructure_drivers: [req_options: [plug: {Req.Test, SymphonyElixir.Infrastructure.Drivers.Driver}]],
+    # The download of cloudflared (`SymphonyElixir.Infrastructure.Cloudflared`) goes to the plug a
+    # test stubs under this name: no test downloads it from GitHub.
+    cloudflared: [req_options: [plug: {Req.Test, SymphonyElixir.Infrastructure.Cloudflared}]],
     # The agent channel's address an enrolment's cloud-init carries: fixed in tests, so no test asks
     # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`). No HTTPS listener for
     # hosts binds a port in tests (`SymphonyElixir.Infrastructure.HostsListener`); its tests start one.

@@ -60,7 +60,12 @@ defmodule SymphonyElixir.InfrastructureTest do
   defp providers_answer(answer) do
     Req.Test.stub(Driver, fn conn ->
       conn = Plug.Conn.fetch_query_params(conn)
-      {status, body} = provider_answer(answer, conn.host, conn.request_path, conn.query_params["page"])
+      # Cloudflare's permission probes (an empty write) are invalid, as for a token that may write.
+      {status, body} =
+        if conn.method == "POST" and conn.host == "api.cloudflare.com" and answer == :accept,
+          do: {400, %{"success" => false}},
+          else: provider_answer(answer, conn.host, conn.request_path, conn.query_params["page"])
+
       conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
     end)
   end

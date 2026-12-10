@@ -4,7 +4,8 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   (Cloudflare's resolver, 1.1.1.1), never this Mac's own resolver, which answers a tailnet name with
   its tailnet address, and Symphony's health path (`/api/v1/health`) is asked over HTTPS at the
   address public DNS gave, the name sent for TLS and as the `Host`, so the answer comes the way
-  GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`.
+  GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`. A name with a port
+  (`machine.tailnet.ts.net:8443`, a Funnel on another port) is asked on that port.
 
   `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
   yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
@@ -27,9 +28,18 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     nameserver = Keyword.get(config, :nameserver, @nameserver)
     resolve = Keyword.get(config, :resolve, &resolve(&1, nameserver))
 
-    case resolve.(hostname) do
-      [address | _rest] -> ask(hostname, address, Keyword.get(config, :req_options, []))
+    {name, port} = split(hostname)
+
+    case resolve.(name) do
+      [address | _rest] -> ask(name, address <> port, Keyword.get(config, :req_options, []))
       [] -> {:error, "No DNS record yet"}
+    end
+  end
+
+  defp split(hostname) do
+    case String.split(hostname, ":") do
+      [name, port] -> {name, ":" <> port}
+      [name] -> {name, ""}
     end
   end
 

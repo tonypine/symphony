@@ -13,7 +13,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   - **Cloudflare**, a domain account: the name is a subdomain of a zone the account's token sees
     (`symphony.tp.dev.br`). Symphony keeps one tunnel named `symphony` on the zone's account, its
     ingress kept by Cloudflare, sets a proxied CNAME from the name to it, and runs its connector
-    (`SymphonyElixir.Infrastructure.Tunnels`), the tunnel's token kept in the secret store.
+    (`SymphonyElixir.Infrastructure.Tunnels`), the tunnel's token kept in the secret store. The
+    connector is the `cloudflared` Symphony pins and gets itself
+    (`SymphonyElixir.Infrastructure.Cloudflared`): while it downloads, the address's `cloudflared`
+    check is false, and the app reads "Getting cloudflared".
 
   Only the public paths go out (`public_paths/0`): the two webhook paths, the health path, and the
   paths hosts use (`/agent`, `/join`, `/run-api`). The read and control APIs stay on the loopback.
@@ -24,8 +27,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   at once; the switch then runs in a task, one at a time, each step written with its event on the
   infrastructure stream, so every view reads it again at once:
 
-  1. bring the new address up (Funnel on; or the tunnel, its ingress, the DNS record and the
-     connector);
+  1. bring the new address up (Funnel on; or `cloudflared`, got when Symphony lacks it, the tunnel,
+     its ingress, the DNS record and the connector);
   2. check it from outside (`SymphonyElixir.Infrastructure.Reachability`), with the tunnel
      connected and Funnel on, trying again every few seconds for a few minutes while DNS and the
      connector settle; a check that fails marks it `failed` with why, and nothing moves;
@@ -54,11 +57,50 @@ defmodule SymphonyElixir.Infrastructure.Address do
   point at the port Symphony listens on now, each connector runs, and the hosts the active address
   still waits for are sent `agent.address` again (the command stream keeps commands in memory). A
   switch a restart cut short is `failed`. A Funnel someone turned on by hand while Symphony had no
-  address is adopted at start as the active address, so a switch takes it down. A connector that
+  address is adopted at start as the active address, so a switch takes it down: the first Funnel
+  port (443, 8443, 10000) that serves the webhook paths to Symphony, the address carrying that port
+  when it isn't 443 (`machine.tailnet.ts.net:8443`), and Symphony's other public paths are added to
+  it as it comes up again. A connector that
   stops is written on its address at once, and the address is checked again.
 
   Each failure is a short cause, one line in the app: `No DNS record yet`, `DNS points elsewhere`,
-  `TLS refused`, `Health answered 502`, `Funnel off`, `Tunnel not connected`.
+  `TLS refused`, `Health answered 502`, `Funnel off`, `Tunnel not connected`. While a switch brings
+  an address up, its `step` names what it does ("Getting cloudflared", "Creating the tunnel",
+  "Setting the DNS record", "Waiting for the tunnel to connect", "Waiting for DNS", "Checking from
+  outside").
+
+  ## A failed switch cleans up after itself
+
+  A Cloudflare switch gets `cloudflared` first, before anything changes at Cloudflare, then keeps
+  each id as Cloudflare answers it (`created` says what this switch made: the tunnel, the DNS record,
+  or what a CNAME it changed pointed at). When it fails, it deletes what it made (stopping the
+  connector, clearing the tunnel's connections, deleting it, deleting the DNS record or pointing it
+  back) and keeps what it couldn't delete in `left_behind`, which the address's row names. The
+  tunnel is `symphony-<instance>`, one per Symphony (`instance_id/0`, kept in its state folder), so
+  two Symphonys on one Cloudflare account never change each other's tunnel.
+
+  ## Coming back, and staying up
+
+  At start, and whenever something didn't come back, Symphony tries again on its own: after 1 s,
+  the wait doubling up to 5 minutes, until every live address is up and every failed switch's
+  leftovers are deleted (a switch from before Symphony kept ids is found by the comment on its DNS
+  record). Symphony has no network-change event to try again sooner. A Cloudflare address's
+  connector runs from the token in the secret store first, then its ingress is pointed at the port
+  Symphony listens on. The `Tunnels` process is watched: when it restarts, each connector it ran is
+  run again, and its addresses say so.
+
+  ## Hosts and runs
+
+  Only a host whose command stream reached Symphony through one of its public names (name and port)
+  is moved: a host on the same network keeps Symphony's own listener there
+  (`SymphonyElixir.Infrastructure.HostsListener`), and so does this Mac's own host VM. A host silent
+  for 10 minutes isn't waited for, nor one whose agent declines `agent.address` (an agent too old to
+  know it): each is named on the address's hosts (`skipped`), and reconnects through its network
+  address or enrols again. A remote run reports to Symphony at the address its host reaches it at
+  (`run_api_base/2`), so a run on a host on the same network never goes out through Cloudflare.
+
+  Linear's webhooks move only when they are Symphony's: those at one of its addresses, or those it
+  moved before (their ids kept on the address's `linear` consumer).
   """
 
   use GenServer
@@ -70,6 +112,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   alias SymphonyElixir.Infrastructure
 
   alias SymphonyElixir.Infrastructure.{
+    Cloudflared,
     CommandStream,
     DomainProvider,
     DomainProviderAccount,
@@ -89,8 +132,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.TicketEvents
 
-  @public_paths ["/api/v1/github/webhook", "/api/v1/linear/webhook", Reachability.health_path(), "/agent", "/join", "/run-api"]
-  @tunnel_name "symphony"
+  @webhook_paths ["/api/v1/github/webhook", "/api/v1/linear/webhook"]
+  @public_paths @webhook_paths ++ [Reachability.health_path(), "/agent", "/join", "/run-api"]
   @live ~w(bringing_up active retiring)
   @vias ~w(tailscale cloudflare)
   @consumers ~w(github linear hosts)
@@ -98,6 +141,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @attempts 36
   @wait_ms 5_000
   @host_wait_ms 180_000
+  @silent_ms 600_000
+  @retry_ms 1_000
+  @max_retry_ms 300_000
+  @delete_attempts 5
 
   @typedoc "An address as the read API shows it."
   @type view :: %{required(atom()) => term()}
@@ -105,11 +152,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @typedoc """
   What a switch reaches the world through, each replaceable in tests: `port` (Symphony's loopback
   port), `tailscale` (the CLI runner `Funnel` uses), `reachable` (`fn hostname -> :ok | {:error,
-  sentence} end`), `tunnels` (the `Tunnels` server), `install` (`fn -> {:ok, path} | {:error,
-  sentence} end`), `github` and `linear` (`fn url -> :ok | :none | {:error, sentence} end`),
+  sentence} end`), `tunnels` (the `Tunnels` server), `install` (`fn getting -> {:ok, path} |
+  {:error, sentence} end`, which gets `cloudflared`, calling `getting` before a download), `github`
+  (`fn url -> :ok | :none | {:error, sentence} end`), `linear` (`fn url, opts -> {:ok, ids} | :none |
+  {:error, sentence} end`, `opts` naming Symphony's `own` addresses and the `ids` it moved before),
   `command` (`fn host_id, command -> _ end`, which sends a host's agent a command), `reached` (`fn ->
-  %{host_id => hostname} end`, the name each host's command stream last connected at),
-  `host_wait_ms` (how long the hosts have to connect at the new name), `attempts`, `wait_ms` and
+  %{host_id => address} end`, the name and port each host's command stream last connected at),
+  `instance` (`fn -> id end`, this Symphony's, which names its tunnel), `host_wait_ms` (how long the
+  hosts have to connect at the new name), `silent_ms` (how long a host is silent before it isn't
+  waited for), `retry_ms` (the first wait before coming back again), `attempts`, `wait_ms` and
   `sleep`.
   """
   @type deps :: %{required(atom()) => term()}
@@ -129,9 +180,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  @doc "The agent channel at the active address (`<public_url>/agent`), or nil."
+  @doc "The agent channel at the active address (`/agent`, on the Funnel port that serves it), or nil."
   @spec agent_url() :: String.t() | nil
-  def agent_url, do: public_url() && public_url() <> "/agent"
+  def agent_url do
+    case active() do
+      %{} = active -> url_for(active, "/agent")
+      nil -> nil
+    end
+  end
 
   @doc """
   Makes `agent_url` (or nil) the address hosts enrol at: the `:host_agent` `url` key
@@ -207,6 +263,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
       subdomain: record.subdomain,
       state: record.state,
       reason: record.reason,
+      step: Map.get(record, :step),
+      left_behind: Map.get(record, :left_behind) || [],
       checks: record.checks || %{},
       consumers: record.consumers || %{},
       updated_at: record.updated_at
@@ -233,21 +291,39 @@ defmodule SymphonyElixir.Infrastructure.Address do
     {hostname, reason} = tailnet(networks, deps)
 
     Enum.map(networks, fn {account, provider} ->
-      %{id: "tailscale:" <> account.id, via: "tailscale", account_id: account.id, label: "#{provider.name} · #{account.name}", hostname: hostname, reason: reason, zones: []}
+      %{id: "tailscale:" <> account.id, via: "tailscale", account_id: account.id, label: label(provider, account), hostname: hostname, reason: reason, zones: []}
     end) ++
       Enum.map(domains, fn {account, provider} ->
-        %{id: "cloudflare:" <> account.id, via: "cloudflare", account_id: account.id, label: "#{provider.name} · #{account.name}", hostname: nil, reason: nil, zones: account.zones || []}
+        %{id: "cloudflare:" <> account.id, via: "cloudflare", account_id: account.id, label: label(provider, account), hostname: nil, reason: nil, zones: account.zones || []}
       end)
+  end
+
+  # The account's own name, which the app makes as "Tailscale · main": the provider is named before
+  # it only when it doesn't already start with it.
+  defp label(provider, account) do
+    if String.starts_with?(account.name, provider.name), do: account.name, else: "#{provider.name} · #{account.name}"
   end
 
   defp tailnet([], _deps), do: {nil, nil}
 
   defp tailnet(_networks, deps) do
-    case Funnel.hostname(deps.tailscale) do
+    case tailnet_address(deps) do
       {:ok, hostname} -> {hostname, nil}
       {:error, sentence} -> {nil, sentence}
     end
   end
+
+  # This Mac's tailnet name, with the port of the Tailscale address Symphony keeps on it, if any (an
+  # adopted Funnel on 8443), so choosing Tailscale again checks that address, never makes another.
+  defp tailnet_address(deps) do
+    with {:ok, dns} <- Funnel.hostname(deps.tailscale) do
+      kept = Enum.find(Enum.reverse(records()), &(&1.via == "tailscale" and &1.state in @live and name(&1.hostname) == dns))
+      {:ok, if(kept, do: kept.hostname, else: dns)}
+    end
+  end
+
+  # The name of an address without its port: what a host's command stream connects at.
+  defp name(hostname), do: hostname |> Funnel.split() |> elem(0)
 
   # The switch
 
@@ -281,6 +357,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def tunnel_stopped(server \\ __MODULE__, tunnel_id, sentence), do: GenServer.cast(server, {:tunnel_stopped, tunnel_id, sentence})
 
   @doc """
+  The address a remote run on `host_id` reports to Symphony at (its Run API's base): the one the
+  host's command stream reached Symphony at when it isn't one of Symphony's public names (Symphony's
+  own listener on the host's network, or the tailnet), else `default`, the agent channel's.
+  """
+  @spec run_api_base(String.t(), String.t(), GenServer.server()) :: String.t()
+  def run_api_base(host_id, default, server \\ __MODULE__) do
+    publics = for %{state: state} = record <- records(), state in ["active", "retiring"], name <- names(record), do: name
+
+    case reached(server)[host_id] do
+      reached when is_binary(reached) -> if reached in publics, do: default, else: "https://" <> reached
+      _not_reached -> default
+    end
+  end
+
+  @doc """
   Starts the address's owner. `opts`: `:name`, and each of `deps/0`'s keys to replace it; `:boot`
   false skips bringing the addresses up at start.
   """
@@ -289,8 +380,18 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @impl true
   def init(opts) do
-    state = %{opts: opts, task: nil, reached: %{}, retire_after_task: false}
+    tunnels_ref = watch(deps(opts).tunnels)
+    state = %{opts: opts, task: nil, reached: %{}, retire_after_task: false, tunnels_ref: tunnels_ref}
+    state = Map.merge(state, %{retries: 0, again: nil})
     if Keyword.get(opts, :boot, true), do: {:ok, state, {:continue, :boot}}, else: {:ok, state}
+  end
+
+  # The `Tunnels` process, watched: its restart runs the connectors again.
+  defp watch(tunnels) do
+    case GenServer.whereis(tunnels) do
+      pid when is_pid(pid) -> Process.monitor(pid)
+      _not_running -> nil
+    end
   end
 
   @impl true
@@ -321,8 +422,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   def handle_cast({:host_declined, host_id, why}, state) do
-    :ok = host_refused(host_id, why)
-    {:noreply, state}
+    if host_refused(host_id, why), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
   end
 
   def handle_cast({:tunnel_stopped, tunnel_id, sentence}, state) do
@@ -332,9 +432,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   @impl true
-  def handle_info({ref, _result}, %{task: %Task{ref: ref}} = state) do
+  def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    {:noreply, after_task(state)}
+    {:noreply, state |> after_task() |> again(result)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
@@ -348,7 +448,45 @@ defmodule SymphonyElixir.Infrastructure.Address do
     {:noreply, state}
   end
 
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{tunnels_ref: ref} = state) do
+    Process.send_after(self(), :tunnels_back, 200)
+    {:noreply, %{state | tunnels_ref: nil}}
+  end
+
+  def handle_info(:tunnels_back, state) do
+    case watch(deps(state.opts).tunnels) do
+      nil ->
+        Process.send_after(self(), :tunnels_back, 200)
+        {:noreply, state}
+
+      ref ->
+        stopped = for %{tunnel_id: id} <- records(), is_binary(id), do: record_stopped(id, "Symphony's connector process restarted.")
+        state = %{state | tunnels_ref: ref}
+        if List.flatten(stopped) != [], do: {:noreply, come_back_now(state)}, else: {:noreply, state}
+    end
+  end
+
+  def handle_info(:come_back, state), do: {:noreply, come_back_now(%{state | again: nil})}
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  # Something didn't come back: tried again after a wait that doubles, from `retry_ms` up to 5 minutes.
+  defp again(state, :again) do
+    retry_ms = deps(state.opts).retry_ms
+    wait = min(retry_ms * Integer.pow(2, min(state.retries, 20)), @max_retry_ms)
+    Logger.info("address.come_back_again in_ms=#{wait}")
+    if state.again, do: Process.cancel_timer(state.again)
+    %{state | retries: state.retries + 1, again: Process.send_after(self(), :come_back, wait)}
+  end
+
+  defp again(state, :ok), do: %{state | retries: 0}
+  defp again(state, _other), do: state
+
+  defp come_back_now(%{task: %Task{}} = state) do
+    if state.again, do: state, else: %{state | again: Process.send_after(self(), :come_back, deps(state.opts).retry_ms)}
+  end
+
+  defp come_back_now(state), do: start_task(state, fn deps -> bring_back(deps) end)
 
   # The last host moved while a task ran: the old addresses go down once it ends.
   defp after_task(%{retire_after_task: true} = state), do: retire_when_free(%{state | task: nil, retire_after_task: false})
@@ -377,12 +515,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
       tailscale: Keyword.get_lazy(opts, :tailscale, &Funnel.cli_runner/0),
       reachable: Keyword.get(opts, :reachable, &Reachability.check/1),
       tunnels: Keyword.get(opts, :tunnels, Tunnels),
-      install: Keyword.get(opts, :install, &Tunnels.install/0),
+      install: Keyword.get(opts, :install, &Cloudflared.install/1),
       github: Keyword.get(opts, :github, &WebhookSetup.move_to/1),
-      linear: Keyword.get(opts, :linear, &Linear.WebhookAddress.move_to/1),
+      linear: Keyword.get(opts, :linear, &Linear.WebhookAddress.move_to/2),
       command: Keyword.get(opts, :command, &CommandStream.send/2),
       reached: Keyword.get(opts, :reached, fn -> reached(server) end),
+      instance: Keyword.get(opts, :instance, &instance_id/0),
       host_wait_ms: Keyword.get(opts, :host_wait_ms, @host_wait_ms),
+      silent_ms: Keyword.get(opts, :silent_ms, @silent_ms),
+      retry_ms: Keyword.get(opts, :retry_ms, @retry_ms),
       attempts: Keyword.get(opts, :attempts, @attempts),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
       sleep: Keyword.get(opts, :sleep, &Process.sleep/1),
@@ -395,6 +536,26 @@ defmodule SymphonyElixir.Infrastructure.Address do
     GenServer.call(server, :reached)
   catch
     :exit, _not_running -> %{}
+  end
+
+  @doc """
+  This Symphony's id, which names its Cloudflare tunnel (`symphony-<id>`): kept in its state folder
+  (`instance_id`), made the first time it is asked for.
+  """
+  @spec instance_id(Path.t()) :: String.t()
+  def instance_id(root \\ SymphonyElixir.Paths.state_root()) do
+    path = Path.join(root, "instance_id")
+
+    case File.read(path) do
+      {:ok, id} when byte_size(id) > 0 ->
+        String.trim(id)
+
+      _none ->
+        id = 6 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+        File.mkdir_p!(root)
+        File.write!(path, id)
+        id
+    end
   end
 
   # The port Symphony listens on, else the one symphony.yml pins.
@@ -421,12 +582,12 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp keep_choice(choice, port, now) do
     same = PublicAddress |> Store.all() |> Enum.find(&(&1.state in ["active", "retiring", "failed"] and same?(&1, choice)))
-    changes = Map.merge(choice, %{state: "bringing_up", reason: nil, port: port})
+    changes = Map.merge(choice, %{state: "bringing_up", reason: nil, port: port, step: nil})
 
     record =
       case same do
         nil ->
-          record = Entity.new(PublicAddress, Map.merge(changes, %{checks: %{}, consumers: %{}}), now)
+          record = Entity.new(PublicAddress, Map.merge(changes, %{checks: %{}, consumers: %{}, created: %{}, left_behind: []}), now)
           :ok = Store.insert(PublicAddress, record)
           record
 
@@ -456,7 +617,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp choice("tailscale", account_id, _params, deps) do
     with {:ok, _account} <- network_account(account_id) do
-      case Funnel.hostname(deps.tailscale) do
+      case tailnet_address(deps) do
         {:ok, hostname} -> {:ok, %{via: "tailscale", account_id: account_id, hostname: hostname, zone: nil, subdomain: nil}}
         {:error, sentence} -> {:error, {:address_refused, sentence}}
       end
@@ -532,34 +693,102 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # Step 1: up.
 
   defp bring_up(%{via: "tailscale"} = record, deps) do
-    case Funnel.up(record.port, @public_paths, deps.tailscale) do
-      {:ok, hostname} when hostname == record.hostname -> {:ok, record}
-      {:ok, hostname} -> {:error, "This Mac's tailnet name is #{hostname} now: choose Tailscale again."}
+    record = step(record, "Turning Funnel on")
+    {dns, _https_port} = Funnel.split(record.hostname)
+
+    case funnel_up(record, record.port, deps) do
+      {:ok, ^dns} -> {:ok, record}
+      {:ok, hostname} -> {:error, "T#{String.slice(Funnel.this_machine(), 1..-1//1)}'s tailnet name is #{hostname} now: choose Tailscale again."}
       {:error, sentence} -> {:error, sentence}
     end
   end
 
+  # `cloudflared` first, before anything changes at Cloudflare; then each id is kept as it is made,
+  # with what this switch made (`created`), so a failure deletes it.
   defp bring_up(%{via: "cloudflare"} = record, deps) do
-    with {:ok, input} <- cloudflare_input(record.account_id),
-         {:ok, %{zone_id: zone_id, account_id: cloudflare_account_id}} <- refused(Cloudflare.zone(input, record.zone)),
-         {:ok, tunnel_id} <- refused(Cloudflare.ensure_tunnel(input, cloudflare_account_id, @tunnel_name)),
-         {:ok, token} <- refused(Cloudflare.tunnel_token(input, cloudflare_account_id, tunnel_id)),
-         record = %{record | zone_id: zone_id, cloudflare_account_id: cloudflare_account_id, tunnel_id: tunnel_id},
-         :ok <- refused(Cloudflare.put_ingress(input, cloudflare_account_id, tunnel_id, ingress(record, tunnel_id, record.port))),
-         {:ok, dns_record_id} <- refused(Cloudflare.ensure_cname(input, zone_id, record.hostname, target(tunnel_id))),
+    with {:ok, path} <- deps.install.(fn -> step(record, "Getting cloudflared") end),
+         {:ok, input} <- cloudflare_input(record.account_id),
+         {:ok, %{zone_id: zone_id, account_id: account_id}} <- refused(Cloudflare.zone(input, record.zone)),
+         record = save(record, %{zone_id: zone_id, cloudflare_account_id: account_id, step: "Creating the tunnel"}),
+         {:ok, tunnel} <- refused(Cloudflare.ensure_tunnel(input, account_id, tunnel_name(deps))),
+         record = save(record, %{tunnel_id: tunnel.id, created: made(record, "tunnel", tunnel.created)}),
+         {:ok, token} <- refused(Cloudflare.tunnel_token(input, account_id, tunnel.id)),
          {:ok, secret_id} = Infrastructure.put_secret("provider_credential", record.id, %{"token" => token}),
-         {:ok, _path} <- deps.install.(),
-         :ok <- Tunnels.run(deps.tunnels, tunnel_id, token) do
-      changes = %{
-        zone_id: zone_id,
-        cloudflare_account_id: cloudflare_account_id,
-        tunnel_id: tunnel_id,
-        dns_record_id: dns_record_id,
-        tunnel_secret_id: secret_id
-      }
-
-      update(record.id, Map.put(changes, :checks, Map.put(record.checks || %{}, "dns", true)), [])
+         record = save(record, %{tunnel_secret_id: secret_id, step: "Starting the connector"}),
+         :ok <- Tunnels.run(deps.tunnels, tunnel.id, token, path),
+         :ok <- refused(Cloudflare.put_ingress(input, account_id, tunnel.id, ingress(record, tunnel.id, record.port))),
+         record = step(record, "Setting the DNS record"),
+         {:ok, cname} <- refused(Cloudflare.ensure_cname(input, zone_id, record.hostname, target(tunnel.id))) do
+      created = record |> made("dns_record", cname.created) |> Map.merge(previous_cname(record, cname))
+      {:ok, save(record, %{dns_record_id: cname.id, created: created, checks: Map.put(record.checks || %{}, "dns", true)})}
     end
+  end
+
+  # What this switch made, kept across attempts until a failure deletes it.
+  defp made(record, what, created) do
+    so_far = Map.get(record, :created) || %{}
+    Map.put(so_far, what, created or so_far[what] == true)
+  end
+
+  # The first content a CNAME this switch changed had: a failure points it back there.
+  defp previous_cname(record, %{created: false, previous: previous}) when is_binary(previous) do
+    created = Map.get(record, :created) || %{}
+    if previous == target(record.tunnel_id) or Map.has_key?(created, "dns_previous"), do: %{}, else: %{"dns_previous" => previous}
+  end
+
+  defp previous_cname(_record, _cname), do: %{}
+
+  defp tunnel_name(deps), do: "symphony-" <> deps.instance.()
+
+  # A new step among `changes` is written with its event, as `step/2` writes it.
+  defp save(record, changes) do
+    {:ok, record} = update(record.id, changes, step_event(record, changes[:step]))
+    record
+  end
+
+  defp step_event(record, step) do
+    if step == nil or Map.get(record, :step) == step,
+      do: [],
+      else: [{"infrastructure.address_step", %{address_id: record.id, hostname: record.hostname, step: step}}]
+  end
+
+  # The step a switch is at, written with an event, so the app reads it at once.
+  defp step(record, step), do: save(record, %{step: step})
+
+  # Funnel on every port of the address's paths.
+  defp funnel_up(record, port, deps) do
+    record
+    |> funnel_ports()
+    |> Enum.reduce_while({:ok, nil}, fn {https_port, paths}, _result ->
+      case Funnel.up(port, paths, deps.tailscale, https_port) do
+        {:ok, _dns} = ok -> {:cont, ok}
+        {:error, _sentence} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  # The address's public paths by the Funnel port each is on: all on the hostname's port, unless
+  # the address was adopted over several.
+  defp funnel_ports(record) do
+    {_dns, https_port} = Funnel.split(record.hostname)
+    on = Map.get(record, :paths) || %{}
+
+    @public_paths
+    |> Enum.group_by(&(on[&1] || https_port))
+    |> Enum.sort()
+  end
+
+  # Every name and port the address is reached at: its own, and a Funnel port of its paths.
+  defp names(record) do
+    {dns, _https_port} = Funnel.split(record.hostname)
+    Enum.uniq([record.hostname | for({https_port, _paths} <- funnel_ports(record), do: Funnel.address(dns, https_port))])
+  end
+
+  # Where `path` is at the address: `https://name[:port]<path>`.
+  defp url_for(record, path) do
+    {dns, https_port} = Funnel.split(record.hostname)
+    on = Map.get(record, :paths) || %{}
+    "https://" <> Funnel.address(dns, on[path] || https_port) <> path
   end
 
   defp refused({:refused, sentence}), do: {:error, sentence}
@@ -610,17 +839,31 @@ defmodule SymphonyElixir.Infrastructure.Address do
     cond do
       failure == nil -> {:ok, record}
       attempt >= deps.attempts -> {:error, failure}
-      true -> again(record, deps, attempt)
+      true -> record |> waiting_step(failure) |> check_again(deps, attempt)
     end
   end
 
-  defp again(record, deps, attempt) do
+  # What a check that didn't pass yet waits for, on the row of an address a switch brings up.
+  defp waiting_step(%{state: "bringing_up"} = record, failure) do
+    step =
+      case failure do
+        "Tunnel not connected" -> "Waiting for the tunnel to connect"
+        "No DNS record yet" -> "Waiting for DNS"
+        _other -> "Checking from outside"
+      end
+
+    step(record, step)
+  end
+
+  defp waiting_step(record, _failure), do: record
+
+  defp check_again(record, deps, attempt) do
     deps.sleep.(deps.wait_ms)
     check(record, deps, attempt + 1)
   end
 
   defp checks(%{via: "tailscale"} = record, deps) do
-    funnel = Funnel.on?(record.port, @public_paths, deps.tailscale)
+    funnel = Enum.all?(funnel_ports(record), fn {https_port, paths} -> Funnel.on?(record.port, paths, deps.tailscale, https_port) end)
     reachable = if funnel, do: deps.reachable.(record.hostname), else: {:error, "Funnel off"}
     {%{"funnel" => funnel, "reachable" => reachable == :ok}, first_failure([{funnel, "Funnel off"}, reachable])}
   end
@@ -628,10 +871,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp checks(%{via: "cloudflare"} = record, deps) do
     connected =
       with {:ok, input} <- cloudflare_input(record.account_id),
-           {:ok, "healthy"} <- Cloudflare.tunnel_status(input, record.cloudflare_account_id, record.tunnel_id) do
-        :ok
+           {:ok, status} <- Cloudflare.tunnel_status(input, record.cloudflare_account_id, record.tunnel_id) do
+        connected(status)
       else
-        {:ok, _status} -> {:error, "Tunnel not connected"}
         {:refused, sentence} -> {:error, sentence}
         {:error, sentence} -> {:error, sentence}
       end
@@ -641,6 +883,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
     checks = %{"tunnel" => connected == :ok, "dns" => dns, "reachable" => reachable == :ok}
     {checks, first_failure([connected, {dns, "No DNS record yet"}, reachable])}
   end
+
+  # A degraded connector (some connections down) passes when the check from outside does.
+  defp connected(status) when status in ["healthy", "degraded"], do: :ok
+  defp connected(_status), do: {:error, "Tunnel not connected"}
 
   defp first_failure(results) do
     Enum.find_value(results, fn
@@ -666,12 +912,12 @@ defmodule SymphonyElixir.Infrastructure.Address do
       Store.write(fn ->
         previous = for %{state: "active"} = other <- Store.all(PublicAddress), other.id != record.id, do: other
         Enum.each(previous, &({:ok, _retiring} = Store.update(PublicAddress, &1.id, %{state: "retiring", reason: nil}, now)))
-        {:ok, active} = Store.update(PublicAddress, record.id, %{state: "active", reason: nil}, now)
+        {:ok, active} = Store.update(PublicAddress, record.id, %{state: "active", reason: nil, step: nil}, now)
         payload = %{address_id: record.id, hostname: record.hostname, previous_address_ids: Enum.map(previous, & &1.id)}
         {:ok, active, [event("infrastructure.address_activated", payload, now)]}
       end)
 
-    hand_to_hosts("https://" <> active.hostname <> "/agent")
+    hand_to_hosts(url_for(active, "/agent"))
     active
   end
 
@@ -682,7 +928,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
     consumers = %{
       "github" => consumer_result(deps.github.(url)),
-      "linear" => consumer_result(deps.linear.(url)),
+      "linear" => record |> linear_moved(url, deps) |> consumer_result(),
       # New hosts get the address at enrolment from step 3 (`hand_to_hosts/1`); enrolled ones move here.
       "hosts" => move_hosts(record, deps),
       "runs" => runs_on_others(record)
@@ -690,6 +936,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
     {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
     consumers
+  end
+
+  # Linear's webhooks that are Symphony's: those at one of its addresses, and those it moved before.
+  defp linear_moved(record, url, deps) do
+    live = for %{state: state} = other <- records(), state in ["active", "retiring"], do: other
+    own = for other <- [record | live], name <- names(other), uniq: true, do: "https://" <> name
+    ids = for other <- [record | live], id <- get_in(other.consumers || %{}, ["linear", "ids"]) || [], uniq: true, do: id
+    deps.linear.(url, own: own, ids: ids)
   end
 
   defp consumers_payload(record, consumers) do
@@ -710,49 +964,59 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # The remote runs going whose Run API address is another of Symphony's names: each holds that
   # address up until it ends.
   defp runs_on_others(record) do
-    others = for %{state: state, hostname: hostname} <- records(), state in ["active", "retiring"], do: hostname
-    others = others -- [record.hostname]
+    others = for %{state: state} = other <- records(), state in ["active", "retiring"], other.id != record.id, name <- names(other), do: name
+    others = others -- names(record)
 
     waiting =
       for %{run_id: run_id, api_url: api_url} = spec <- RunStore.list_run_specs(),
           is_binary(api_url),
-          URI.parse(api_url).host in others,
+          api_address(URI.parse(api_url)) in others,
           do: %{"id" => run_id, "name" => get_in(spec, [:ticket, :identifier]) || run_id}
 
     if waiting == [], do: %{"result" => "none"}, else: %{"result" => "moving", "waiting" => waiting}
   end
 
-  # The enrolled hosts on another of Symphony's addresses (or not heard from since start) are sent
-  # the new agent channel; the hosts are `moving` until each connects at the new name.
+  defp api_address(%URI{host: host, port: port}), do: if(port in [nil, 443], do: host, else: Funnel.address(host, port))
+
+  # The enrolled hosts that reached Symphony through another of its public names are sent the new
+  # agent channel, and are `moving` until each connects at the new address. A host on Symphony's own
+  # listener on its network stays there. A host silent for `silent_ms` isn't waited for: it is named
+  # in `skipped`, as is one whose agent declines.
   defp move_hosts(record, deps) do
     hosts = Store.read(fn -> Enum.filter(Store.all(Host), & &1.agent_credential_hash) end)
+    reached = deps.reached.()
+    others = for %{state: state} = other <- records(), state in ["active", "retiring"], other.id != record.id, name <- names(other), do: name
+    others = others -- names(record)
+    on_others = Enum.filter(hosts, &(reached[&1.id] in others))
+    {silent, waiting} = Enum.split_with(on_others, &silent?(&1, deps))
+    skipped = for host <- silent, do: %{"id" => host.id, "name" => host.name, "why" => "silent"}
+    waiting = for host <- waiting, do: %{"id" => host.id, "name" => host.name}
 
     cond do
       operator_url?() or hosts == [] ->
         %{"result" => "none"}
 
-      waiting = hosts_to_move(hosts, record, deps) ->
+      waiting != [] ->
         send_address(waiting, record, deps)
-        %{"result" => "moving", "waiting" => waiting}
+        with_skipped(%{"result" => "moving", "waiting" => waiting}, skipped)
 
       true ->
-        %{"result" => "moved"}
+        with_skipped(%{"result" => "moved"}, skipped)
     end
   end
 
-  defp hosts_to_move(hosts, record, deps) do
-    reached = deps.reached.()
-    others = for %{state: state, hostname: hostname} <- records(), state in ["active", "retiring"], do: hostname
-    waiting = for host <- hosts, moves?(host, reached[host.id], record.hostname, others), do: %{"id" => host.id, "name" => host.name}
-    if waiting != [], do: waiting
+  defp with_skipped(entry, []), do: entry
+  defp with_skipped(entry, skipped), do: Map.put(entry, "skipped", skipped)
+
+  defp silent?(host, deps) do
+    case host.last_reported_at && DateTime.from_iso8601(host.last_reported_at) do
+      {:ok, at, _offset} -> DateTime.diff(DateTime.utc_now(), at, :millisecond) > deps.silent_ms
+      _never -> true
+    end
   end
 
-  defp moves?(_host, hostname, hostname, _others), do: false
-  defp moves?(host, nil, _hostname, _others), do: host.machine_identity == nil
-  defp moves?(_host, reached, _hostname, others), do: reached in others
-
   defp send_address(waiting, record, deps) do
-    command = %{type: "agent.address", url: "https://" <> record.hostname <> "/agent"}
+    command = %{type: "agent.address", url: url_for(record, "/agent")}
     Enum.each(waiting, &deps.command.(&1["id"], Map.put(command, :host_id, &1["id"])))
     Process.send_after(deps.server, {:hosts_deadline, record.id}, deps.host_wait_ms)
   end
@@ -762,18 +1026,20 @@ defmodule SymphonyElixir.Infrastructure.Address do
     is_binary(config[:url]) and config[:url] != "" and not Keyword.get(config, :url_from_address, false)
   end
 
-  # A host the active address waits for connected at its name: true once nothing is left to wait for.
-  defp host_moved(host_id, hostname), do: waited_for_left?("hosts", host_id, hostname)
+  # A host the active address waits for connected at one of its names: true once nothing is left to
+  # wait for.
+  defp host_moved(host_id, reached), do: waited_for_left?("hosts", host_id, reached)
 
   # `id` (a host, or a run) of `consumer` no longer holds the old address up: true once the active
-  # address waits for nothing more, every consumer moved. A host counts only at the active address's
-  # name (`hostname`); a run, whenever it ends (nil).
-  defp waited_for_left?(consumer, id, hostname) do
+  # address waits for nothing more, every consumer moved. A host counts only at one of the active
+  # address's names (`reached`); a run, whenever it ends (nil).
+  defp waited_for_left?(consumer, id, reached, skipped \\ nil) do
     with %{consumers: %{^consumer => %{"waiting" => waiting} = entry} = consumers} = record <- active(),
-         true <- hostname in [nil, record.hostname],
-         true <- Enum.any?(waiting, &(&1["id"] == id)) do
+         true <- reached == nil or reached in names(record),
+         %{} = left_host <- Enum.find(waiting, &(&1["id"] == id)) do
       left = Enum.reject(waiting, &(&1["id"] == id))
-      entry = if left == [], do: %{"result" => "moved"}, else: %{entry | "waiting" => left}
+      entry = if left == [], do: entry |> Map.delete("waiting") |> Map.delete("reason") |> Map.put("result", "moved"), else: still_waiting(entry, left)
+      entry = if skipped, do: Map.update(entry, "skipped", [Map.put(left_host, "why", skipped)], &(&1 ++ [Map.put(left_host, "why", skipped)])), else: entry
       consumers = %{consumers | consumer => entry}
       {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
       Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result in ["moved", "none"] end)
@@ -782,14 +1048,13 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  defp host_refused(host_id, why) do
-    with %{consumers: %{"hosts" => %{"waiting" => waiting}}} = record <- active(),
-         %{"name" => name} <- Enum.find(waiting, &(&1["id"] == host_id)) do
-      hosts_failed(record, "#{name} declined: #{why}")
-    else
-      _not_waited_for -> :ok
-    end
-  end
+  # A late host's reason names only those still waited for.
+  defp still_waiting(%{"reason" => _reason} = entry, left), do: %{entry | "waiting" => left, "reason" => not_moved(Enum.map(left, & &1["name"]))}
+  defp still_waiting(entry, left), do: %{entry | "waiting" => left}
+
+  # A host whose agent declined `agent.address` (one too old to know it) isn't waited for: it is
+  # named, and reconnects through its network address or enrols again.
+  defp host_refused(host_id, why), do: waited_for_left?("hosts", host_id, nil, "declined: " <> why)
 
   defp hosts_late(address_id) do
     case Store.read(fn -> Store.get(PublicAddress, address_id) end) do
@@ -811,6 +1076,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   defp consumer_result(:ok), do: %{"result" => "moved"}
+  defp consumer_result({:ok, ids}) when is_list(ids), do: %{"result" => "moved", "ids" => ids}
   defp consumer_result(:none), do: %{"result" => "none"}
   defp consumer_result({:error, sentence}) when is_binary(sentence), do: %{"result" => "failed", "reason" => sentence}
 
@@ -857,7 +1123,17 @@ defmodule SymphonyElixir.Infrastructure.Address do
     [event("infrastructure.secret_removed", %{secret_id: old.tunnel_secret_id, name: "tunnel token of #{old.hostname}"}, now)]
   end
 
-  defp take_down(%{via: "tailscale"} = old, deps), do: Funnel.down(old.port, @public_paths, deps.tailscale)
+  # Every Funnel port of the address, each taken down.
+  defp take_down(%{via: "tailscale"} = old, deps) do
+    old
+    |> funnel_ports()
+    |> Enum.reduce_while(:ok, fn {https_port, paths}, :ok ->
+      case Funnel.down(old.port, paths, deps.tailscale, https_port) do
+        :ok -> {:cont, :ok}
+        {:error, _sentence} = error -> {:halt, error}
+      end
+    end)
+  end
 
   defp take_down(%{via: "cloudflare"} = old, deps) do
     others = Enum.filter(records(), &(&1.tunnel_id == old.tunnel_id and &1.state in ["bringing_up", "active"]))
@@ -867,10 +1143,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   # The last name on the tunnel takes the tunnel down with it; else the tunnel keeps the other names.
   defp take_down_name([], old, input, deps) do
-    Tunnels.stop(deps.tunnels, old.tunnel_id)
-
-    with :ok <- delete_cname(old, input),
-         do: refused(Cloudflare.delete_tunnel(input, old.cloudflare_account_id, old.tunnel_id))
+    with :ok <- delete_cname(old, input), do: delete_tunnel(old, input, deps)
   end
 
   defp take_down_name([kept | _rest], old, input, _deps) do
@@ -882,28 +1155,151 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp delete_cname(old, input), do: refused(Cloudflare.delete_cname(input, old.zone_id, old.dns_record_id, target(old.tunnel_id)))
 
+  # The connector stops, then the tunnel's connections are cleared and it is deleted, tried again
+  # while Cloudflare still counts a connection that is closing.
+  defp delete_tunnel(old, input, deps) do
+    Tunnels.stop(deps.tunnels, old.tunnel_id)
+    delete_tunnel(old, input, deps, 1)
+  end
+
+  defp delete_tunnel(old, input, deps, attempt) do
+    case Cloudflare.delete_tunnel(input, old.cloudflare_account_id, old.tunnel_id) do
+      :ok ->
+        :ok
+
+      {:refused, sentence} ->
+        if attempt >= @delete_attempts do
+          {:error, sentence}
+        else
+          deps.sleep.(deps.wait_ms)
+          delete_tunnel(old, input, deps, attempt + 1)
+        end
+    end
+  end
+
   defp ingress_without(old, kept) do
     kept
     |> ingress(old.tunnel_id, kept.port)
     |> Enum.reject(&(&1["hostname"] == old.hostname))
   end
 
-  # A failure: the address says why; a connector no live address uses stops.
+  # A failure: the address says why, and what the switch made is deleted; what couldn't be is kept
+  # in `left_behind`, which Symphony deletes later (`bring_back/1`).
 
   defp fail(record, sentence, deps) do
     # The address that is active stays active when a check of it again fails: it says why.
-    still_active = match?(%{state: "active"}, Store.read(fn -> Store.get(PublicAddress, record.id) end))
-    changes = if still_active, do: %{reason: sentence}, else: %{state: "failed", reason: sentence}
-    update(record.id, changes, [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}])
+    record = Store.read(fn -> Store.get(PublicAddress, record.id) end) || record
 
-    if record.via == "cloudflare" and record.tunnel_id != nil and not still_active and not tunnel_in_use?(record) do
-      Tunnels.stop(deps.tunnels, record.tunnel_id)
+    if record.state == "active" do
+      update(record.id, %{reason: sentence, step: nil}, [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}])
+    else
+      failed = [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}]
+      update(record.id, %{state: "failed", reason: sentence, step: "Cleaning up"}, failed ++ step_event(record, "Cleaning up"))
+      clean_up(record, deps)
     end
 
     :ok
   end
 
-  defp tunnel_in_use?(record), do: Enum.any?(records(), &(&1.id != record.id and &1.tunnel_id == record.tunnel_id and &1.state in ["active", "retiring"]))
+  # What a failed switch made, deleted: answers whether all of it is gone.
+  defp clean_up(%{via: "tailscale"} = record, deps) do
+    in_use = Enum.any?(records(), &(&1.id != record.id and &1.via == "tailscale" and &1.state in @live and &1.hostname == record.hostname))
+    left = if in_use or take_down(record, deps) == :ok, do: [], else: ["Funnel on #{record.hostname}"]
+    cleaned(record, left)
+  end
+
+  defp clean_up(%{via: "cloudflare"} = record, deps) do
+    case cloudflare_input(record.account_id) do
+      {:ok, input} -> record |> found_leftovers(input) |> clean_found(input, deps)
+      {:error, _sentence} -> if is_map(Map.get(record, :created)), do: cleaned(record, left_names(record)), else: not_looked_into(record)
+    end
+  end
+
+  defp clean_found(%{created: %{}} = record, input, deps), do: cleaned(record, clean_dns(record, input) ++ clean_tunnel(record, input, deps))
+  defp clean_found(record, _input, _deps), do: not_looked_into(record)
+
+  # A switch from before ids were kept that couldn't be looked into is looked into next time.
+  defp not_looked_into(record) do
+    save(record, %{step: nil})
+    false
+  end
+
+  defp cleaned(record, left) do
+    if record.tunnel_secret_id && "the tunnel" not in left do
+      Vault.delete(record.tunnel_secret_id)
+      {:ok, _none, _events} = Store.write(fn -> {:ok, nil, removed_token(record, DateTime.utc_now())} end)
+    end
+
+    created = if left == [], do: %{}, else: Map.get(record, :created)
+    secret = if "the tunnel" in left, do: record.tunnel_secret_id
+    payload = %{address_id: record.id, hostname: record.hostname, step: if(left == [], do: "Cleaned up", else: "Left behind: " <> Enum.join(left, ", "))}
+    changes = %{step: nil, left_behind: left, created: created, tunnel_secret_id: secret}
+    {:ok, _record} = update(record.id, changes, [{"infrastructure.address_step", payload}])
+    left == []
+  end
+
+  # A switch from before Symphony kept ids as it made them: its DNS record is found by the comment
+  # Symphony writes on it, and the tunnel by what that record points at.
+  defp found_leftovers(record, input) do
+    if Map.get(record, :created) == nil and record.dns_record_id == nil, do: legacy_leftovers(record, input), else: record
+  end
+
+  defp legacy_leftovers(record, input) do
+    with {:ok, %{zone_id: zone_id, account_id: account_id}} <- Cloudflare.zone(input, record.zone),
+         {:ok, %{id: id, tunnel_id: tunnel_id}} <- Cloudflare.symphony_cname(input, zone_id, record.hostname) do
+      created = %{"dns_record" => true, "tunnel" => true}
+      found = %{zone_id: zone_id, cloudflare_account_id: account_id, dns_record_id: id, tunnel_id: tunnel_id}
+      save(record, Map.put(found, :created, created))
+    else
+      {:ok, nil} -> save(record, %{created: %{}})
+      # Cloudflare didn't answer: looked for again next time.
+      _refused -> record
+    end
+  end
+
+  defp clean_dns(record, input) do
+    created = Map.get(record, :created) || %{}
+
+    result =
+      cond do
+        created["dns_record"] == true -> delete_cname(record, input)
+        is_binary(created["dns_previous"]) -> restore_cname(record, input, created["dns_previous"])
+        true -> :ok
+      end
+
+    if result == :ok, do: [], else: ["the DNS record of #{record.hostname}"]
+  end
+
+  defp restore_cname(record, input, previous),
+    do: refused(Cloudflare.restore_cname(input, record.zone_id, record.dns_record_id, record.hostname, previous))
+
+  defp clean_tunnel(record, input, deps) do
+    created = Map.get(record, :created) || %{}
+
+    cond do
+      record.tunnel_id == nil or tunnel_in_use?(record) ->
+        []
+
+      created["tunnel"] != true ->
+        Tunnels.stop(deps.tunnels, record.tunnel_id)
+        []
+
+      delete_tunnel(record, input, deps) == :ok ->
+        []
+
+      true ->
+        ["the tunnel"]
+    end
+  end
+
+  defp left_names(record) do
+    created = Map.get(record, :created) || %{}
+    dns = if created["dns_record"] == true or is_binary(created["dns_previous"]), do: ["the DNS record of #{record.hostname}"], else: []
+    tunnel = if created["tunnel"] == true, do: ["the tunnel"], else: []
+    dns ++ tunnel
+  end
+
+  defp tunnel_in_use?(record), do: Enum.any?(records(), &(&1.id != record.id and &1.tunnel_id == record.tunnel_id and &1.state in @live))
 
   defp fail_unfinished(sentence, deps) do
     for %{state: "bringing_up"} = record <- records(), do: fail(record, sentence, deps)
@@ -913,20 +1309,35 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # At start, and when a connector stopped.
 
   @doc false
-  @spec boot(deps()) :: :ok
+  @spec boot(deps()) :: :ok | :again
   def boot(deps) do
     fail_unfinished("Restarted mid-switch: choose it again", deps)
     adopt_funnel(deps)
 
-    if active = active(), do: hand_to_hosts("https://" <> active.hostname <> "/agent")
+    if active = active(), do: hand_to_hosts(url_for(active, "/agent"))
 
-    for %{state: state} = record <- records(), state in ["active", "retiring"] do
-      record |> come_back(deps) |> came_back(record)
-    end
-
+    result = bring_back(deps)
     resend_to_waiting_hosts(deps)
     forget_ended_runs()
+    result
   end
+
+  @doc """
+  Brings every live address up again and deletes what failed switches left behind; `:again` when
+  something didn't come back or couldn't be deleted, so the owner tries again after a wait.
+  """
+  @spec bring_back(deps()) :: :ok | :again
+  def bring_back(deps) do
+    up =
+      for %{state: state} = record <- records(), state in ["active", "retiring"] do
+        record |> come_back(deps) |> came_back(record, deps)
+      end
+
+    cleaned = for %{state: "failed", via: "cloudflare"} = record <- records(), leftovers?(record), do: clean_up(record, deps)
+    if Enum.all?(up ++ cleaned), do: :ok, else: :again
+  end
+
+  defp leftovers?(record), do: (Map.get(record, :left_behind) || []) != [] or Map.get(record, :created) == nil
 
   # A run that ended while Symphony was down no longer holds the old address up.
   defp forget_ended_runs do
@@ -942,18 +1353,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   # A Funnel turned on by hand before Symphony had an address is the address: kept as the active
-  # one, so a switch takes it down.
+  # one, every Funnel port it is on included, so a switch takes them all down.
   defp adopt_funnel(deps) do
     with [] <- for(%{state: state} = record <- records(), state in @live, do: record),
-         {:ok, hostname} <- Funnel.public_name(deps.tailscale),
-         {:ok, port} <- port(deps) do
+         {:ok, port} <- port(deps),
+         {:ok, %{address: hostname, paths: paths}} <-
+           Funnel.public_layout(deps.tailscale, port, @public_paths, @webhook_paths) do
       now = DateTime.utc_now()
+      {_dns, https_port} = Funnel.split(hostname)
+      paths = Map.reject(paths, fn {_path, on} -> on == https_port end)
 
       {:ok, _record, _events} =
         Store.write(fn ->
           account = network_account_id()
-          attrs = %{via: "tailscale", account_id: account, hostname: hostname, state: "active", port: port}
-          attrs = Map.merge(attrs, %{checks: %{"funnel" => true}, consumers: %{}})
+          attrs = %{via: "tailscale", account_id: account, hostname: hostname, state: "active", port: port, paths: paths}
+          attrs = Map.merge(attrs, %{checks: %{"funnel" => true}, consumers: %{}, created: %{}})
           record = Entity.new(PublicAddress, attrs, now)
           :ok = Store.insert(PublicAddress, record)
           payload = %{address_id: record.id, hostname: hostname, previous_address_ids: [], adopted: true}
@@ -983,10 +1397,17 @@ defmodule SymphonyElixir.Infrastructure.Address do
     :ok
   end
 
-  defp came_back(:ok, _record), do: :ok
+  # Back up: an address that said why it wasn't is checked again, which clears it.
+  defp came_back(:ok, %{reason: nil}, _deps), do: true
 
-  defp came_back({:error, sentence}, record) do
+  defp came_back(:ok, record, deps) do
+    recheck([record], deps)
+    true
+  end
+
+  defp came_back({:error, sentence}, record, _deps) do
     update(record.id, %{reason: sentence}, [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}])
+    false
   end
 
   defp come_back(record, deps) do
@@ -996,8 +1417,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  defp up_again(%{via: "tailscale"}, port, deps) do
-    with {:ok, _hostname} <- Funnel.up(port, @public_paths, deps.tailscale), do: :ok
+  defp up_again(%{via: "tailscale"} = record, port, deps) do
+    with {:ok, _hostname} <- funnel_up(record, port, deps), do: :ok
   end
 
   defp up_again(%{via: "cloudflare"} = record, port, deps), do: connector_back(record, port, deps)
@@ -1005,13 +1426,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp on_port(%{port: port} = record, port), do: {:ok, record}
   defp on_port(record, port), do: update(record.id, %{port: port}, [])
 
+  # The connector first, from the token in the secret store, then the ingress on the port Symphony
+  # listens on now: a Cloudflare API that doesn't answer yet doesn't keep the connector down.
   defp connector_back(record, port, deps) do
-    with {:ok, input} <- cloudflare_input(record.account_id),
-         rules = ingress(record, record.tunnel_id, port),
-         :ok <- refused(Cloudflare.put_ingress(input, record.cloudflare_account_id, record.tunnel_id, rules)),
-         {:ok, %{"token" => token}} <- Vault.fetch(record.tunnel_secret_id) |> token_read(),
-         {:ok, _path} <- deps.install.() do
-      Tunnels.run(deps.tunnels, record.tunnel_id, token)
+    with {:ok, %{"token" => token}} <- record.tunnel_secret_id |> Vault.fetch() |> token_read(),
+         {:ok, path} <- deps.install.(fn -> :ok end),
+         :ok <- Tunnels.run(deps.tunnels, record.tunnel_id, token, path),
+         {:ok, input} <- cloudflare_input(record.account_id) do
+      rules = ingress(record, record.tunnel_id, port)
+      refused(Cloudflare.put_ingress(input, record.cloudflare_account_id, record.tunnel_id, rules))
     end
   end
 

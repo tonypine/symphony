@@ -168,7 +168,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          :ok <- catch_up_ticket_branch(base.clone, ticket, kind, opts),
          :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
-      api_url = "#{symphony_url}/run-api/#{run_id}"
+      api_url = "#{Address.run_api_base(place.host_id, symphony_url)}/run-api/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
       spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
       encoded = RunSpec.encode(spec)
