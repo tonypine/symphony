@@ -139,7 +139,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   or its manifest cannot be read or the command cannot be kept. A pull request's run (`subject`)
   names its head branch as `branch`: its head is fetched into Symphony's clone first, and
   `{:error, {:pull_request_head_unreachable, branch, output}}`,
-  `{:error, {:pull_request_head_moved, branch, expected, found}}` or
+  `{:error, {:pull_request_head_moved, branch, expected, found}}`,
+  `{:error, {:pull_request_branch_checked_out, branch, worktrees}}`,
+  `{:error, {:pull_request_branch_apart, branch, local, head}}` or
   `{:error, :pull_request_head_unnamed}` say why it could not be.
   """
   @spec dispatch(ticket(), RunKind.t(), keyword()) ::
@@ -162,7 +164,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     with {:ok, symphony_url} <- symphony_url(opts),
          :ok <- claude_token(opts),
          {:ok, base} <- base(ticket, place_opts),
-         :ok <- fetch_pull_request_head(base.clone, Keyword.get(opts, :subject), opts[:branch]),
+         :ok <- fetch_pull_request_head(base.clone, ticket, Keyword.get(opts, :subject), opts[:branch]),
          :ok <- catch_up_ticket_branch(base.clone, ticket, kind, opts),
          :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
@@ -666,27 +668,61 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     read
   end
 
-  # A pull request's run starts from the pull request's head: GitHub's head branch is fetched into
-  # Symphony's clone as its own branch, which is the branch the runner clones and checks out
-  # (`SymphonyElixir.Runner.Prepare`) and the one its pushes fast-forward. A head GitHub no longer
-  # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts
-  # from the base in its place.
-  defp fetch_pull_request_head(clone, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
-    refspec = "+refs/heads/#{branch}:refs/heads/#{branch}"
-    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end
+  # A pull request's run starts from the pull request's head: GitHub's head branch is fetched into a
+  # ref of Symphony's own in the clone (`refs/symphony/pull-heads/<branch>`), never straight into the
+  # clone's branch, which may be a person's (`workspace.repo`). The clone's branch, the one the
+  # runner clones and checks out (`SymphonyElixir.Runner.Prepare`) and its pushes fast-forward, is
+  # then moved to that head: when it is behind it or missing, or, in Symphony's own clone
+  # (`workspace.source`), whatever it holds (a force-pushed pull request). It is never moved while a
+  # person's worktree has it checked out (`{:pull_request_branch_checked_out, branch, worktrees}`;
+  # Symphony's own workspaces of it are detached), nor, in a person's checkout, past commits GitHub's
+  # head does not hold (`{:pull_request_branch_apart, branch, local, head}`). A head GitHub no longer
+  # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts from
+  # the base in its place.
+  defp fetch_pull_request_head(clone, ticket, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
+    own = "refs/symphony/pull-heads/#{branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{branch}:#{own}"]) end
 
     with {_output, 0} <- Fetcher.fetch(clone, fetch),
-         {:ok, head} <- read_commit(clone, "refs/heads/#{branch}") do
-      if is_nil(head_sha) or head == head_sha,
-        do: :ok,
-        else: {:error, {:pull_request_head_moved, branch, head_sha, head}}
+         {:ok, head} <- read_commit(clone, own),
+         :ok <- head_unmoved(branch, head_sha, head) do
+      take_pull_request_head(clone, ticket.repo_key, branch, head)
     else
       {output, status} when is_integer(status) -> {:error, {:pull_request_head_unreachable, branch, String.trim(output)}}
+      {:error, _reason} = error -> error
     end
   end
 
-  defp fetch_pull_request_head(_clone, {:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
-  defp fetch_pull_request_head(_clone, _ticket_subject, _branch), do: :ok
+  defp fetch_pull_request_head(_clone, _ticket, subject, branch), do: fetch_pull_request_head(subject, branch)
+
+  defp head_unmoved(_branch, nil, _head), do: :ok
+  defp head_unmoved(_branch, head, head), do: :ok
+  defp head_unmoved(branch, head_sha, head), do: {:error, {:pull_request_head_moved, branch, head_sha, head}}
+
+  defp take_pull_request_head(clone, repo_key, branch, head) do
+    local = branch_head(clone, branch)
+
+    cond do
+      local == head ->
+        :ok
+
+      not behind?(clone, local, head) and not RepoClone.managed?(repo_key) ->
+        {:error, {:pull_request_branch_apart, branch, local, head}}
+
+      true ->
+        case RepoClone.detach_workspaces(clone, "refs/heads/#{branch}") do
+          :ok ->
+            {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", head])
+            :ok
+
+          {:checked_out, worktrees} ->
+            {:error, {:pull_request_branch_checked_out, branch, worktrees}}
+        end
+    end
+  end
+
+  defp fetch_pull_request_head({:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
+  defp fetch_pull_request_head(_ticket_subject, _branch), do: :ok
 
   # A ticket's branch moves on GitHub too, past Symphony's clone: GitHub's Update branch merges the
   # base into it, a person pushes to it, a landing run on this Mac pushes from its workspace. The
