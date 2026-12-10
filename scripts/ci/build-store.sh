@@ -128,6 +128,8 @@ copy() { # APFS clones where the disk allows, a plain copy elsewhere
 age_seconds() { echo $(( $(date +%s) - $(stat -f %m "$1" 2>/dev/null || echo 0) )); }
 # Older than IN_USE_MINUTES: no job can still be using it.
 idle() { [ "$(age_seconds "$1")" -ge $((IN_USE_MINUTES * 60)) ]; }
+# Longer than any copy of a piece: a piece `get` touched more recently may still be being copied.
+COPY_MINUTES=10
 # Not used in STALE_HOURS: not worth keeping warm.
 stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 
@@ -246,14 +248,19 @@ cmd_work() {
   fi
   if [ "$(cat "$active.ref" 2>/dev/null)" = "$ref" ] && [ -d "$active" ] && [ "$fresh" != "--fresh" ]; then
     : # the active state is already this branch's (the last job was the same branch's)
-  elif [ "$fresh" = "--fresh" ]; then
-    rm -rf "$active"; mkdir -p "$active"; echo "$job" > "$active.fresh"
-  elif [ -d "$own" ] && copy "$own" "$active"; then
-    rm -f "$active.fresh"
-  elif [ -d "$seed" ] && note "work: $ref/$flavour starts from main's" && copy "$seed" "$active"; then
-    rm -f "$active.fresh"
   else
-    rm -rf "$active"; mkdir -p "$active"; rm -f "$active.fresh"
+    # The .ref goes first, as in drop: a job stopped while the folder is emptied or copied over
+    # leaves a folder no branch takes for its own.
+    rm -f "$active.ref" "$active.fresh"
+    if [ "$fresh" = "--fresh" ]; then
+      rm -rf "$active"; mkdir -p "$active"; echo "$job" > "$active.fresh"
+    elif [ -d "$own" ] && copy "$own" "$active"; then
+      :
+    elif [ -d "$seed" ] && note "work: $ref/$flavour starts from main's" && copy "$seed" "$active"; then
+      :
+    else
+      rm -rf "$active"; mkdir -p "$active"
+    fi
   fi
   echo "$ref" > "$active.ref"
   prune_orphans "$active"
@@ -310,8 +317,15 @@ cmd_get() {
     note "get: $kind/$key is from an incremental build; a clean one is wanted"
     return 1
   fi
-  touch "$entry"   # first, so `prune` keeps the piece while it is copied
-  copy "$entry/payload" "$dest"
+  # First, so `prune` (the folder's time) and `put` (its `taken` file) keep the piece while it is copied.
+  touch "$entry" "$entry/taken"
+  # A copy that fails (a full disk) leaves nothing at <dest> and exits 3, so the caller never
+  # takes part of a piece, and tells a failed copy from a miss.
+  if ! copy "$entry/payload" "$dest" 2>/dev/null; then
+    rm -rf "$dest"
+    note "get: copying $kind/$key to $dest failed"
+    return 3
+  fi
   note "get: $kind/$key ($(cat "$entry/mode" 2>/dev/null)) -> $dest"
 }
 
@@ -320,9 +334,13 @@ cmd_put() {
   enabled || return 0
   [ -e "$src" ] || die "put: $src does not exist"
   local entry="$ROOT/store/$kind/$key" tmp
-  # A clean piece is never replaced by an incremental one.
-  if [ "$mode" = incremental ] && [ "$(cat "$entry/mode" 2>/dev/null)" = clean ]; then
+  # A clean piece is never replaced by an incremental one (a piece with no `done` file is no piece).
+  if [ "$mode" = incremental ] && [ -f "$entry/done" ] && [ "$(cat "$entry/mode" 2>/dev/null)" = clean ]; then
     note "put: $kind/$key already holds a clean build; kept"; return 0
+  fi
+  # Nor one a job may be copying: `get` writes its `taken` file before it copies it.
+  if [ -f "$entry/taken" ] && [ "$(age_seconds "$entry/taken")" -lt $((COPY_MINUTES * 60)) ]; then
+    note "put: $kind/$key was taken in the last $COPY_MINUTES minutes and may still be being copied; kept"; return 0
   fi
   if [ -e "$entry/payload" ] && [ -f "$src" ] && ! cmp -s "$src" "$entry/payload"; then
     note "put: $kind/$key differs from the piece already filed under that key (was $(cat "$entry/mode" 2>/dev/null), now $mode)"
@@ -341,13 +359,22 @@ cmd_put() {
   note "put: $kind/$key ($mode)"
 }
 
+# get, for `app` and `server`: exit 0 on a hit, 1 on a miss (the caller builds), and the job stops
+# on a failed copy rather than build again on a disk that just refused one.
+take_piece() {
+  local status=0
+  cmd_get "$@" || status=$?
+  [ "$status" -le 1 ] || die "get: could not copy the $1 piece $2 to $3 (the sizes: build-store.sh space)"
+  return "$status"
+}
+
 mode_of() { if [ "${SYMPHONY_CI_REF:-}" = main ]; then echo clean; else echo incremental; fi; }
 
 # The SymphonyBar executable at <dest>.
 cmd_app() {
   local dest=${1:?dest} only=${2:-} key="" scratch="" bin
   if enabled; then key=$(app_key) || { note "app: uncommitted changes under the app's inputs; building without the store"; key=""; }; fi
-  if [ -n "$key" ] && cmd_get app "$key" "$dest" "$only"; then return 0; fi
+  if [ -n "$key" ]; then take_piece app "$key" "$dest" "$only" && return 0; fi
   if enabled; then
     if [ "$only" = "--clean" ]; then scratch=$(cmd_work "${SYMPHONY_CI_REF:-main}" release-clean --fresh)
     else scratch=$(cmd_work "${SYMPHONY_CI_REF:-main}" release-plain); fi
@@ -371,7 +398,7 @@ cmd_app() {
 cmd_server() {
   local build=${1:?build number} dest=${2:?dest} key="" work="" built
   if enabled; then key=$(server_key "$build") || { note "server: uncommitted changes under the release's inputs; building without the store"; key=""; }; fi
-  if [ -n "$key" ] && cmd_get server "$key" "$dest"; then return 0; fi
+  if [ -n "$key" ]; then take_piece server "$key" "$dest" && return 0; fi
   note "server: building the Symphony release for build $build (make release)"
   if enabled; then
     if [ "${SYMPHONY_CI_REF:-main}" = main ]; then work=$(cmd_work main mix --fresh-once); else work=$(cmd_work "$SYMPHONY_CI_REF" mix); fi
@@ -402,6 +429,10 @@ dedicated_folder() { # <folder> <names>
   real=$(cd "$folder" && pwd -P); home=$(cd "${HOME:-/}" 2>/dev/null && pwd -P || echo /)
   case "$home/" in "$real"/*|"$real") refuse "$folder is / or the home folder or a folder above it";; esac
   [ "$real" = / ] && refuse "$folder is /"
+  # A link would let prune delete in the folder it points to.
+  for entry in "$folder"/*; do
+    if [ -L "$entry" ]; then refuse "$folder holds $(basename "$entry"), a link; the build cache's folders are its own"; fi
+  done
   [ -f "$folder/$MARKER" ] && return 0
   for entry in "$folder"/* "$folder"/.[!.]*; do
     [ -e "$entry" ] || continue
@@ -425,7 +456,7 @@ matches_any() ( # <name> <patterns>
   exit 1
 )
 # A work area's folder of one Xcode (the only folders prune deletes in it).
-is_toolchain_folder() { case "$(basename "$1")" in Xcode-*|unknown) return 0;; *) return 1;; esac; }
+is_toolchain_folder() { [ ! -L "${1%/}" ] || return 1; case "$(basename "$1")" in Xcode-*|unknown) return 0;; *) return 1;; esac; }
 refuse() {
   echo "::error::build-store: refusing to prune: $*. SYMPHONY_CI_CACHE and SYMPHONY_CI_WORK must name folders of the build cache's own." >&2
   exit 4
@@ -450,7 +481,8 @@ cmd_prune() {
       n=$((n + 1))
       if [ "$n" -gt "$KEEP_PIECES" ] && idle "$dir"; then note "prune: $dir"; drop "$dir"; fi
     done < <(ls -1dt "$kind"*/ 2>/dev/null)
-    for dir in "$kind".put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
+    # A put's folder, and one two puts racing for a key left inside the piece the other filed.
+    for dir in "$kind".put.* "$kind"*/.put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
     clear_leftovers "$kind"
   done
   if claim_work; then prune_own_work; prune_runner_logs; else prune_shared_work; fi

@@ -57,9 +57,11 @@ check "an empty store misses" miss "$($store get app k1 "$tmp/out" 2>/dev/null &
 $store put app k1 "$tmp/piece" incremental 2>/dev/null
 check "a filed piece is found" one "$($store get app k1 "$tmp/out" 2>/dev/null && cat "$tmp/out")"
 check "an incremental piece is not a clean one" miss "$($store get app k1 "$tmp/out" --clean 2>/dev/null && echo hit || echo miss)"
-echo two > "$tmp/piece"; $store put app k1 "$tmp/piece" clean 2>/dev/null
+# A get 20 minutes ago: no job can still be copying it, so a put may replace it.
+taken() { age "$SYMPHONY_CI_CACHE/store/$1/taken" 1200; }
+taken app/k1; echo two > "$tmp/piece"; $store put app k1 "$tmp/piece" clean 2>/dev/null
 check "a clean build replaces it" two "$($store get app k1 "$tmp/out" --clean 2>/dev/null && cat "$tmp/out")"
-echo three > "$tmp/piece"; $store put app k1 "$tmp/piece" incremental 2>/dev/null
+taken app/k1; echo three > "$tmp/piece"; $store put app k1 "$tmp/piece" incremental 2>/dev/null
 check "and an incremental one never replaces a clean one" two "$($store get app k1 "$tmp/out" 2>/dev/null && cat "$tmp/out")"
 mkdir "$tmp/dir"; echo in > "$tmp/dir/f"; $store put server k2 "$tmp/dir" incremental 2>/dev/null
 check "a folder is a piece too" in "$($store get server k2 "$tmp/outdir" 2>/dev/null && cat "$tmp/outdir/f")"
@@ -87,6 +89,25 @@ check "and the next prune clears what is left of it" no "$(leftovers=("$pieces"/
 check "as it clears a stopped put's folder" no "$([ -d "$pieces/.put.cut" ] && echo yes || echo no)"
 # The pieces those checks used up are filed again for the checks below.
 $store put app k1 "$tmp/piece" clean 2>/dev/null; $store put server k2 "$tmp/dir" incremental 2>/dev/null
+# A copy that fails (here: a folder it can't write in) leaves nothing and is no hit; app and server
+# stop on it rather than build again.
+ro="$tmp/read-only"; mkdir -p "$ro"; chmod 555 "$ro"
+check "a get whose copy fails exits 3" 3 "$($store get server k2 "$ro/out" >/dev/null 2>&1; echo $?)"
+check "leaving nothing at its destination" no "$([ -e "$ro/out" ] && echo yes || echo no)"
+app_key=$($store key app); echo app-bin > "$tmp/app-bin"; $store put app "$app_key" "$tmp/app-bin" clean 2>/dev/null
+check "app stops on a failed copy rather than exit 0" 2 "$($store app "$ro/SymphonyBar" >/dev/null 2>&1; echo $?)"
+chmod 755 "$ro"; rm -rf "$SYMPHONY_CI_CACHE/store/app/$app_key"   # the piece counts below leave it out
+# A put never replaces a piece a job took in the last 10 minutes: that job may still be copying it.
+$store get server k2 "$tmp/o5" 2>/dev/null; echo other > "$tmp/dir3"; $store put server k2 "$tmp/dir3" incremental 2>/dev/null
+check "a put keeps a piece taken in the last 10 minutes" in "$($store get server k2 "$tmp/o6" 2>/dev/null && cat "$tmp/o6/f")"
+# A piece with no done file (filed before done files, or not wholly written) is no clean piece to keep.
+mkdir -p "$pieces/legacy/payload"; echo old > "$pieces/legacy/payload/f"; echo clean > "$pieces/legacy/mode"
+$store put server legacy "$tmp/dir" incremental 2>/dev/null
+check "an incremental put replaces a clean piece with no done file" in "$($store get server legacy "$tmp/o7" 2>/dev/null && cat "$tmp/o7/f")"
+# Two puts racing for one key can leave one's folder inside the piece the other filed; prune clears it.
+mkdir -p "$pieces/legacy/.put.raced"; age "$pieces/legacy/.put.raced" 36000
+SYMPHONY_CI_IN_USE_MINUTES=60 $store prune 2>/dev/null
+check "prune clears a racing put's folder left inside a piece, and keeps the piece" "no in" "$([ -d "$pieces/legacy/.put.raced" ] && echo yes || echo no) $($store get server legacy "$tmp/o8" 2>/dev/null && cat "$tmp/o8/f")"
 
 # Working folders: one active place, each branch's state beside it.
 main=$($store work main release --fresh 2>/dev/null); echo main-state > "$main/state"; $store save main release 2>/dev/null
@@ -107,6 +128,18 @@ $store work main release --fresh >/dev/null 2>&1
 $store save pr-a release 2>/dev/null
 check "a save for another branch than the active one saves nothing" a-state "$(cat "$($store work pr-a release 2>/dev/null)/state")"
 check "a save leaves no copy half-way" "" "$(find "$SYMPHONY_CI_CACHE"/work/*/refs/pr-a -mindepth 1 -maxdepth 1 ! -name release)"
+
+# A switch of the active folder to another branch, or a --fresh, stopped half-way (here: a file it
+# can't delete) leaves the folder no branch's: the next job of the old branch never builds on it.
+switch="$tmp/work-switch"
+cut_active=$(SYMPHONY_CI_WORK="$switch" $store work pr-old release --fresh 2>/dev/null)
+mkdir -p "$cut_active/locked"; touch "$cut_active/locked/x"; chmod 555 "$cut_active/locked"
+check "a switch stopped half-way fails" fails "$(SYMPHONY_CI_WORK="$switch" $store work pr-new release >/dev/null 2>&1 && echo ran || echo fails)"
+check "and leaves the folder no branch's" "" "$(cat "$cut_active.ref" 2>/dev/null)"
+check "so is a --fresh stopped half-way" fails "$(SYMPHONY_CI_WORK="$switch" $store work pr-old release --fresh >/dev/null 2>&1 && echo ran || echo fails)"
+check "leaving it no branch's either" "" "$(cat "$cut_active.ref" 2>/dev/null)"
+chmod -R u+w "$cut_active"
+check "and the old branch's next job starts it over" "" "$(ls "$(SYMPHONY_CI_WORK="$switch" $store work pr-old release 2>/dev/null)")"
 
 # --fresh-once: from nothing once per job and commit; that job's later builds take the clean state.
 once() { GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 GITHUB_JOB="$2" $store work main mix --fresh-once 2>/dev/null; }
@@ -363,6 +396,11 @@ check "naming why" yes "$(grep -q "::error::build-store: refusing to prune: $fak
 check "the cache's own folders get the marker" yes "$([ -f "$tmp/cache/.symphony-build-store" ] && [ -f "$tmp/cache/work/.symphony-build-store" ] && echo yes || echo no)"
 check "and a work area holding what is not the cache's" 4 "$(SYMPHONY_CI_CACHE="$tmp/cache" SYMPHONY_CI_WORK="$fake_home" $store prune >/dev/null 2>&1; echo $?)"
 check "still having deleted nothing" "$before" "$(snapshot)"
+# A link in a work area would let prune delete in the folder it points to: refused.
+linked="$tmp/linked-work"; mkdir -p "$linked" "$tmp/link-target/refs/pr-x"; ln -s "$tmp/link-target" "$linked/Xcode-9.9"
+age "$tmp/link-target/refs/pr-x" 90000
+check "a work area holding a link is refused" 4 "$(SYMPHONY_CI_CACHE="$tmp/cache" SYMPHONY_CI_WORK="$linked" RUNNER_NAME=ci-a $store prune >/dev/null 2>&1; echo $?)"
+check "deleting nothing where it points" yes "$([ -d "$tmp/link-target/refs/pr-x" ] && echo yes || echo no)"
 # What Finder writes into a folder it shows is no reason to refuse it.
 finder="$tmp/finder-cache"; mkdir -p "$finder/store" "$finder/work"; touch "$finder/.DS_Store" "$finder/._store" "$finder/work/.DS_Store"
 check "Finder's files are no reason to refuse a cache" "0 yes" "$(SYMPHONY_CI_CACHE="$finder" $store prune >/dev/null 2>&1; echo "$? $([ -f "$finder/.DS_Store" ] && echo yes || echo no)")"
