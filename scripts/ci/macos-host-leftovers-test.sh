@@ -15,11 +15,13 @@ setup() {
   export LEFTOVERS_CONTROL_ROOT="$scratch/root/run" LEFTOVERS_STATE_ROOT="$scratch/root/state"
   export LEFTOVERS_TMP_ROOT="$scratch/root/none"
   export LEFTOVERS_LIST_USERS="printf admin\n" LEFTOVERS_LIST_LISTENERS="true" LEFTOVERS_LIST_AGENTS="true"
+  export LEFTOVERS_REMOVE_PATH="rm -rf" LEFTOVERS_DELETE_USER="echo deleted-user" LEFTOVERS_DELETE_GROUP="true"
+  export LEFTOVERS_STOP_AGENTS="true"
 }
 
 expect() {
-  name="$1" status="$2" needle="$3"
-  output="$(sh "$script" 2>&1)"
+  name="$1" status="$2" needle="$3"; shift 3
+  output="$(sh "$script" "$@" 2>&1)"
   actual=$?
   if [ "$actual" -ne "$status" ] || ! printf '%s' "$output" | grep -q "$needle"; then
     echo "FAIL $name: status $actual, output: $output"
@@ -56,5 +58,17 @@ expect "a proxy listener fails" 1 "egress proxy listener"
 setup
 export LEFTOVERS_LIST_AGENTS="echo 42 /opt/symphony/symphony-agent"
 expect "a running agent fails" 1 "a running host agent"
+
+setup
+mkdir -p "$scratch/root/Users/symphony-run-SY-1" "$scratch/root/sy/1a2b3c4d"
+touch "$scratch/root/run/SY-1.sb"
+expect "--remove names what it removes and fails" 1 "removed what a Mac host sandbox left" --remove
+if [ -e "$scratch/root/Users/symphony-run-SY-1" ] || [ -e "$scratch/root/sy/1a2b3c4d" ] || [ -e "$scratch/root/run/SY-1.sb" ]; then
+  echo "FAIL --remove left a sandbox folder"
+  failures=$((failures + 1))
+else
+  echo "ok   --remove removes the sandbox folders"
+fi
+expect "after --remove the machine is clean" 0 "nothing of a sandbox is left"
 
 [ "$failures" -eq 0 ] || exit 1
