@@ -1151,14 +1151,12 @@ defmodule SymphonyElixir.Situation do
   # A ticket no run works on that waits on a blocker its record names, open in a phase Symphony
   # knows (TP-1692): it reads as blocked by it whether or not a dispatch pass held it yet, so a ticket
   # whose run just filed its blocker never reads as retrying or waiting on a question meanwhile.
-  defp waits_on_dependency?(%{running: nil} = ctx) do
+  defp waits_on_dependency?(ctx) do
     Enum.any?(ctx.record.depends_on, fn dependency ->
       phase = dependency.identifier && phase_of_ticket(dependency.identifier, ctx)
       is_binary(phase) and normalized(phase) != "done"
     end)
   end
-
-  defp waits_on_dependency?(_ctx), do: false
 
   # The dependency it waits on, named as a blocker is: the first whose ticket is not Done, else the
   # first that waits for a Symphony update including its Done ticket.

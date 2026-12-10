@@ -991,8 +991,15 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   defp tracked(issues), do: Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
 
   # A run's block report pauses its ticket on the ticket it named, as `SymphonyElixir.TransitionGuard` does.
+  # A run's block report: the pause waits on `identifier`, stored as a dependency when Symphony holds
+  # a record of it, as `SymphonyElixir.TransitionGuard` stores it, so the wait lifts only once it is met.
   defp block_report!(%Issue{id: issue_id}, identifier) do
     {:ok, _pause} = Pauses.set({:ticket, "default", issue_id}, Pauses.ticket_reason(:dependency, identifier), set_by: %{kind: :run, name: "The run"})
+
+    case Enum.find(RunStore.list_all_ticket_states(), &(&1.issue_identifier == identifier)) do
+      %{issue_id: on} -> :ok = RunStore.add_dependency(issue_id, on, :done)
+      nil -> :ok
+    end
   end
 
   # The ticket's record, which joins the dispatch queue at its end (or at the end of its parent's
