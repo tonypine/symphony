@@ -501,6 +501,15 @@ provision-and-deploy path against a tart VM without spending.
 4. The **agent** enrols over the tunnel, receives its own credential, and starts its loop: fetch the
    manifest, `docker compose up -d`, probe health, report. The host appears in the Hosts list with a
    heartbeat.
+   When Symphony serves hosts with its own certificate authority (no Tailscale Serve, no public
+   certificate), whatever installs the agent writes that CA's PEM to `/etc/symphony-agent/ca.pem`
+   beside `url`: every call the agent makes to Symphony (enrolment, pairing, the channel, the command
+   stream, the runner and agent downloads) then trusts the system's roots and that CA
+   (`host_agent/internal/trust`), and at start the agent writes the system's bundle followed by the CA
+   to `/etc/symphony-agent/ca-bundle.pem`, which every sandbox's runner trusts: `SSL_CERT_FILE`,
+   `HEX_CACERTS_PATH` and `NODE_EXTRA_CA_CERTS` name it (a Mac sandbox reads it under `/private/etc`;
+   a Linux one has it mounted read-only at `/opt/symphony/ca-bundle.pem`). With no `ca.pem` nothing
+   changes: the system's roots, and a Mac sandbox's `/etc/ssl/cert.pem`.
 5. An **environment change** is a new revision: Symphony renders a new manifest, the agent converges. A
    **deploy** is a manifest with new image digests. Both go through the one loop.
 6. Where OpenTofu stops: it never logs into a machine and never deploys. Where the agent stops: it never

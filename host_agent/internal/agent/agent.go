@@ -30,6 +30,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/trust"
 )
 
 // Agent is one machine's agent.
@@ -65,6 +66,9 @@ type Agent struct {
 	Kind string
 	// VM is the host VM a machine's agent owns; set, the agent runs as a machine (RunMachine).
 	VM VM
+	// Trust is what the agent's calls to Symphony trust (trust.Load of ConfigDir when nil): the
+	// system's roots, and Symphony's own CA when the config folder holds one.
+	Trust *trust.Trust
 	// Board is what the machine's status page and tray show; only a machine's agent keeps one.
 	Board *status.Board
 	// StartedAt is when the agent started, sent with every report: Symphony ends a host's recovery
@@ -172,6 +176,9 @@ func (a *Agent) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := a.loadTrust(); err != nil {
+		return err
+	}
 	enrolled, ok, err := state.Load(a.StateDir)
 	if err != nil {
 		return err
@@ -196,10 +203,11 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 	// The machine's setup page reads the client beside the agent (ChangeVMSettings).
 	a.machine.mu.Lock()
-	a.client = channel.New(url, enrolled.Credential)
+	a.client = a.channel(url, enrolled.Credential)
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
+	a.Trust.Apply(a.commandStream.HTTP)
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.commandStream.Answered = a.restartAfterUpdate
 	a.commandStream.Connected = a.commandStreamHeard
@@ -219,6 +227,29 @@ func (a *Agent) Start(ctx context.Context) error {
 	return nil
 }
 
+// loadTrust reads Symphony's CA from the config folder once (trust.Load), unless Trust is set.
+func (a *Agent) loadTrust() error {
+	if a.Trust != nil {
+		return nil
+	}
+	loaded, err := trust.Load(a.ConfigDir)
+	if err != nil {
+		return err
+	}
+	a.Trust = loaded
+	if loaded.HasCA() {
+		a.Log.Printf("trusting Symphony's CA from %s", loaded.CAPath)
+	}
+	return nil
+}
+
+// channel is a client of the channel at url, trusting what Trust trusts.
+func (a *Agent) channel(url, credential string) *channel.Client {
+	client := channel.New(url, credential)
+	a.Trust.Apply(client.HTTP)
+	return client
+}
+
 func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
 	tokenPath := filepath.Join(a.ConfigDir, "enrolment-token")
 	token, err := readText(tokenPath)
@@ -229,7 +260,7 @@ func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
 	if err != nil {
 		return state.Enrolled{}, err
 	}
-	enrolment, err := channel.New(url, "").Enrol(ctx, token, name, a.Version, a.Kind)
+	enrolment, err := a.channel(url, "").Enrol(ctx, token, name, a.Version, a.Kind)
 	if err != nil {
 		return state.Enrolled{}, err
 	}

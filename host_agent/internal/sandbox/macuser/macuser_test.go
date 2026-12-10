@@ -1208,3 +1208,19 @@ func TestTheTemporaryRootIsRefusedWhenItIsNotTheAgentsOwnFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
+	d := &Driver{}
+	if got := strings.Join(d.caBundleEnv(), " "); got != "HEX_CACERTS_PATH=/etc/ssl/cert.pem SSL_CERT_FILE=/etc/ssl/cert.pem" {
+		t.Fatalf("no CA: %s", got)
+	}
+	d.CABundle = "/etc/symphony-agent/ca-bundle.pem"
+	want := "HEX_CACERTS_PATH=/etc/symphony-agent/ca-bundle.pem SSL_CERT_FILE=/etc/symphony-agent/ca-bundle.pem NODE_EXTRA_CA_CERTS=/etc/symphony-agent/ca-bundle.pem"
+	if got := strings.Join(d.caBundleEnv(), " "); got != want {
+		t.Fatalf("a CA: %s", got)
+	}
+	// Under /private/etc, which every sandbox's profile reads.
+	if !slices.Contains(systemReads("/r", "/m"), resolve("/private/etc")) {
+		t.Fatal("the bundle's folder is not read by sandboxes")
+	}
+}

@@ -160,7 +160,10 @@ type Driver struct {
 	// (desktopuser.go).
 	LoginWindowPreferences string
 	KcpasswordFile         string
-	Log                    *log.Logger
+	// CABundle is the system's roots and Symphony's own CA as one file every sandbox reads, when
+	// Symphony serves hosts with its own CA (caBundleEnv); empty for the system's bundle.
+	CABundle string
+	Log      *log.Logger
 
 	mu       sync.Mutex
 	desktops map[string]*http.Server
@@ -671,10 +674,17 @@ func (d *Driver) proxyPort(ticket string) int {
 // variable: Mix and Hex (HEX_CACERTS_PATH), OpenSSL's tools and the runner itself, an OTP release,
 // for its calls to Symphony (SSL_CERT_FILE). Node, Python's
 // certifi and the system's curl carry or find their roots without securityd, so they need none.
+//
+// When Symphony serves hosts with its own CA, CABundle is the system's roots and that CA as one file
+// (trust.Trust.WriteBundle, under /private/etc too), named in its place, and to Node as well
+// (NODE_EXTRA_CA_CERTS): the runner's calls to Symphony trust it.
 const caBundle = "/etc/ssl/cert.pem"
 
-func caBundleEnv() []string {
-	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+func (d *Driver) caBundleEnv() []string {
+	if d.CABundle == "" {
+		return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+	}
+	return []string{"HEX_CACERTS_PATH=" + d.CABundle, "SSL_CERT_FILE=" + d.CABundle, "NODE_EXTRA_CA_CERTS=" + d.CABundle}
 }
 
 // proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
@@ -999,7 +1009,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				"HOME=" + jobHome, "USER=" + account.name, "LOGNAME=" + account.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
 				"CFFIXED_USER_HOME=" + jobHome, "TMPDIR=" + filepath.Join(state, desktopTemporary),
 			}, proxyEnv(port)...)
-			return append(env, caBundleEnv()...)
+			return append(env, d.caBundleEnv()...)
 		}
 		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
 		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
@@ -1112,7 +1122,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
-	env = append(env, caBundleEnv()...)
+	env = append(env, d.caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}

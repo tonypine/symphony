@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log"
 	"net/http"
@@ -232,6 +233,43 @@ func TestTheAgentEnrolsOnceThenConvergesAndReports(t *testing.T) {
 	if fake.enrolled != 1 {
 		t.Fatalf("enrolled %d times", fake.enrolled)
 	}
+}
+
+// A Symphony that serves hosts with its own CA: the agent enrols, reads its manifest and reports
+// over HTTPS trusting the CA its installer wrote to ca.pem; with no ca.pem it cannot.
+func TestTheAgentTrustsSymphonysOwnCAFromItsConfigFolder(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	d := &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`}
+	server := httptest.NewTLSServer(fake)
+	t.Cleanup(server.Close)
+	a, logs := setup(t, fake, d)
+	_ = os.WriteFile(filepath.Join(a.ConfigDir, "url"), []byte(server.URL+"/agent\n"), 0o644)
+
+	untrusting := &Agent{ConfigDir: a.ConfigDir, StateDir: t.TempDir(), Interval: a.Interval, Version: a.Version, Hostname: a.Hostname, Log: a.Log}
+	if err := untrusting.Start(ctxWithTimeout(t)); err == nil || fake.enrolled != 0 {
+		t.Fatalf("enrolled with a CA it does not trust: %v", err)
+	}
+
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	_ = os.WriteFile(filepath.Join(a.ConfigDir, "ca.pem"), ca, 0o644)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	if fake.enrolled != 1 || len(fake.reports) == 0 || !strings.Contains(logs.String(), "trusting Symphony's CA") {
+		t.Fatalf("enrolled %d, reports %d, log %s", fake.enrolled, len(fake.reports), logs)
+	}
+	if transport, ok := a.commandStream.HTTP.Transport.(*http.Transport); !ok || transport.TLSClientConfig.RootCAs == nil {
+		t.Fatal("the command stream does not trust the CA")
+	}
+}
+
+// ctxWithTimeout ends an enrolment that retries a refused handshake.
+func ctxWithTimeout(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func TestAFailedApplyIsReportedWithItsCause(t *testing.T) {
