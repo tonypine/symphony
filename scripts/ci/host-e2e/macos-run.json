@@ -19,15 +19,15 @@
       "name": "mcp__symphony__linear_request_human_action",
       "input": {
         "title": "Add the greet workflow",
-        "why": "The ask needs a CI workflow, and .github is a protected path only you can open.",
+        "why": "The ask needs a CI workflow that runs the greeting test. CI workflows are protected: only you can let a ticket add one.",
         "if_unanswered": "The code step waits on this question.",
         "decision": {
-          "question": "May this ticket add .github/workflows/greet.yml?",
+          "question": "May this ticket add a CI workflow that runs the greeting test?",
           "recommendation_reason": "The workflow only runs the shell test.",
           "options": [
             {
               "label": "Allow the workflow file",
-              "effect": "The run writes .github/workflows/greet.yml.",
+              "effect": "The run adds the workflow and CI runs the greeting test on each push.",
               "recommended": true,
               "unlocks": [
                 ".github/workflows/greet.yml"
@@ -35,7 +35,7 @@
             },
             {
               "label": "No workflow",
-              "effect": "The run changes greet.sh only."
+              "effect": "The run changes the greeting only, with no workflow."
             }
           ]
         }

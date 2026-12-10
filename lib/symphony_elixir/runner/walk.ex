@@ -603,6 +603,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
   defp run_turn(step, carry, notes, context) do
+    context = live_grants(context)
     harness = context.harness
     owner = self()
 
@@ -615,7 +616,7 @@ defmodule SymphonyElixir.Runner.Walk do
           agent_socket: context.agent_socket,
           workspace: context.workspace,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
-          on_question: &send(owner, {__MODULE__, :asked, &1}),
+          on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks
         ),
         context.session_options
@@ -675,6 +676,16 @@ defmodule SymphonyElixir.Runner.Walk do
     :ok = Answers.took_corrections(corrections -- from_spec, context.answers)
     :ok = Answers.took(corrections, context.answers)
     %{context | spec: Map.delete(context.spec, "corrections")}
+  end
+
+  # The ticket's grants as the turn starts, read from Symphony: a grant any decision made since the
+  # run started (not only an answer the walk waited on) reaches this session's settings and prompt.
+  # Symphony unreachable keeps the grants the run has.
+  defp live_grants(context) do
+    case RunApiClient.path_unlocks(context.run_api) do
+      {:ok, %{"path_unlocks" => grants}} when is_list(grants) -> %{context | path_unlocks: path_unlocks(grants)}
+      _unread -> context
+    end
   end
 
   # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
@@ -767,6 +778,13 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   # The ids of the questions the agent asked in the turn that just ended, oldest first.
+  # The walk pauses on a question the agent asked; one Symphony answered already is kept for the
+  # wait, which then returns at once.
+  defp asked(owner, question_id, answer, answers) do
+    if is_map(answer), do: :ok = Answers.deliver(question_id, Map.put_new(answer, "question_id", question_id), answers)
+    send(owner, {__MODULE__, :asked, question_id})
+  end
+
   defp asked_questions(asked) do
     receive do
       {__MODULE__, :asked, question_id} -> asked_questions(asked ++ [question_id])

@@ -99,7 +99,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
-  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, Workspace}
+  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TicketEvents, Workspace}
   alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.StepList.Step, as: ListStep
 
@@ -1027,6 +1027,24 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   @doc """
+  The step run `run_id` walks on the ticket `issue_id` now: the step of its newest step event when
+  that is a `step.started`, nil when it walks none (no step event, or its last step ended) or the
+  ticket's history cannot be read. A question the run's agent asks is asked at it, so its answer,
+  and a change to it, go back to that step.
+  """
+  @spec walking_step(String.t(), String.t() | nil) :: String.t() | nil
+  def walking_step(issue_id, run_id) when is_binary(issue_id) and is_binary(run_id) do
+    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["step.started", "step.completed"], limit: :all), do: []
+
+    case events |> Enum.filter(&(&1.run_id == run_id)) |> Enum.max_by(&event_order/1, fn -> nil end) do
+      %{type: "step.started", payload: %{step_id: step_id}} -> step_id
+      _ended_or_none -> nil
+    end
+  end
+
+  def walking_step(_issue_id, _run_id), do: nil
+
+  @doc """
   The changed answers the ticket of `context` owes its run of `kind`
   (`SymphonyElixir.RemoteRuns.Control.corrections/2`), for its next turn to open with
   (`correction_section/1`); the run takes them once its session started with them
@@ -1176,14 +1194,18 @@ defmodule SymphonyElixir.PhaseSteps do
   defp outcome(%{payload: %{outcome: "paused"} = payload}), do: {:paused, payload.question_id}
 
   @doc """
-  The ids of the open Questions a run asked on `context`'s ticket since `since` (the question tool),
-  oldest first: the questions a step pauses on, all of which it waits for.
+  The ids of the Questions a run asked on `context`'s ticket since `since` (the question tool), open
+  or answered already, oldest first: the questions a step pauses on, all of which it waits for. One
+  answered during the turn resumes the step at once on its answer, which the turn never read.
   """
   @spec asked_questions(context(), DateTime.t()) :: [String.t()]
   def asked_questions(context, %DateTime{} = since) do
-    for %{asked_by: %{kind: :run}, asked_at: asked_at, id: id} <- Questions.open({:ticket, context.repo_key, context.issue_id}),
-        DateTime.compare(asked_at, since) != :lt,
-        do: id
+    ticket = {:ticket, context.repo_key, context.issue_id}
+
+    (Questions.open(ticket) ++ Questions.answered(ticket))
+    |> Enum.filter(&(match?(%{asked_by: %{kind: :run}}, &1) and DateTime.compare(&1.asked_at, since) != :lt))
+    |> Enum.sort_by(& &1.asked_at, DateTime)
+    |> Enum.map(& &1.id)
   end
 
   @doc """

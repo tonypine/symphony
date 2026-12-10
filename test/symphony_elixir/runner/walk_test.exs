@@ -316,6 +316,58 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Task.await(task, 20_000) == {:done, :handed_off}
   end
 
+  test "a question answered before the turn ended resumes the step at once on that answer, on the host as on the Mac", context do
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_inline_answer) end)
+    Application.put_env(:symphony_elixir, :walk_test_inline_answer, %{"text" => "Use A", "label" => "A", "question" => "Which wording?", "delivery_id" => "q-1"})
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: Use A" do
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    assert run_walk(context, script) == {:done, :handed_off}
+    assert_received {:turn, "code", _session, _asking}
+    assert_received {:turn, "code", _session, resumed}
+    assert resumed =~ "Question: Which wording?"
+  end
+
+  test "a grant any decision made mid-run reaches the next turn's session and prompt, read from Symphony as it starts", context do
+    granted = %{"id" => "D2:WORKFLOW.md", "decision" => "D2", "path" => "WORKFLOW.md", "answer" => "Allow the workflow change"}
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_grants) end)
+    Application.put_env(:symphony_elixir, :walk_test_grants, [])
+    test = self()
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        send(test, {:unlocked, session.options[:unlocked_paths], prompt})
+
+        if session.options[:unlocked_paths] == [] do
+          # Another decision on the ticket grants WORKFLOW.md while this turn runs; the agent ends the turn unrecorded.
+          Application.put_env(:symphony_elixir, :walk_test_grants, [granted])
+          {:ok, %{}}
+        else
+          record_step(session, "code", %{outcome: "passed"})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:unlocked, [], _first}, 5_000
+    assert_receive {:unlocked, ["WORKFLOW.md"], next}, 5_000
+    assert next =~ "- `WORKFLOW.md`, by decision D2"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
   test "a step the agent ends paused with no question asked in its turn fails with the plain cause, never waiting", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"}) end
 
@@ -1230,10 +1282,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         {"POST", "/run-api/run-1/questions"} ->
           send(test, {:question, body})
-          %{"question_id" => "q-#{Agent.get_and_update(questions, &{&1 + 1, &1 + 1})}", "answer" => nil}
+          answer = Application.get_env(:symphony_elixir, :walk_test_inline_answer)
+          %{"question_id" => "q-#{Agent.get_and_update(questions, &{&1 + 1, &1 + 1})}", "answer" => answer}
 
         {"GET", "/run-api/run-1/unproved_checks"} ->
           %{"unproved_checks" => [], "refused_checks_answer" => "retry"}
+
+        # The ticket's grants now, when a test set them; else Symphony answers none it knows of.
+        {"GET", "/run-api/run-1/path_unlocks"} ->
+          case Application.get_env(:symphony_elixir, :walk_test_grants) do
+            nil -> %{"no" => "grants"}
+            grants -> %{"path_unlocks" => grants}
+          end
 
         {"POST", "/run-api/run-1/tools/ticket_record"} ->
           event = %{

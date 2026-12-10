@@ -5373,7 +5373,10 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
-  comes down the host's command stream (`answer`) to the runner, which resumes the step.
+  comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
+  the question already has comes back with it, and the step resumes on it at once. The host agent
+  keeps an `answer` or `question.ended` its runner refuses until the runner takes it; one given
+  before the run's spec is kept goes once it is; a question's end goes to the run its answers go to.
 - `POST tools/<name>`: a tool that needs Symphony's state or credentials (Linear, GitHub reads and
   comments, the ticket's ledger and repository), run on the run's own ticket with any argument
   that names another ticket, repository or branch dropped. A tool that reads or writes the
@@ -5386,6 +5389,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
   applies the report.
+- `GET path_unlocks`: the ticket's grants of protected paths now, read by the runner as each agent
+  turn starts, so a grant any decision made since the run started reaches the next turn's session
+  and prompt; Symphony unreachable leaves the grants the run has.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony

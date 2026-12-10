@@ -55,7 +55,8 @@ jobs:
     timeout-minutes: 45
     env:
       MIX_ENV: prod
-      E2E_WORK: ${{ github.workspace }}/../e2e
+      # Beside the checkout, as an absolute path: the log upload takes no '..'.
+      E2E_WORK: /home/runner/work/e2e
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

@@ -1442,7 +1442,8 @@ defmodule SymphonyElixir.AgentRunner do
     stop_current_session(agent_module)
     Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} paused on questions #{Enum.join(question_ids, ", ")}; waiting for the answers with no session")
 
-    with :answered <- await_answers(run_context, step, question_ids),
+    # A question answered while the turn ran is not waited for: the step resumes on its answer at once.
+    with :answered <- await_answers(run_context, step, still_open(run_context, question_ids)),
          {:ok, questions} <- resumable(run_context, question_ids) do
       took_answers(run_context, questions)
       resume_walk(agent_module, run_context, step, resumed_on(step, questions), turn_number, max_turns)
@@ -1454,6 +1455,11 @@ defmodule SymphonyElixir.AgentRunner do
         Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
         :ok
     end
+  end
+
+  defp still_open(%{issue: issue, opts: opts}, question_ids) do
+    open = {:ticket, run_repo_key(issue, opts), issue.id} |> Questions.open() |> MapSet.new(& &1.id)
+    Enum.filter(question_ids, &MapSet.member?(open, &1))
   end
 
   # A step a run that is gone paused on questions goes on once every one is answered: the ones still

@@ -3,7 +3,9 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.{Artifacts, Pauses, Questions, TicketEvents}
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.PhaseSteps.Transcript
 
@@ -310,7 +312,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
-      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+      1, _prompt, opts -> ask_through_tool(opts, layout_request())
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
@@ -320,6 +322,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code", mode: "delegated"}, question_id}}, 5_000
     assert_received {:session_stopped, 1}
     assert %{payload: %{step_id: "code", outcome: "paused", question_id: ^question_id}, run_id: @run_id} = List.last(step_events())
+    # Asked through the agent's tool, at the step the run walks, by this run.
+    assert %{step: "code", asked_by: %{kind: :run, run_id: @run_id}} = Questions.find(@ticket, question_id)
     assert Pauses.paused?(@ticket)
 
     # The orchestrator lets it go once the question is answered.
@@ -383,8 +387,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     test = self()
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
-      1, _prompt, _opts ->
-        {:ok, _question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: @run_id}, step: "code", request: true)
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
 
       2, _prompt, _opts ->
         # The person takes the answer back and gives another while the resumed turn works; it records nothing.
@@ -927,6 +931,51 @@ defmodule SymphonyElixir.AgentRunnerTest do
     run_id = Keyword.get(opts, :run_id)
     {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, actor: {:agent, run_id, "implementation"}, run_id: run_id)
     :ok
+  end
+
+  test "a question answered before the turn that asked it ended resumes the step at once on that answer", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, opts ->
+        ask_through_tool(opts, layout_request())
+        # The person answers while the agent is still ending its turn.
+        [question] = Questions.open(@ticket)
+        {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 5)
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    refute_received {:run_step, @issue_id, {:answer_wanted, _runner, _step, _question_id}}
+    assert resumed =~ "Picked: Two columns"
+    assert [%{payload: %{outcome: "paused"}} | _rest] = step_events() |> Enum.filter(&(&1.type == "step.completed"))
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  # The agent asks through its question tool, as a coding agent's session on this Mac does: the
+  # tool context names the issue and the run.
+  defp ask_through_tool(opts, request) do
+    linear = fn _query, _variables, _opts -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}} end
+
+    arguments = %{
+      "title" => request.title,
+      "why" => request.why,
+      "if_unanswered" => request.if_unanswered,
+      "decision" => %{
+        "question" => request.question,
+        "recommendation_reason" => request.recommendation_reason,
+        "options" => Enum.map(request.options, &Map.new(&1, fn {key, value} -> {to_string(key), value} end))
+      }
+    }
+
+    issue = %Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", state: "In Progress"}
+    {:ok, registry} = CommentRegistry.start_link()
+    tool_opts = [issue: issue, run_id: Keyword.get(opts, :run_id), repo_key: "default", linear_client: linear, comment_registry: registry]
+    %{"success" => true} = DynamicTool.execute("linear_request_human_action", arguments, tool_opts)
   end
 
   defp layout_request do

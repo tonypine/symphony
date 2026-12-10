@@ -513,3 +513,34 @@ func TestMoveEndsTheSessionAndTheNextConnectsAtTheNewAddressResumingAfterTheLast
 		t.Fatalf("logs %q", logs.String())
 	}
 }
+
+// An answer whose runner takes longer to listen than maxRefusals refusals is never declined: it is
+// handled again until the runner takes it, with no reconnect.
+func TestAnAnswerRefusedPastTheLimitIsKeptUntilItsRunnerListens(t *testing.T) {
+	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
+		if n == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":1,\"type\":\"answer\",\"run_id\":\"run-7\"}\n\n")
+		}
+		return true
+	}}
+	var mu sync.Mutex
+	refusals := 0
+	handler := func(command Command) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if refusals < maxRefusals+3 {
+			refusals++
+			return errors.New("the sandbox is idle, its runner does not listen yet")
+		}
+		return nil
+	}
+	_, cancel, done := start(t, fake, handler)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
+	cancel()
+	<-done
+	connections, acks := fake.seen()
+	if acks[0] != "1" || len(connections) != 1 {
+		t.Fatalf("acks %v connections %q", acks, connections)
+	}
+}

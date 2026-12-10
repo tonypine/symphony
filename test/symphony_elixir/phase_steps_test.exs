@@ -1363,8 +1363,22 @@ defmodule SymphonyElixir.PhaseStepsTest do
       {:ok, also} = Questions.ask(ticket, request("Pick a colour"), asked_by: %{kind: :run, name: "The run"})
       assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
 
+      # One answered during the turn still counts: the step resumes on its answer at once.
       {:ok, _answered} = Questions.answer(ticket, asked.id, "1")
-      assert PhaseSteps.asked_questions(context, since) == [also.id]
+      assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
+    end
+
+    test "the step a run walks is the one its newest step event started, none once it ended" do
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == nil
+      assert PhaseSteps.walking_step(@issue_id, nil) == nil
+
+      {:ok, _started} = TicketEvents.record(@repo_key, @issue_id, "step.started", %{step_id: "code", title: "code", mode: "delegated"}, run_id: "run-1")
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == "code"
+      assert PhaseSteps.walking_step(@issue_id, "run-2") == nil
+
+      completed = %{step_id: "code", title: "code", mode: "delegated", outcome: "passed"}
+      {:ok, _completed} = TicketEvents.record(@repo_key, @issue_id, "step.completed", completed, run_id: "run-1")
+      assert PhaseSteps.walking_step(@issue_id, "run-1") == nil
     end
 
     test "a resumed step's prompt gives every question with the option picked and the person's words", ctx do

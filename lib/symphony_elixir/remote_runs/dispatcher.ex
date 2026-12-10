@@ -189,6 +189,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
     with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
          {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
+      # An answer given while the spec was built and before it was kept found no run to go to.
+      :ok = Control.send_owed(run_id)
       {:ok, run_id}
     else
       # Neither the ledger nor the host knows the run: nothing of it may stay behind.

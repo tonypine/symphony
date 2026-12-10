@@ -39,7 +39,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{ChecksHold, RunStore}
+  alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
 
@@ -101,6 +101,21 @@ defmodule SymphonyElixirWeb.RunApiController do
 
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")
+    end
+  end
+
+  @doc """
+  The ticket's grants of protected paths now (`SymphonyElixir.PathUnlock.for_run/2`), which the
+  runner reads as each agent turn starts: a grant any decision made since the run started reaches
+  the run's next session and prompt.
+  """
+  @spec path_unlocks(Conn.t(), map()) :: Conn.t()
+  def path_unlocks(conn, _params) do
+    run_id = conn.assigns.run_id
+
+    case RunSpec.stored(run_id) do
+      {:ok, %{ticket: ticket}} -> json(conn, %{path_unlocks: PathUnlock.for_run(ticket, run_id)})
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
     end
   end
 

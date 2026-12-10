@@ -98,17 +98,29 @@ stage() {
   exit 1
 }
 
+# Sandboxes of this run: containers, networks and volumes.
+sandboxes_left() {
+  sudo docker ps -a --filter label=symphony.ticket --format '{{.Names}}'
+  sudo docker network ls --filter name=symphony-sbx --format '{{.Name}}'
+  sudo docker volume ls --filter label=symphony.ticket --format '{{.Name}}'
+}
+
 teardown() {
   work="$1"
   mkdir -p "$work/logs"
+  # A run a failed stage left under way is cancelled first, while Symphony and the agent are still
+  # up: its sandbox goes as a cancelled ticket's does, so a failed job leaves none behind either.
+  if [ -f "$work/ticket" ] && [ -f "$work/state/control_token" ] && [ -n "$(sandboxes_left)" ]; then
+    curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
+      "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/ticket")\"}" >/dev/null 2>&1 || true
+    for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
+  fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
-  left="$(sudo docker ps -a --filter label=symphony.ticket --format '{{.Names}}'; \
-          sudo docker network ls --filter name=symphony-sbx --format '{{.Name}}'; \
-          sudo docker volume ls --filter label=symphony.ticket --format '{{.Name}}')"
+  left="$(sandboxes_left)"
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
   if [ -n "$left" ]; then
     log "sandbox leftovers after the run:"; echo "$left" >&2; exit 1
@@ -261,6 +273,7 @@ YAML
 
   # 5. The ticket, stage by stage.
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
+  printf '%s' "$ticket" >"$work/ticket"
   log "filed $ticket"
   stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
   stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
@@ -271,7 +284,7 @@ YAML
     '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "paused")] | length > 0'
   question_id="$(ticket_events | jq -r '[.. | objects | select(.type? == "question.asked") | .payload.question_id] | first')"
   decide() {
-    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add .github/workflows/greet.yml?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
   }
   decide ""
   stage "the run took the answer" \

@@ -45,8 +45,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
   `report_buffer`, the folders a file may be attached from (the run's `workspace` and the
-  sandbox's `tmp_dir`), and `on_question`, told the id of each question the agent asked that waits
-  for its answer.
+  sandbox's `tmp_dir`), and `on_question`, told the id of each question the agent asked and the
+  answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
           required(:step_id) => String.t(),
@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Runner.Mcp do
           required(:report_buffer) => GenServer.server(),
           optional(:workspace) => Path.t() | nil,
           optional(:tmp_dir) => Path.t() | nil,
-          optional(:on_question) => (String.t() -> term()) | nil
+          optional(:on_question) => (String.t(), map() | nil -> term()) | nil
         }
 
   @doc """
@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
   sandbox's temp folder, `System.tmp_dir/0` by default), `on_question` (called with the id of each
-  question the agent asked that has no answer yet: the one its step pauses on), `path_unlocks` (the
+  question the agent asked and the answer it already has, nil for none: its step pauses on it), `path_unlocks` (the
   ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
   and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
@@ -202,8 +202,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   def forward_tool(@question_tool, arguments, forwarding) do
     case RunApiClient.ask_question(question(arguments, forwarding.step_id), forwarding.run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
+        # The step pauses on it either way; an answer it already has resumes the step at once.
         on_question = Map.get(forwarding, :on_question)
-        if is_nil(asked["answer"]) and is_function(on_question, 1), do: on_question.(question_id)
+        if is_function(on_question, 2), do: on_question.(question_id, asked["answer"])
         success(%{requested: true, question_id: question_id, answer: asked["answer"]})
 
       other ->

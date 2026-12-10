@@ -163,7 +163,7 @@ defmodule SymphonyElixir.DecisionRequest do
 
   # A request comment shows it in Linear (`request: true`), naming the phase it was asked in.
   defp ask_question(repo_key, issue_id, request, state, opts, confirm) do
-    question_opts = [confirm: confirm, request: true, asked_in: state] ++ Keyword.take(opts, [:asked_by])
+    question_opts = [confirm: confirm, request: true, asked_in: state] ++ Keyword.take(opts, [:asked_by, :step])
     Questions.ask({:ticket, repo_key, issue_id}, request, question_opts)
   end
 

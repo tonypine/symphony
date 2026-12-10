@@ -101,6 +101,10 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec unproved_checks(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def unproved_checks(server \\ __MODULE__), do: request(server, :get, "/unproved_checks", [])
 
+  @doc "The ticket's grants of protected paths now (`path_unlocks`), as each turn starts."
+  @spec path_unlocks(GenServer.server()) :: {:ok, map()} | {:error, term()}
+  def path_unlocks(server \\ __MODULE__), do: request(server, :get, "/path_unlocks", [])
+
   defp request(server, method, path, options) do
     connection = GenServer.call(server, :connection)
 

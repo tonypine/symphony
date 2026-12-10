@@ -83,24 +83,26 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   def send_answer(_question), do: :not_remote
 
   @doc """
-  Tells the runner of the remote run that asked `question` at a step, now withdrawn, that it ended,
+  Tells the runner of the remote run that takes the answers to `question` (`answering_run/1`: the run
+  that asked it at a step, else the one that went on from that step), now withdrawn, that it ended,
   down its host's command stream (`SymphonyElixir.RemoteRuns.Control.send_question_ended/4`): the
   runner stops waiting on it and its step fails with the reason. Any other question sends nothing
   (`:not_remote`), as does a run whose spec names no host (`{:error, :no_host}`, logged): its
   runner is gone with its spec.
   """
   @spec send_ended(map()) :: :ok | :not_remote | {:error, :no_host}
-  def send_ended(%{id: id, step: step, asked_by: %{run_id: run_id}, withdrawn: %{reason: reason}}) when is_binary(step) and is_binary(run_id) do
-    case RunStore.get_run_spec(run_id) do
-      %{host_id: host_id} when is_binary(host_id) ->
+  def send_ended(%{id: id, step: step, asked_by: %{run_id: asker}, withdrawn: %{reason: reason}} = question) when is_binary(step) and is_binary(asker) do
+    # The run answers go to: the one that asked, else the one that went on from its step.
+    case answering_run(question) do
+      {run_id, %{host_id: host_id}} when is_binary(host_id) ->
         {:ok, _command_id} = Control.send_question_ended(host_id, run_id, id, reason)
         :ok
 
-      %{ticket: ticket} ->
+      {run_id, %{ticket: ticket}} ->
         Logger.warning("remote_runs.question_ended_unsent issue_id=#{Map.get(ticket, :issue_id)} run_id=#{run_id} question_id=#{id} reason=:no_host")
         {:error, :no_host}
 
-      _local ->
+      nil ->
         :not_remote
     end
   end

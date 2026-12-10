@@ -230,6 +230,20 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     {:ok, commands}
   end
 
+  @doc """
+  Sends run `run_id` (a run on a host Symphony keeps the spec of) what it is owed and its host's
+  agent has not acked, as a connect does: the answers to its questions and to the ones it goes on
+  from, and the ends of those withdrawn. Called once its spec is kept, so an answer given while it
+  was built reaches it. Always `:ok`.
+  """
+  @spec send_owed(String.t()) :: :ok
+  def send_owed(run_id) when is_binary(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} = spec when is_binary(host_id) -> send_to_runs(host_id, [spec], RunStore)
+      _none -> :ok
+    end
+  end
+
   @doc "Takes `host_id`'s agent's ack of command `command_id`; an acked answer or steer is recorded as delivered."
   @spec acknowledge(String.t(), integer()) :: {:ok, CommandStream.command()} | {:error, :not_found}
   def acknowledge(host_id, command_id) when is_binary(host_id) and is_integer(command_id) do
@@ -336,13 +350,14 @@ defmodule SymphonyElixir.RemoteRuns.Control do
         not RunQuestions.held?(ticket),
         delivered = answers_delivered(run_store, run_id),
         question <- answered(spec),
-        delivery_id(question) not in delivered do
+        delivery_id(question) not in delivered,
+        not resumed_with?(spec, question) do
       {:ok, _id} = send_answer(host_id, run_id, question)
     end
 
-    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} = spec <- specs,
         delivered = answers_delivered(run_store, run_id),
-        question <- asked_at_steps(Questions.withdrawn(ticket_of(ticket)), run_id),
+        question <- ticket |> ticket_of() |> Questions.withdrawn() |> Enum.filter(&waits_on?(spec, &1)),
         Questions.ends_run?(question),
         ended_delivery(question.id) not in delivered do
       {:ok, _id} = send_question_ended(host_id, run_id, question.id, question.withdrawn.reason)
@@ -363,10 +378,18 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   # The questions run `run_id` asked at a step that the Director answered, and the ones a run gone
   # before it asked that it went on from (`RunQuestions.goes_on_from?/2`).
-  defp answered(%{ticket: ticket, run_id: run_id} = spec),
-    do: ticket |> ticket_of() |> Questions.answered() |> Enum.filter(&(asked_at_step?(&1, run_id) or RunQuestions.goes_on_from?(spec, &1.id)))
+  defp answered(%{ticket: ticket} = spec),
+    do: ticket |> ticket_of() |> Questions.answered() |> Enum.filter(&waits_on?(spec, &1))
 
-  defp asked_at_steps(questions, run_id), do: Enum.filter(questions, &asked_at_step?(&1, run_id))
+  # A question the run of `spec` waits on: one it asked at a step, or one a run gone before it asked
+  # that it goes on from.
+  defp waits_on?(%{run_id: run_id} = spec, question), do: asked_at_step?(question, run_id) or RunQuestions.goes_on_from?(spec, question.id)
+
+  # An answer the spec already gives the run as it stands (its resume): nothing to send.
+  defp resumed_with?(%{resume: %{answers: [_ | _] = answers}}, question),
+    do: Enum.any?(answers, &(Map.get(&1, :question_id) == question.id and Map.get(&1, :delivery_id) == delivery_id(question)))
+
+  defp resumed_with?(_spec, _question), do: false
 
   defp asked_at_step?(question, run_id), do: is_binary(question.step) and match?(%{run_id: ^run_id}, question.asked_by)
 

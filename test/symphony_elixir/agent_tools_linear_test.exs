@@ -3269,6 +3269,33 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert [%{id: ^id}] = SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})
     end
 
+    test "another run's open Question with the same title is not this run's request: the run asks its own, which its step pauses on" do
+      :ok = SymphonyElixir.RunStore.clear()
+      context = Map.put(designed_context(), :run_id, "run-mac-1")
+      ticket = {:ticket, "repo-a", "issue-24"}
+
+      request = %{
+        title: "Add the release signing secrets",
+        question: "Which signing certificate?",
+        why: "w",
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}],
+        if_unanswered: "u",
+        recommendation_reason: "r"
+      }
+
+      other_run = %{kind: :run, name: "The run", run_id: "run-gone"}
+      {:ok, %{id: other}} = SymphonyElixir.Questions.ask(ticket, request, asked_by: other_run, request: true)
+      opts = designed_opts(human_action_client(self()))
+
+      assert {:ok, %{"requested" => true}} = Linear.request_human_action(context, @human_action, opts)
+      open = ticket |> SymphonyElixir.Questions.open() |> Enum.sort_by(& &1.asked_at, DateTime)
+      assert [%{id: ^other}, %{id: own, asked_by: %{run_id: "run-mac-1"}}] = open
+      refute own == other
+
+      # Its own open one is the request already asked.
+      assert {:ok, %{"requested" => false, "reason" => "already_open", "questionId" => ^own}} = Linear.request_human_action(context, @human_action, opts)
+    end
+
     test "a withdrawal lifts the Question's pause so the ticket continues, and another open request keeps it waiting" do
       :ok = SymphonyElixir.RunStore.clear()
       context = designed_context()
