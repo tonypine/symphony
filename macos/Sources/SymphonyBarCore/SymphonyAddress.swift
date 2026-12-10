@@ -10,7 +10,8 @@ import Foundation
 /// One of Symphony's addresses, as the read answers it.
 public struct SymphonyAddress: Equatable, Identifiable {
     /// A consumer moved to it, or not: GitHub's webhooks, Linear's, the hosts (`moving` while Symphony waits for
-    /// each enrolled host to connect at the new name, the names it waits for in `waiting`).
+    /// each enrolled host to connect at the new name, the names it waits for in `waiting`), and the runs going that
+    /// report to an old name (`moving` until each ends, their tickets in `waiting`).
     public struct Consumer: Equatable {
         public var result: String
         public var reason: String?
@@ -314,10 +315,10 @@ public struct SymphonyAddressBlock: Equatable {
     }
 
     /// The addresses' state rows: the active one, the one a switch brings up or that failed, then those still being
-    /// taken down, each naming the hosts that keep it up.
+    /// taken down, each naming the hosts or counting the runs that keep it up.
     public var stateRows: [StateRow] {
-        let hosts = read.active?.consumers["hosts"]
-        return [read.active, read.pending].compactMap { $0 }.map { Self.stateRow($0) } + read.retiring.map { Self.stateRow($0, hosts: hosts) }
+        let consumers = read.active?.consumers ?? [:]
+        return [read.active, read.pending].compactMap { $0 }.map { Self.stateRow($0) } + read.retiring.map { Self.stateRow($0, consumers: consumers) }
     }
 
     /// The consumers that didn't move to the active address. The hosts are named on the address they keep up, when
@@ -326,12 +327,13 @@ public struct SymphonyAddressBlock: Equatable {
         guard let active = read.active else { return [] }
         return [("github", "GitHub webhooks"), ("linear", "Linear webhooks"), ("hosts", "Hosts")].compactMap { key, label in
             guard let consumer = active.consumers[key], consumer.result == "failed" else { return nil }
+            // Runs never fail to move: they end.
             if key == "hosts", !read.retiring.isEmpty { return nil }
             return ConsumerRow(id: key, label: label, reason: consumer.reason ?? "Not moved")
         }
     }
 
-    static func stateRow(_ address: SymphonyAddress, hosts: SymphonyAddress.Consumer? = nil) -> StateRow {
+    static func stateRow(_ address: SymphonyAddress, consumers: [String: SymphonyAddress.Consumer] = [:]) -> StateRow {
         let row = { (status: DesignTokens.Status, live: Bool, value: String) in
             StateRow(id: address.id, hostname: address.hostname, status: status, live: live, value: value)
         }
@@ -340,20 +342,25 @@ public struct SymphonyAddressBlock: Equatable {
         case .failed: return row(.problem, false, address.reason ?? "Failed")
         case .retiring:
             if let reason = address.reason { return row(.problem, false, reason) }
-            return keptUpRow(hosts, row: row)
+            return keptUpRow(hosts: consumers["hosts"], runs: consumers["runs"], row: row)
         case .retired: return row(.idle, false, "Taken down")
         case .active: return address.reason.map { row(.problem, false, $0) } ?? row(.done, false, upLine(address))
         }
     }
 
-    /// A retiring address kept up for the hosts: those still on their way to the new one, or those that didn't make it.
-    static func keptUpRow(_ hosts: SymphonyAddress.Consumer?, row: (DesignTokens.Status, Bool, String) -> StateRow) -> StateRow {
-        guard let hosts, !hosts.waiting.isEmpty else { return row(.idle, false, "Still up") }
-        let names = hosts.waiting.joined(separator: ", ")
-        switch hosts.result {
-        case "moving": return row(.working, true, "Up until \(names) moves")
-        default: return row(.problem, false, "Kept up: \(hosts.reason ?? names)")
+    /// A retiring address kept up: for the hosts that didn't make it to the new one, those still on their way, or
+    /// the runs that started on it and haven't ended.
+    static func keptUpRow(
+        hosts: SymphonyAddress.Consumer?, runs: SymphonyAddress.Consumer?, row: (DesignTokens.Status, Bool, String) -> StateRow
+    ) -> StateRow {
+        if let hosts, !hosts.waiting.isEmpty {
+            let names = hosts.waiting.joined(separator: ", ")
+            return hosts.result == "moving" ? row(.working, true, "Up until \(names) moves") : row(.problem, false, "Kept up: \(hosts.reason ?? names)")
         }
+        if let runs, runs.result == "moving", !runs.waiting.isEmpty {
+            return row(.working, true, "Kept up: \(runs.waiting.count) \(runs.waiting.count == 1 ? "run" : "runs") still on it")
+        }
+        return row(.idle, false, "Still up")
     }
 
     /// The checks an address passes when it is up, in order, and their words.

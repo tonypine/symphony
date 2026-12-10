@@ -5,7 +5,7 @@ import SymphonyBarUI
 // Settings › Symphony › Address: Symphony's public address, as the block draws it. Tailscale up; Cloudflare picked
 // while Tailscale is up (Switch); a switch bringing a Cloudflare name up; that name failing its check from outside, the
 // Tailscale address still up; Cloudflare up with the old address kept up while two hosts move, then for one that
-// didn't; Cloudflare up with Linear's webhook not moved; the active address down (Check again); no network or domain
+// didn't, then for two runs still reporting to it; Cloudflare up with Linear's webhook not moved; the active address down (Check again); no network or domain
 // account yet. Then the rows the GitHub and Linear blocks and the
 // Infrastructure page draw from it.
 
@@ -48,6 +48,9 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
     ]
     var hostLate = hostsMoving
     hostLate.consumers["hosts"] = .init(result: "failed", reason: "tp-windows hasn't moved", waiting: ["tp-windows"])
+    var runsGoing = hostsMoving
+    runsGoing.consumers["hosts"] = .init(result: "moved")
+    runsGoing.consumers["runs"] = .init(result: "moving", waiting: ["TP-1530", "TP-1531"])
     return [
         ("tailscale-up", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: tailnetDraft)),
         ("cloudflare-picked", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: cloudflareDraft)),
@@ -84,6 +87,12 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
             "host-not-moved",
             SymphonyAddressBlock(
                 read: SymphonyAddressRead(active: hostLate, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
+            )
+        ),
+        (
+            "runs-going",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(active: runsGoing, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
             )
         ),
         (

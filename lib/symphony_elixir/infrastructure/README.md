@@ -356,8 +356,10 @@ the view again on each notice. Nothing polls.
   port Symphony listens on (Funnel again, or the ingress put again and the connector run), and the hosts
   the active address waits for are sent `agent.address` again. A Funnel turned on by hand while Symphony
   keeps no address is adopted as the active address, so a switch takes it down.
-- A run started before a switch keeps the Run API address it started with: once the old address is
-  down, its reports go nowhere until it ends.
+- **Runs in progress:** a remote run reports to the Run API address it was dispatched with (`api_url`).
+  The runs going on another of Symphony's names are `moving` and keep that address up until each one
+  ends (`Dispatcher.finish/1` tells `Address.run_ended/2`; a run that ended while Symphony was down is
+  dropped at start). No timer: the old address goes down at the last run's end.
 
 ## Invariants
 

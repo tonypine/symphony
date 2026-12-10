@@ -118,6 +118,18 @@ final class SymphonyAddressTests: XCTestCase {
         block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
         XCTAssertEqual(block.stateRows.last?.value, "Kept up: tp-linux-1")
 
+        // Runs that started on the old address keep it up until each ends; a host still waited for is named first.
+        address.consumers = ["hosts": .init(result: "moved"), "runs": .init(result: "moving", waiting: ["TP-1", "TP-2"])]
+        block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Kept up: 2 runs still on it")
+        XCTAssertFalse(block.stateRows.last?.isProblem ?? true)
+        address.consumers["runs"] = .init(result: "moving", waiting: ["TP-1"])
+        block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Kept up: 1 run still on it")
+        address.consumers["hosts"] = .init(result: "moving", waiting: ["tp-linux-1"])
+        block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Up until tp-linux-1 moves")
+
         let decoded = SymphonyAddressRead.decode(
             Data(#"{"active":{"id":"pad_1","via":"cloudflare","hostname":"s.tp.dev.br","state":"active","consumers":{"hosts":{"result":"moving","waiting":[{"id":"hst_1","name":"tp-linux-1"}]}}}}"#.utf8))
         XCTAssertEqual(decoded?.active?.consumers["hosts"], .init(result: "moving", waiting: ["tp-linux-1"]))

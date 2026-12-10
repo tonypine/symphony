@@ -1288,7 +1288,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         linear: {:enum, ~w(moved none failed)},
         hosts: {:enum, ~w(moved moving none failed)}
       ],
-      optional: [reason: :string] ++ @signal,
+      optional: [runs: {:enum, ~w(moved moving none)}, reason: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.address_retired" => %{

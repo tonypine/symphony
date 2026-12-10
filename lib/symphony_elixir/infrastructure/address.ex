@@ -41,7 +41,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
      (`SymphonyElixir.Infrastructure.CommandStream`); the hosts wait until each one's command
      stream connects at the new name (`host_reached/3`, from the `Host` its stream came with).
      A host that declines it, or that hasn't connected there within a few minutes, is named, and
-     still moves when it connects later;
+     still moves when it connects later. The runs going that were sent another of Symphony's names
+     as their Run API address (`api_url`) keep the old address up too: they are `moving` until each
+     one ends (`run_ended/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.finish/1`), never on a timer;
   5. take the old address down, once every consumer moved, every host included: a consumer that
      didn't keeps it up, and choosing the address again retries.
 
@@ -63,7 +65,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   require Logger
 
-  alias SymphonyElixir.{Config, HttpServer, Linear}
+  alias SymphonyElixir.{Config, HttpServer, Linear, RunStore}
   alias SymphonyElixir.GitHub.WebhookSetup
   alias SymphonyElixir.Infrastructure
 
@@ -270,6 +272,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
     do: GenServer.cast(server, {:host_declined, host_id, why})
 
+  @doc "Remote run `run_id` ended: a run the active address waits for no longer holds the old address up."
+  @spec run_ended(String.t(), GenServer.server()) :: :ok
+  def run_ended(run_id, server \\ __MODULE__) when is_binary(run_id), do: GenServer.cast(server, {:run_ended, run_id})
+
   @doc "A connector stopped (`Tunnels`' `on_stop`): its addresses say so, and are checked again."
   @spec tunnel_stopped(GenServer.server(), String.t(), String.t()) :: :ok
   def tunnel_stopped(server \\ __MODULE__, tunnel_id, sentence), do: GenServer.cast(server, {:tunnel_stopped, tunnel_id, sentence})
@@ -308,6 +314,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def handle_cast({:host_reached, host_id, hostname}, state) do
     state = put_in(state.reached[host_id], hostname)
     if host_moved(host_id, hostname), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+  end
+
+  def handle_cast({:run_ended, run_id}, state) do
+    if waited_for_left?("runs", run_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
   end
 
   def handle_cast({:host_declined, host_id, why}, state) do
@@ -674,7 +684,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
       "github" => consumer_result(deps.github.(url)),
       "linear" => consumer_result(deps.linear.(url)),
       # New hosts get the address at enrolment from step 3 (`hand_to_hosts/1`); enrolled ones move here.
-      "hosts" => move_hosts(record, deps)
+      "hosts" => move_hosts(record, deps),
+      "runs" => runs_on_others(record)
     }
 
     {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
@@ -688,10 +699,27 @@ defmodule SymphonyElixir.Infrastructure.Address do
         hostname: record.hostname,
         github: consumers["github"]["result"],
         linear: consumers["linear"]["result"],
-        hosts: consumers["hosts"]["result"]
-      },
+        hosts: consumers["hosts"]["result"],
+        runs: consumers["runs"]["result"]
+      }
+      |> Map.reject(fn {_key, value} -> value == nil end),
       consumers
     )
+  end
+
+  # The remote runs going whose Run API address is another of Symphony's names: each holds that
+  # address up until it ends.
+  defp runs_on_others(record) do
+    others = for %{state: state, hostname: hostname} <- records(), state in ["active", "retiring"], do: hostname
+    others = others -- [record.hostname]
+
+    waiting =
+      for %{run_id: run_id, api_url: api_url} = spec <- RunStore.list_run_specs(),
+          is_binary(api_url),
+          URI.parse(api_url).host in others,
+          do: %{"id" => run_id, "name" => get_in(spec, [:ticket, :identifier]) || run_id}
+
+    if waiting == [], do: %{"result" => "none"}, else: %{"result" => "moving", "waiting" => waiting}
   end
 
   # The enrolled hosts on another of Symphony's addresses (or not heard from since start) are sent
@@ -734,15 +762,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
     is_binary(config[:url]) and config[:url] != "" and not Keyword.get(config, :url_from_address, false)
   end
 
-  # A host the active address waits for connected at its name: true once no host is left to wait for.
-  defp host_moved(host_id, hostname) do
-    with %{hostname: ^hostname, consumers: %{"hosts" => %{"waiting" => waiting} = hosts} = consumers} = record <- active(),
-         true <- Enum.any?(waiting, &(&1["id"] == host_id)) do
-      left = Enum.reject(waiting, &(&1["id"] == host_id))
-      hosts = if left == [], do: %{"result" => "moved"}, else: %{hosts | "waiting" => left}
-      consumers = %{consumers | "hosts" => hosts}
+  # A host the active address waits for connected at its name: true once nothing is left to wait for.
+  defp host_moved(host_id, hostname), do: waited_for_left?("hosts", host_id, hostname)
+
+  # `id` (a host, or a run) of `consumer` no longer holds the old address up: true once the active
+  # address waits for nothing more, every consumer moved. A host counts only at the active address's
+  # name (`hostname`); a run, whenever it ends (nil).
+  defp waited_for_left?(consumer, id, hostname) do
+    with %{consumers: %{^consumer => %{"waiting" => waiting} = entry} = consumers} = record <- active(),
+         true <- hostname in [nil, record.hostname],
+         true <- Enum.any?(waiting, &(&1["id"] == id)) do
+      left = Enum.reject(waiting, &(&1["id"] == id))
+      entry = if left == [], do: %{"result" => "moved"}, else: %{entry | "waiting" => left}
+      consumers = %{consumers | consumer => entry}
       {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
-      left == []
+      Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result in ["moved", "none"] end)
     else
       _not_waited_for -> false
     end
@@ -891,6 +925,20 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
 
     resend_to_waiting_hosts(deps)
+    forget_ended_runs()
+  end
+
+  # A run that ended while Symphony was down no longer holds the old address up.
+  defp forget_ended_runs do
+    case active() do
+      %{consumers: %{"runs" => %{"waiting" => waiting}}} ->
+        going = MapSet.new(RunStore.list_run_specs(), & &1.run_id)
+        for %{"id" => run_id} <- waiting, not MapSet.member?(going, run_id), do: waited_for_left?("runs", run_id, nil)
+        :ok
+
+      _none ->
+        :ok
+    end
   end
 
   # A Funnel turned on by hand before Symphony had an address is the address: kept as the active

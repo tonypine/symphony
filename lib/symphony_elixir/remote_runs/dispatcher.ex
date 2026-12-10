@@ -74,7 +74,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RepoClone, RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
@@ -408,8 +408,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @doc """
   Cleans up after run `run_id` once its `run.finished` was applied: drops a QA run's branch from
   Symphony's clone, revokes its token, forgets its
-  spec (its host's slot is free) and how far its reports were applied, and records the steers its
-  runner never took as undelivered (`Control.drop_pending_steers/2`). When it was the last run on a
+  spec (its host's slot is free) and how far its reports were applied, records the steers its
+  runner never took as undelivered (`Control.drop_pending_steers/2`), and tells Symphony's address
+  the run no longer holds an old address up (`SymphonyElixir.Infrastructure.Address.run_ended/2`). When it was the last run on a
   host VM whose machine waits to apply new settings, they are sent
   (`SymphonyElixir.Infrastructure.after_run_finished/1`); that is best effort, logged when it fails,
   so the run's end always goes on to its ticket.
@@ -423,6 +424,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
     :ok = Control.drop_pending_steers(run_id)
+    :ok = Address.run_ended(run_id)
     if host_id, do: send_drained_settings(host_id), else: :ok
   end
 

@@ -153,7 +153,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert switch(tailscale(ctx), ctx.deps) == :ok
 
     assert %{state: "active", reason: nil, checks: %{"funnel" => true, "reachable" => true}, consumers: consumers} = by_hostname(@dns)
-    assert consumers == %{"github" => %{"result" => "moved"}, "linear" => %{"result" => "moved"}, "hosts" => %{"result" => "none"}}
+    assert consumers == %{"github" => %{"result" => "moved"}, "linear" => %{"result" => "moved"}, "hosts" => %{"result" => "none"}, "runs" => %{"result" => "none"}}
     assert FakeTailscale.funnel?(ctx.tailscale)
     assert FakeTailscale.handlers(ctx.tailscale)["/api/v1/github/webhook"] == "http://127.0.0.1:4000/api/v1/github/webhook"
     assert_received {:github, "https://" <> @dns}
@@ -621,6 +621,66 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       host = enrolled_host(%{name: "tp-old-agent"})
       {:ok, id} = CommandStream.send(host.id, %{type: "agent.address", host_id: host.id, url: "https://symphony.tp.dev.br/agent"})
       assert {:ok, %{type: "agent.address"}} = Control.decline(host.id, id, "refused 12 times, the last: unknown command type")
+    end
+  end
+
+  describe "runs in progress keep their Run API" do
+    setup ctx do
+      server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
+      deps = %{ctx.deps | server: server}
+      start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
+      %{deps: deps, server: server}
+    end
+
+    defp run_spec(run_id, api_url, identifier) do
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, api_url: api_url, ticket: %{identifier: identifier}})
+    end
+
+    test "the old address stays up until every run started on it has ended, lifted at each run's end", ctx do
+      :ok = switch(tailscale(ctx), ctx.deps)
+      run_spec("run-1", "https://#{@dns}/run-api/run-1", "TP-1")
+      run_spec("run-2", "https://#{@dns}/run-api/run-2", "TP-2")
+      run_spec("run-lan", "http://192.168.1.20:4000/run-api/run-lan", "TP-3")
+      run_spec("run-local", nil, "TP-4")
+
+      assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
+      assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["runs"]) end)
+      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
+      %{consumers: %{"runs" => %{"waiting" => waiting}}} = by_hostname("symphony.tp.dev.br")
+      assert Enum.map(waiting, & &1["name"]) |> Enum.sort() == ["TP-1", "TP-2"]
+      assert %{state: "retiring"} = by_hostname(@dns)
+
+      # Another run's end, or the same end twice, changes nothing more.
+      :ok = Address.run_ended("run-lan", ctx.server)
+      :ok = Address.run_ended("run-1", ctx.server)
+      :ok = Address.run_ended("run-1", ctx.server)
+      assert wait_until(fn -> match?(%{"waiting" => [%{"id" => "run-2"}]}, by_hostname("symphony.tp.dev.br").consumers["runs"]) end)
+      assert %{state: "retiring"} = by_hostname(@dns)
+      assert FakeTailscale.funnel?(ctx.tailscale)
+
+      :ok = Address.run_ended("run-2", ctx.server)
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
+      assert by_hostname("symphony.tp.dev.br").consumers["runs"] == %{"result" => "moved"}
+      refute FakeTailscale.funnel?(ctx.tailscale)
+    end
+
+    test "a run that ended while Symphony was down is forgotten at start", ctx do
+      :ok = switch(tailscale(ctx), ctx.deps)
+      run_spec("run-1", "https://#{@dns}/run-api/run-1", "TP-1")
+      run_spec("run-2", "https://#{@dns}/run-api/run-2", "TP-2")
+      assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
+      assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["runs"]) end)
+      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
+
+      :ok = RunStore.delete_run_spec("run-1")
+      assert Address.boot(ctx.deps) == :ok
+      assert %{"waiting" => [%{"id" => "run-2"}]} = by_hostname("symphony.tp.dev.br").consumers["runs"]
+
+      # A start with no run waited for changes nothing.
+      :ok = RunStore.delete_run_spec("run-2")
+      :ok = Address.run_ended("run-2", ctx.server)
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
+      assert Address.boot(ctx.deps) == :ok
     end
   end
 

@@ -754,7 +754,8 @@ named tunnel and proxied CNAME Symphony makes through the API and runs `cloudfla
 brings the new address up and checks it from outside before it moves the webhooks and the hosts and
 takes the old one down; a failed check moves nothing and says the cause it found. Enrolled hosts are
 sent the new agent channel (`agent.address` on their command stream) and the old address stays up
-until each has connected at the new name; a host that doesn't is named on it. A Funnel turned on by
+until each has connected at the new name, and every remote run that reports to it has ended; a host
+that doesn't move is named on it. A Funnel turned on by
 hand before Symphony kept an address is adopted at start as the active one. Each step is an
 `infrastructure.address_*` event. `GET /api/v1/infrastructure/address` reads it and
 `POST /api/v1/control/infrastructure/address` switches it (the module's README, "Symphony's address").
