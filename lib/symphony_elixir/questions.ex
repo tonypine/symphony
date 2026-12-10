@@ -264,7 +264,8 @@ defmodule SymphonyElixir.Questions do
   `recommended`, `tradeoffs`, `unlocks` and `waives`, the ids of the open checks of the ticket's
   plan its pick waives as the person's). A request that misses the writing standard is refused
   with the standard's message. Records `question.asked` and pauses the ticket on the question.
-  An open question with the same title and text is returned instead, and nothing is recorded.
+  An open question with the same title and text is returned instead, and nothing is recorded,
+  unless another run asked it (`asked_by`'s `run_id`): a run's question is its own.
   """
   @spec ask(subject(), map(), [ask_opt()]) :: {:ok, question()} | {:error, term()}
   def ask(subject, request, opts \\ []) do
@@ -706,11 +707,16 @@ defmodule SymphonyElixir.Questions do
     end
   end
 
-  # The question already asked: the one with its id, or an open one with its title and text.
+  # The question already asked: the one with its id, or an open one with its title and text, unless
+  # another run asked it (a question a run asks is that run's: its answer goes to that run only).
   defp same?(asked, question) do
     asked.id == question.id or
-      (asked.state == :open and question.state == :open and {asked.title, asked.question} == {question.title, question.question})
+      (asked.state == :open and question.state == :open and {asked.title, asked.question} == {question.title, question.question} and
+         not other_runs?(asked.asked_by, question.asked_by))
   end
+
+  defp other_runs?(%{run_id: one}, %{run_id: other}) when is_binary(one) and is_binary(other), do: one != other
+  defp other_runs?(_one, _other), do: false
 
   # An open question pauses the ticket on it; a backfilled answered one leaves the pause as it is.
   defp paused(ticket, pause, %{state: :open} = question, opts), do: Pauses.set_change(ticket, pause, reason(question), opts)
