@@ -674,6 +674,12 @@ mix symphony.cleanup --dry-run \
   --temp-root /path/to/tmp
 ```
 
+Symphony's own folders default to `~/Library/Application Support/symphony` (state) and
+`~/Library/Logs/symphony` (logs) on macOS. Elsewhere (a Linux server, CI) they follow the XDG base
+directories: state in `$XDG_DATA_HOME/symphony` (else `~/.local/share/symphony`), logs in
+`$XDG_STATE_HOME/symphony` (else `~/.local/state/symphony`). A release adds a `release` folder to
+each. `SYMPHONY_STATE_ROOT` and `SYMPHONY_LOGS_ROOT` override them.
+
 When `--temp-root` is omitted, Symphony scans the system temp directory and `/tmp` for known
 per-session Symphony temp patterns. The task does not delete files; `--apply` is rejected until
 explicit deletion controls exist.
