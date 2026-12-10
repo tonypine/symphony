@@ -11,8 +11,8 @@ name: macos-host-e2e
 # share a machine. The runner user needs sudo without a password: scripts/ci/macos-host-e2e-setup.sh,
 # run once inside the VM by a person.
 #
-# NOT YET A GATE: manual dispatch only, until the seams the job needs land (see
-# scripts/ci/macos-host-e2e.sh, "Seams this job waits on"). The triggers it gets then are below.
+# NOT YET A GATE: manual dispatch only, until its stages 3-6 are written and green (see
+# scripts/ci/macos-host-e2e.sh). The triggers it gets then are below.
 on:
   workflow_dispatch:
   # pull_request:

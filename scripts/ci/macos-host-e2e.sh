@@ -23,25 +23,24 @@
 #      desktop job ran with its grants;
 #   7. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
 #
-# Seams this job waits on (each a product change; see the report of 2026-12-10):
-#   A. The desktop user. The agent makes symphony-desktop and moves macOS's auto-login to it at
-#      every start (macuser.EnsureDesktopUser). On ci-macos that would take the console from the
-#      runners' user (the macos-checks UI jobs need it) and only takes effect after a reboot, which
-#      a job cannot do. Needed: an agent option naming an existing user already at the desktop,
-#      which the agent then only checks, never changes.
-#   B. The model's address. Claude Code reads ANTHROPIC_BASE_URL, but the runner's agent env is an
-#      allow list (SymphonyElixir.AgentEnv) and a spec's credentials are Symphony's secrets, which
-#      nothing can set for a repository. Needed: a way for a run's agent to get a model base URL
-#      (as a provider's base_url, or a repository secret a person can set).
-#   C. Symphony over HTTPS. A sandbox's runner reaches Symphony only over https:// through the
-#      egress proxy, and trusts the bundle the agent names (/etc/ssl/cert.pem). Without Tailscale
-#      Serve, the job needs a TLS front on the loopback with a throwaway CA the sandbox trusts:
-#      either the job adds it to /etc/ssl/cert.pem and restores the file at teardown, or the
-#      agent takes an option naming the bundle.
-#   D. Claude connected. Dispatch holds every run until Connect Claude stored a token; the only
-#      way in is `claude setup-token` behind POST /control/infrastructure/claude/login. The job
-#      can put a stand-in `claude` on Symphony's PATH for that login (the shared piece the Linux
-#      job needs too), or the headless Symphony takes a token at start.
+# The engine and agent pieces it needed are in (2026-12-10); stages 3-6 are still to be written and
+# proven on ci-macos (a throwaway clone of the cirruslabs base image can run them too):
+#   A. The desktop user: the agent takes -desktop-user <name> (or /etc/symphony-agent/desktop-user)
+#      and uses that user, already at the desktop, as it is: it never makes users, moves auto-login,
+#      resets a password or touches a keychain. The job names the runners' console user.
+#   B. The model's address: execution.providers.anthropic.base_url, set through
+#      POST /api/v1/control/providers/anthropic/base_url, reaches every run as ANTHROPIC_BASE_URL and
+#      its host:port the sandbox's egress. The scripted model serves TLS (--tls-cert/--tls-key) on
+#      the VM's address, under a certificate Symphony's own authority signs.
+#   C. Symphony over HTTPS: Symphony's own listener (SYMPHONY_HOSTS_PORT, 4443) under its own
+#      authority; the mint answers agent_url and ca_pem, written to /etc/symphony-agent/{url,ca.pem};
+#      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
+#      is never touched.
+#   D. Claude connected: SYMPHONY_CLAUDE_TOKEN at Symphony's start.
+# TCC: the desktop job's grants are written into the system TCC.db, which needs SIP off. The
+# cirruslabs macOS images ship with SIP off (their image build disables it from recovery mode,
+# unattended: macos-image-templates' disable-sip template), and a tart clone keeps it; no person
+# boots recovery. scripts/ci/macos-host-e2e-setup.sh checks it.
 set -eu
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -67,9 +66,6 @@ teardown() {
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
-  if [ -f "$work/cert.pem.orig" ]; then
-    sudo cp "$work/cert.pem.orig" /etc/ssl/cert.pem
-  fi
 }
 
 run() {
@@ -85,8 +81,10 @@ run() {
     --log "$work/logs/model-requests.jsonl" >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
 
-  # 3-6 wait on the seams above.
-  echo "macos-host-e2e: the run cannot go on until seams A-D land (see this script's header)." >&2
+  # 3-6 are not written yet (see this script's header): stages 3-4 follow scripts/ci/linux-host-e2e.sh
+  # (headless Symphony, model over TLS under its authority, enrolment with agent_url and ca_pem),
+  # with the agent installed as the launchd daemon and -desktop-user naming the console user.
+  echo "macos-host-e2e: stages 3-6 are not written yet (see this script's header)." >&2
   exit 1
 }
 

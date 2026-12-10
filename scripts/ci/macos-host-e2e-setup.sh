@@ -10,8 +10,9 @@
 #      checked with visudo before it is put in place): the job installs the PR's host agent as a
 #      launchd daemon, which makes and deletes sandbox users, as root;
 #   2. says whether System Integrity Protection is off, which the desktop job's TCC grants need (the
-#      agent offers tcc-grants only when the system TCC database is writable). Turning it off is a
-#      person's step in recovery mode (`tart run --recovery ci-macos`, Terminal, `csrutil disable`);
+#      agent offers tcc-grants only when the system TCC database is writable). The cirruslabs images
+#      ci-macos is cloned from ship with it off; an image with it on is rebuilt unattended with
+#      cirruslabs/macos-image-templates' disable-sip template, never by a person in recovery;
 #   3. says whether mise is at /opt/homebrew/bin/mise, where the host agent's runtime cache runs it.
 #
 # It changes nothing else. Undo step 1 with: sudo rm /etc/sudoers.d/symphony-ci-host-e2e
@@ -36,7 +37,7 @@ if csrutil status 2>/dev/null | grep -q 'disabled'; then
   echo "2. System Integrity Protection is off: the agent can write the desktop job's TCC grants."
 else
   echo "2. System Integrity Protection is ON: the desktop job's TCC grants cannot be written, and the job fails at its desktop step." >&2
-  echo "   Turn it off once: stop the VM, tart run --recovery ci-macos, Utilities > Terminal, csrutil disable, restart." >&2
+  echo "   The cirruslabs images ship with it off; an image that has it on is rebuilt with cirruslabs/macos-image-templates' disable-sip template (Packer boots recovery and types csrutil disable itself)." >&2
 fi
 
 if [ -x /opt/homebrew/bin/mise ]; then
