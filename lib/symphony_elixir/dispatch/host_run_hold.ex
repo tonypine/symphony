@@ -5,7 +5,11 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
 
     * The run lives while Symphony keeps its spec (`SymphonyElixir.RunStore.list_run_specs/0`): from
       its dispatch until its `run.finished` is applied, a Symphony restart included, so a second run
-      never goes into the sandbox the first still works in (`:host_run`).
+      never goes into the sandbox the first still works in (`:host_run`), by the dispatch pass or by
+      a person's Start (`SymphonyElixir.StartNow`). The orchestrator holds such a run among the
+      running, through a restart too (`SymphonyElixir.RemoteRuns.HostRun.resume/3`), so the gate is
+      what a ticket shows only for a run nothing waits on: one stopped whose end its host has not
+      reported yet, an epic review's pass.
     * The run's end waits on GitHub while its newest `run.awaiting` is open
       (`SymphonyElixir.RemoteRuns.FinishedRun.awaiting_of/1`) and an outside event ends it (`ends_on`
       GitHub's report or Linear's reset): Symphony decides that run again then, or once its wait is
@@ -17,6 +21,7 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
   writes. A store that cannot be read holds nothing: the dispatch reads it again next time.
   """
 
+  alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.RunStore
 
@@ -29,7 +34,7 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
   @spec reason(String.t() | nil) :: {String.t(), gate()} | nil
   def reason(issue_id) when is_binary(issue_id) do
     cond do
-      host_id = live_run_host(issue_id) -> {"its run works on host #{host_id}", :host_run}
+      host_id = live_run_host(issue_id) -> {"its run works on host #{host_name(host_id)}", :host_run}
       waiting = awaiting(issue_id) -> {"its run's end waits on GitHub: #{waiting.reason}", :host_run_awaiting}
       true -> nil
     end
@@ -47,6 +52,14 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
 
       {:error, _reason} ->
         nil
+    end
+  end
+
+  # The host as a person reads it, its id when Symphony does not know its name.
+  defp host_name(host_id) do
+    case Infrastructure.host_name(host_id) do
+      name when is_binary(name) -> name
+      _unknown -> host_id
     end
   end
 

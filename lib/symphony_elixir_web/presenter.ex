@@ -84,7 +84,7 @@ defmodule SymphonyElixirWeb.Presenter do
         waiting_on_you = Inbox.items(snapshot, inbox)
         repositories = Map.get(snapshot, :repositories, [])
         records = ticket_state_records()
-        shared = %{dependents: records |> Map.values() |> dependents_index(), update_hold_cache: update_hold_cache(snapshot)}
+        shared = %{dependents: records |> Map.values() |> dependents_index(), update_hold_cache: update_hold_cache(snapshot), live: Situation.live_facts(snapshot)}
         status = &with_ticket_status(&1, records, repositories, false, shared)
         running_status = &with_ticket_status(&1, records, repositories, true, shared)
 
@@ -233,6 +233,7 @@ defmodule SymphonyElixirWeb.Presenter do
         symphony_pause: pauses.symphony_pause,
         repository_pause: repository_pause_in(pauses.repositories, record.repo_key),
         running?: Map.has_key?(live.running, record.issue_id),
+        host_run?: host_run?(live, record.issue_id),
         dependents: Map.get(dependents, record.issue_id, []),
         update_hold_cache: cache
       })
@@ -521,6 +522,7 @@ defmodule SymphonyElixirWeb.Presenter do
         repo_key: payload.repo_key,
         repository_pause: repository_pause,
         running?: running?,
+        host_run?: host_run?(Situation.live_facts(snapshot), payload.issue_id),
         dependents: ticket_state_records() |> Map.values() |> dependents_index() |> Map.get(payload.issue_id, []),
         update_hold_cache: update_hold_cache(snapshot)
       })
@@ -594,6 +596,10 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp moves_payload(record, live), do: record |> TicketMoves.facts(live) |> TicketMoves.read()
 
+  # Whether the last dispatch pass passed over the ticket for its run on a host no task waits on
+  # (`SymphonyElixir.Dispatch.HostRunHold`'s `:host_run`): its Start now is not allowed.
+  defp host_run?(live, issue_id), do: match?(%{gate: :host_run}, Map.get(live.skipped, issue_id))
+
   # The open tickets that depend on each ticket, by the issue id depended on: they refuse its cancel
   # (`SymphonyElixir.TicketMoves`, `SymphonyElixir.Dispatch.DependsOn.dependents_index/2`).
   defp dependents_index(records) do
@@ -621,6 +627,7 @@ defmodule SymphonyElixirWeb.Presenter do
       repo_key: repo_key,
       repository_pause: repository_pause,
       running?: running?,
+      host_run?: host_run?(shared.live, entry.issue_id),
       dependents: Map.get(shared.dependents, entry.issue_id, []),
       update_hold_cache: shared.update_hold_cache
     }
@@ -827,6 +834,7 @@ defmodule SymphonyElixirWeb.Presenter do
             symphony_pause: pauses.symphony_pause,
             repository_pause: repository_pause_in(pauses.repositories, record.repo_key),
             running?: Map.has_key?(live.running, record.issue_id),
+            host_run?: host_run?(live, record.issue_id),
             dependents: Map.get(pauses.dependents, record.issue_id, []),
             update_hold_cache: pauses.update_hold_cache
           })

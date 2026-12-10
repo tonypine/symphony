@@ -33,8 +33,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   Every end it reads, decided or not, is told to the orchestrator's task that waits on the run
   (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`). A run on a host goes on through Symphony's
-  restart, and no task waits on it after one: an end that is not decided (failed, stopped, lost)
-  then tells the orchestrator itself, so the ticket's next run goes at once.
+  restart, and the orchestrator that starts waits on it again (`HostRun.resume/3`). A run no task
+  waits on (one that ended before the orchestrator took it back, a pull request's): an end that is
+  not decided (failed, stopped, lost) then tells the orchestrator itself, so the ticket's next run
+  goes at once.
   """
 
   require Logger

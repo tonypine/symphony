@@ -5185,8 +5185,19 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   token and progress. A runner whose run ended while Symphony was down keeps its reports and stays
   up until Symphony takes or refuses them, with no timer of its own, so the run is recorded with its
   own end, not as lost. The host agent is heard meanwhile: a stop leaves the reports a bounded wait,
-  a cancel ends it. A run's end that no task waits on after a restart tells the orchestrator
-  itself, so the ticket's next run goes at once. An epic review's pass that ended while no review
+  a cancel ends it. Symphony's start is a trigger: the orchestrator takes back every ticket's run
+  whose spec it kept, before its first tick, and the run is the same running run after the start as
+  before it: it is listed among the running with its run id, its start, its kind, model and effort,
+  its session, turns, tokens and live lines as its row in the run list kept them, its host by name
+  and its setup as the ticket's record holds it; its row is not ended as the runs of the stopped
+  Symphony on this Mac are; its ticket keeps its slot; a task waits on it again, the same wait as
+  at its dispatch, so a Stop stops it on its host, a Start is refused as for any working ticket, and
+  its end is applied as any run's. A kept run its host reports gone, or does not have, is ended
+  `lost` at the same start, and that end comes through the run's task too. A run nothing takes back
+  (a pull request's run, an epic review's pass, a run with no row in the run list) keeps its ticket
+  from dispatch while its spec is kept, and a Start of that ticket is refused ("Its run is working
+  on a host."); its end tells the orchestrator itself, so the ticket's next run goes at once. An
+  epic review's pass that ended while no review
   waited is left undecided, and the review that starts again takes it (records it decided) rather
   than running the pass again; a QA run that is lost, like one stopped, applies nothing.
 - Symphony decides what comes next from the runner's `run.finished` report: it records
@@ -7355,7 +7366,7 @@ Minimum endpoints:
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that
     only while the orchestrator holds a run with its id or Symphony keeps a spec for it as a run on a
-    host (waiting on an answer or across a restart, it has no task; when the specs can't be read, no
+    host (waiting on an answer it has no task, and across a restart none until the orchestrator takes it back; when the specs can't be read, no
     run reads `ended` without its end), or the run started after the snapshot read was taken; a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
     with the `ended_at` of its own last activity (the later of its last step and the last agent event
     its row in the run list kept; a run with neither ends at the ticket's next `run.started` that is

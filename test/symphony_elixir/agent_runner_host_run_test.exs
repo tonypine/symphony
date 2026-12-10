@@ -186,4 +186,38 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     :ok = HostRun.notify_end("run-claim", :decided)
     assert Task.await(task, 5_000) == :ok
   end
+
+  test "a run on a host taken back after Symphony's restart is waited on again, and its task ends as a run's does" do
+    issue = issue("TP-BACK", "In Progress")
+    ticket = %{repo_key: "default", issue_id: issue.id, identifier: issue.identifier}
+
+    resume = fn run_id ->
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: "host-1", kind: "implementation", ticket: ticket})
+      kept = Enum.find(HostRun.kept(), &(&1.run_id == run_id))
+
+      task =
+        Task.async(fn ->
+          try do
+            AgentRunner.resume_on_host(issue, nil, kept)
+          catch
+            :exit, reason -> {:exited, reason}
+            :error, error -> {:raised, error}
+          end
+        end)
+
+      eventually(fn -> HostRun.awaited?(run_id) end)
+      task
+    end
+
+    task = resume.("run-back-decided")
+    :ok = HostRun.notify_end("run-back-decided", :decided)
+    assert Task.await(task, 5_000) == :ok
+
+    capture_log(fn ->
+      task = resume.("run-back-lost")
+      :ok = HostRun.notify_end("run-back-lost", {:ended, "lost", "The runner is gone"})
+      assert {:raised, %RuntimeError{message: message}} = Task.await(task, 5_000)
+      assert message =~ "host_run_ended"
+    end)
+  end
 end

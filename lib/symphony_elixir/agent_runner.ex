@@ -144,7 +144,25 @@ defmodule SymphonyElixir.AgentRunner do
 
     Logger.info("Starting agent run for #{issue_context(issue)} worker_host=#{worker_host_for_log(worker_host)}")
 
-    case guard_closed_pull_request(issue, codex_update_recipient, opts, worker_host) do
+    issue |> guard_closed_pull_request(codex_update_recipient, opts, worker_host) |> end_run(issue)
+  end
+
+  @doc """
+  Waits again on `kept`, the run of `issue` on a host that Symphony takes back as it starts
+  (`SymphonyElixir.RemoteRuns.HostRun.resume/3`), and ends as `run/3` ends on what that wait
+  answers: the task the orchestrator holds for the run is the same one as before the restart.
+  `recipient` is the orchestrator; `opts` are the wait's.
+  """
+  @spec resume_on_host(map(), pid() | nil, HostRun.kept(), keyword()) :: :ok | no_return()
+  def resume_on_host(issue, recipient, kept, opts \\ []) do
+    Usage.put_caller({:agent, Map.get(issue, :identifier)})
+    Logger.info("Waiting again on the run of #{issue_context(issue)} on its host run_id=#{kept.run_id} host_id=#{kept.host_id}")
+    kept |> HostRun.resume(recipient, opts) |> end_run(issue)
+  end
+
+  # How a run's task ends on what its run answered.
+  defp end_run(result, issue) do
+    case result do
       :ok ->
         :ok
 
