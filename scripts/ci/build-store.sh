@@ -45,8 +45,10 @@
 #                                               active folders and another Xcode's folders not used in
 #                                               $SYMPHONY_CI_STALE_HOURS (24), and the runner's own _diag logs
 #                                               that old. While the disk has less than $SYMPHONY_CI_MIN_FREE_GB (20)
-#                                               free, it drops idle pieces, this runner's branch states and
-#                                               Xcode's own idle DerivedData folders, oldest first
+#                                               free, it drops idle pieces and this runner's branch states,
+#                                               oldest first. It deletes nothing outside the cache, the work
+#                                               area and the runner's _diag, and refuses a cache or work area
+#                                               that is not one (see dedicated_folder)
 #   build-store.sh space [<path>...]            reports the disk's free space against that floor, and the
 #                                               size of the store, each runner's work area and each <path>
 #   build-store.sh room [<path>...]             prune, then, still under the floor, this runner's warm
@@ -144,8 +146,14 @@ claim_work() {
   [ -n "${RUNNER_NAME:-}" ] && [ -n "$WORK" ] || return 1
   local owner_file="$WORK/.owner" owner tmp
   mkdir -p "$WORK"
-  tmp=$(mktemp "$WORK/.owner.XXXXXX")
-  echo "$RUNNER_NAME" > "$tmp"
+  # A claim's temp file left by a job stopped between writing and linking it.
+  find "$WORK" -maxdepth 1 -name '.owner.*' -type f -mmin +60 -delete 2>/dev/null || true
+  tmp=$(mktemp "$WORK/.owner.XXXXXX") || return 1
+  # A write that failed (a full disk) never claims nor replaces the owner file: the job prunes
+  # as one that owns nothing, and the next job claims it.
+  if ! { echo "$RUNNER_NAME" > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
+    rm -f "$tmp"; note "work: could not write $tmp; $WORK is not claimed by this job"; return 1
+  fi
   if ln "$tmp" "$owner_file" 2>/dev/null; then rm -f "$tmp"; return 0; fi
   owner=$(cat "$owner_file" 2>/dev/null || true)
   if [ -z "$owner" ]; then
@@ -374,10 +382,53 @@ cmd_server() {
   if [ -n "$key" ]; then cmd_put server "$key" "$dest" "$(mode_of)"; fi
 }
 
+# Whether <folder> is a folder of the build cache's own, which prune may delete in: it exists, is
+# not /, the home folder or a folder above it, and holds the store's marker file. A folder without
+# the marker gets it when everything in it is the cache's own (<names>: globs), as the
+# cache's and work areas' folders are when the script made them; otherwise prune refuses it, so a
+# SYMPHONY_CI_CACHE or SYMPHONY_CI_WORK pointed at a person's folder deletes nothing.
+MARKER=.symphony-build-store
+dedicated_folder() { # <folder> <names>
+  local folder=$1 names=$2 real home entry name
+  [ -d "$folder" ] || { note "prune: $folder does not exist; nothing to prune"; return 1; }
+  real=$(cd "$folder" && pwd -P); home=$(cd "${HOME:-/}" 2>/dev/null && pwd -P || echo /)
+  case "$home/" in "$real"/*|"$real") refuse "$folder is / or the home folder or a folder above it";; esac
+  [ "$real" = / ] && refuse "$folder is /"
+  [ -f "$folder/$MARKER" ] && return 0
+  for entry in "$folder"/* "$folder"/.[!.]*; do
+    [ -e "$entry" ] || continue
+    name=$(basename "$entry")
+    matches_any "$name" "$names" || refuse "$folder holds $name, which is not the build cache's, and has no $MARKER file"
+  done
+  touch "$folder/$MARKER"
+}
+# Whether <name> matches one of the space-separated glob <patterns>. In a subshell with globbing
+# off, so the patterns are never matched against the current folder; no here-string, which needs
+# a temp file a full disk refuses.
+matches_any() ( # <name> <patterns>
+  set -f
+  for pattern in $2; do
+    # shellcheck disable=SC2254  # the pattern is a glob on purpose
+    case "$1" in $pattern) exit 0;; esac
+  done
+  exit 1
+)
+# A work area's folder of one Xcode (the only folders prune deletes in it).
+is_toolchain_folder() { case "$(basename "$1")" in Xcode-*|unknown) return 0;; *) return 1;; esac; }
+refuse() {
+  echo "::error::build-store: refusing to prune: $*. SYMPHONY_CI_CACHE and SYMPHONY_CI_WORK must name folders of the build cache's own." >&2
+  exit 4
+}
+CACHE_NAMES='store work work-* .owner .owner.* .dropping.*'
+WORK_NAMES='Xcode-* unknown .owner .owner.* .dropping.*'
+
 # prune [--for-room]: --for-room (from `room`, before a job builds) may drop the warm states too.
 cmd_prune() {
   enabled || return 0
   local kind dir n
+  dedicated_folder "$ROOT" "$CACHE_NAMES" || return 0
+  mkdir -p "$WORK"
+  dedicated_folder "$WORK" "$WORK_NAMES" || return 0
   for kind in "$ROOT"/store/*/; do
     [ -d "$kind" ] || continue
     n=0
@@ -398,7 +449,7 @@ cmd_prune() {
 prune_shared_work() {
   local kind dir n
   for kind in "$WORK"/*/; do
-    [ -d "$kind" ] || continue
+    if [ ! -d "$kind" ] || ! is_toolchain_folder "$kind"; then continue; fi
     if [ "$(basename "$kind")" != "$(toolchain)" ]; then
       if idle "$kind"; then note "prune: $kind (another Xcode)"; rm -rf "$kind"; fi
       continue
@@ -421,7 +472,7 @@ prune_own_work() {
   current=$(safe_ref "${SYMPHONY_CI_REF:-main}")
   clear_leftovers "$WORK"
   for kind in "$WORK"/*/; do
-    [ -d "$kind" ] || continue
+    if [ ! -d "$kind" ] || ! is_toolchain_folder "$kind"; then continue; fi
     if [ "$(basename "$kind")" != "$(toolchain)" ]; then
       if stale "$kind"; then note "prune: $kind (another Xcode, not used in $STALE_HOURS hours)"; drop "$kind"; fi
       continue
@@ -451,8 +502,11 @@ prune_own_work() {
 prune_runner_logs() {
   [ -n "${RUNNER_WORKSPACE:-}" ] || return 0
   local diag
-  diag="$(dirname "$(dirname "$RUNNER_WORKSPACE")")/_diag"
-  [ -d "$diag" ] || return 0
+  local runner_dir
+  runner_dir=$(dirname "$(dirname "$RUNNER_WORKSPACE")")
+  diag="$runner_dir/_diag"
+  # A runner's folder holds its .runner; anything else is not a runner's _diag.
+  [ -d "$diag" ] && [ -f "$runner_dir/.runner" ] || return 0
   find "$diag" -type f -mmin +$((STALE_HOURS * 60)) -delete 2>/dev/null || true
 }
 
@@ -491,13 +545,6 @@ prune_for_room() {
       if [ -n "$owned" ] && [ "$(basename "$dir")" = "$current" ]; then continue; fi
       if [ -n "$owned" ] || idle "$dir"; then echo "$(stat -f %m "$dir") $dir"; fi
     done
-    # Xcode's own DerivedData, of an xcodebuild run without -derivedDataPath (ours put theirs in
-    # RUNNER_TEMP): any runner's, so only one no build used in IN_USE_MINUTES (each build rewrites
-    # its info.plist).
-    for dir in "$HOME"/Library/Developer/Xcode/DerivedData/*/; do
-      [ -d "$dir" ] || continue
-      if idle "$dir" && { [ ! -e "$dir/info.plist" ] || idle "$dir/info.plist"; }; then echo "$(stat -f %m "$dir") $dir"; fi
-    done
   ) && return 0
   if [ -n "$owned" ] && [ "$for_room" = --for-room ]; then
     note "prune: $(gb "$(free_kb)") GB free, still under the floor: dropping this runner's warm build states, oldest first"
@@ -511,7 +558,7 @@ prune_for_room() {
         if [ -d "$dir" ]; then echo "$(stat -f %m "${dir%/}.ref" 2>/dev/null || stat -f %m "$dir") $dir"; fi
       done
       for dir in "$WORK"/*/; do
-        if [ -d "$dir" ] && [ "$(basename "$dir")" != "$(toolchain)" ]; then echo "$(stat -f %m "$dir") $dir"; fi
+        if [ -d "$dir" ] && is_toolchain_folder "$dir" && [ "$(basename "$dir")" != "$(toolchain)" ]; then echo "$(stat -f %m "$dir") $dir"; fi
       done
     ) && return 0
   elif [ -n "$owned" ]; then

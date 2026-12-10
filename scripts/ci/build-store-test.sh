@@ -8,10 +8,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-store-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 failures=0
-# A home of the test's own: prune reads ~/Library/Developer/Xcode/DerivedData and ~/runner*/.runner,
-# and must never touch the machine's.
+# A home of the test's own: prune reads ~/runner*/.runner and must never touch the machine's. No
+# free-space floor, so the machine's own disk never sets prune off; the room checks set their own.
 export HOME="$tmp/home"; mkdir -p "$HOME"
 unset RUNNER_WORKSPACE
+export SYMPHONY_CI_MIN_FREE_GB=0
 check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok [$1]"; return; fi
   echo "FAIL [$1]: wanted '$2', got '$3'"; failures=$((failures + 1))
@@ -173,7 +174,7 @@ check "when nothing idle is left, room fails" 1 "$($store room >/dev/null 2>&1; 
 check "having kept what is in use and main's state" "p4 | main" "$(left)"
 check "and the active folder" yes "$([ -f "$(dirname "$rrefs")/active/release/state" ] && echo yes || echo no)"
 check "its error names the free space and the floor" yes "$(out=$($store room 2>/dev/null || true); grep -q '::error::.*GB free.*under the 1 GB' <<< "$out" && echo yes || echo no)"
-unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
+unset SYMPHONY_CI_FREE_KB_COMMAND; export SYMPHONY_CI_MIN_FREE_GB=0
 
 # A runner's own work area: the first runner to use it claims it, and only its own jobs prune it
 # without waiting, since a runner runs one job at a time. The other runner's area is never touched.
@@ -265,7 +266,7 @@ roomy $(( $(used_kb) + 1024 ))
 check "when nothing more may go, room fails" 1 "$(SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1; echo $?)"
 check "having dropped every warm state, never a piece the other runner may use" "p2 | | " "$(warm)"
 check "its error names the sizes left" yes "$(out=$(SYMPHONY_CI_REF=pr-cur as ci-a room 2>/dev/null || true); grep -q '::error::.*GB free.*under the 1 GB.*What is left: [0-9.]* GB .*/store' <<< "$out" && echo yes || echo no)"
-unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
+unset SYMPHONY_CI_FREE_KB_COMMAND; export SYMPHONY_CI_MIN_FREE_GB=0
 
 # Room's second phase takes active folders by their .ref's time (what `work` writes), not the
 # folder's own: an active folder just built in goes after an older branch state.
@@ -280,22 +281,6 @@ roomy $(( 1048576 + $(used_kb) - 1536 ))   # a megabyte and a half short: two of
 SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1
 check "room's second phase drops active folders by their .ref's time, oldest first" "debug debug.fresh debug.ref | " "$(ls "$base/active" | tr '\n' ' ')| $(ls "$base/refs" | tr '\n' ' ')"
 unset SYMPHONY_CI_FREE_KB_COMMAND
-
-# Room's idle phase also drops Xcode's own DerivedData folders (an xcodebuild run without
-# -derivedDataPath) no build used in IN_USE_MINUTES, oldest first; any runner's, so never a used one.
-rm -rf "$SYMPHONY_CI_CACHE"; mkdir -p "$SYMPHONY_CI_CACHE"
-dd="$HOME/Library/Developer/Xcode/DerivedData"
-for project in Old-a Older-b Used-c; do mkdir -p "$dd/$project"; mb "$dd/$project/blob"; touch "$dd/$project/info.plist"; done
-age "$dd/Older-b" 36000; age "$dd/Older-b/info.plist" 36000; age "$dd/Old-a" 18000; age "$dd/Old-a/info.plist" 18000
-age "$dd/Used-c" 36000; age "$dd/Used-c/info.plist" 600   # a build rewrote its info.plist 10 minutes ago
-# A made-up disk that counts DerivedData too: half a megabyte short.
-export SYMPHONY_CI_FREE_KB_COMMAND="echo \$(( $(( 1048576 + $(used_kb) + $(du -sk "$dd" | awk '{ print $1 }') - 512 )) - \$(du -sk '$SYMPHONY_CI_CACHE' '$dd' | awk '{ s += \$1 } END { print s }') ))"
-$store prune 2>/dev/null
-check "short of room, the oldest idle DerivedData folder goes" "Old-a Used-c" "$(ls "$dd" | tr '\n' ' ' | sed 's/ $//')"
-export SYMPHONY_CI_FREE_KB_COMMAND="echo 0"
-$store prune 2>/dev/null
-check "never one a build used in the last 3 hours" "Used-c" "$(ls "$dd" | tr '\n' ' ' | sed 's/ $//')"
-unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
 
 # Every prune of a runner's job drops its own _diag logs not written in a day; never the other runner's.
 diag="$tmp/home/runner/_diag"; mkdir -p "$diag/pages" "$tmp/home/runner-2/_diag"
@@ -324,12 +309,42 @@ check "an owner file with no name fails the job" "exit 3" "$(tail -1 <<< "$blank
 check "naming the file" yes "$(grep -q "::error::The work area $empty has an owner file with no runner name in it" <<< "$blank" && echo yes || echo no)"
 check "and claiming nothing" "" "$(cat "$empty/.owner")"
 
+# A write of the owner file that fails (a full disk: here, a file size limit of 0) never claims an
+# area nor replaces a good owner file; the job prunes as one that owns nothing.
+full() { (ulimit -f 0; trap '' XFSZ; "$@"); }
+fresh_area="$tmp/full-fresh"
+check "a prune whose owner write fails still runs" 0 "$(full env SYMPHONY_CI_WORK="$fresh_area" HOME="$tmp/home" RUNNER_NAME=ci-a bash "$repo/scripts/ci/build-store.sh" prune >/dev/null 2>&1; echo $?)"
+check "and claims nothing" no "$([ -e "$fresh_area/.owner" ] && echo yes || echo no)"
+good_area="$tmp/full-good"; mkdir -p "$good_area"; echo ci-a > "$good_area/.owner"
+check "on an area with an owner file, it still runs" 0 "$(full env SYMPHONY_CI_WORK="$good_area" HOME="$tmp/home" RUNNER_NAME=ci-a bash "$repo/scripts/ci/build-store.sh" prune >/dev/null 2>&1; echo $?)"
+check "and never empties a good owner file" ci-a "$(cat "$good_area/.owner")"
+check "nor leaves its temp file" "" "$(find "$good_area" "$fresh_area" -name '.owner.*')"
+# A claim's temp file left by a stopped job goes after an hour.
+touch "$good_area/.owner.OLDONE" "$good_area/.owner.NEWONE"; age "$good_area/.owner.OLDONE" 7200
+SYMPHONY_CI_WORK="$good_area" as ci-a prune 2>/dev/null
+check "a claim's temp file older than an hour goes, a newer one stays" ".owner.NEWONE" "$(find "$good_area" -name '.owner.*' -exec basename {} \;)"
+
+# Prune deletes only in folders of the build cache's own: pointed at a home folder, a folder above
+# it, or a folder holding anything else, it refuses and deletes nothing.
+fake_home="$tmp/fake-home"; mkdir -p "$fake_home/Documents" "$fake_home/work/Xcode-1.0/old/x" "$fake_home/store/app/k/payload"
+touch "$fake_home/notes.txt"; age "$fake_home/store/app/k" 90000; age "$fake_home/work/Xcode-1.0" 90000
+snapshot() { find "$fake_home" | sort | shasum | cut -c1-12; }
+before=$(snapshot)
+check "a cache at the home folder is refused" 4 "$(HOME="$fake_home" SYMPHONY_CI_CACHE="$fake_home" SYMPHONY_CI_IN_USE_MINUTES=0 $store prune >/dev/null 2>&1; echo $?)"
+check "and so is a work area there, for a runner's job too" 4 "$(HOME="$fake_home" SYMPHONY_CI_CACHE="$tmp/cache" SYMPHONY_CI_WORK="$fake_home" RUNNER_NAME=ci-a $store room >/dev/null 2>&1; echo $?)"
+check "and a folder above the home folder" 4 "$(HOME="$fake_home/Documents" SYMPHONY_CI_CACHE="$fake_home" $store prune >/dev/null 2>&1; echo $?)"
+check "and a folder holding what is not the cache's" 4 "$(HOME="$tmp/home" SYMPHONY_CI_CACHE="$fake_home" SYMPHONY_CI_IN_USE_MINUTES=0 $store prune >/dev/null 2>&1; echo $?)"
+check "having deleted nothing" "$before" "$(snapshot)"
+check "naming why" yes "$(grep -q "::error::build-store: refusing to prune: $fake_home holds" <<< "$(HOME="$tmp/home" SYMPHONY_CI_CACHE="$fake_home" $store prune 2>&1)" && echo yes || echo no)"
+check "the cache's own folders get the marker" yes "$([ -f "$tmp/cache/.symphony-build-store" ] && [ -f "$tmp/cache/work/.symphony-build-store" ] && echo yes || echo no)"
+check "a cache folder not made yet prunes nothing and fails nothing" 0 "$(SYMPHONY_CI_CACHE="$tmp/not-yet" $store prune >/dev/null 2>&1; echo $?)"
+
 # With no cache (GitHub's own runners) nothing is kept and nothing fails.
 unset SYMPHONY_CI_CACHE
 check "no cache: no working folder" "" "$($store work main release)"
 check "no cache: get misses" miss "$($store get app k1 "$tmp/out" 2>/dev/null && echo hit || echo miss)"
 check "no cache: put, save, stamp and prune do nothing" ok "$($store put app k9 "$tmp/piece" clean && $store save main release && $store stamp && $store prune && echo ok)"
-check "no cache: space reports the checkout's disk" yes "$($store space | grep -q '^disk: .* GB free' && echo yes || echo no)"
+check "no cache: space reports the checkout's disk" yes "$(grep -q '^disk: .* GB free' <<< "$($store space)" && echo yes || echo no)"
 check "an unknown command is refused" 2 "$($store nonsense >/dev/null 2>&1; echo $?)"
 
 # The groups of checks a pull request needs.
