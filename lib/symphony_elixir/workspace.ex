@@ -1209,6 +1209,9 @@ defmodule SymphonyElixir.Workspace do
         end
 
       false ->
+        if validate_workspace_path(workspace, nil) == :ok,
+          do: maybe_run_before_remove_hook(workspace, issue_context, nil)
+
         File.rm_rf(workspace)
     end
   end
@@ -2179,33 +2182,38 @@ defmodule SymphonyElixir.Workspace do
     """
   end
 
+  # A ticket whose runs all went to a host never had a workspace on this Mac, yet its end (`terminal`)
+  # still owes what the hook does then (the repository's hook closes its open pull request): the hook
+  # runs in an empty folder at the workspace's path, removed after it. Any other removal of a
+  # workspace that is not there runs no hook.
   defp maybe_run_before_remove_hook(workspace, issue_context, nil) do
     hooks = hooks_for_issue_context(issue_context)
 
-    case File.dir?(workspace) do
-      true ->
-        case hooks.before_remove do
-          nil ->
-            :ok
+    case {File.dir?(workspace), hooks.before_remove, Map.get(issue_context, :remove_reason)} do
+      {_exists, nil, _reason} ->
+        :ok
 
-          command ->
-            env = before_remove_hook_env(issue_context)
+      {true, command, _reason} ->
+        run_before_remove_hook(command, workspace, issue_context, hooks)
 
-            run_hook(
-              command,
-              workspace,
-              issue_context,
-              "before_remove",
-              nil,
-              hooks.timeout_ms,
-              env
-            )
-            |> ignore_hook_failure()
+      {false, command, "terminal"} ->
+        File.mkdir_p!(workspace)
+
+        try do
+          run_before_remove_hook(command, workspace, issue_context, hooks)
+        after
+          File.rm_rf(workspace)
         end
 
-      false ->
+      {false, _command, _reason} ->
         :ok
     end
+  end
+
+  defp run_before_remove_hook(command, workspace, issue_context, hooks) do
+    command
+    |> run_hook(workspace, issue_context, "before_remove", nil, hooks.timeout_ms, before_remove_hook_env(issue_context))
+    |> ignore_hook_failure()
   end
 
   defp maybe_run_before_remove_hook(workspace, issue_context, worker_host) when is_binary(worker_host) do
@@ -2774,6 +2782,7 @@ defmodule SymphonyElixir.Workspace do
         {:error, {:workspace_not_registered_worktree, workspace}, ""}
 
       {_registration, false} ->
+        maybe_run_before_remove_hook(workspace, issue_context, nil)
         Fetcher.with_lock(repo, fn -> delete_local_worktree_branch(repo, worktree_branch(issue_context)) end)
     end
   end
