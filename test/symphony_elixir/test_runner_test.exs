@@ -152,6 +152,15 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert error.reason == "every test passed, and the runner's coverage check of what changed failed (exit status 1)"
   end
 
+  test "a failure read from a command that still passed is marked unsteady: the runner ran it again, alone, and it passed", ctx do
+    runner = fn _command, _dir, _env, _timeout_ms ->
+      {:ok, {@ex_unit_output <> "1 test(s) failed beside the others and passed alone:\n  test/app_test.exs:3\n", 0}}
+    end
+
+    assert {:ok, %{failures: [%{location: "test/app_test.exs:3", unsteady: true}], errors: []}} =
+             TestRunner.run(toolchain([]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+  end
+
   test "the secrets the toolchain and the runner name are read into its environment; one with no value leaves it unrun", ctx do
     with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
     runner = recording(fn _command -> {:ok, {"2 tests, 0 failures\n", 0}} end)

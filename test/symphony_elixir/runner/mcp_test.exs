@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Runner.McpTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.{McpServer, RepoManifest}
@@ -68,6 +69,39 @@ defmodule SymphonyElixir.Runner.McpTest do
       response = request!(socket, 3, "tools/call", %{"name" => "github_push_branch", "arguments" => %{}})
       assert response["result"]["isError"] == true
       assert hd(response["result"]["content"])["text"] =~ "tool_not_found"
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+  end
+
+  test "a QA run's session lists and takes only the tools a QA pass has on the Mac", context do
+    forwarding = start_client(context, tool_result("ok"))
+    start_supervised!({McpServer, name: context.server})
+    spec = Map.put(@spec_map, "kind", "qa")
+
+    options = Mcp.session_options(spec, "qa", run_api: forwarding.run_api, report_buffer: forwarding.report_buffer)
+    assert options[:tool_scope] == :qa
+    assert Mcp.session_options(@spec_map, "code")[:tool_scope] == nil
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      names = socket |> request!(1, "tools/list") |> get_in(["result", "tools"]) |> Enum.map(& &1["name"])
+      remote = McpServer.local_tool_names() ++ McpServer.forwarded_tool_names()
+      qa = :qa |> DynamicTool.tool_specs() |> Enum.map(& &1["name"]) |> Enum.filter(&(&1 in remote))
+
+      assert Enum.sort(names) == Enum.sort(["runtime_add", "services", "start_service"] ++ qa)
+      assert "github_get_pull_request" in names and "ticket_record" in names
+      refute Enum.any?(~w(run_checks run_tests github_merge_pull_request github_create_pull_request linear_add_comment linear_update_state), &(&1 in names))
+
+      response = request!(socket, 2, "tools/call", %{"name" => "github_merge_pull_request", "arguments" => %{}})
+      assert hd(response["result"]["content"])["text"] =~ "tool_not_found"
+      refute_received {:request, "POST", "/run-api/run-1/tools/github_merge_pull_request", _body}
+
+      response = request!(socket, 3, "tools/call", %{"name" => "github_get_pull_request", "arguments" => %{}})
+      assert_receive {:request, "POST", "/run-api/run-1/tools/github_get_pull_request", _body}
+      assert response["result"]["isError"] == false
     after
       :socket.close(socket)
       McpServer.stop_session(session, server: context.server)

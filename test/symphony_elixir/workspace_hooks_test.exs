@@ -743,6 +743,38 @@ defmodule SymphonyElixir.WorkspaceHooksTest do
     end
   end
 
+  test "a ticket's end runs before_remove though its runs, all on hosts, made no workspace here; no other removal does" do
+    test_root = Path.join(System.tmp_dir!(), "symphony-elixir-before-remove-none-#{System.unique_integer([:positive])}")
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      marker = Path.join(test_root, "before-remove-none.log")
+      primary_repo = Path.join(test_root, "primary")
+      File.mkdir_p!(workspace_root)
+      git!(test_root, ["init", "-q", "-b", "main", primary_repo])
+      git!(primary_repo, ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"])
+      hook = "printf '%s|%s|%s\\n' \"$SYMPHONY_REMOVE_REASON\" \"$SYMPHONY_BRANCH\" \"$(ls -A | wc -l | tr -d ' ')\" >> \"#{marker}\""
+
+      for strategy <- ["clone", "worktree"] do
+        write_workflow_file!(Workflow.workflow_file_path(),
+          workspace_root: workspace_root,
+          workspace_strategy: strategy,
+          workspace_repo: primary_repo,
+          workspace_fetch_before_dispatch: false,
+          hook_before_remove: hook
+        )
+
+        assert :ok = Workspace.remove_issue_workspaces(%{id: "issue-done", identifier: "MT-NONE", remove_reason: :terminal, state: "Done"})
+        assert :ok = Workspace.remove_issue_workspaces(%{id: "issue-restart", identifier: "MT-NONE", remove_reason: :restart})
+        assert File.ls!(workspace_root) |> Enum.flat_map(&File.ls!(Path.join(workspace_root, &1))) == []
+      end
+
+      assert File.read!(marker) == "terminal|auto/MT-NONE|0\nterminal|auto/MT-NONE|0\n"
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
   test "run hooks use repo_key option for identifier-only context" do
     test_root =
       Path.join(

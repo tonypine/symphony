@@ -119,6 +119,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   alias SymphonyElixir.Conductor.{Facts, Message}
   alias SymphonyElixir.{Config, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Pauses.Dependencies
 
   alias SymphonyElixir.{
     SubIssueWait,
@@ -1376,6 +1377,8 @@ defmodule SymphonyElixir.Conductor.Tree do
 
     with [] <- for(%{id: id, identifier: identifier} <- blockers, id not in current, {:error, reason} <- [RunStore.add_dependency(child.id, id, :done)], do: dependency_why(identifier, reason)),
          [] <- for(on <- current, not MapSet.member?(wanted, on), {:error, reason} <- [RunStore.remove_dependency(child.id, on)], do: inspect(reason)) do
+      # A removed dependency ends the wait a run's block report put on it, in this call.
+      _lifted = Dependencies.lift_ticket(child.id)
       :ok
     else
       whys -> {:error, Enum.join(whys, "; ")}

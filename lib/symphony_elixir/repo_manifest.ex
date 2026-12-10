@@ -290,7 +290,9 @@ defmodule SymphonyElixir.RepoManifest do
   needs the emulator) goes to KVM on the Windows host VM, then on OrbStack, then to a Mac's
   Hypervisor.framework. A coding run of one whose end-to-end suite needs the desktop
   (`needs: [desktop]`) goes to a macOS host while its desktop user is at the desktop (`desktop`),
-  and, when the suite names grants (`e2e.grants`), to one that can give them (`tcc-grants`). Any
+  and, when the suite names grants (`e2e.grants`), to one that can give them (`tcc-grants`). A QA
+  run of a manifest with a macOS product that has an app environment drives that app in the host's
+  desktop session, so it goes to a macOS host with the desktop too. Any
   other run needs nothing beyond its host kind (`host_kind/1`): no emulator, desktop or grant ever
   holds work that does not drive one.
   """
@@ -301,6 +303,7 @@ defmodule SymphonyElixir.RepoManifest do
     cond do
       drives_android_emulator?(manifest, kind) -> @android_emulator_order
       kind in RunKind.coding_kinds() and desktop != %{} -> [{:macos, desktop}]
+      kind == :qa and drives_desktop_app?(manifest) -> [{:macos, %{"desktop" => true}}]
       true -> [{host_kind(manifest), %{}}]
     end
   end
@@ -315,6 +318,11 @@ defmodule SymphonyElixir.RepoManifest do
       true -> %{"desktop" => true}
     end
   end
+
+  # A QA pass drives a macOS product with an app environment through the host's desktop session
+  # (`SymphonyElixir.Runner.UiSessions`, relayed), under the host's desktop lock.
+  defp drives_desktop_app?(%__MODULE__{products: products}),
+    do: Enum.any?(products, &match?(%Product{platform: :macos, app: %Product.App{}}, &1))
 
   defp drives_android_emulator?(%__MODULE__{products: products}, :qa), do: Enum.any?(products, &(&1.platform == :android))
 

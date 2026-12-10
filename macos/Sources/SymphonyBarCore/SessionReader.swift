@@ -32,7 +32,8 @@ public struct SessionReader: Equatable {
         public init(id: String, line: TranscriptLine) {
             self.id = id
             self.line = line
-            expands = line.text.contains(where: \.isNewline) || line.text.count > SessionReader.shortLength
+            // A line Symphony phrased unfolds to the line as it was saved.
+            expands = line.phrased != nil || line.text.contains(where: \.isNewline) || line.text.count > SessionReader.shortLength
         }
     }
 

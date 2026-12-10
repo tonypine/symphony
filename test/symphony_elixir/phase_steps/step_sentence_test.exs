@@ -1,0 +1,58 @@
+defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.PhaseSteps.StepSentence
+
+  defp failure(location, extra \\ %{}), do: Map.merge(%{test: "test #{location}", location: location, lines: []}, extra)
+  defp error(reason, lines \\ [], ended \\ :failed), do: %{runner: "exunit", reason: reason, lines: lines, ended: ended}
+
+  test "failing tests read as how many failed and where, never as the last line printed" do
+    assert StepSentence.tests(%{failures: [failure("test/a_test.exs:4")], errors: []}) == "1 test failed: test/a_test.exs:4"
+
+    assert StepSentence.tests(%{failures: [failure("test/a_test.exs:4"), failure("test/a_test.exs:9"), failure(nil)], errors: []}) ==
+             "3 tests failed: test/a_test.exs:4 and 2 more"
+
+    assert StepSentence.tests(%{failures: [failure(nil), failure(nil)], errors: []}) == "2 tests failed: test"
+  end
+
+  test "SY-17: a test that failed beside the others and passed alone says so" do
+    unsteady = failure("test/linear/audit_test.exs:416", %{unsteady: true})
+
+    assert StepSentence.tests(%{failures: [unsteady], errors: []}) ==
+             "1 test failed: test/linear/audit_test.exs:416, passed when run alone"
+
+    assert StepSentence.tests(%{failures: [unsteady, failure("test/b_test.exs:1")], errors: []}) == "2 tests failed: test/linear/audit_test.exs:416 and 1 more"
+  end
+
+  test "a coverage gap names its module and percentage; a runner error says what it says" do
+    gap = error("every test passed, and the runner's coverage check of what changed failed (exit status 1)", ["cover.changed: SymphonyElixir.MainWorkflows 99.58%, uncovered: lib/x.ex:3"])
+    assert StepSentence.tests(%{failures: [], errors: [gap]}) == "MainWorkflows is below 100% coverage (99.58%)"
+
+    two = error("coverage", ["cover.changed: A.B 99.00%, uncovered: x", "cover.changed: A.C 98.00%, uncovered: y", "cover.changed: A.D 97.00%, uncovered: z"])
+    assert StepSentence.tests(%{failures: [], errors: [two]}) == "B and 2 more modules are below 100% coverage"
+
+    assert StepSentence.tests(%{failures: [], errors: [error("the tests did not run (exit status 1)", [], :no_result)]}) ==
+             "exunit: the tests did not run (exit status 1)"
+
+    assert StepSentence.tests(%{failures: [], errors: []}) == nil
+  end
+
+  test "static checks read box by box" do
+    finding = fn file, check -> %{file: file, line: nil, message: "m", check: check} end
+
+    outcomes = [
+      %{box: :format, findings: [finding.("lib/a.ex", "mix format"), finding.("lib/b.ex", "mix format"), finding.("lib/b.ex", "mix format")], unrun: []},
+      %{box: :lint, findings: [finding.("lib/x.ex", "credo"), finding.("lib/x.ex", "credo")], unrun: []},
+      %{box: :types, findings: [finding.("lib/a.ex", "dialyzer"), finding.("lib/b.ex", "dialyzer")], unrun: []},
+      %{box: :generated, findings: [finding.(nil, "gen")], unrun: []},
+      %{box: :lint, findings: [], unrun: []}
+    ]
+
+    assert StepSentence.checks(outcomes) ==
+             "2 files not formatted; 2 credo issues in lib/x.ex; 2 type warnings; 1 generated file out of date"
+
+    assert StepSentence.checks([%{box: :lint, findings: [%{file: nil, line: nil, message: "m"}], unrun: []}]) == "1 lint issue"
+    assert StepSentence.checks([%{box: :lint, findings: [], unrun: [%{check: "gofmt", reason: "not installed on this host"}]}]) == "gofmt did not run: not installed on this host"
+    assert StepSentence.checks([%{box: :lint, findings: [], unrun: []}]) == nil
+  end
+end

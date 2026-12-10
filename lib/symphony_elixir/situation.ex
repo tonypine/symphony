@@ -3,7 +3,9 @@ defmodule SymphonyElixir.Situation do
   Where a ticket stands now, in one situation from the closed vocabulary of the Director's ticket
   page (`docs/design/director-ticket-page.md`, section 3). `kinds/0` lists them in the design's
   precedence: when more than one holds, the first is the situation and `and_more` counts the pause's
-  further reasons.
+  further reasons. A ticket a live run works on is never read as blocked by a ticket, whatever wait
+  its pause still holds: the run is what is true of it. A blocker that ended without landing
+  (Canceled) is never said to land.
 
   `compute/4` reads the ticket's record (`SymphonyElixir.TicketState`), its ledger
   (`SymphonyElixir.TicketEvents`) and what the orchestrator holds in memory and publishes
@@ -79,6 +81,9 @@ defmodule SymphonyElixir.Situation do
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
   @kinds ~w(waiting_on_you retrying blocked_by_ticket waiting_on_sub_tickets waiting_for_provider paused_by_rule waiting_for_ci waiting_for_build waiting_for_slot working done cancelled unknown)
+  # The order a ticket's kind is picked in: a live run reads as working over any hold still on the
+  # ticket, since the run is what is true of it; only a question waiting on the Director comes first.
+  @ended_unlanded ["canceled", "cancelled", "duplicate"]
 
   # A retry that follows a run's normal end, or a wait on something that is not broken, is no retry
   # to a person: only a failure, or a usage limit, reads as `retrying`.
@@ -513,6 +518,8 @@ defmodule SymphonyElixir.Situation do
 
   defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil
   defp holds?("retrying", ctx), do: ctx.retry != nil
+  # A live run is what is true of the ticket: a wait its pause still holds never reads over it.
+  defp holds?("blocked_by_ticket", %{running: %{}}), do: false
   defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx) or waits_on_dependency?(ctx)
   defp holds?("waiting_on_sub_tickets", ctx), do: waits_on_sub_tickets?(ctx)
   defp holds?("waiting_for_provider", ctx), do: ctx.provider_skip != nil
@@ -1128,7 +1135,13 @@ defmodule SymphonyElixir.Situation do
 
   defp blocked(identifier, phase, fallback, since) do
     cause = if is_binary(phase), do: "It is in #{phase}.", else: sentence(fallback)
-    base("blocked_by_ticket", "Blocked by #{identifier}", cause, "Starts when #{identifier} lands.", since, %{ticket: identifier})
+    base("blocked_by_ticket", "Blocked by #{identifier}", cause, blocked_next(identifier, phase), since, %{ticket: identifier})
+  end
+
+  # A blocker that ended without landing (Canceled, Duplicate) never lands: the wait on it lifts, so
+  # the ticket starts once it does, never "when it lands".
+  defp blocked_next(identifier, phase) do
+    if normalized(phase) in @ended_unlanded, do: "Starts when the wait on #{identifier} lifts.", else: "Starts when #{identifier} lands."
   end
 
   # A ticket the dispatch pass held on its stored dependencies (the `:depends_on` gate).
@@ -1138,14 +1151,12 @@ defmodule SymphonyElixir.Situation do
   # A ticket no run works on that waits on a blocker its record names, open in a phase Symphony
   # knows (TP-1692): it reads as blocked by it whether or not a dispatch pass held it yet, so a ticket
   # whose run just filed its blocker never reads as retrying or waiting on a question meanwhile.
-  defp waits_on_dependency?(%{running: nil} = ctx) do
+  defp waits_on_dependency?(ctx) do
     Enum.any?(ctx.record.depends_on, fn dependency ->
       phase = dependency.identifier && phase_of_ticket(dependency.identifier, ctx)
       is_binary(phase) and normalized(phase) != "done"
     end)
   end
-
-  defp waits_on_dependency?(_ctx), do: false
 
   # The dependency it waits on, named as a blocker is: the first whose ticket is not Done, else the
   # first that waits for a Symphony update including its Done ticket.

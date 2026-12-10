@@ -41,7 +41,10 @@ defmodule SymphonyElixir.PhaseSteps do
     (`head_sha`) only from a clean workspace; a failure or pause since, another head or other
     commands run it again, and a step of Symphony's own commands below always runs;
   - a step that ends `failed` says why on its `step.completed` (`reason`, `failure_reason/1`): the
-    command that ended it, how it ended and the last line it printed. A command of Symphony's own
+    command that ended it, how it ended and the last line it printed. A test or checks step of the
+    central list says it from what its runners read (`SymphonyElixir.PhaseSteps.StepSentence`):
+    "1 test failed: test/a_test.exs:4", "2 credo issues in lib/x.ex", with its report beside it
+    (`reason_detail`), which the app shows when the step unfolds. A command of Symphony's own
     may say more: the End-to-end tests step's `step.completed`, failed, names the suites that
     failed in its `reason` and keeps them, with what each printed, in `failures`
     (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`);
@@ -95,7 +98,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, Transcript}
+  alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, Workspace}
   alias SymphonyElixir.StepList.Step, as: ListStep
 
@@ -107,6 +110,8 @@ defmodule SymphonyElixir.PhaseSteps do
   @question_lines 6
   @question_chars 400
   @command_max 2_000
+  # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
+  @reason_detail_max 4_000
   @failed_files_max 100
   @ended "end"
   @ended_title "the end of the run"
@@ -660,7 +665,7 @@ defmodule SymphonyElixir.PhaseSteps do
     report = StaticChecks.report(outcomes)
 
     cond do
-      StaticChecks.findings_count(outcomes) > 0 -> {:failed, report, %{}}
+      StaticChecks.findings_count(outcomes) > 0 -> {:failed, report, said(StepSentence.checks(outcomes), report)}
       Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report, %{}}
       true -> {:passed, report, %{}}
     end
@@ -685,9 +690,11 @@ defmodule SymphonyElixir.PhaseSteps do
   defp tests_result(%{failures: failures, errors: errors} = outcome) do
     report = tests_report(outcome)
 
+    said = said(StepSentence.tests(outcome), report)
+
     cond do
-      failures != [] -> {:failed, report, Map.put(tests_seen(outcome), :failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max))}
-      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, %{}}
+      failures != [] -> {:failed, report, tests_seen(outcome) |> Map.put(:failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max)) |> Map.merge(said)}
+      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, said}
       errors != [] -> {:no_result, report, %{}}
       true -> {:passed, report, tests_seen(outcome)}
     end
@@ -704,6 +711,11 @@ defmodule SymphonyElixir.PhaseSteps do
     errored = for error <- errors, do: ["#{error.runner}: #{error.reason}\n", Enum.map(error.lines, &[&1, "\n"])]
     IO.iodata_to_binary([counted, TestRunner.failures_block(failures), errored])
   end
+
+  # Why a box step failed, as the runner's outcome says it (`StepSentence`), over the last line it printed;
+  # the report it kept goes with it, for the person who opens the step.
+  defp said(nil, _report), do: %{}
+  defp said(sentence, report), do: %{reason: sentence, reason_detail: String.slice(report, 0, @reason_detail_max)}
 
   defp in_dir(".", command), do: command
   defp in_dir(dir, command), do: "cd #{ProjectFiles.command_line([dir])} && #{command}"

@@ -27,11 +27,26 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
     public var tool: String?
     /// On a tool call, the file its input names (the file it reads, writes or edits).
     public var file: String?
+    /// On a tool call, its row's phrase, as Symphony designed it ("Read lib/app.ex", "Ran the tests"); nil on a line
+    /// saved before Symphony gave one.
+    public var phrase: String?
+    /// On a call to one of Symphony's own tools, its row's SF Symbol.
+    public var icon: String?
+    /// The call is to one of Symphony's own tools: its row reads as Symphony doing it.
+    public var symphony: Bool
+    /// On a result, what came back at a glance ("12 passed", "#1204 · open").
+    public var summary: String?
+    /// On a failed result, why, in one sentence ("No pull request for this branch yet.", "Exited with code 1.").
+    public var reason: String?
+    /// On a Symphony tool's result, what a person may unfold under its row, one line each (the tests that failed).
+    public var details: [String]
 
-    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed, tool, file }
+    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed, tool, file, phrase, icon, symphony, summary, reason, details }
 
     public init(
-        kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false, tool: String? = nil, file: String? = nil
+        kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false, tool: String? = nil, file: String? = nil,
+        phrase: String? = nil, icon: String? = nil, symphony: Bool = false, summary: String? = nil, reason: String? = nil,
+        details: [String] = []
     ) {
         self.kind = kind
         self.text = text
@@ -41,6 +56,12 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
         self.failed = failed
         self.tool = tool
         self.file = file
+        self.phrase = phrase
+        self.icon = icon
+        self.symphony = symphony
+        self.summary = summary
+        self.reason = reason
+        self.details = details
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +74,12 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
         failed = (try? container.decodeIfPresent(Bool.self, forKey: .failed)) == true
         tool = (try? container.decodeIfPresent(String.self, forKey: .tool))?.trimmingWhitespace().nonEmpty
         file = (try? container.decodeIfPresent(String.self, forKey: .file))?.trimmingWhitespace().nonEmpty
+        phrase = (try? container.decodeIfPresent(String.self, forKey: .phrase))?.trimmingWhitespace().nonEmpty
+        icon = (try? container.decodeIfPresent(String.self, forKey: .icon))?.trimmingWhitespace().nonEmpty
+        symphony = (try? container.decodeIfPresent(Bool.self, forKey: .symphony)) == true
+        summary = (try? container.decodeIfPresent(String.self, forKey: .summary))?.trimmingWhitespace().nonEmpty
+        reason = (try? container.decodeIfPresent(String.self, forKey: .reason))?.trimmingWhitespace().nonEmpty
+        details = (try? container.decodeIfPresent([String].self, forKey: .details)) ?? []
     }
 
     /// The lines of a `transcript` artifact: one JSON object a line. A line that isn't one, or of a kind the app
@@ -320,6 +347,10 @@ public struct RunStep: Equatable, Identifiable {
     /// Why the step failed, whole, as Symphony recorded it; the row shows it in one line and the opened step in full.
     public var reasonDetail: String?
 
+    /// What the failed step's runners reported, under its one-line reason: the failing tests, the findings. Raw, as
+    /// Symphony recorded it; shown when the step unfolds.
+    public var reasonOutput: String?
+
     /// The reason is longer than the row shows: more than a line's worth, or on several lines.
     public var hasLongReason: Bool { reasonDetail.map { $0.count > Self.rowReasonLimit || $0.contains("\n") } ?? false }
     static let rowReasonLimit = 80
@@ -333,7 +364,7 @@ public struct RunStep: Equatable, Identifiable {
 
     /// Whether the step has lines to unfold into: a transcript, or the run now's lines. The step the run now is on
     /// unfolds before its first line comes, so that line fades in where the person sees it.
-    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason || !facts.isEmpty }
+    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason || reasonOutput != nil || !facts.isEmpty }
 
     /// What the pointer shows on a step that can't unfold.
     public var cannotUnfoldReason: String? { canUnfold ? nil : Self.nothingYet }
@@ -489,8 +520,6 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The Conductor's turn (run kind `conductor`): the timeline folds it behind "Show all events", where its update
     /// stands on its own.
     public var isMechanical = false
-    /// The Conductor's guidance to the run while it ran (`conductor.steer`), oldest first.
-    public var steers: [RunSteer] = []
     /// What the Conductor said while it watched the run (`conductor.update` with a `watch` of this run), oldest first,
     /// each with the step it comes after.
     public var conductorMessages: [RunConductorMessage] = []
@@ -669,13 +698,49 @@ public struct RunGroupModel: Equatable, Identifiable {
         group.screenshots = outside
         group.facts = outsideFacts
         group.isMechanical = run.runKind == conductorKind
-        // The steer's delivery stays a row of its own, unless the Conductor's message right beside it says the same words.
-        let said = Set(conductorMessages.filter(\.actedOnRun).map(\.text))
-        group.steers = events.compactMap(RunSteer.init(event:)).filter { !said.contains($0.text) }
-        group.conductorMessages = conductorMessages.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
-            .map { RunConductorMessage(message: $0, afterStep: afterStep($0.at, steps: steps, spans: spans)) }
+        // The Conductor's words, each steer folded into the message that sent it, stand once in time order: inside
+        // the step that ran when it spoke, among the agent's lines; between the steps otherwise; in the conversation
+        // of a run that walks none.
+        var between: [ConductorMessage] = []
+        for message in Self.steered(conductorMessages, steers: events.compactMap(RunSteer.init(event:))) {
+            let fact = RunFact(id: message.id, date: message.at, kind: .conductor(message))
+            if steps.isEmpty {
+                group.facts.append(fact)
+            } else if let at = message.at, let index = steps.indices.last(where: { spans[$0]?.contains(at) == true }) {
+                group.steps[index].facts.append(fact)
+            } else {
+                between.append(message)
+            }
+        }
+        group.conductorMessages = between.map { RunConductorMessage(message: $0, afterStep: afterStep($0.at, steps: steps, spans: spans)) }
         return group
     }
+
+    /// `messages` with each of `steers` folded into the message that sent it: the newest that steered the run, written
+    /// at most `steerPairing` before the steer, and sent none yet. A steer that says the message's own words adds
+    /// nothing to it. A steer no message sent is a message of its own. Oldest first.
+    static func steered(_ messages: [ConductorMessage], steers: [RunSteer]) -> [ConductorMessage] {
+        var messages = messages
+        var sent: Set<Int> = []
+        for steer in steers.sorted(by: { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }) {
+            let at = steer.at ?? .distantFuture
+            let sender = messages.indices.filter { index in
+                guard messages[index].watch?.steered == true, !sent.contains(index), let written = messages[index].at else { return false }
+                return written <= at && at.timeIntervalSince(written) <= Self.steerPairing
+            }.max { (messages[$0].at ?? .distantPast) < (messages[$1].at ?? .distantPast) }
+            if let sender {
+                sent.insert(sender)
+                if steer.text != messages[sender].text { messages[sender].steer = steer.text }
+            } else {
+                sent.insert(messages.count)
+                messages.append(ConductorMessage(id: steer.id, at: steer.at, text: "", watch: ConductorWatch(steered: true), steer: steer.text))
+            }
+        }
+        return messages.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
+    }
+
+    /// How far apart a steer and the message that sent it can be recorded.
+    static let steerPairing: TimeInterval = 5 * 60
 
     /// A model Symphony names, not "none": a run with no model says nothing of it.
     static func namedModel(_ model: String) -> String? { model.lowercased() == "none" ? nil : model }
@@ -805,7 +870,10 @@ public struct RunGroupModel: Equatable, Identifiable {
             (step.state, step.reason) = completion(event.payload)
             step.ranNothing = event.payload.outcome?.lowercased() == "empty"
             step.answer = event.payload.answer
-            if step.state == .failed { step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty }
+            if step.state == .failed {
+                step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty
+                step.reasonOutput = event.payload.reasonDetail?.trimmingWhitespace().nonEmpty
+            }
             if let ms = event.payload.durationMs {
                 step.durationSeconds = ms / 1_000
             } else if let begun = startedAt[index], let at {
@@ -1008,15 +1076,11 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// The Conductor's guidance to a running run (`conductor.steer`): one entry inside the run's group, at its time,
-/// "Conductor steered" with the message.
+/// The Conductor's guidance to a running run (`conductor.steer`): folded into the Conductor's message that sent it.
 public struct RunSteer: Equatable, Identifiable {
     public var id: String
     public var at: Date?
     public var text: String
-
-    /// The entry's title.
-    public static let title = "Conductor steered"
 
     public init(id: String, at: Date?, text: String) {
         self.id = id

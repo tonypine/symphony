@@ -87,10 +87,12 @@ public struct ConductorMessage: Equatable, Identifiable {
     public var watch: ConductorWatch?
     /// The blocks it carries, drawn after its words and before a closing `Next:` paragraph.
     public var blocks: [ConductorBlock]
+    /// The guidance it sent the run it watched (`conductor.steer`), as sent; nil when it sent none.
+    public var steer: String?
 
     public init(
         id: String, at: Date?, text: String, junction: ConductorJunction? = nil, runTitle: String? = nil, watch: ConductorWatch? = nil,
-        blocks: [ConductorBlock] = []
+        blocks: [ConductorBlock] = [], steer: String? = nil
     ) {
         self.id = id
         self.at = at
@@ -99,6 +101,7 @@ public struct ConductorMessage: Equatable, Identifiable {
         self.runTitle = runTitle
         self.watch = watch
         self.blocks = blocks
+        self.steer = steer
     }
 
     /// The message `event` records; nil for any other event or one with neither text nor a block. `runTitle` names the
@@ -123,13 +126,18 @@ public struct ConductorMessage: Equatable, Identifiable {
     /// The junction in words, after the name: "after coding".
     public var junctionWords: String? { junction?.words }
 
+    /// What its row says folded: the guidance it sent, else its words, on one line.
+    public var gist: String {
+        steer.map { ConductorMarkup($0).oneLine } ?? markup.oneLine
+    }
+
     /// It watched a run and sent it guidance or stopped it: drawn whole, inside the run.
     public var actedOnRun: Bool { watch?.acted ?? false }
 
     /// The message for VoiceOver, one element: "Conductor, after QA failed, 17:44, QA found one problem…". `time` is the
     /// clock as the row shows it.
     public func accessibilityLabel(time: String?) -> String {
-        let parts: [String?] = [Self.name, junctionWords, watch?.action, watch?.timing, time, markup.plainText]
+        let parts: [String?] = [Self.name, junctionWords, watch?.action, watch?.timing, time, markup.plainText, steer]
         return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 

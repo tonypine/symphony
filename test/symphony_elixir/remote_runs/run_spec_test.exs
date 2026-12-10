@@ -115,7 +115,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert decoded["subject"] == %{"type" => "pull_request", "repository" => "acme/symphony", "number" => 7, "head_sha" => head}
     assert decoded["repo"]["branch"] == "fix-it"
-    assert %{"events" => [], "unproved_checks" => [], "interrupted_run" => nil, "answered_questions" => [], "handoff_state" => nil} = decoded["context"]
+    assert %{"events" => [], "unproved_checks" => [], "interrupted_run" => nil, "answered_questions" => [], "handoff_state" => nil, "pull_request" => nil} = decoded["context"]
     assert RunSpec.subject(encoded) == subject
 
     assert RunSpec.subject(@ticket |> RunSpec.build(:implementation, manifest, options()) |> RunSpec.encode()) == {:ticket, "issue-1"}

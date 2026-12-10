@@ -399,6 +399,20 @@ defmodule SymphonyElixir.CiPollerTest do
     assert [%{issue_id: "issue-2401", pr_url: ^pr_url}] = RunStore.list_ci_checks(@repo_key)
   end
 
+  test "a ticket whose runs all went to hosts, so with no workspace here, is watched by the PR it recorded" do
+    now = ~U[2026-05-06 09:00:00Z]
+    pr_url = "https://github.com/example/repo/pull/2401"
+    issue = in_review_issue()
+    put_issues!([issue])
+    Application.put_env(:symphony_elixir, :ci_test_status, green_status())
+    :ok = TicketPullRequest.record_created(@repo_key, "issue-2401", pr_url, "auto/ACME-2401")
+
+    assert {:ok, %{discovered: 1, actions: [{:observed, "issue-2401", "green"}]}} =
+             CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
+
+    assert [%{issue_id: "issue-2401", pr_url: ^pr_url, workspace_path: nil}] = RunStore.list_ci_checks(@repo_key)
+  end
+
   test "a ticket whose recorded PR closed or merged has no PR to poll" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
