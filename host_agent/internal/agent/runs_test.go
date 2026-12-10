@@ -850,6 +850,39 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	}
 }
 
+// endedDriver is a driver that saw its sandboxes' runners end (sandbox.RunnerEnds).
+type endedDriver struct {
+	*sandboxes
+	ends map[string]sandbox.RunnerEnd
+}
+
+func (d *endedDriver) RunnerEnd(box sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
+	end, ended := d.ends[box.Key]
+	return end, ended
+}
+
+func TestARunWhoseRunnerTheDriverSawEndIsGoneAtOnceAndSaysHowItEnded(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	ended := &endedDriver{sandboxes: driver, ends: map[string]sandbox.RunnerEnd{}}
+	runs.Sandboxes = ended
+	// Inside the start's grace, its runner not answering yet: not gone.
+	driver.state = sandbox.StateIdle
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("starting up: %v", got)
+	}
+	// The driver saw it end: gone now, with its exit status and the end of what it printed.
+	ended.ends["formbricks-SY-1"] = sandbox.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available"}
+	want := []manifest.Run{{RunID: "run-1", RunnerGone: true, RunnerEnd: &manifest.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available"}}}
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, want) {
+		t.Fatalf("ended: %+v", got)
+	}
+}
+
 // sameRuns says whether got are the runs want, their setup steps aside (setupsteps_test.go).
 func sameRuns(got, want []manifest.Run) bool {
 	for index := range got {
