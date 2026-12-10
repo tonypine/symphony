@@ -168,7 +168,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
     projects = Path.join(context.root, "claude-projects")
     previous = Application.get_env(:symphony_elixir, :claude_projects_dir)
     Application.put_env(:symphony_elixir, :claude_projects_dir, projects)
-    on_exit(fn -> if previous, do: Application.put_env(:symphony_elixir, :claude_projects_dir, previous), else: Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:symphony_elixir, :claude_projects_dir, previous),
+        else: Application.delete_env(:symphony_elixir, :claude_projects_dir)
+    end)
 
     say = fn session, text ->
       path = Path.join([projects, String.replace(session.workspace, ~r/[^A-Za-z0-9]/, "-"), "session-t.jsonl"])
