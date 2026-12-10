@@ -5872,7 +5872,10 @@ Scoped GitHub tool extension contract:
   a run or job whose URL is not that repository's, and with `failed_only` MUST refuse a job that did
   not fail. It returns each job's failed steps, its check annotations and the last lines of its log
   (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
-  and at most 10 jobs, counting the rest. It is a read tool, so every run kind has it, the reviewer
+  and at most 10 jobs, counting the rest. With `failed_only`, the log MUST be the failed steps' own
+  lines, cut out by `gh`'s step column or else by the steps' start and end times, even when later
+  steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
+  steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST take
   only test files relative to the workspace (a path with `..`, a folder or a path that is not a file

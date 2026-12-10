@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.GitHub.FailedLogTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.GitHub.FailedLog
+  alias SymphonyElixir.GitHub.{FailedLog, StepLog}
+  alias SymphonyElixir.TestSupport.JobLogs
 
   defmodule GitHub do
     def fetch_failed_log(run_id, opts) do
@@ -13,6 +14,17 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
         _run -> {:ok, "setup\nnoise\nERROR: broken\nstack\nlast"}
       end
     end
+  end
+
+  # Runs whose job failed early in step 7 while later steps printed more: "timed" with the steps'
+  # times, "untimed" without, "unread" whose jobs cannot be read and "unnamed" whose jobs name no
+  # failed step.
+  defmodule JobsLog do
+    def fetch_failed_log(_run_id, _opts), do: {:ok, JobLogs.log(job: "release gate")}
+
+    def run_steps("unread", _opts), do: {:error, :gone}
+    def run_steps("unnamed", _opts), do: {:ok, [%{name: "release gate", conclusion: "FAILURE", steps: []}]}
+    def run_steps(run_id, _opts), do: {:ok, [%{name: "release gate", conclusion: "FAILURE", steps: StepLog.steps(JobLogs.steps(:camel, times: run_id == "timed"))}]}
   end
 
   defmodule GhLog do
@@ -99,5 +111,27 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
 
     assert {:ok, %{excerpt: "No GitHub Actions run id was available for the failed check.", error: _error}} = FailedLog.read([], 3)
     assert {:error, {:failed_log_unavailable, "bad", :gone}} = FailedLog.read(["1", "bad"], 3, github: GitHub)
+  end
+
+  test "read/3 with isolate_steps cuts the excerpt from the failed step's own lines, not the later steps'" do
+    assert {:ok, %{excerpt: excerpt, error: error}} = FailedLog.read(["timed"], 60, github: JobsLog, isolate_steps: true, repo: "acme/app")
+    assert error == JobLogs.failure()
+    assert [first, "release gate\tUNKNOWN STEP\t2026-12-02T07:22:15.1234567Z ##[error]Process completed with exit code 1."] = String.split(excerpt, "\n")
+    assert first =~ JobLogs.failure()
+
+    # Its lines cannot be told apart without the step's times: the excerpt names the step and no line is quoted.
+    assert {:ok, %{excerpt: notice, error: ""}} = FailedLog.read(["untimed"], 60, github: JobsLog, isolate_steps: true)
+    assert notice =~ "The lines of the failed step “Test the desktop lock” (job “release gate”) could not be separated from the job's log"
+
+    # Several runs: the first error is the first isolated run's.
+    assert {:ok, %{error: error}} = FailedLog.read(["untimed", "timed"], 60, github: JobsLog, isolate_steps: true)
+    assert error == JobLogs.failure()
+    assert {:ok, %{error: ""}} = FailedLog.read(["untimed", "untimed"], 60, github: JobsLog, isolate_steps: true)
+
+    # Jobs that cannot be read, or name no failed step, keep the excerpt of the log as gh prints it.
+    for run_id <- ["unread", "unnamed"] do
+      assert {:ok, %{excerpt: excerpt}} = FailedLog.read([run_id], 3, github: JobsLog, isolate_steps: true)
+      assert excerpt =~ "Pruned build"
+    end
   end
 end

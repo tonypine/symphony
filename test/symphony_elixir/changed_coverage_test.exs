@@ -90,7 +90,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert running == "running 2 test file(s) in 1 part(s), coverage of 3 module(s):\n  test/symphony_elixir/bar_test.exs\n  test/symphony_elixir/foo_test.exs"
 
     assert rest == [
-             "3 tests passed in 1 part(s)",
+             "3 tests passed in 1 part(s)\n3 tests, 0 failures",
              "SymphonyElixir.Bar 100.00% (lib/symphony_elixir/bar.ex)",
              "SymphonyElixir.Foo 100.00% (lib/symphony_elixir/foo.ex)",
              "SymphonyElixir.Foo.Helper 100.00% (lib/symphony_elixir/foo.ex)",
@@ -241,7 +241,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert infos() == [
              "skipped SymphonyElixir.Bar: in mix.exs test_coverage ignore_modules",
              "running 2 test file(s) in 1 part(s), no coverage:\n  test/symphony_elixir/bar_test.exs\n  test/symphony_elixir/other_test.exs",
-             "3 tests passed in 1 part(s)",
+             "3 tests passed in 1 part(s)\n3 tests, 0 failures",
              "no changed lib/ module to check"
            ]
   end
@@ -276,7 +276,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
       assert_received {:run_parts, [{"part-1", ["test/symphony_elixir/bar_test.exs"]}, {"part-2", ["test/symphony_elixir/foo_test.exs"]}], _modules}
       assert_received {:coverage, _modules, ["part-1", "part-2"]}
-      assert "6 tests passed in 2 part(s)" in infos()
+      assert "6 tests passed in 2 part(s)\n6 tests, 0 failures" in infos()
     end
 
     test "are as many as asked for" do
@@ -299,7 +299,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
       assert_received {:coverage, ^modules, ["part-1", "part-2"]}
       refute_received {:run_parts, _parts, _modules}
 
-      assert ["running every test file (3) in 2 part(s), coverage of 3 module(s)", "6 tests passed in 2 part(s)" | coverage] = infos()
+      assert ["running every test file (3) in 2 part(s), coverage of 3 module(s)", "6 tests passed in 2 part(s)\n6 tests, 0 failures" | coverage] = infos()
       assert List.last(coverage) == "every changed module is at 100.00%"
     end
 
@@ -326,7 +326,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
       assert_received {:run_parts, [{"part-1", [_bar]}, {"part-2", [_foo]}, {"part-3", [_other]}], []}
       refute_received {:coverage, _modules, _exports}
-      assert infos() == ["running every test file (3) in 3 part(s), no coverage", "9 tests passed in 3 part(s)", "no changed lib/ module to check"]
+      assert infos() == ["running every test file (3) in 3 part(s), no coverage", "9 tests passed in 3 part(s)\n9 tests, 0 failures", "no changed lib/ module to check"]
     end
 
     test "fails naming the uncovered lines when every test leaves a changed module below 100%" do

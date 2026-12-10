@@ -5,7 +5,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
 
   require Logger
 
-  alias SymphonyElixir.GitHub.{CommentMarker, Hosts}
+  alias SymphonyElixir.GitHub.{CommentMarker, Hosts, StepLog}
 
   @passing_check_conclusions ["SUCCESS", "NEUTRAL", "SKIPPED"]
   @finished_check_statuses ["COMPLETED", "SUCCESS", "FAILURE", "ERROR"]
@@ -734,12 +734,12 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   @type run_job_steps :: %{
           name: String.t() | nil,
           conclusion: String.t() | nil,
-          steps: [%{name: String.t() | nil, conclusion: String.t() | nil}]
+          steps: [StepLog.step()]
         }
 
   @doc """
-  The jobs of workflow run `run_id`'s latest attempt, each with the steps it ran and their
-  conclusions (upcased). A job GitHub cancelled while it waited for a machine ran no step. The
+  The jobs of workflow run `run_id`'s latest attempt, each with the steps it ran: their names,
+  numbers, conclusions (upcased) and start and end times (`SymphonyElixir.GitHub.StepLog.steps/1`). A job GitHub cancelled while it waited for a machine ran no step. The
   repository is `:repo` when given.
   """
   @spec run_steps(String.t(), keyword()) :: {:ok, [run_job_steps()]} | {:error, term()}
@@ -753,8 +753,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   end
 
   defp normalize_job_steps(job) do
-    steps = for %{} = step <- List.wrap(job["steps"]), do: %{name: step["name"], conclusion: upcase(step["conclusion"])}
-    %{name: job["name"], conclusion: upcase(job["conclusion"]), steps: steps}
+    %{name: job["name"], conclusion: upcase(job["conclusion"]), steps: StepLog.steps(job["steps"])}
   end
 
   defp list_runs(args, opts) do

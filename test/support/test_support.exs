@@ -1807,3 +1807,75 @@ defmodule SymphonyElixir.TestSupport.ProofSteps do
       else: %{by: :test, test: Walkthrough.proof_test(spec)}
   end
 end
+
+defmodule SymphonyElixir.TestSupport.JobLogs do
+  @moduledoc """
+  A job log shaped like run 46831620106's `release gate / mac checks (app)` job, as `gh run view
+  --log-failed` printed it when it could not match the log to the steps: step 7, `Test the desktop
+  lock`, fails after 13 s with a few lines ending in its failure line, and the steps that run after
+  it (an installer with progress bars, the build-store prune) print well over 400 lines. The steps
+  before and after it share its first and last second, as GitHub's second-precision step times let
+  them.
+  """
+
+  @day "2026-12-02T"
+  @failure "FAIL: DesktopLockTests.testLockIsTaken failed: the desktop lock was not taken within 10 s"
+
+  @doc "The failed step's failure line."
+  @spec failure() :: String.t()
+  def failure, do: @failure
+
+  @doc """
+  The job's log, each line `job<TAB>step<TAB>timestamp line`. `step_column: :unknown` (the default)
+  names every line's step `UNKNOWN STEP`, as `gh` does when it cannot match them; `:named` names
+  each step. `job` names the job column.
+  """
+  @spec log(keyword()) :: String.t()
+  def log(opts \\ []) do
+    job = Keyword.get(opts, :job, "release gate / mac checks (app)")
+    named? = Keyword.get(opts, :step_column, :unknown) == :named
+
+    for({step, lines} <- sections(), {at, line} <- lines, do: "#{job}\t#{if named?, do: step, else: "UNKNOWN STEP"}\t#{@day}#{at}.1234567Z #{line}")
+    |> Enum.join("\n")
+  end
+
+  @doc """
+  The job's steps as `gh run view --json jobs` (`:camel`) or the jobs API (`:snake`) lists them,
+  with their start and end times unless `times: false`.
+  """
+  @spec steps(:camel | :snake, keyword()) :: [map()]
+  def steps(keys \\ :camel, opts \\ []) do
+    times? = Keyword.get(opts, :times, true)
+    {started, completed} = if keys == :camel, do: {"startedAt", "completedAt"}, else: {"started_at", "completed_at"}
+
+    for {number, name, conclusion, from, to} <- [
+          {6, "Build the app", "success", "07:21:52", "07:22:02"},
+          {7, "Test the desktop lock", "failure", "07:22:02", "07:22:15"},
+          {8, "Install the QA tools", "success", "07:22:15", "07:23:40"},
+          {9, "Prune the build store", "success", "07:23:40", "07:24:10"}
+        ] do
+      step = %{"number" => number, "name" => name, "conclusion" => conclusion}
+      if times?, do: Map.merge(step, %{started => "#{@day}#{from}Z", completed => "#{@day}#{to}Z"}), else: step
+    end
+  end
+
+  defp sections do
+    [
+      {"Build the app", [{"07:21:52", "##[group]Run swift build"}, {"07:21:53", "##[endgroup]"}, {"07:22:01", "Compiling DesktopLock"}, {"07:22:02", "Build complete!"}]},
+      {"Test the desktop lock",
+       [
+         {"07:22:02", "##[group]Run scripts/test-desktop-lock.sh"},
+         {"07:22:02", "##[endgroup]"},
+         {"07:22:03", "Testing the desktop lock"},
+         {"07:22:14", @failure},
+         {"07:22:15", "##[error]Process completed with exit code 1."}
+       ]},
+      {"Install the QA tools",
+       [{"07:22:15", "##[group]Run brew install qa-tools"}] ++
+         for(n <- 1..600, do: {clock(7 * 3600 + 22 * 60 + 16 + div(n, 8)), "Downloading qa-tools #{String.duplicate("#", rem(n, 40))} #{rem(n, 100)}%"})},
+      {"Prune the build store", [{"07:23:40", "##[group]Run scripts/prune-build-store.sh"}] ++ for(n <- 1..300, do: {"07:23:5#{rem(n, 10)}", "Pruned build #{n}"})}
+    ]
+  end
+
+  defp clock(seconds), do: :io_lib.format("~2..0B:~2..0B:~2..0B", [div(seconds, 3600), rem(div(seconds, 60), 60), rem(seconds, 60)]) |> IO.iodata_to_binary()
+end
