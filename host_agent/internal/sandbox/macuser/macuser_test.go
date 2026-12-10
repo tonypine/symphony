@@ -178,6 +178,7 @@ func newFixture(t *testing.T) *fixture {
 		HomeRoot:    filepath.Join(root, "Users"),
 		ControlRoot: filepath.Join(root, "run"),
 		StateRoot:   filepath.Join(root, "db"),
+		ProxyPorts:  freePorts(t),
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  filepath.Join(root, "mise"),
 		// The runtime cache's folders are the test's.
@@ -195,6 +196,22 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
+}
+
+// freePorts are 8 loopback ports from one that was free: the test's proxy listeners take theirs
+// there, never the agent's own range (an agent may run on the Mac).
+func freePorts(t *testing.T) PortRange {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	if first > 65527 {
+		first = 65527
+	}
+	return PortRange{First: first, Last: first + 7}
 }
 
 func (f *fixture) argv(t *testing.T) []string {
@@ -306,7 +323,15 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		t.Fatalf("port mode %v %v", info.Mode(), err)
 	}
 	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+".sb"))
-	if err != nil || !strings.Contains(string(profile), `(remote tcp "localhost:`+strings.TrimSpace(string(port))+`")`) {
+	// The proxy's port is of the driver's range; the profile refuses the range's other ports (the
+	// other sandboxes' proxies), never its own.
+	own, _ := strconv.Atoi(strings.TrimSpace(string(port)))
+	other := f.driver.ProxyPorts.First
+	if other == own {
+		other++
+	}
+	if err != nil || !f.driver.ProxyPorts.holds(own) || strings.Contains(string(profile), `"localhost:`+strconv.Itoa(own)+`"`) ||
+		!strings.Contains(string(profile), `(remote ip "localhost:`+strconv.Itoa(other)+`")`) {
 		t.Fatalf("profile %s %v", profile, err)
 	}
 	// The toolchains: Xcode's license acceptance and the frameworks Apple installs apart
@@ -334,10 +359,55 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	}
 }
 
+// Each sandbox's proxy takes a port of the range of its own: not one another sandbox's state names
+// (even before the agent, restarted, listens on it again), and not one from before the range.
+func TestEachSandboxsProxyTakesAPortOfTheRangeNoOtherSandboxHolds(t *testing.T) {
+	f := newFixture(t)
+	writePort := func(key string, port int) {
+		_ = os.MkdirAll(f.driver.stateDir(key), 0o700)
+		_ = os.WriteFile(filepath.Join(f.driver.stateDir(key), proxyPortFile), []byte(strconv.Itoa(port)+"\n"), 0o600)
+	}
+	// Another sandbox's state names the range's first port; nothing listens on it yet.
+	writePort("other-SY-2", f.driver.ProxyPorts.First)
+	// This one's port is from before the range, its listener still open.
+	legacyPort := f.driver.ProxyPorts.Last + 1
+	legacy, err := f.proxy.ListenAllowing("127.0.0.1:"+strconv.Itoa(legacyPort), []string{"github.com"})
+	if err != nil {
+		t.Skip("the port after the range is taken: ", err)
+	}
+	writePort("mine-SY-1", legacyPort)
+	port, err := f.driver.listen("mine-SY-1", []string{"github.com"})
+	if err != nil || port == f.driver.ProxyPorts.First || !f.driver.ProxyPorts.holds(port) || f.driver.proxyPort("mine-SY-1") != port {
+		t.Fatalf("port %d %v", port, err)
+	}
+	if f.proxy.ListenerAllows(legacy, "github.com:443") {
+		t.Fatal("the listener from before the range is still open")
+	}
+	// Again: the same port. A third sandbox: another.
+	if again, err := f.driver.listen("mine-SY-1", []string{"github.com"}); err != nil || again != port {
+		t.Fatalf("again %d %v", again, err)
+	}
+	_ = os.MkdirAll(f.driver.stateDir("third-SY-3"), 0o700)
+	third, err := f.driver.listen("third-SY-3", []string{"github.com"})
+	if err != nil || third == port || third == f.driver.ProxyPorts.First || !f.driver.ProxyPorts.holds(third) {
+		t.Fatalf("third %d %v", third, err)
+	}
+	// The other sandboxes' proxies are among the ports the profile refuses, its own is not.
+	refused := f.driver.hostPorts(port)
+	if !slices.Contains(refused, third) || !slices.Contains(refused, f.driver.ProxyPorts.First) || slices.Contains(refused, port) ||
+		!slices.Contains(refused, 47100) || !slices.Contains(refused, 22) {
+		t.Fatalf("refused %v", refused)
+	}
+	// A driver with no range takes no port.
+	if _, err := (&Driver{Proxy: f.proxy, StateRoot: f.driver.StateRoot}).listen("mine-SY-1", nil); err == nil {
+		t.Fatal("a port with no range")
+	}
+}
+
 func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 	text, err := Render(Profile{
 		Home: "/Users/symphony-run-x", ControlDir: "/private/var/run/symphony/x", DesktopSocket: "/private/var/run/symphony/x/desktop.sock",
-		ProxyPort: 41001, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
+		ProxyPort: 41001, HostPorts: []int{22, 41000, 41001, 41002}, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +417,9 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 		`(allow process-exec (literal "/") (subpath "/Users/symphony-run-x") (subpath "/usr") (subpath "/opt/symphony/runner"))`,
 		`(allow file-write* (subpath "/Users/symphony-run-x"))`,
 		`(allow mach-lookup (global-name "com.apple.logd"))`,
-		`(allow network-outbound (remote tcp "localhost:41001") (literal "/private/var/run/syslog"))`,
+		`(allow network-bind network-inbound (local ip "localhost:*"))`,
+		`(allow network-outbound (remote ip "localhost:*") (literal "/private/var/run/syslog"))`,
+		`(deny network-outbound (remote ip "localhost:22") (remote ip "localhost:41000") (remote ip "localhost:41002"))`,
 		`(allow network-bind network-inbound (local unix-socket (subpath "/private/var/run/symphony/x")))`,
 		`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/symphony/x/desktop.sock")))`,
 	} {
@@ -355,7 +427,7 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 			t.Fatalf("no %s in\n%s", want, text)
 		}
 	}
-	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `localhost:*`, "(allow default)", "(allow job-creation", "(allow lsopen", "(allow appleevent"} {
+	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `"localhost:41001"`, `"*:`, "(allow default)", "(allow job-creation", "(allow lsopen", "(allow appleevent"} {
 		if strings.Contains(text, refused) {
 			t.Fatalf("%s in\n%s", refused, text)
 		}
@@ -366,7 +438,8 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 }
 
 // On a Mac the profile is checked by Seatbelt itself: a file in the home reads, one beside it does
-// not, and only the proxy's port is reachable.
+// not; the sandbox's own servers listen on the loopback and are reached there, the host's own
+// services there are not, and nothing off the machine is.
 func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Seatbelt is macOS's")
@@ -380,9 +453,16 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 	_ = os.MkdirAll(beside, 0o700)
 	_ = os.WriteFile(filepath.Join(home, "mine"), []byte("mine\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(beside, "sentinel"), []byte("not yours\n"), 0o600)
+	// A service of the host's on the loopback (another sandbox's proxy, the agent's status page).
+	hostService, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostService.Close()
+	hostPort := hostService.Addr().(*net.TCPAddr).Port
 	// The runner's profile, and a desktop job's, with its services.
 	for kind, services := range map[string][]string{"runner": runnerServices, "desktop job": append(slices.Clone(runnerServices), desktopServices...)} {
-		text, err := Render(Profile{Home: home, ProxyPort: 41001, Reads: systemReads("/nowhere", "/nowhere"), Services: services})
+		text, err := Render(Profile{Home: home, ProxyPort: 41001, HostPorts: []int{22, hostPort}, Reads: systemReads("/nowhere", "/nowhere"), Services: services})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,6 +487,21 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 		}
 		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", "22"); err == nil {
 			t.Fatalf("%s: the loopback's port 22 was reached: %q", kind, output)
+		}
+		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", strconv.Itoa(hostPort)); err == nil {
+			t.Fatalf("%s: the host's service on the loopback was reached: %q", kind, output)
+		}
+		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "1.1.1.1", "443"); err == nil {
+			t.Fatalf("%s: a host off the machine was reached: %q", kind, output)
+		}
+		// A server of the sandbox's own listens on the loopback, IPv4 and IPv6, and is reached there
+		// (Mix's build lock, a test or dev server).
+		for _, address := range []string{"127.0.0.1", "::1"} {
+			port := strconv.Itoa(freePorts(t).First)
+			serve := "/usr/bin/nc -l " + address + " " + port + " & sleep 0.5; echo own | /usr/bin/nc -w 2 " + address + " " + port + "; wait"
+			if output, err := run("/bin/sh", "-c", serve); err != nil || !strings.Contains(output, "own") {
+				t.Fatalf("%s: a server of its own on %s: %q %v", kind, address, output, err)
+			}
 		}
 		// Nothing starts outside the profile: no launchd job, no app, no Apple Event, no keychain.
 		label := "com.symphony.sandbox-test." + strconv.Itoa(os.Getpid())
@@ -709,13 +804,14 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		`(global-name "com.apple.CoreSimulator.CoreSimulatorService")`,
 		`(global-name "com.apple.PowerManagement.control")`,
 		"(allow pseudo-tty)",
+		`(remote ip "localhost:47100")`,
 	} {
 		if !strings.Contains(string(profile), want) {
 			t.Fatalf("no %s in\n%s", want, profile)
 		}
 	}
 	desktopHome := filepath.Join(f.driver.HomeRoot, "symphony-desktop")
-	for _, refused := range []string{desktopHome + "/", desktopHome + `"`, `"/Library"`, `"/Applications"`, "localhost:*"} {
+	for _, refused := range []string{desktopHome + "/", desktopHome + `"`, `"/Library"`, `"/Applications"`, `"*:`} {
 		if strings.Contains(string(profile), refused) {
 			t.Fatalf("%s in\n%s", refused, profile)
 		}

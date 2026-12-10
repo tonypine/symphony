@@ -31,11 +31,19 @@
 (allow pseudo-tty)
 (allow file-read* file-write-data file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
 
-;; Network: out only to the sandbox's own egress proxy on the loopback (no DNS: the proxy resolves
-;; names), and the system log.
-(allow network-outbound (remote tcp "localhost:{{.ProxyPort}}") (literal "/private/var/run/syslog"))
+;; Network: the loopback is the sandbox's own servers' (Mix's build lock, test and dev servers):
+;; they listen there and are reached there. Not the host's own services on it: the other
+;; sandboxes' egress proxies (each sandbox reaches only its own, its one way out, to its allowlist),
+;; the agent's status page and the system's. Out of the machine only through its own proxy (no DNS:
+;; the proxy resolves names), and the system log. Seatbelt checks a listener's address only at bind,
+;; and the localhost rule there also lets it bind 0.0.0.0 (docs/security.md).
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*") (literal "/private/var/run/syslog"))
+{{- if .HostPorts}}
+(deny network-outbound{{range .HostPorts}} (remote ip "localhost:{{.}}"){{end}})
+{{- end}}
 {{- if .ControlDir}}
-;; In only on the runner's control socket.
+;; And the runner's control socket, where it listens.
 (allow network-bind network-inbound (local unix-socket (subpath {{q .ControlDir}})))
 {{- end}}
 {{- if .DesktopSocket}}

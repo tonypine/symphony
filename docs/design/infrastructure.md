@@ -393,9 +393,15 @@ keychains), and it reads
 nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
 `/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release,
 mise's shared installs and the runtime cache's store, writes nothing outside the home and the user's own temporary folders under
-`/var/folders` (0700 each, xcrun's cache), reaches only its own
+`/var/folders` (0700 each, xcrun's cache), reaches nothing off the machine but through its own
 egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox's allowlist: every
-sandbox connects from the loopback) and listens only in its control folder. Limits of the kind: the
+sandbox connects from the loopback), and listens in its control folder and on the loopback, where its
+own servers run (Mix's build lock, test and dev servers). It does not reach the host's own services on
+the loopback: the other sandboxes' proxies (their ports come from a range of the agent's,
+47200-47455, every one of which but its own the profile refuses), the agent's status page and the
+system's (ssh, Kerberos, screen sharing, adb). Seatbelt checks a listener's address only at bind, so
+a server of the sandbox may bind `0.0.0.0` too, and the profile cannot refuse another service a host
+runs on its loopback without naming its port. Limits of the kind: the
 CPU limit is a scheduling clamp, not a count of cores, and memory is left to macOS. Credentials reach
 the runner only through the environment the agent starts `launchctl` with, never a command line or a
 file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user), its

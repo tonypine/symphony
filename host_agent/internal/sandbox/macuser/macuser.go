@@ -54,6 +54,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
+	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
 // Tools are the system's tools the driver runs, by absolute path.
@@ -113,6 +114,9 @@ type Driver struct {
 	ControlRoot string
 	// StateRoot holds a folder per ticket, root's alone: the proxy's port and the runner's log.
 	StateRoot string
+	// ProxyPorts are the loopback ports the sandboxes' egress listeners take theirs from: every
+	// sandbox's profile refuses the rest of them, the other sandboxes' (listen).
+	ProxyPorts PortRange
 	// RunnerRoot is the agent's runner cache (runnerrelease.Cache): a release per tree,
 	// <tree>/bin/symphony_runner in each.
 	RunnerRoot string
@@ -163,7 +167,22 @@ type Driver struct {
 
 	runtimesMu sync.Mutex
 	runtimes   *runtimecache.Cache
+
+	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
+	portsMu sync.Mutex
 }
+
+// PortRange is First to Last, both in.
+type PortRange struct {
+	First int
+	Last  int
+}
+
+func (r PortRange) holds(port int) bool { return port >= r.First && port <= r.Last }
+
+// DefaultProxyPorts are the agent's: beside its status page (status.Address), below the ephemeral
+// ports (49152 and up) the sandboxes' own servers take.
+var DefaultProxyPorts = PortRange{First: 47200, Last: 47455}
 
 // New is the driver with the host's folders.
 func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger *log.Logger) *Driver {
@@ -175,6 +194,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		HomeRoot:    "/Users",
 		ControlRoot: "/var/run/symphony",
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
+		ProxyPorts:  DefaultProxyPorts,
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  "/usr/local/share/mise",
 		// mise's own system folders: the sandboxes' mise reads them with no variable set.
@@ -305,6 +325,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		ControlDir:    control,
 		DesktopSocket: filepath.Join(control, desktopSocket),
 		ProxyPort:     port,
+		HostPorts:     d.hostPorts(port),
 	})
 	if err != nil {
 		return box, err
@@ -511,24 +532,67 @@ func rootDir(dir string, mode os.FileMode) error {
 	return os.Chmod(dir, mode)
 }
 
-// listen has the sandbox's own proxy listener serve its allowlist, on the port it had before (its
-// runner's profile and environment name it), and answers the port.
+// listen has the sandbox's own proxy listener serve its allowlist, on a port of ProxyPorts, the one
+// it had before when it is still its own (its runner's profile and environment name it), and
+// answers the port. A port another sandbox's state names is that sandbox's, even while the agent,
+// just restarted, does not listen on it yet; a port something else holds is skipped.
 func (d *Driver) listen(ticket string, allowlist []string) (int, error) {
-	portPath := filepath.Join(d.stateDir(ticket), proxyPortFile)
-	address := "127.0.0.1:0"
-	if port, err := os.ReadFile(portPath); err == nil {
-		address = "127.0.0.1:" + strings.TrimSpace(string(port))
+	if d.ProxyPorts.First <= 0 || d.ProxyPorts.Last < d.ProxyPorts.First {
+		return 0, fmt.Errorf("the sandbox's egress listener: no proxy port range (%d-%d)", d.ProxyPorts.First, d.ProxyPorts.Last)
 	}
-	actual, err := d.Proxy.ListenAllowing(address, allowlist)
-	if err != nil {
-		return 0, fmt.Errorf("the sandbox's egress listener: %w", err)
+	d.portsMu.Lock()
+	defer d.portsMu.Unlock()
+	taken := d.takenProxyPorts(ticket)
+	candidates := make([]int, 0, d.ProxyPorts.Last-d.ProxyPorts.First+2)
+	before := d.proxyPort(ticket)
+	if d.ProxyPorts.holds(before) && !taken[before] {
+		candidates = append(candidates, before)
+	} else if before > 0 && !taken[before] {
+		// A port from before the range: its listener, if still open, goes.
+		d.Proxy.CloseListener("127.0.0.1:" + strconv.Itoa(before))
 	}
-	_, portText, _ := net.SplitHostPort(actual)
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		return 0, err
+	for port := d.ProxyPorts.First; port <= d.ProxyPorts.Last; port++ {
+		if !taken[port] {
+			candidates = append(candidates, port)
+		}
 	}
-	return port, os.WriteFile(portPath, []byte(portText+"\n"), 0o600)
+	for _, port := range candidates {
+		if _, err := d.Proxy.ListenAllowing("127.0.0.1:"+strconv.Itoa(port), allowlist); err != nil {
+			continue
+		}
+		return port, os.WriteFile(filepath.Join(d.stateDir(ticket), proxyPortFile), []byte(strconv.Itoa(port)+"\n"), 0o600)
+	}
+	return 0, fmt.Errorf("the sandbox's egress listener: no free port in %d-%d", d.ProxyPorts.First, d.ProxyPorts.Last)
+}
+
+// takenProxyPorts are the proxy ports the other sandboxes' state names.
+func (d *Driver) takenProxyPorts(ticket string) map[int]bool {
+	taken := map[int]bool{}
+	entries, _ := os.ReadDir(d.StateRoot)
+	for _, entry := range entries {
+		if entry.Name() != ticket {
+			taken[d.proxyPort(entry.Name())] = true
+		}
+	}
+	return taken
+}
+
+// hostPorts are the loopback ports a sandbox whose proxy listens on port does not reach: the
+// system's, the agent's status page and the other sandboxes' proxies.
+func (d *Driver) hostPorts(port int) []int {
+	ports := append(slices.Clone(systemLoopbackPorts), statusPort())
+	for other := d.ProxyPorts.First; other <= d.ProxyPorts.Last; other++ {
+		if other != port {
+			ports = append(ports, other)
+		}
+	}
+	return ports
+}
+
+func statusPort() int {
+	_, text, _ := net.SplitHostPort(status.Address)
+	port, _ := strconv.Atoi(text)
+	return port
 }
 
 // proxyPort is the sandbox's proxy port, 0 when it has none.
@@ -762,6 +826,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			Writes:    []string{resolve("/var/folders")},
 			Services:  append(slices.Clone(runnerServices), desktopServices...),
 			ProxyPort: port,
+			HostPorts: d.hostPorts(port),
 		})
 		if err != nil {
 			return desktop.Job{}, err
