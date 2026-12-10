@@ -39,7 +39,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
-          optional(:comment_registry) => pid() | nil,
+          optional(:comment_registry) => CommentRegistry.t() | nil,
           optional(:command_security) => map(),
           optional(:workspace) => Path.t(),
           optional(atom()) => term()
@@ -380,7 +380,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp view_current_pull_request(context, opts) do
     with {:ok, origin_repo} <- origin_repo(context),
-         {:ok, branch} <- current_branch(context, opts),
+         {:ok, branch} <- pull_request_branch(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
              ["pr", "view", branch, "--repo", origin_repo, "--json", @pr_view_fields],
@@ -415,6 +415,27 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       :missing ->
         current_branch_from_workspace(context, opts)
+    end
+  end
+
+  # The branch of the session's pull request. A workspace on no branch still has one when its
+  # ticket's pull request is recorded: a run on a host pushes the ticket's branch through Symphony
+  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), which leaves the Mac's workspace of the ticket
+  # detached at the head, so the review, QA and landing runs that read the pull request there name
+  # its branch from the ticket's record. A push still needs the workspace on its branch.
+  defp pull_request_branch(context, opts) do
+    case current_branch(context, opts) do
+      {:error, :missing_current_branch} = no_branch -> recorded_pull_request_branch(context) || no_branch
+      answer -> answer
+    end
+  end
+
+  defp recorded_pull_request_branch(context) do
+    with {:ok, %{repo_key: repo_key, issue_id: issue_id}} <- TicketRepo.ticket(context, log: false),
+         %{branch: branch} when is_binary(branch) and branch != "" <- TicketPullRequest.get(repo_key, issue_id) do
+      {:ok, branch}
+    else
+      _no_recorded_branch -> nil
     end
   end
 

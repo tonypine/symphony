@@ -733,6 +733,35 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Reads and writes in one step what the tools of remote run `run_id` remember of the run
+  (`SymphonyElixir.AgentTools.Linear.CommentRegistry`): `fun` gets it, nil before the first write,
+  and answers `{reply, registry}`; the registry is kept and the reply returned. A remote run's tool
+  calls each arrive in a session of their own, so this is where the run's memory is.
+  """
+  @spec update_run_registry(String.t(), (map() | nil -> {reply, map()})) :: reply | {:error, term()} when reply: term()
+  def update_run_registry(run_id, fun) when is_binary(run_id) and is_function(fun, 1) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        {reply, registry} = fun.(read_run_registry(run_id))
+        :mnesia.write({@totals_table, run_registry_key(run_id), registry})
+        reply
+      end)
+    end
+  end
+
+  @doc "What the tools of run `run_id` remember of it (`update_run_registry/2`), nil when nothing."
+  @spec get_run_registry(String.t()) :: map() | nil | {:error, term()}
+  def get_run_registry(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_registry(run_id) end)
+    end
+  end
+
+  @doc "Forgets what the tools of run `run_id` remember of it (`update_run_registry/2`) once its end is decided."
+  @spec delete_run_registry(String.t()) :: :ok | {:error, term()}
+  def delete_run_registry(run_id) when is_binary(run_id), do: delete_totals_key(run_registry_key(run_id))
+
+  @doc """
   Keeps `pending`, a steer sent to remote run `run_id` that its host's agent has not answered yet
   (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), after the ones already kept: it is sent again
   from here at startup and when the host connects, until the agent acks or declines it or the run ends.
@@ -3938,6 +3967,7 @@ defmodule SymphonyElixir.RunStore do
   end
 
   defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
+  defp run_registry_key(run_id), do: {:run_registry, run_id}
   defp pending_steers_key(run_id), do: {:pending_steers, run_id}
 
   defp read_pending_steers(run_id) do
@@ -3960,6 +3990,13 @@ defmodule SymphonyElixir.RunStore do
   defp read_run_spec(run_id) do
     case :mnesia.read(@totals_table, run_spec_key(run_id)) do
       [{@totals_table, _key, %{} = spec}] -> spec
+      _none -> nil
+    end
+  end
+
+  defp read_run_registry(run_id) do
+    case :mnesia.read(@totals_table, run_registry_key(run_id)) do
+      [{@totals_table, _key, %{} = registry}] -> registry
       _none -> nil
     end
   end
