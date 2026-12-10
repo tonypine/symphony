@@ -26,7 +26,7 @@ import (
 //     whose config.toml turns prefer_offline on). The runner's start copies versions/ into the
 //     sandbox user's mise cache (runnerScript).
 //   - A fill's mise installs into a fresh folder of RuntimeRoot/store, which is kept once the fill
-//     succeeded, root's and read-only, and linked from MiseShared/installs (runtimecache's Linked):
+//     succeeded, root's and read-only, and cloned into MiseShared/installs (runtimecache's Linked):
 //     a runtime is never moved, so a path mise wrote into it stays true. Every sandbox's profile
 //     reads the store.
 //   - The fill runs as RuntimeFillUser, a hidden account with no password, no admin and a group of
