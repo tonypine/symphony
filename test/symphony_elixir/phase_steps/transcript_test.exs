@@ -112,12 +112,20 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
     end
 
     test "a call's input gives what it does in short and the file it reads, writes or edits" do
-      assert Transcript.tool_fields(%{"file_path" => "lib/x.ex", "content" => "x"}) == %{summary: "lib/x.ex", file: "lib/x.ex"}
-      assert Transcript.tool_fields(%{"notebook_path" => "a.ipynb"}) == %{summary: ~s({"notebook_path":"a.ipynb"}), file: "a.ipynb"}
-      assert Transcript.tool_fields(%{"pattern" => "x", "path" => "lib"}) == %{summary: "lib", file: "lib"}
-      assert Transcript.tool_fields(%{"command" => "mix  test\n--trace"}) == %{summary: "mix test --trace"}
-      assert Transcript.tool_fields("raw") == %{summary: "raw"}
-      assert Transcript.tool_fields(nil) == %{summary: ""}
+      assert Transcript.tool_fields("Write", %{"file_path" => "lib/x.ex", "content" => "x"}) ==
+               %{summary: "lib/x.ex", file: "lib/x.ex", phrase: "Wrote lib/x.ex · 1 line"}
+
+      assert Transcript.tool_fields("NotebookEdit", %{"notebook_path" => "a.ipynb"}) ==
+               %{summary: ~s({"notebook_path":"a.ipynb"}), file: "a.ipynb", phrase: "Edited a.ipynb"}
+
+      assert Transcript.tool_fields("Grep", %{"pattern" => "x", "path" => "lib"}) == %{summary: "lib", file: "lib", phrase: "Searched for “x”"}
+      assert Transcript.tool_fields("Bash", %{"command" => "mix  test\n--trace"}) == %{summary: "mix test --trace", phrase: "Ran mix test"}
+      assert Transcript.tool_fields("Odd", "raw") == %{summary: "raw", phrase: "Used a tool"}
+
+      assert Transcript.tool_fields("mcp__symphony__run_tests", nil) ==
+               %{summary: "", phrase: "Ran the tests", icon: "testtube.2", symphony: true}
+
+      assert Transcript.row_keys() == [:phrase, :icon, :symphony]
     end
 
     test "a result keeps its first lines, bounded" do

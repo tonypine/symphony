@@ -464,7 +464,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       timestamp: DateTime.utc_now(),
       payload: %{
         method: "item/tool/call",
-        params: Map.merge(%{tool: name}, Transcript.tool_fields(input))
+        params: Map.merge(%{tool: name}, Transcript.tool_fields(name, input))
       }
     }
   end

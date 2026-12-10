@@ -155,7 +155,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       draft_off = put_in(%Schema{}.github.open_pull_requests_as_draft, false)
 
       # Explicit boolean always wins, regardless of config.
-      assert {:ok, %{"draft" => true, "head" => "auto/ACME-3051"}} =
+      assert {:ok, %{"draft" => true, "number" => 3051, "head" => "auto/ACME-3051"}} =
                GitHub.create_pull_request(scoped_context(workspace), "Title", "explicit true", true, base_opts)
 
       assert {:ok, %{"draft" => false, "head" => "auto/ACME-3051"}} =

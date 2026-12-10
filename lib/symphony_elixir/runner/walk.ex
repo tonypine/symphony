@@ -58,7 +58,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.PhaseSteps
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink}
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
@@ -623,7 +623,7 @@ defmodule SymphonyElixir.Runner.Walk do
     do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
 
   defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
-    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file])), context)
+    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
     fields = %{text: bound(text, @activity_text_max)}

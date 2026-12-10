@@ -62,6 +62,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
+  # The number at the end of a pull request's URL; nil for a URL that names none.
+  defp pull_request_number(url), do: with([_whole, number] <- Regex.run(~r{/pull/(\d+)}, url), do: String.to_integer(number))
+
   # What `gh pr view` says of a branch with no pull request.
   defp no_pull_request?(output) when is_binary(output), do: output =~ "no pull requests found"
   defp no_pull_request?(_output), do: false
@@ -132,7 +135,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       with :ok <- record_opened(context, pr_url, branch),
            :ok <- record_handoff(context, opts, %{branch: branch, pr_url: pr_url}) do
-        {:ok, %{"url" => pr_url, "repo" => origin_repo, "head" => branch, "draft" => draft?}}
+        {:ok, %{"url" => pr_url, "number" => pull_request_number(pr_url), "repo" => origin_repo, "head" => branch, "draft" => draft?}}
       end
     end
   end

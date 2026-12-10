@@ -86,11 +86,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   }
   @usage_events %{"token_count" => :token_count, "turn_completed" => :turn_completed}
   # What the agent said and did, as a runner forwards it (`SymphonyElixir.Runner.Walk`): the event and
-  # the fields of each, all strings but `failed`.
+  # the fields of each, all strings but `failed` and `symphony`.
   @activity_fields %{
     "session_started" => ~w(session_id),
     "agent_text" => ~w(text),
-    "tool_use" => ~w(tool summary file),
+    "tool_use" => ~w(tool summary file phrase icon symphony),
     "tool_result" => ~w(text failed)
   }
   @activity_text_max 4_000
@@ -505,7 +505,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   defp check_payload(_run_id, _type, _payload, _actor), do: {:error, ["payload must be an object"]}
 
-  defp activity_field?(_event, {"failed", value}), do: is_boolean(value)
+  defp activity_field?(_event, {flag, value}) when flag in ["failed", "symphony"], do: is_boolean(value)
 
   defp activity_field?(event, {key, value}),
     do: key in Map.fetch!(@activity_fields, event) and is_binary(value) and String.length(value) <= @activity_text_max
