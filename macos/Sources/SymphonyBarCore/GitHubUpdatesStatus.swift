@@ -15,18 +15,21 @@ public struct GitHubUpdatesSection: Equatable {
     }
 
     public struct Relay: Equatable {
-        /// `gh_webhook_forward`, `smee`, `cloudflare_tunnel` or `tailscale_funnel`.
+        /// `address` (Symphony's public address) or `gh_webhook_forward`; Symphony decides, nobody picks it.
         public var kind: String
-        /// "GitHub CLI forwarding".
+        /// "Symphony's address" or "GitHub CLI forwarding".
         public var label: String
         /// True for `gh_webhook_forward`, which Symphony runs and can restart.
         public var runsInSymphony: Bool
-        /// A URL relay's public URL.
+        /// Symphony's address, while GitHub delivers there.
         public var url: String?
         /// Where GitHub sends deliveries: the public URL with Symphony's webhook path.
         public var payloadURL: String?
         /// Where the relay forwards them on this Mac.
         public var localURL: String?
+
+        /// The label of `kind`, for a Symphony that doesn't send one.
+        public static func label(_ kind: String) -> String { kind == "address" ? "Symphony's address" : "GitHub CLI forwarding" }
 
         public init(kind: String, label: String, runsInSymphony: Bool, url: String? = nil, payloadURL: String? = nil, localURL: String? = nil) {
             self.kind = kind
@@ -233,7 +236,7 @@ public struct GitHubUpdatesSection: Equatable {
         let kind = wire.relay?.kind ?? "gh_webhook_forward"
         relay = Relay(
             kind: kind,
-            label: wire.relay?.label ?? GitHubUpdatesSheet.relayLabel(kind),
+            label: wire.relay?.label ?? Relay.label(kind),
             runsInSymphony: wire.relay?.runs_in_symphony ?? (kind == "gh_webhook_forward"),
             url: wire.relay?.url,
             payloadURL: wire.relay?.payload_url,
@@ -359,7 +362,7 @@ public struct GitHubUpdatesAnswer: Equatable {
 }
 
 /// `POST /api/v1/setup/github_updates/<action>`: turn instant updates on or off, run a setup step, send a test, leave a
-/// repo on polling, restart the relay, re-create the secret, change the relay. Symphony answers with the section as the
+/// repo on polling, restart the relay, re-create the secret. Symphony answers with the section as the
 /// action leaves it. It needs no control token: Symphony takes it from a client that sends no `Origin` header, as the
 /// app doesn't. `read` is `GET /api/v1/setup`'s section.
 public enum GitHubUpdatesAPI {
@@ -373,7 +376,6 @@ public enum GitHubUpdatesAPI {
         case leaveOnPolling = "leave_on_polling"
         case restartRelay = "restart_relay"
         case recreateSecret = "recreate_secret"
-        case changeRelay = "change_relay"
         case turnOff = "turn_off"
 
         /// The start of the message when it fails.
@@ -385,7 +387,6 @@ public enum GitHubUpdatesAPI {
             case .leaveOnPolling: "Couldn't leave the repo on polling"
             case .restartRelay: "Couldn't restart the relay"
             case .recreateSecret: "Couldn't re-create the webhook secret"
-            case .changeRelay: "Couldn't change the relay"
             case .turnOff: "Couldn't turn off instant updates"
             }
         }
@@ -398,12 +399,12 @@ public enum GitHubUpdatesAPI {
         case failed(String)
     }
 
-    /// Turning on and changing the relay check every step, which asks `gh`.
+    /// Turning on checks every step, which asks `gh`.
     public static let timeout: TimeInterval = 60
 
     public static func path(_ action: Action) -> String { "api/v1/setup/github_updates/\(action.rawValue)" }
 
-    /// The request for `action` with its `params` (`relay`, `url`) against Symphony at `base`.
+    /// The request for `action` with its `params` (`step`, `repo`) against Symphony at `base`.
     public static func request(_ action: Action, params: [String: String] = [:], base: URL) -> URLRequest {
         var request = URLRequest(url: LiveAPIClient.url(path(action), base: base) ?? base, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "POST"

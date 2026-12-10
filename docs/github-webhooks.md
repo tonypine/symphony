@@ -12,19 +12,18 @@ Click **Turn On Instant Updates…**: a sheet walks you through five steps, "Ste
 of 5". Each step checks itself when you reach it and shows **Done**, **Checking…**, **Waiting**,
 **To do** or **Failed** with what fixes it; **Continue** turns on once the step is done.
 
-1. **Choose how GitHub reaches this Mac** (Relay). Pick a relay (see
-   [Choosing a relay](#choosing-a-relay)); **GitHub CLI forwarding** is recommended and picked. A
-   relay that needs a public address asks for it here.
-2. **Check the GitHub CLI** (GitHub CLI). Symphony needs `gh` signed in with permission to manage
-   webhooks (`admin:repo_hook`), and, for GitHub CLI forwarding, its forwarding extension, which
-   Symphony installs. **Grant Permission…** (or **Sign In…**) opens Terminal on the right `gh`
+1. **Turn on instant updates** (Start). The page says how GitHub's updates will reach Symphony (see
+   [Where GitHub delivers](#where-github-delivers)); **Continue** turns them on.
+2. **Check the GitHub CLI** (GitHub CLI). The first row reads **Symphony's address** with its host,
+   or, without an address, the GitHub CLI's forwarding extension, which Symphony installs. Symphony
+   needs `gh` signed in with permission to manage webhooks (`admin:repo_hook`). **Grant Permission…** (or **Sign In…**) opens Terminal on the right `gh`
    command; the row checks again every 3 seconds and when the app comes back to the front.
 3. **Secret and port** (Secret and port). Symphony makes the webhook secret and the app keeps it in
    your Keychain (item `symphony-github-webhook`), never showing or logging it. Symphony's port is
-   pinned so the relay can reach it; **Restart Symphony** shows only when the pinned port differs
+   pinned so GitHub's updates reach it there; **Restart Symphony** shows only when the pinned port differs
    from the one Symphony listens on.
-4. **Connect your repos** (Repos). Symphony starts forwarding each repository's updates, or adds a
-   webhook to it, which needs admin access to the repository. A repository that fails has
+4. **Connect your repos** (Repos). Symphony adds a webhook to each repository at its address, or
+   starts forwarding the repository's updates, which needs admin access to the repository. A repository that fails has
    **Retry** and **Leave on Polling**.
 5. **Send a test update** (Test). Symphony asks GitHub for one update from each connected
    repository and checks that it arrives and passes the secret check ("Received and verified").
@@ -38,24 +37,24 @@ runs here.
 With instant updates on, **Add Repo** gains a last step, **Instant updates for <repo>**: it connects
 the new repository and sends it a test update. **Skip** leaves that repository on polling.
 
-## Choosing a relay
+## Where GitHub delivers
 
-Symphony listens on `127.0.0.1`, which GitHub can't reach. A relay receives the deliveries on the
-internet and forwards them to `http://127.0.0.1:<dashboard port>/api/v1/github/webhook`. The first
-step of the sheet offers four:
+Symphony listens on `127.0.0.1`, which GitHub can't reach, and nobody picks how GitHub's updates get
+to it: Symphony decides from its address.
 
-| Relay | `relay:` | Choose it when |
-| --- | --- | --- |
-| **GitHub CLI forwarding** (recommended) | `gh_webhook_forward` | You want nothing to sign up for: Symphony runs `gh webhook forward` for each repository with your GitHub CLI and restarts it when it stops. GitHub lets one person forward a repository at a time, and the secret shows in the relay's command line (see [The secret](#the-secret)). |
-| **smee.io** | `smee` | You want a free public URL with no account. Anyone with the channel URL can read the deliveries, so keep it private. |
-| **Cloudflare Tunnel** | `cloudflare_tunnel` | You have a Cloudflare account and a domain. The most reliable. |
-| **Tailscale Funnel** | `tailscale_funnel` | You have a Tailscale account: it serves Symphony's port on a public `ts.net` name. |
+- **Symphony's address.** With a public address set in Settings › Symphony (a Tailscale Funnel name
+  or a Cloudflare tunnel name, such as `https://symphony.example.com`), Symphony adds a webhook to
+  each repository at `https://symphony.example.com/api/v1/github/webhook`. When the address
+  changes, Symphony moves every webhook it added to the new one once it answers there
+  (`SymphonyElixir.GitHub.WebhookSetup.move_to/2`), and a repository forwarded before gets a
+  webhook in place of its forwarding.
+- **GitHub CLI forwarding.** Without an address, Symphony runs `gh webhook forward` for each
+  repository with your GitHub CLI and restarts it when it stops. GitHub lets one person forward a
+  repository at a time, and the secret shows in the forwarding's command line (see
+  [The secret](#the-secret)).
 
-With smee.io, Cloudflare Tunnel or Tailscale Funnel you run the relay yourself (see
-[Start a relay](#4-start-a-relay)) and paste its public URL in the first step; Symphony then adds a
-webhook pointing at it to each repository. **Change Relay…** under the card's Details switches
-relays later: what the old relay connected is removed and each repository connects again through
-the new one, while Symphony keeps polling.
+A public URL pasted in an earlier release (a Cloudflare Tunnel or Tailscale Funnel relay) stays
+Symphony's address for GitHub until an address is chosen in Settings, which moves its webhooks.
 
 ## What changes once they are on
 
@@ -95,7 +94,7 @@ pushed. No poll fetches the clone for the gate: with the delivery lost, the hold
 next push to the base.
 
 Webhooks change how soon Symphony acts, never what it does. The timed poll keeps running and
-catches up on any delivery lost while the Mac sleeps, Symphony restarts or the relay drops. While
+catches up on any delivery lost while the Mac sleeps, Symphony restarts or forwarding drops. While
 deliveries are healthy it is only a safety net, every `github.webhooks.fallback_poll_interval_ms`
 (5 minutes). When a read finds a change no delivery reported, the deliveries count as unhealthy and
 the watcher polls every `pull_requests.poll_interval_ms` again until the next one arrives. It
@@ -118,8 +117,8 @@ The **GitHub updates** card says in a word what reaches Symphony now:
 | **Secret check failing** | Deliveries fail the secret check, or this Mac has no secret. Symphony refuses them and polls. | **Re-create Secret…** |
 
 A row also shows when GitHub's request limit runs low or is used up. The Overview page lists a
-Needs attention row while the relay is down or the secret check fails. Under **Details**: the
-relay, the secret, **Safety-net check every** (`fallback_poll_interval_ms`), **Warn me after no
+Needs attention row while the relay is down or the secret check fails. Under **Details**: how
+updates arrive (**Delivery**), the secret, **Safety-net check every** (`fallback_poll_interval_ms`), **Warn me after no
 updates for** (`silence_alert_minutes`), the events received and the address. The two intervals
 are also in Settings, under **GitHub updates**.
 
@@ -155,8 +154,9 @@ again with it; updates signed with the old secret are refused from then on.
 `gh webhook forward` takes the secret only as its `--secret` argument: it reads no environment
 variable and no standard input for it. So while a relay runs, any process on this Mac can read
 the secret in its command line (`ps`). Symphony keeps it out of its own logs, its API and
-`symphony.yml`, and a URL relay's hooks get it from a file only Symphony can read. When other
-people sign in to this Mac, use a URL relay, or re-create the secret after they could have seen it.
+`symphony.yml`, and the webhooks at its address get it from a file only Symphony can read. When
+other people sign in to this Mac, give Symphony an address, or re-create the secret after they
+could have seen it.
 
 ## Appendix: headless setup
 
@@ -166,22 +166,22 @@ Symphony runs every step of the app's sheet itself, behind its API, so `curl` ca
 
 ```sh
 curl -s localhost:4040/api/v1/setup | jq .github_updates          # mode, steps, repos
-curl -X POST localhost:4040/api/v1/setup/github_updates/turn_on -d '{"relay":"gh_webhook_forward"}'
+curl -X POST localhost:4040/api/v1/setup/github_updates/turn_on
 curl -X POST localhost:4040/api/v1/setup/github_updates/run_step -d '{"step":"secret"}'
 curl -X POST localhost:4040/api/v1/setup/github_updates/test
 curl -X POST localhost:4040/api/v1/setup/github_updates/turn_off
 ```
 
 The other actions are the card's and the sheet's buttons: `leave_on_polling` (a repository's
-**Leave on Polling**), `restart_relay`, `recreate_secret` and `change_relay`.
+**Leave on Polling**), `restart_relay` and `recreate_secret`.
 
 | Step | Done when | What running it does |
 | --- | --- | --- |
-| `relay` | `gh`'s webhook extension is installed, or a URL relay's public URL is known | installs `cli/gh-webhook`, or keeps the `url` given |
+| `relay` | Symphony has an address, or `gh`'s webhook extension is installed | installs `cli/gh-webhook` |
 | `gh_ready` | `gh` is signed in with the `admin:repo_hook` scope | checks again (signing in is yours: `gh auth refresh -h github.com -s admin:repo_hook`) |
 | `secret` | a webhook secret is set | makes one, hands it to the app (secret `symphony-github-webhook`, passed as `SYMPHONY_GITHUB_WEBHOOK_SECRET`) and writes `secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET` |
 | `port` | `dashboard.port` is pinned to the port Symphony listens on | pins it |
-| `repo:<key>` | the repository's relay runs, or its hook exists | checks admin access, then starts `gh webhook forward` or adds the hook with `gh api repos/:repo/hooks` |
+| `repo:<key>` | its hook exists, or the repository's forwarding runs | checks admin access, then adds the hook with `gh api repos/:repo/hooks` or starts `gh webhook forward` |
 | `test:<key>` | a delivery from the repository verified after the test | starts the relay again (GitHub pings the new hook) or pings the hook; it fails after 30 s |
 
 A failed step says what is wrong and how to fix it, and a repository whose step fails (no admin
@@ -200,7 +200,7 @@ On a Mac where Symphony can't run the steps either, set instant updates up step 
 
 ### 1. Pin the dashboard port
 
-The relay needs a fixed address. In `symphony.yml`:
+GitHub's updates need Symphony on a fixed port. In `symphony.yml`:
 
 ```yaml
 dashboard:
@@ -232,7 +232,6 @@ A release build keeps its state one level down, in `.../symphony/release`.
 github:
   webhooks:
     enabled: true
-    relay: smee
     secret: $GITHUB_WEBHOOK_SECRET   # leave out to use <state-root>/github_webhook_secret
     # events: [check_suite, check_run, workflow_run, pull_request, push, release]
     # fallback_poll_interval_ms: 300000   # the safety-net poll while deliveries are healthy
@@ -243,16 +242,7 @@ The app's Settings page has both intervals under **GitHub updates**, in its **Gi
 
 Restart Symphony. The app's **GitHub updates** card in Setup reads **Instant** once a delivery verified.
 
-### 4. Start a relay
-
-#### smee.io
-
-1. Open <https://smee.io/new> and copy the channel URL.
-2. Run the client (keep it running, for example with `launchd` or in a `tmux` pane):
-
-   ```sh
-   npx smee-client --url https://smee.io/<channel> --target http://127.0.0.1:4040/api/v1/github/webhook
-   ```
+### 4. Let GitHub reach Symphony
 
 #### Cloudflare Tunnel
 
@@ -283,7 +273,7 @@ This creates the hook itself, so skip step 5. The hook lasts only while the comm
 
 In the repository's **Settings → Webhooks → Add webhook**:
 
-- **Payload URL**: the smee channel URL or the tunnel URL above.
+- **Payload URL**: the tunnel URL above.
 - **Content type**: `application/json`.
 - **Secret**: the value from step 2.
 - **Events**: "Let me select individual events", then **Check suites**, **Check runs**,

@@ -2274,7 +2274,7 @@ MainActor.assumeIsolated {
             renderScreen(scheme, to: "reconcile-\(name)") { reconcilePage(report, expanded: expanded, window: $0) }
         }
         // The guided setup and Add Repo's Instant updates (TP-954).
-        render(githubSetup(.relay), scheme, to: "github-setup-relay-\(suffix).png")
+        render(githubSetup(.start), scheme, to: "github-setup-start-\(suffix).png")
         render(githubSetup(.gitHubCLI, answer: "github_updates/run_step.2.json"), scheme, to: "github-setup-permission-\(suffix).png")
         render(githubSetup(.secretAndPort, answer: "github_updates/run_step.4.json") { $0.secretSave = .saved }, scheme, to: "github-setup-secret-\(suffix).png")
         render(githubSetup(.repos, answer: "github_updates/run_step.7.json"), scheme, to: "github-setup-repos-\(suffix).png")

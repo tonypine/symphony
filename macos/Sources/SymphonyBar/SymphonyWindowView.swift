@@ -349,7 +349,7 @@ final class SymphonyWindowModel: ObservableObject {
     @Published var setupWelcome: String?
     /// The last GitHub updates action's answer: the card shows it until the state poll reports something new.
     @Published var githubUpdatesAnswer: GitHubUpdatesAnswer?
-    /// The GitHub updates card's consequence sheet (S11, S12, the relay sheet); nothing changes until its button.
+    /// The GitHub updates card's consequence sheet (S11, S12); nothing changes until its button.
     @Published var githubUpdatesSheet: GitHubUpdatesSheet?
     /// True while Restart Relay is on its way.
     @Published var restartingRelay = false
