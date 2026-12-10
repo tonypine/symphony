@@ -344,6 +344,38 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert step_events() |> Enum.map(& &1.run_id) |> Enum.uniq() == [@run_id]
   end
 
+  test "a step whose turn asked two questions resumes once both are answered, with both answers", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+
+    Application.put_env(:symphony_elixir, :walk_agent_script, fn
+      1, _prompt, _opts ->
+        {:ok, _layout} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+        {:ok, _colour} = Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+
+      count, prompt, opts ->
+        WalkAgent.record_step(count, prompt, opts)
+    end)
+
+    task = start_run(ctx, [], 5)
+
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, first}}, 5_000
+    {:ok, _answered} = Questions.answer(@ticket, first, "Keep the sidebar narrow.", option: "Two columns")
+    send(runner, {:run_step_turn, @issue_id})
+
+    # The second question still waits: no turn yet.
+    assert_receive {:run_step, @issue_id, {:answer_wanted, ^runner, %{id: "code"}, second}}, 5_000
+    assert second != first
+    refute_received {:session_started, 2}
+    {:ok, _answered} = Questions.answer(@ticket, second, "1")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 2, 2, resumed}, 5_000
+    assert resumed =~ "paused this step on 2 questions"
+    assert resumed =~ "Question: Which layout should the settings page use: one column or two?\n\nPicked: Two columns\n\nAnswer: Keep the sidebar narrow."
+    assert resumed =~ "Question: Which accent colour: blue or green?\n\nPicked: One column\n\nAnswer: 1"
+    Task.shutdown(task, :brutal_kill)
+  end
+
   # SY-17: the agent ended its step paused on an id it made up, before asking anything. The run
   # never waits on that id: with no question asked in the turn, the step fails with the plain cause.
   test "a step the agent ends paused with no question asked in its turn fails, never waiting on the id it typed", ctx do

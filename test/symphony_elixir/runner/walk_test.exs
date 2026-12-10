@@ -224,6 +224,40 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Task.await(task, 20_000) == {:done, :handed_off}
   end
 
+  test "a step whose turn asked two questions resumes once both answers came, with each question, the option picked and the words", context do
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: " do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", put_in(question_arguments(), ["decision", "question"], "Which colour?"))
+          record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", _session, _asking}, 5_000
+    assert_receive {:question, _first}, 5_000
+    assert_receive {:question, _second}, 5_000
+
+    # The second answer alone resumes nothing.
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: %{text: "Make it green.", option: 2, label: "B", question: "Which colour?"}})
+    refute_receive {:turn, "code", _session, _prompt}, 300
+
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "A", option: 1, label: "A", question: "Which wording?"}})
+    assert_receive {:turn, "code", _session, prompt}, 5_000
+    assert prompt =~ "paused this step on 2 questions"
+    assert prompt =~ "Question: Which wording?\n\nAnswer: A"
+    assert prompt =~ "Question: Which colour?\n\nPicked: B\n\nAnswer: Make it green."
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
   test "a step the agent ends paused with no question asked in its turn fails with the plain cause, never waiting", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"}) end
 

@@ -535,26 +535,19 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp with_qa_verdict(outcome, _context), do: outcome
 
-  # The question a step waits on is the one the runner saw the agent ask in the turn (`asked`, the
-  # question tool's results, oldest first), never an id the agent typed: the `question_id` of the
-  # agent's paused end only picks among them. A turn that asked one pauses its step on it, as on the
-  # Mac, recording the paused end when the agent's own does not name it; a paused end with no question
-  # asked fails the step, since no answer could ever come.
+  # The questions a step waits on are the ones the runner saw the agent ask in the turn (`asked`, the
+  # question tool's results, oldest first), never an id the agent typed. A turn that asked any pauses
+  # its step on all of them, as on the Mac, recording the paused end when the agent's own names none
+  # of them; a paused end with no question asked fails the step, since no answer could ever come.
   defp paused_on({:paused, _recorded}, [], step, _context, _started_at), do: {:unasked, step.id}
 
   defp paused_on(outcome, [_ | _] = asked, step, context, started_at) do
-    question_id =
-      case outcome do
-        {:paused, recorded} -> if recorded in asked, do: recorded, else: List.last(asked)
-        _other -> List.last(asked)
-      end
-
-    if outcome != {:paused, question_id} do
+    if not Enum.any?(asked, &(outcome == {:paused, &1})) do
       duration_ms = DateTime.diff(DateTime.utc_now(), started_at, :millisecond)
-      :ok = PhaseSteps.record_turn_completed(step, context, %{outcome: "paused", question_id: question_id}, duration_ms)
+      :ok = PhaseSteps.record_turn_completed(step, context, %{outcome: "paused", question_id: List.last(asked)}, duration_ms)
     end
 
-    {:paused, question_id}
+    {:paused_on, asked}
   end
 
   defp paused_on(outcome, [], _step, _context, _started_at), do: outcome
@@ -576,9 +569,9 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp after_agent({:paused, question_id}, steps, step, _notes, context) do
-    answer = await_answer(question_id, context)
-    walk(steps, step, nil, %{resume: resume_note(step, answer)}, context)
+  defp after_agent({:paused_on, question_ids}, steps, step, _notes, context) do
+    answers = Enum.map(question_ids, &await_answer(&1, context))
+    walk(steps, step, nil, %{resume: resume_note(step, answers)}, context)
   end
 
   defp after_agent(:none, steps, step, notes, context) when not is_map_key(notes, :reminder),
@@ -715,8 +708,15 @@ defmodule SymphonyElixir.Runner.Walk do
     answer
   end
 
+  # The questions and their answers as the resumed turn's prompt gives them: each question's own
+  # text, the option picked and the person's words.
+  defp resume_note(step, answers) when is_list(answers), do: Enum.map(answers, &resume_note(step, &1))
+
   defp resume_note(step, answer) do
-    %{question: "The question asked at the #{step.id} step", answer: %{text: Map.get(answer, "text", "")}}
+    %{
+      question: Map.get(answer, "question") || "The question asked at the #{step.id} step",
+      answer: %{text: Map.get(answer, "text", ""), label: Map.get(answer, "label")}
+    }
   end
 
   # The check steps' passes at the head reach Symphony before the push it proves from them. The

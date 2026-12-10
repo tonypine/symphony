@@ -78,10 +78,10 @@ defmodule SymphonyElixir.PhaseSteps do
     (`answer_path/2`), checked against the step's `answer` (`check_answer/2`); one that misses it
     is retried once, then the step ends `failed` with why as its `reason`; a good answer is the
     step's `answer` on its `step.completed` (`SymphonyElixir.PhaseSteps.StepAnswer`), never a `note`;
-  - either one pauses on a Question its agent asks through the question tool (`asked_question/2`):
-    the step ends `paused` with the Question's id, the run stops its session and waits for the
-    answer, which resumes it on the same step with the question and the answer verbatim in the
-    prompt (`resume_section/1`). A machine step paused at its no-result cap resumes as its answer
+  - either one pauses on the Questions its agent asks through the question tool (`asked_questions/2`):
+    the step ends `paused` with a Question's id, the run stops its session and waits for every
+    answer, which resume it on the same step with the questions, the options picked and the words
+    verbatim in the prompt. A machine step paused at its no-result cap resumes as its answer
     says (`machine_resume/1`). A run that is gone by then leaves the next run to resume the step
     (`resume_point/2`).
 
@@ -923,7 +923,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:reminder) => boolean(),
           optional(:answer_path) => Path.t(),
           optional(:answer_error) => String.t(),
-          optional(:resume) => Questions.question(),
+          optional(:resume) => Questions.question() | [Questions.question()] | map() | [map()],
           optional(:restarted) => :mid_step | :between_steps,
           optional(:answers) => [{step(), map()}]
         }
@@ -982,15 +982,29 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp reminder(_step, _notes), do: []
 
-  defp resumed(%{question: question, answer: %{text: answer}}) do
-    [
-      "- Symphony paused this step on a question, and the person answered it. Go on with the step as the answer says. The question and the answer, verbatim:",
-      "",
-      PromptSafety.linear_block("Question: #{question}\n\nAnswer: #{answer}", "step_question", @prompt_output_bytes * 8)
-    ]
+  # The questions the step paused on, each with the person's answer: the option they picked, when
+  # they picked one, and their words.
+  defp resumed(%{question: _question, answer: %{text: _answer}} = question), do: resumed([question])
+
+  defp resumed([_ | _] = questions) do
+    intro =
+      case questions do
+        [_one] -> "- Symphony paused this step on a question, and the person answered it. Go on with the step as the answer says. The question and the answer, verbatim:"
+        _many -> "- Symphony paused this step on #{length(questions)} questions, and the person answered them all. Go on with the step as the answers say. The questions and the answers, verbatim:"
+      end
+
+    text = Enum.map_join(questions, "\n\n", &answered/1)
+    [intro, "", PromptSafety.linear_block(text, "step_question", @prompt_output_bytes * 8)]
   end
 
   defp resumed(_none), do: []
+
+  defp answered(%{question: question, answer: %{text: words} = answer} = asked) do
+    case Map.get(answer, :label) || Questions.option_label(asked) do
+      label when is_binary(label) and label != words -> "Question: #{question}\n\nPicked: #{label}\n\nAnswer: #{words}"
+      _words_only -> "Question: #{question}\n\nAnswer: #{words}"
+    end
+  end
 
   defp restarted(:mid_step) do
     [
@@ -1067,19 +1081,14 @@ defmodule SymphonyElixir.PhaseSteps do
   defp outcome(%{payload: %{outcome: "paused"} = payload}), do: {:paused, payload.question_id}
 
   @doc """
-  The id of the open Question a run asked on `context`'s ticket since `since` (the question tool),
-  the newest when there are several, else nil.
+  The ids of the open Questions a run asked on `context`'s ticket since `since` (the question tool),
+  oldest first: the questions a step pauses on, all of which it waits for.
   """
-  @spec asked_question(context(), DateTime.t()) :: String.t() | nil
-  def asked_question(context, %DateTime{} = since) do
-    {:ticket, context.repo_key, context.issue_id}
-    |> Questions.open()
-    |> Enum.filter(&(&1.asked_by.kind == :run and DateTime.compare(&1.asked_at, since) != :lt))
-    |> List.last()
-    |> case do
-      %{id: id} -> id
-      nil -> nil
-    end
+  @spec asked_questions(context(), DateTime.t()) :: [String.t()]
+  def asked_questions(context, %DateTime{} = since) do
+    for %{asked_by: %{kind: :run}, asked_at: asked_at, id: id} <- Questions.open({:ticket, context.repo_key, context.issue_id}),
+        DateTime.compare(asked_at, since) != :lt,
+        do: id
   end
 
   @doc """

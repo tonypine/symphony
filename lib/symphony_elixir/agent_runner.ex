@@ -1277,8 +1277,8 @@ defmodule SymphonyElixir.AgentRunner do
   # Question before anything else reads the turn: the run waits for the answer instead of ending.
   defp continue_after_turn(issue, opts, %{walk: %{step: step} = walk} = run_context, agent_module, app_session, turn, max_turns)
        when step.mode != "machine" do
-    case PhaseSteps.asked_question(step_context(run_context), walk.started_at) do
-      nil ->
+    case PhaseSteps.asked_questions(step_context(run_context), walk.started_at) do
+      [] ->
         continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns)
 
       asked ->
@@ -1416,25 +1416,30 @@ defmodule SymphonyElixir.AgentRunner do
     :ok
   end
 
-  # A step paused on a Question: its `step.completed` says so (unless the agent recorded it), the
-  # agent's session ends and the run holds no slot while the orchestrator waits for the answer
-  # (`{:answer_wanted, ...}`). The answer resumes the run on the same step at once; a Question
-  # withdrawn (Cancel) or no orchestrator to wait with ends the run, and the ticket's next run resumes
-  # the step once it is answered (`PhaseSteps.resume_point/2`).
-  defp pause_walk(agent_module, %{walk: walk} = run_context, step, question_id, turn_number, max_turns) do
-    context = step_context(run_context)
+  # A step paused on the Questions its turn asked (one, for a machine step): its `step.completed`
+  # says so (unless the agent recorded it, naming one of them), the agent's session ends and the run
+  # holds no slot while the orchestrator waits for each answer in turn (`{:answer_wanted, ...}`). The
+  # last answer resumes the run on the same step at once, with every question and its answer; a
+  # Question withdrawn (Cancel) or no orchestrator to wait with ends the run, and the ticket's next
+  # run resumes the step once it is answered (`PhaseSteps.resume_point/2`).
+  defp pause_walk(agent_module, run_context, step, question_id, turn_number, max_turns) when is_binary(question_id),
+    do: pause_walk(agent_module, run_context, step, [question_id], turn_number, max_turns)
 
-    if step.mode != "machine" and PhaseSteps.agent_outcome(step, context, walk.started_at) != {:paused, question_id} do
-      paused = %{outcome: "paused", question_id: question_id}
+  defp pause_walk(agent_module, %{walk: walk} = run_context, step, question_ids, turn_number, max_turns) do
+    context = step_context(run_context)
+    recorded = PhaseSteps.agent_outcome(step, context, walk.started_at)
+
+    if step.mode != "machine" and not Enum.any?(question_ids, &(recorded == {:paused, &1})) do
+      paused = %{outcome: "paused", question_id: List.last(question_ids)}
       PhaseSteps.record_turn_completed(step, context, paused, walk_duration_ms(walk))
     end
 
     stop_current_session(agent_module)
-    Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} paused on question #{question_id}; waiting for the answer with no session")
+    Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} paused on questions #{Enum.join(question_ids, ", ")}; waiting for the answers with no session")
 
-    with :answered <- await_answer(run_context, step, question_id),
-         {:ok, question} <- resumable(run_context, question_id) do
-      resume_walk(agent_module, run_context, step, question, turn_number, max_turns)
+    with :answered <- await_answers(run_context, step, question_ids),
+         {:ok, questions} <- resumable(run_context, question_ids) do
+      resume_walk(agent_module, run_context, step, resumed_on(step, questions), turn_number, max_turns)
     else
       {:error, {:orchestrator_down, _reason}} = error ->
         error
@@ -1443,6 +1448,19 @@ defmodule SymphonyElixir.AgentRunner do
         Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
         :ok
     end
+  end
+
+  # A machine step resumes on its one question; an agent step on all of them.
+  defp resumed_on(%{mode: "machine"}, [question]), do: question
+  defp resumed_on(_step, questions), do: questions
+
+  defp await_answers(run_context, step, question_ids) do
+    Enum.reduce_while(question_ids, :answered, fn question_id, :answered ->
+      case await_answer(run_context, step, question_id) do
+        :answered -> {:cont, :answered}
+        ended -> {:halt, ended}
+      end
+    end)
   end
 
   defp await_answer(%{codex_update_recipient: recipient, issue: %Issue{id: issue_id}}, step, question_id) when is_pid(recipient) do
@@ -1467,14 +1485,19 @@ defmodule SymphonyElixir.AgentRunner do
 
   # Between turns the run reads the ticket's record, never Linear: the Question answered, the ticket
   # still in the phase the run works, and nothing else holding it.
-  defp resumable(%{issue: issue, opts: opts}, question_id) do
+  defp resumable(%{issue: issue, opts: opts}, question_ids) do
     ticket = {:ticket, run_repo_key(issue, opts), issue.id}
 
-    with %{state: :answered} = question <- Questions.find(ticket, question_id) || :question_gone,
+    with {:ok, questions} <- answered(ticket, question_ids),
          :ok <- same_phase(issue),
          :ok <- unpaused(ticket) do
-      {:ok, question}
+      {:ok, questions}
     end
+  end
+
+  defp answered(ticket, question_ids) do
+    questions = Enum.map(question_ids, &Questions.find(ticket, &1))
+    if Enum.all?(questions, &match?(%{state: :answered}, &1)), do: {:ok, questions}, else: :question_gone
   end
 
   defp same_phase(%Issue{id: issue_id, state: state}) do

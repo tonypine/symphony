@@ -33,8 +33,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.{Questions, RunStore}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
-  @typedoc "An answer as a run receives it."
-  @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
+  @typedoc "An answer as a run receives it: the person's words, the option they picked, and the question it answers."
+  @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil, question: String.t() | nil}
 
   @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
   @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
@@ -113,7 +113,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc "The answer to `question` as a run receives it."
   @spec answer_of(map()) :: answer()
-  def answer_of(%{answer: answer} = question), do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question)}
+  def answer_of(%{answer: answer} = question),
+    do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question), question: Map.get(question, :question)}
 
   @doc """
   Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not

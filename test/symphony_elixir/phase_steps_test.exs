@@ -1350,20 +1350,42 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.agent_outcome(code, Map.delete(context, :run_id), since) == {:passed, nil}
     end
 
-    test "a question a run asked since the step started is the one it pauses on", ctx do
+    test "the questions a run asked since the step started, oldest first, are the ones it pauses on", ctx do
       context = context(ctx, %{})
       since = DateTime.utc_now()
       ticket = {:ticket, @repo_key, @issue_id}
 
       {:ok, _symphony} = Questions.ask(ticket, request("Symphony's own"), asked_by: %{kind: :symphony, name: "Symphony"})
       {:ok, _earlier} = Questions.ask(ticket, request("An earlier one"), asked_by: %{kind: :run, name: "The run"}, at: DateTime.add(since, -60, :second))
-      assert PhaseSteps.asked_question(context, since) == nil
+      assert PhaseSteps.asked_questions(context, since) == []
 
       {:ok, asked} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run"})
-      assert PhaseSteps.asked_question(context, since) == asked.id
+      {:ok, also} = Questions.ask(ticket, request("Pick a colour"), asked_by: %{kind: :run, name: "The run"})
+      assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
 
       {:ok, _answered} = Questions.answer(ticket, asked.id, "1")
-      assert PhaseSteps.asked_question(context, since) == nil
+      assert PhaseSteps.asked_questions(context, since) == [also.id]
+    end
+
+    test "a resumed step's prompt gives every question with the option picked and the person's words", ctx do
+      ticket = {:ticket, @repo_key, @issue_id}
+      code = Enum.find(steps(), &(&1.id == "code"))
+      {:ok, layout} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run"})
+      {:ok, colour} = Questions.ask(ticket, request("Pick a colour"), asked_by: %{kind: :run, name: "The run"})
+      {:ok, layout} = Questions.answer(ticket, layout.id, "Keep the sidebar narrow.", option: "1")
+      {:ok, colour} = Questions.answer(ticket, colour.id, "2")
+
+      prompt = PhaseSteps.prompt_section(code, nil, %{resume: [layout, colour]})
+      assert prompt =~ "paused this step on 2 questions, and the person answered them all"
+      label = Enum.at(layout.options, 0).label
+      assert prompt =~ "Question: #{layout.question}\n\nPicked: #{label}\n\nAnswer: Keep the sidebar narrow."
+      assert prompt =~ "Picked: #{Enum.at(colour.options, 1).label}\n\nAnswer: 2"
+
+      # A runner's answer names its label itself; words that are the label say it once.
+      one = PhaseSteps.prompt_section(code, nil, %{resume: %{question: "Which?", answer: %{text: "A", label: "A"}}})
+      assert one =~ "paused this step on a question, and the person answered it"
+      assert one =~ "Question: Which?\n\nAnswer: A"
+      refute one =~ "Picked:"
     end
 
     test "the step the next run resumes at: the last step paused on a Question that is answered now", ctx do

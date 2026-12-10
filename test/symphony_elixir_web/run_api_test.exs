@@ -250,7 +250,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
       assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id, answer: answer}}
-      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now"}
+      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now", question: question_body()["question"]}
     end
 
     test "an answer the host's agent did not ack is sent again when its stream connects after a restart, and once acked never again",
@@ -386,7 +386,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
 
-      answer = %{"text" => "Replace it now", "option" => 2, "label" => "Replace it now"}
+      answer = %{"text" => "Replace it now", "option" => 2, "label" => "Replace it now", "question" => question_body()["question"]}
       assert %{"question_id" => ^question_id, "answer" => ^answer} = post_json("/questions", question_body(), token) |> json_response(200)
       assert Questions.open({:ticket, repo_key, @issue_id}) == []
       refute Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id))
