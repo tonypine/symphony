@@ -346,6 +346,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args = append(args,
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
+		// The loopback is the sandbox's own servers' (a QA app, a test's): reached straight, never
+		// through the proxy, which serves only CONNECT to the allowlist.
+		"-e", "NO_PROXY="+loopbackHosts, "-e", "no_proxy="+loopbackHosts,
 		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
 		// $TMPDIR for where it may write the files it attaches to the ticket.
 		"-e", "TMPDIR="+tmpDir,
@@ -353,6 +356,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	_, err := run(ctx, nil, nil, args...)
 	return err
 }
+
+// loopbackHosts are the loopback's names, NO_PROXY's.
+const loopbackHosts = "localhost,127.0.0.1,::1"
 
 // sharedDir makes dir, open to every user, under root, open only to the host's root.
 func sharedDir(root, dir string) error {
