@@ -225,7 +225,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     # An answer the ticket's Conductor still reads goes once that turn ended (`RunQuestions.release/1`).
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
         not RunQuestions.held?(ticket),
-        delivered = RunStore.get_answers_delivered(run_id),
+        delivered = answers_delivered(run_id),
         question <- answered(ticket, run_id),
         question.id not in delivered do
       {:ok, _id} = send_answer(host_id, run_id, question.id, answer_of(question))
@@ -233,6 +233,10 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
     :ok
   end
+
+  # The answers of run `run_id` its host's agent acked; none when the store cannot be read, so the
+  # stream still connects and the answers go again (the runner takes each once).
+  defp answers_delivered(run_id), do: read("the answers delivered to run #{run_id}", fn -> RunStore.get_answers_delivered(run_id) end) || []
 
   defp send_pending_steers(host_id, specs) do
     pending_by_run = read("the pending steers of the runs on host #{host_id}", &RunStore.list_pending_steers/0) || %{}

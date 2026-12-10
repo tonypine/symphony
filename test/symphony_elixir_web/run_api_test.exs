@@ -423,6 +423,23 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert RunQuestions.held?(%{}) == false
     end
 
+    test "a move during the Conductor's turn on an answer sends the held answer down to the run", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+      assert RunQuestions.send_answer(answered) == :held
+      refute_receive {CommandStream, :command, _command}
+
+      server = :"run_api_moves_#{System.unique_integer([:positive])}"
+      start_supervised!({DirectorMoves, name: server})
+      assert {:ok, %{moved: true}} = DirectorMoves.move(:move, "SY-1", %{to: "Rework"}, server: server)
+      refute RunQuestions.held?(%{repo_key: repo_key, issue_id: @issue_id})
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{option: 2}}}
+    end
+
     test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
       :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)

@@ -532,7 +532,7 @@ func TestAnAnswerReachesTheRunnerOnce(t *testing.T) {
 	}
 }
 
-func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
+func TestAnAnswerNoRunnerWillTakeIsAckedAndOneNotYetTakenIsNot(t *testing.T) {
 	ctx := context.Background()
 
 	runs, driver, _, logs := newRuns(t, t.TempDir())
@@ -543,15 +543,25 @@ func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
 		t.Fatalf("calls %v logs %q", driver.calls, logs.String())
 	}
 
-	for _, state := range []sandbox.State{sandbox.StateMissing, sandbox.StateIdle, sandbox.StateStopped} {
+	// A sandbox that is gone: no runner will ever take it.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateMissing
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 0 {
+		t.Fatalf("missing: %v %v", err, driver.delivered)
+	}
+
+	// A sandbox whose runner does not listen yet: refused, so Symphony keeps it, and delivered once it listens.
+	for _, state := range []sandbox.State{sandbox.StateIdle, sandbox.StateStopped} {
 		runs, driver, _, _ = newRuns(t, t.TempDir())
 		_ = runs.Handle(ctx, start(t, "run-1", runSpec))
 		driver.state = state
-		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil {
-			t.Fatalf("%s: %v", state, err)
+		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err == nil || len(driver.delivered) != 0 {
+			t.Fatalf("%s: %v %v", state, err, driver.delivered)
 		}
-		if len(driver.delivered) != 0 {
-			t.Fatalf("%s: delivered", state)
+		driver.state = sandbox.StateRunning
+		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 1 {
+			t.Fatalf("%s then running: %v %v", state, err, driver.delivered)
 		}
 	}
 

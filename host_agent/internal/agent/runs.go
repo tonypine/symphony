@@ -463,9 +463,11 @@ func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
 	return r.forget(box.Key)
 }
 
-// answer delivers an answer to its run's runner once. An answer no runner will take (a run the
-// agent does not know, one its ticket moved on from, a sandbox with no runner) is dropped and
-// accepted, so Symphony does not send it again.
+// answer delivers an answer to its run's runner once. An answer no runner will ever take (a run the
+// agent does not know, one its ticket moved on from, a sandbox that is gone) is dropped and
+// accepted, so Symphony does not send it again. One whose sandbox is there but whose runner does not
+// listen yet (stopped, or started with no runner on its socket) is refused, so Symphony keeps it and
+// sends it again.
 func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	var fields answerCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.QuestionID == "" {
@@ -483,8 +485,12 @@ func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	if err != nil {
 		return err
 	}
-	if state != sandbox.StateRunning {
+	switch state {
+	case sandbox.StateRunning:
+	case sandbox.StateMissing:
 		return r.drop(fields.QuestionID, command.RunID, "the sandbox is "+string(state))
+	default:
+		return fmt.Errorf("answer %s: the sandbox is %s, its runner does not listen yet", fields.QuestionID, state)
 	}
 	message := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: fields.QuestionID, Answer: fields.Answer}
 	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
